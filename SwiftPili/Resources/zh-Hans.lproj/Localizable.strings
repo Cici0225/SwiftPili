@@ -2317,3 +2317,14 @@
 "Rule Type" = "规则类型";
 "Regular expression pattern" = "正则表达式";
 "Keyword to block" = "屏蔽关键词";
+
+/* MARK: - Bottom Bar Shortcuts, Auto-Play & AI Repair Quality */
+"Bottom Bar Shortcuts" = "底栏快捷入口";
+"Auto-Play When Opening" = "进入视频时自动播放";
+"Shortcuts" = "快捷入口";
+"Bottom Bar Order" = "底栏排序";
+"Up to %lld shortcuts can appear on the iPhone bottom bar, right after Live." = "最多可将 %lld 个入口放到 iPhone 底栏，位置紧跟「直播」之后。";
+"Drag to reorder. Swipe or tap the minus button to remove a shortcut." = "拖动可调整顺序，左滑或点按减号可移除。";
+"Secondary Font Size" = "副字幕字号";
+"Bilingual Line Spacing" = "主副字幕间距";
+"AI Repair" = "智能修复";

@@ -109,6 +109,16 @@ private extension SettingsAppearanceLayoutView {
             }
             .buttonStyle(.plain)
 
+            NavigationLink {
+                BottomBarCustomizationView()
+            } label: {
+                LabeledContent {
+                    bottomBarShortcutCount
+                } label: {
+                    settingsLabel("Bottom Bar Shortcuts", symbol: "dock.rectangle")
+                }
+            }
+
             if DeviceCapability.supportsPadDetailSplit {
                 Picker(selection: $detailStartsInStage) {
                     Text("Hero First").tag(false)
@@ -167,6 +177,14 @@ private extension SettingsAppearanceLayoutView {
                 settingsLabel("Include Intro on Share Card", symbol: "text.alignleft")
             }
         }
+    }
+
+    @ViewBuilder
+    private var bottomBarShortcutCount: some View {
+        let selected = BottomBarShortcuts.shared.selectedRows
+        Text(selected.isEmpty ? String(localized: "Off") : "\(selected.count)")
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
     }
 
     func settingsLabel(_ title: LocalizedStringKey, symbol: String) -> some View {

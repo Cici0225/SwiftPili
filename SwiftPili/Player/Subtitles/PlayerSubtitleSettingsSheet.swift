@@ -685,7 +685,7 @@ struct SubtitlePlayerSettingsPanel: View {
             }
 
             stepperRow(
-                title: "Subtitle Line Spacing",
+                title: "Bilingual Line Spacing",
                 symbol: "arrow.up.and.down",
                 valueLabel: "\(Int(preferences.secondarySpacing.rounded())) pt",
                 value: Binding(

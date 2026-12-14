@@ -34,7 +34,7 @@ struct SubtitleStyledCaptionView: View {
     }
 
     private var captionSpacing: CGFloat {
-        CGFloat(max(0, secondarySpacing)) * (isFullscreen ? 1.4 : 1.0)
+        CGFloat(max(0, secondarySpacing)) * (isFullscreen ? 2 : 1)
     }
 
     private var captionBackgroundColor: Color {

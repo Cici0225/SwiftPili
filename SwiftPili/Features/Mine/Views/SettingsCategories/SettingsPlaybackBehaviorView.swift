@@ -197,22 +197,6 @@ private extension SettingsPlaybackBehaviorView {
 
     var playerInterfaceSection: some View {
         Section("Player Interface") {
-            NavigationLink {
-                BottomBarCustomizationView()
-            } label: {
-                LabeledContent {
-                    Text(
-                        BottomBarShortcuts.shared.selectedRows.isEmpty
-                            ? String(localized: "Off")
-                            : "\(BottomBarShortcuts.shared.selectedRows.count)"
-                    )
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                } label: {
-                    settingsLabel("Bottom Bar Shortcuts", symbol: "dock.rectangle")
-                }
-            }
-
             Toggle(isOn: Binding(
                 get: { highEnergyBarEnabled },
                 set: { newValue in

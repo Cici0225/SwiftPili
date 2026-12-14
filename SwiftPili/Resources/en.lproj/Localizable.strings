@@ -2317,3 +2317,14 @@
 "Rule Type" = "Rule Type";
 "Regular expression pattern" = "Regular expression pattern";
 "Keyword to block" = "Keyword to block";
+
+/* MARK: - Bottom Bar Shortcuts, Auto-Play & AI Repair Quality */
+"Bottom Bar Shortcuts" = "Bottom Bar Shortcuts";
+"Auto-Play When Opening" = "Auto-Play When Opening";
+"Shortcuts" = "Shortcuts";
+"Bottom Bar Order" = "Bottom Bar Order";
+"Up to %lld shortcuts can appear on the iPhone bottom bar, right after Live." = "Up to %lld shortcuts can appear on the iPhone bottom bar, right after Live.";
+"Drag to reorder. Swipe or tap the minus button to remove a shortcut." = "Drag to reorder. Swipe or tap the minus button to remove a shortcut.";
+"Secondary Font Size" = "Secondary Font Size";
+"Bilingual Line Spacing" = "Bilingual Line Spacing";
+"AI Repair" = "AI Repair";

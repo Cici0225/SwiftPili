@@ -2139,6 +2139,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
     @ObservationIgnored var lastPersistedOfflineSecond = -1
     static let qualityMap: [Int: String] = [
+        100: String(localized: "AI Repair"),
         127: "8K", 126: String(localized: "Dolby Vision"), 125: "HDR",
         120: "4K", 116: "1080P60", 112: "1080P+",
         80: "1080P", 74: "720P60", 64: "720P",

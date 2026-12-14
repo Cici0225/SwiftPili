@@ -309,7 +309,7 @@ final class SubtitleStylePreferences {
 
     static let minSecondarySpacing: Double = 0
     static let maxSecondarySpacing: Double = 12
-    static let defaultSecondarySpacing: Double = 3
+    static let defaultSecondarySpacing: Double = 2
 
     private enum Keys {
         static let fontSizeScale = "subtitle_style_font_size_scale"
