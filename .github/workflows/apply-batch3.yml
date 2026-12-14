@@ -1,5 +1,6 @@
 name: Apply Batch 3 Patch
 
+# Also used as the reliable re-dispatch path when the macOS runner queue drops a build.
 on:
   workflow_dispatch:
   push:
@@ -25,13 +26,13 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           base64 -d < patches/batch3.patch.gz.b64 | gunzip > /tmp/batch3.patch
-          git apply --verbose --recount /tmp/batch3.patch
-          git add -A
-          if git diff --cached --quiet; then
-            echo "nothing to commit"
-          else
+          if git apply --verbose --recount --check /tmp/batch3.patch; then
+            git apply --verbose --recount /tmp/batch3.patch
+            git add -A
             git commit -m 'fix(batch3): per-row bottom bar switches, autoplay continuation, PGC v2 AI repair, DM read ack'
             git push origin HEAD:main
+          else
+            echo "patch already applied"
           fi
 
       - name: Dispatch iOS build with release publishing
