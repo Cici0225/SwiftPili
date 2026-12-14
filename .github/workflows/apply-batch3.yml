@@ -1,6 +1,7 @@
 name: Apply Batch 3 Patch
 
 # Also used as the reliable re-dispatch path when the macOS runner queue drops a build.
+# retry: 2
 on:
   workflow_dispatch:
   push:
