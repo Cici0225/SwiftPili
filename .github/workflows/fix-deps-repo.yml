@@ -1,0 +1,52 @@
+name: Fix Prebuilt Deps Source and Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/fix-deps-repo.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  fix-and-dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Point dependency fetcher at the upstream release
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path('.github/workflows/build.yml')
+          text = path.read_text()
+          old = './scripts/fetch-prebuilt-deps.sh --swiftvlc'
+          new = './scripts/fetch-prebuilt-deps.sh --repo haikiseven/SwiftPili --swiftvlc'
+          if '--repo haikiseven/SwiftPili' not in text:
+              text = text.replace(old, new)
+              path.write_text(text)
+          print('updated' if '--repo haikiseven/SwiftPili' in text else 'unchanged')
+          PY
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .github/workflows/build.yml
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m 'ci: fetch pinned XCFrameworks from upstream release'
+            git push origin HEAD:main
+          fi
+
+      - name: Dispatch iOS build with release publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main -f publish_release=true
