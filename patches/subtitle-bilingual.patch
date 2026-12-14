@@ -1,0 +1,211 @@
+diff --git a/SwiftPili/Player/PlayerSubtitleOverlay.swift b/SwiftPili/Player/PlayerSubtitleOverlay.swift
+index 50d8f13..efd8955 100644
+--- a/SwiftPili/Player/PlayerSubtitleOverlay.swift
++++ b/SwiftPili/Player/PlayerSubtitleOverlay.swift
+@@ -8,6 +8,8 @@ struct SubtitleStyledCaptionView: View {
+     let secondaryText: String?
+     let isFullscreen: Bool
+     let fontSizeScale: SubtitleFontSizeScale
++    let secondaryFontSizeScale: SubtitleFontSizeScale
++    let secondarySpacing: Double
+     let backgroundStyle: SubtitleBackgroundStyle
+     let backgroundOpacity: Double
+ 
+@@ -28,7 +30,11 @@ struct SubtitleStyledCaptionView: View {
+     }
+ 
+     private var secondaryFontSize: CGFloat {
+-        max(10, (isFullscreen ? 17 : 11) * fontSizeScale.multiplier)
++        max(10, (isFullscreen ? 17 : 11) * secondaryFontSizeScale.multiplier)
++    }
++
++    private var captionSpacing: CGFloat {
++        CGFloat(max(0, secondarySpacing)) * (isFullscreen ? 1.4 : 1.0)
+     }
+ 
+     private var captionBackgroundColor: Color {
+@@ -44,7 +50,7 @@ struct SubtitleStyledCaptionView: View {
+ 
+     var body: some View {
+         if cleanPrimary != nil || cleanSecondary != nil {
+-            VStack(spacing: isFullscreen ? 4 : 2) {
++            VStack(spacing: captionSpacing) {
+                 if let primary = cleanPrimary {
+                     styledText(
+                         primary,
+@@ -305,6 +311,8 @@ struct PlayerSubtitleOverlay: View {
+                     secondaryText: secondary,
+                     isFullscreen: isImmersivePresentation,
+                     fontSizeScale: stylePreferences.fontSizeScale,
++                    secondaryFontSizeScale: stylePreferences.secondaryFontSizeScale,
++                    secondarySpacing: stylePreferences.secondarySpacing,
+                     backgroundStyle: stylePreferences.backgroundStyle,
+                     backgroundOpacity: stylePreferences.backgroundOpacity
+                 )
+diff --git a/SwiftPili/Player/Subtitles/PlayerSubtitleSettingsSheet.swift b/SwiftPili/Player/Subtitles/PlayerSubtitleSettingsSheet.swift
+index 39cd698..f57cb98 100644
+--- a/SwiftPili/Player/Subtitles/PlayerSubtitleSettingsSheet.swift
++++ b/SwiftPili/Player/Subtitles/PlayerSubtitleSettingsSheet.swift
+@@ -115,6 +115,8 @@ struct SubtitlePlayerSettingsPanel: View {
+             && preferences.backgroundStyle == .translucentBox
+             && abs(preferences.backgroundOpacity - SubtitleStylePreferences.defaultBackgroundOpacity) < 0.005
+             && abs(preferences.bottomOffset - SubtitleStylePreferences.defaultBottomOffset) < 0.5
++            && preferences.secondaryFontSizeScale == .standard
++            && abs(preferences.secondarySpacing - SubtitleStylePreferences.defaultSecondarySpacing) < 0.0001
+     }
+ 
+     private var secondarySelection: SecondarySubtitleSelection {
+@@ -610,6 +612,35 @@ struct SubtitlePlayerSettingsPanel: View {
+                 }
+             }
+ 
++            VStack(alignment: .leading, spacing: 6) {
++                rowHeaderLabel("Secondary Font Size", symbol: "textformat.size.smaller")
++                HStack(spacing: 5) {
++                    ForEach(SubtitleFontSizeScale.allCases) { scale in
++                        let selected = preferences.secondaryFontSizeScale == scale
++                        Button {
++                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
++                            preferences.secondaryFontSizeScale = scale
++                        } label: {
++                            Text(scale.label)
++                                .font(.caption.weight(selected ? .semibold : .medium))
++                                .lineLimit(1)
++                                .minimumScaleFactor(0.8)
++                                .foregroundStyle(pillForeground(isSelected: selected))
++                                .padding(.horizontal, 6)
++                                .padding(.vertical, surface == .overlay ? 5.5 : 7)
++                                .frame(maxWidth: .infinity)
++                                .background(pillBackground(isSelected: selected), in: Capsule())
++                                .overlay {
++                                    Capsule()
++                                        .strokeBorder(pillStroke(isSelected: selected), lineWidth: 0.8)
++                                }
++                                .contentShape(Capsule())
++                        }
++                        .buttonStyle(.borderless)
++                    }
++                }
++            }
++
+             VStack(alignment: .leading, spacing: 6) {
+                 rowHeaderLabel("Background Style", symbol: "rectangle.inset.filled")
+                 HStack(spacing: 5) {
+@@ -653,6 +684,18 @@ struct SubtitlePlayerSettingsPanel: View {
+                 )
+             }
+ 
++            stepperRow(
++                title: "Subtitle Line Spacing",
++                symbol: "arrow.up.and.down",
++                valueLabel: "\(Int(preferences.secondarySpacing.rounded())) pt",
++                value: Binding(
++                    get: { preferences.secondarySpacing },
++                    set: { preferences.secondarySpacing = $0 }
++                ),
++                range: SubtitleStylePreferences.minSecondarySpacing...SubtitleStylePreferences.maxSecondarySpacing,
++                step: 1
++            )
++
+             stepperRow(
+                 title: "Bottom Offset",
+                 symbol: "arrow.up.and.down.text.horizontal",
+diff --git a/SwiftPili/Player/Subtitles/SubtitleStylePreferences.swift b/SwiftPili/Player/Subtitles/SubtitleStylePreferences.swift
+index 6213e3d..af95d2a 100644
+--- a/SwiftPili/Player/Subtitles/SubtitleStylePreferences.swift
++++ b/SwiftPili/Player/Subtitles/SubtitleStylePreferences.swift
+@@ -307,11 +307,17 @@ final class SubtitleStylePreferences {
+     static let maxBottomOffset: Double = 100
+     static let defaultBottomOffset: Double = 0
+ 
++    static let minSecondarySpacing: Double = 0
++    static let maxSecondarySpacing: Double = 12
++    static let defaultSecondarySpacing: Double = 3
++
+     private enum Keys {
+         static let fontSizeScale = "subtitle_style_font_size_scale"
+         static let backgroundStyle = "subtitle_style_background_style"
+         static let backgroundOpacity = "subtitle_style_background_opacity"
+         static let bottomOffset = "subtitle_style_bottom_offset"
++        static let secondaryFontSizeScale = "subtitle_style_secondary_font_size_scale"
++        static let secondarySpacing = "subtitle_style_secondary_spacing"
+         static let speechLocale = "subtitle_speech_recognition_locale"
+         static let translationTargetLanguage = "subtitle_translation_target_language"
+         static let autoEnableCloudSubtitles = "subtitle_pref_auto_enable_cloud"
+@@ -357,6 +363,23 @@ final class SubtitleStylePreferences {
+         }
+     }
+ 
++    var secondaryFontSizeScale: SubtitleFontSizeScale {
++        didSet {
++            defaults.set(secondaryFontSizeScale.rawValue, forKey: Keys.secondaryFontSizeScale)
++        }
++    }
++
++    var secondarySpacing: Double {
++        didSet {
++            let clamped = Self.clampSecondarySpacing(secondarySpacing)
++            if clamped != secondarySpacing {
++                secondarySpacing = clamped
++                return
++            }
++            defaults.set(clamped, forKey: Keys.secondarySpacing)
++        }
++    }
++
+     var speechLocale: SpeechSubtitleLocale {
+         didSet {
+             defaults.set(speechLocale.rawValue, forKey: Keys.speechLocale)
+@@ -431,6 +454,19 @@ final class SubtitleStylePreferences {
+             bottomOffset = Self.defaultBottomOffset
+         }
+ 
++        if let rawSecondaryScale = defaults.string(forKey: Keys.secondaryFontSizeScale),
++           let parsedSecondaryScale = SubtitleFontSizeScale(rawValue: rawSecondaryScale) {
++            secondaryFontSizeScale = parsedSecondaryScale
++        } else {
++            secondaryFontSizeScale = .standard
++        }
++
++        if defaults.object(forKey: Keys.secondarySpacing) != nil {
++            secondarySpacing = Self.clampSecondarySpacing(defaults.double(forKey: Keys.secondarySpacing))
++        } else {
++            secondarySpacing = Self.defaultSecondarySpacing
++        }
++
+         if let rawLocale = defaults.string(forKey: Keys.speechLocale),
+            let parsedLocale = SpeechSubtitleLocale(rawValue: rawLocale) {
+             speechLocale = parsedLocale
+@@ -494,6 +530,13 @@ final class SubtitleStylePreferences {
+         if defaults.object(forKey: Keys.bottomOffset) != nil {
+             bottomOffset = Self.clampBottomOffset(defaults.double(forKey: Keys.bottomOffset))
+         }
++        if let rawSecondaryScale = defaults.string(forKey: Keys.secondaryFontSizeScale),
++           let parsedSecondaryScale = SubtitleFontSizeScale(rawValue: rawSecondaryScale) {
++            secondaryFontSizeScale = parsedSecondaryScale
++        }
++        if defaults.object(forKey: Keys.secondarySpacing) != nil {
++            secondarySpacing = Self.clampSecondarySpacing(defaults.double(forKey: Keys.secondarySpacing))
++        }
+         if let rawLocale = defaults.string(forKey: Keys.speechLocale),
+            let parsedLocale = SpeechSubtitleLocale(rawValue: rawLocale) {
+             speechLocale = parsedLocale
+@@ -567,6 +610,8 @@ final class SubtitleStylePreferences {
+         backgroundStyle = .translucentBox
+         backgroundOpacity = Self.defaultBackgroundOpacity
+         bottomOffset = Self.defaultBottomOffset
++        secondaryFontSizeScale = .standard
++        secondarySpacing = Self.defaultSecondarySpacing
+     }
+ 
+     static func clampOpacity(_ value: Double) -> Double {
+@@ -578,4 +623,9 @@ final class SubtitleStylePreferences {
+         guard value.isFinite else { return defaultBottomOffset }
+         return min(max(value, minBottomOffset), maxBottomOffset)
+     }
++
++    static func clampSecondarySpacing(_ value: Double) -> Double {
++        guard value.isFinite else { return defaultSecondarySpacing }
++        return min(max(value, minSecondarySpacing), maxSecondarySpacing)
++    }
+ }

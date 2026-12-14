@@ -307,11 +307,17 @@ final class SubtitleStylePreferences {
     static let maxBottomOffset: Double = 100
     static let defaultBottomOffset: Double = 0
 
+    static let minSecondarySpacing: Double = 0
+    static let maxSecondarySpacing: Double = 12
+    static let defaultSecondarySpacing: Double = 3
+
     private enum Keys {
         static let fontSizeScale = "subtitle_style_font_size_scale"
         static let backgroundStyle = "subtitle_style_background_style"
         static let backgroundOpacity = "subtitle_style_background_opacity"
         static let bottomOffset = "subtitle_style_bottom_offset"
+        static let secondaryFontSizeScale = "subtitle_style_secondary_font_size_scale"
+        static let secondarySpacing = "subtitle_style_secondary_spacing"
         static let speechLocale = "subtitle_speech_recognition_locale"
         static let translationTargetLanguage = "subtitle_translation_target_language"
         static let autoEnableCloudSubtitles = "subtitle_pref_auto_enable_cloud"
@@ -354,6 +360,23 @@ final class SubtitleStylePreferences {
                 return
             }
             defaults.set(clamped, forKey: Keys.bottomOffset)
+        }
+    }
+
+    var secondaryFontSizeScale: SubtitleFontSizeScale {
+        didSet {
+            defaults.set(secondaryFontSizeScale.rawValue, forKey: Keys.secondaryFontSizeScale)
+        }
+    }
+
+    var secondarySpacing: Double {
+        didSet {
+            let clamped = Self.clampSecondarySpacing(secondarySpacing)
+            if clamped != secondarySpacing {
+                secondarySpacing = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Keys.secondarySpacing)
         }
     }
 
@@ -431,6 +454,19 @@ final class SubtitleStylePreferences {
             bottomOffset = Self.defaultBottomOffset
         }
 
+        if let rawSecondaryScale = defaults.string(forKey: Keys.secondaryFontSizeScale),
+           let parsedSecondaryScale = SubtitleFontSizeScale(rawValue: rawSecondaryScale) {
+            secondaryFontSizeScale = parsedSecondaryScale
+        } else {
+            secondaryFontSizeScale = .standard
+        }
+
+        if defaults.object(forKey: Keys.secondarySpacing) != nil {
+            secondarySpacing = Self.clampSecondarySpacing(defaults.double(forKey: Keys.secondarySpacing))
+        } else {
+            secondarySpacing = Self.defaultSecondarySpacing
+        }
+
         if let rawLocale = defaults.string(forKey: Keys.speechLocale),
            let parsedLocale = SpeechSubtitleLocale(rawValue: rawLocale) {
             speechLocale = parsedLocale
@@ -493,6 +529,13 @@ final class SubtitleStylePreferences {
         }
         if defaults.object(forKey: Keys.bottomOffset) != nil {
             bottomOffset = Self.clampBottomOffset(defaults.double(forKey: Keys.bottomOffset))
+        }
+        if let rawSecondaryScale = defaults.string(forKey: Keys.secondaryFontSizeScale),
+           let parsedSecondaryScale = SubtitleFontSizeScale(rawValue: rawSecondaryScale) {
+            secondaryFontSizeScale = parsedSecondaryScale
+        }
+        if defaults.object(forKey: Keys.secondarySpacing) != nil {
+            secondarySpacing = Self.clampSecondarySpacing(defaults.double(forKey: Keys.secondarySpacing))
         }
         if let rawLocale = defaults.string(forKey: Keys.speechLocale),
            let parsedLocale = SpeechSubtitleLocale(rawValue: rawLocale) {
@@ -567,6 +610,8 @@ final class SubtitleStylePreferences {
         backgroundStyle = .translucentBox
         backgroundOpacity = Self.defaultBackgroundOpacity
         bottomOffset = Self.defaultBottomOffset
+        secondaryFontSizeScale = .standard
+        secondarySpacing = Self.defaultSecondarySpacing
     }
 
     static func clampOpacity(_ value: Double) -> Double {
@@ -577,5 +622,10 @@ final class SubtitleStylePreferences {
     static func clampBottomOffset(_ value: Double) -> Double {
         guard value.isFinite else { return defaultBottomOffset }
         return min(max(value, minBottomOffset), maxBottomOffset)
+    }
+
+    static func clampSecondarySpacing(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultSecondarySpacing }
+        return min(max(value, minSecondarySpacing), maxSecondarySpacing)
     }
 }

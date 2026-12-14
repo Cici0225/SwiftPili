@@ -115,6 +115,8 @@ struct SubtitlePlayerSettingsPanel: View {
             && preferences.backgroundStyle == .translucentBox
             && abs(preferences.backgroundOpacity - SubtitleStylePreferences.defaultBackgroundOpacity) < 0.005
             && abs(preferences.bottomOffset - SubtitleStylePreferences.defaultBottomOffset) < 0.5
+            && preferences.secondaryFontSizeScale == .standard
+            && abs(preferences.secondarySpacing - SubtitleStylePreferences.defaultSecondarySpacing) < 0.0001
     }
 
     private var secondarySelection: SecondarySubtitleSelection {
@@ -611,6 +613,35 @@ struct SubtitlePlayerSettingsPanel: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
+                rowHeaderLabel("Secondary Font Size", symbol: "textformat.size.smaller")
+                HStack(spacing: 5) {
+                    ForEach(SubtitleFontSizeScale.allCases) { scale in
+                        let selected = preferences.secondaryFontSizeScale == scale
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            preferences.secondaryFontSizeScale = scale
+                        } label: {
+                            Text(scale.label)
+                                .font(.caption.weight(selected ? .semibold : .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .foregroundStyle(pillForeground(isSelected: selected))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, surface == .overlay ? 5.5 : 7)
+                                .frame(maxWidth: .infinity)
+                                .background(pillBackground(isSelected: selected), in: Capsule())
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(pillStroke(isSelected: selected), lineWidth: 0.8)
+                                }
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
                 rowHeaderLabel("Background Style", symbol: "rectangle.inset.filled")
                 HStack(spacing: 5) {
                     ForEach(SubtitleBackgroundStyle.allCases) { style in
@@ -652,6 +683,18 @@ struct SubtitlePlayerSettingsPanel: View {
                     step: 0.05
                 )
             }
+
+            stepperRow(
+                title: "Subtitle Line Spacing",
+                symbol: "arrow.up.and.down",
+                valueLabel: "\(Int(preferences.secondarySpacing.rounded())) pt",
+                value: Binding(
+                    get: { preferences.secondarySpacing },
+                    set: { preferences.secondarySpacing = $0 }
+                ),
+                range: SubtitleStylePreferences.minSecondarySpacing...SubtitleStylePreferences.maxSecondarySpacing,
+                step: 1
+            )
 
             stepperRow(
                 title: "Bottom Offset",

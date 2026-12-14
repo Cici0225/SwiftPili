@@ -8,6 +8,8 @@ struct SubtitleStyledCaptionView: View {
     let secondaryText: String?
     let isFullscreen: Bool
     let fontSizeScale: SubtitleFontSizeScale
+    let secondaryFontSizeScale: SubtitleFontSizeScale
+    let secondarySpacing: Double
     let backgroundStyle: SubtitleBackgroundStyle
     let backgroundOpacity: Double
 
@@ -28,7 +30,11 @@ struct SubtitleStyledCaptionView: View {
     }
 
     private var secondaryFontSize: CGFloat {
-        max(10, (isFullscreen ? 17 : 11) * fontSizeScale.multiplier)
+        max(10, (isFullscreen ? 17 : 11) * secondaryFontSizeScale.multiplier)
+    }
+
+    private var captionSpacing: CGFloat {
+        CGFloat(max(0, secondarySpacing)) * (isFullscreen ? 1.4 : 1.0)
     }
 
     private var captionBackgroundColor: Color {
@@ -44,7 +50,7 @@ struct SubtitleStyledCaptionView: View {
 
     var body: some View {
         if cleanPrimary != nil || cleanSecondary != nil {
-            VStack(spacing: isFullscreen ? 4 : 2) {
+            VStack(spacing: captionSpacing) {
                 if let primary = cleanPrimary {
                     styledText(
                         primary,
@@ -305,6 +311,8 @@ struct PlayerSubtitleOverlay: View {
                     secondaryText: secondary,
                     isFullscreen: isImmersivePresentation,
                     fontSizeScale: stylePreferences.fontSizeScale,
+                    secondaryFontSizeScale: stylePreferences.secondaryFontSizeScale,
+                    secondarySpacing: stylePreferences.secondarySpacing,
                     backgroundStyle: stylePreferences.backgroundStyle,
                     backgroundOpacity: stylePreferences.backgroundOpacity
                 )
