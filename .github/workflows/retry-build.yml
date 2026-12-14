@@ -1,5 +1,6 @@
 name: Retry Build
 
+# Dispatch a fresh build run when a previous attempt lost the macOS runner lottery.
 on:
   workflow_dispatch:
   push:
