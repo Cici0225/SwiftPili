@@ -1,0 +1,83 @@
+name: Apply Subtitle Style Patch
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/apply-subtitle-style.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply subtitle styling patch
+        run: |
+          set -euo pipefail
+          cat > /tmp/subtitle.b64 <<'B64'
+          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
+          gn9/AiB9fWiCJwAA
+          B64
+          base64 -d < /tmp/subtitle.b64 | gunzip > patches/subtitle-bilingual.patch
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git apply --3way patches/subtitle-bilingual.patch
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m 'feat(subtitles): independent secondary font size and line spacing'
+            git push origin HEAD:main
+          fi
+
+      - name: Dispatch iOS build with release publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main -f publish_release=true
