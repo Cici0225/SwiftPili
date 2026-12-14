@@ -14,7 +14,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$HERE/.." && pwd)"
 
-REPO="${GITHUB_REPOSITORY:-haikiseven/SwiftPili}"
+REPO="${SWIFTPILI_DEPS_REPO:-haikiseven/SwiftPili}"
 TAG="deps-v1"
 SWIFTVLC_DIR="${REPO_ROOT}/../SwiftVLC"
 FORCE=0
