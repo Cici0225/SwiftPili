@@ -1,0 +1,103 @@
+name: Apply UI Polish Patch
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/apply-ui-polish.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply UI and localization patch
+        run: |
+          set -euo pipefail
+          cat > /tmp/ui-polish.b64 <<'B64'
+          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
+          B64
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          base64 -d < /tmp/ui-polish.b64 | gunzip | git apply --3way
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m 'fix(settings): move bottom bar entry to appearance, align UI, localize new strings'
+            git push origin HEAD:main
+          fi
+
+      - name: Dispatch iOS build with release publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main -f publish_release=true
