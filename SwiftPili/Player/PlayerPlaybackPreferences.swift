@@ -44,6 +44,7 @@ enum PlayerPlaybackPreferences {
     static let portraitVideoModeKey = "player_portrait_video_mode"
     static let highEnergyBarEnabledKey = "player.highEnergyBarEnabled"
     static let aiVideoSummaryEnabledKey = "player.aiVideoSummaryEnabled"
+    static let autoPlayOnOpenKey = "player.autoPlayOnOpen"
     static let loadingDisplayModeKey = "player.loadingDisplayMode"
     static let speedCapsulePersistenceKey = "player.speedCapsulePersistence"
     static let interactionHapticsEnabledKey = "player.interactionHapticsEnabled"
@@ -121,6 +122,19 @@ enum PlayerPlaybackPreferences {
     static var animeSkipIntroOutro: Bool {
         get { UserDefaults.standard.bool(forKey: "anime_skip_op_ed") }
         set { UserDefaults.standard.set(newValue, forKey: "anime_skip_op_ed") }
+    }
+
+    /// Whether a freshly opened video page starts playing on its own.
+    /// When disabled the player still loads the stream and shows the first frame,
+    /// but stays paused until the user taps play.
+    static var autoPlayOnOpen: Bool {
+        get {
+            guard let value = UserDefaults.standard.object(
+                forKey: autoPlayOnOpenKey
+            ) as? Bool else { return true }
+            return value
+        }
+        set { UserDefaults.standard.set(newValue, forKey: autoPlayOnOpenKey) }
     }
 
     static var highEnergyBarEnabled: Bool {

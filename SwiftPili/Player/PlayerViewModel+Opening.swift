@@ -236,6 +236,23 @@ extension PlayerViewModel {
             setNowPlaying(title: meta.title, artist: meta.artist, cover: meta.cover)
         }
         flushPendingDecodeFallbackNoticeIfNeeded()
+        scheduleAutoPauseIfNeeded(isSeekReopen: isSeekReopen)
+    }
+
+    /// Honours the "auto-play on open" preference: with it disabled the stream is still
+    /// loaded so the first frame shows, but transport is held paused for the user.
+    private func scheduleAutoPauseIfNeeded(isSeekReopen: Bool) {
+        guard !isSeekReopen, !PlayerPlaybackPreferences.autoPlayOnOpen else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard let self,
+                  self.playbackIntent == .playing,
+                  self.isPlaying,
+                  self.error == nil else { return }
+            self.playbackIntent = .pausedByUser
+            self.suspendPlayback()
+            PlayerLog.log("[Player] auto-play disabled — holding the first frame paused")
+        }
     }
 
     private func resetStreamDisplayForOpen(videoURL: URL, audioURL: URL?, isSeekReopen: Bool) {

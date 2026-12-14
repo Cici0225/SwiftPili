@@ -11,6 +11,7 @@ struct SettingsPlaybackBehaviorView: View {
     @State private var pictureInPicture = PlayerPlaybackPreferences.pictureInPictureEnabled
     @State private var inAppMiniPlayer = PlayerPlaybackPreferences.inAppMiniPlayerEnabled
     @State private var resumePlayback = PlayerPlaybackPreferences.resumePlayback
+    @State private var autoPlayOnOpen = PlayerPlaybackPreferences.autoPlayOnOpen
     @State private var animeSkipIntroOutro = PlayerPlaybackPreferences.animeSkipIntroOutro
     @State private var highEnergyBarEnabled = PlayerPlaybackPreferences.highEnergyBarEnabled
     @State private var loadingDisplayMode = PlayerPlaybackPreferences.loadingDisplayMode
@@ -49,6 +50,7 @@ struct SettingsPlaybackBehaviorView: View {
         pictureInPicture = PlayerPlaybackPreferences.pictureInPictureEnabled
         inAppMiniPlayer = PlayerPlaybackPreferences.inAppMiniPlayerEnabled
         resumePlayback = PlayerPlaybackPreferences.resumePlayback
+        autoPlayOnOpen = PlayerPlaybackPreferences.autoPlayOnOpen
         animeSkipIntroOutro = PlayerPlaybackPreferences.animeSkipIntroOutro
         highEnergyBarEnabled = PlayerPlaybackPreferences.highEnergyBarEnabled
         loadingDisplayMode = PlayerPlaybackPreferences.loadingDisplayMode
@@ -128,6 +130,16 @@ private extension SettingsPlaybackBehaviorView {
             }
 
             Toggle(isOn: Binding(
+                get: { autoPlayOnOpen },
+                set: { newValue in
+                    autoPlayOnOpen = newValue
+                    PlayerPlaybackPreferences.autoPlayOnOpen = newValue
+                }
+            )) {
+                settingsLabel("Auto-Play When Opening", symbol: "play.circle")
+            }
+
+            Toggle(isOn: Binding(
                 get: { animeSkipIntroOutro },
                 set: { newValue in
                     animeSkipIntroOutro = newValue
@@ -185,6 +197,22 @@ private extension SettingsPlaybackBehaviorView {
 
     var playerInterfaceSection: some View {
         Section("Player Interface") {
+            NavigationLink {
+                BottomBarCustomizationView()
+            } label: {
+                LabeledContent {
+                    Text(
+                        BottomBarShortcuts.shared.selectedRows.isEmpty
+                            ? String(localized: "Off")
+                            : "\(BottomBarShortcuts.shared.selectedRows.count)"
+                    )
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                } label: {
+                    settingsLabel("Bottom Bar Shortcuts", symbol: "dock.rectangle")
+                }
+            }
+
             Toggle(isOn: Binding(
                 get: { highEnergyBarEnabled },
                 set: { newValue in
@@ -367,7 +395,7 @@ struct QualityPickerView: View {
     var body: some View {
         List {
             Section {
-                ForEach(PlayerViewModel.selectableQualities, id: \.id) { quality in
+                ForEach(qualityOptions, id: \.id) { quality in
                     qualityRow(quality)
                 }
             }
@@ -377,6 +405,11 @@ struct QualityPickerView: View {
         .accentContentBoundary()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var qualityOptions: [(id: Int, desc: String)] {
+        [(id: PlayerViewModel.aiRepairQuality, desc: PlayerViewModel.qualityLabel(for: PlayerViewModel.aiRepairQuality))]
+            + PlayerViewModel.selectableQualities
     }
 
     private func qualityRow(_ quality: (id: Int, desc: String)) -> some View {
@@ -411,6 +444,7 @@ struct QualityPickerView: View {
     private func qualityNote(_ qualityID: Int) -> String {
         switch qualityID {
         case 127, 126, 125, 120, 116, 112: return String(localized: "Requires VIP")
+        case 100: return String(localized: "Requires VIP")
         case 80, 74: return String(localized: "Requires login")
         case 64, 32, 16: return String(localized: "Free")
         default: return ""

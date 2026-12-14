@@ -131,7 +131,8 @@ extension PlayerViewModel {
     }
 
     static func qualityLabel(for code: Int) -> String {
-        qualityMap[code] ?? "\(code)"
+        if code == aiRepairQuality { return String(localized: "AI Repair") }
+        return qualityMap[code] ?? "\(code)"
     }
 }
 

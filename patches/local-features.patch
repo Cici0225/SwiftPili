@@ -1,0 +1,305 @@
+diff --git a/SwiftPili/App/RootView+Shell.swift b/SwiftPili/App/RootView+Shell.swift
+index b106979..6eebd4b 100644
+--- a/SwiftPili/App/RootView+Shell.swift
++++ b/SwiftPili/App/RootView+Shell.swift
+@@ -135,6 +135,18 @@ extension RootView {
+                 .defaultVisibility(.automatic, for: .sidebar)
+             }
+ 
++            if !showsSidebar {
++                ForEach(BottomBarShortcuts.shared.selectedRows) { row in
++                    Tab(
++                        LocalizedStringKey(row.titleKey),
++                        systemImage: row.systemImage,
++                        value: SidebarSelection.row(row)
++                    ) {
++                        sidebarRowScreen(row)
++                    }
++                }
++            }
++
+             if showsSidebar {
+                 TabSection("My Content") {
+                     ForEach(SidebarDestination.myContent) { row in
+diff --git a/SwiftPili/Features/Mine/Views/BottomBarCustomizationView.swift b/SwiftPili/Features/Mine/Views/BottomBarCustomizationView.swift
+new file mode 100644
+index 0000000..b3305e5
+--- /dev/null
++++ b/SwiftPili/Features/Mine/Views/BottomBarCustomizationView.swift
+@@ -0,0 +1,72 @@
++import SwiftUI
++
++/// Lets the phone shell put History / Favourites / Watch Later (and friends)
++/// directly on the bottom bar. iPad keeps the sidebar, so the screen stays reachable
++/// there but the shortcuts are only rendered on the compact tab bar.
++struct BottomBarCustomizationView: View {
++    private var store: BottomBarShortcuts { BottomBarShortcuts.shared }
++
++    var body: some View {
++        List {
++            Section {
++                ForEach(BottomBarShortcuts.candidates) { row in
++                    Button {
++                        store.toggle(row)
++                    } label: {
++                        HStack(spacing: 12) {
++                            Image(systemName: row.systemImage)
++                                .frame(width: 24)
++                                .foregroundStyle(Color.biliAccent)
++                            Text(LocalizedStringKey(row.titleKey))
++                                .foregroundStyle(.primary)
++                            Spacer(minLength: 0)
++                            if store.contains(row) {
++                                Image(systemName: "checkmark.circle.fill")
++                                    .foregroundStyle(Color.biliAccent)
++                            }
++                        }
++                        .contentShape(.rect)
++                    }
++                    .buttonStyle(.plain)
++                    .disabled(!store.canSelect(row))
++                    .opacity(store.canSelect(row) ? 1 : 0.45)
++                }
++            } header: {
++                Text("Shortcuts")
++            } footer: {
++                Text("Up to \(BottomBarShortcuts.maxCount) shortcuts can sit on the bottom bar, after Home, Moments and Live and before Mine.")
++            }
++
++            if !store.selectedRows.isEmpty {
++                Section {
++                    ForEach(store.selectedRows) { row in
++                        Label {
++                            Text(LocalizedStringKey(row.titleKey))
++                        } icon: {
++                            Image(systemName: row.systemImage)
++                                .foregroundStyle(Color.biliAccent)
++                        }
++                    }
++                    .onMove { store.move(from: $0, to: $1) }
++                    .onDelete { store.remove(at: $0) }
++                } header: {
++                    Text("Bottom Bar Order")
++                } footer: {
++                    Text("Drag to reorder. Swipe or tap the minus button to remove a shortcut.")
++                }
++            }
++        }
++        .environment(\.editMode, .constant(.active))
++        .readableFormWidth(.ambientBrowse)
++        .accentContentBoundary()
++        .navigationTitle("Bottom Bar Shortcuts")
++        .navigationBarTitleDisplayMode(.inline)
++        .toolbar {
++            if !store.selectedRows.isEmpty {
++                ToolbarItem(placement: .topBarTrailing) {
++                    Button("Reset") { store.reset() }
++                }
++            }
++        }
++    }
++}
+diff --git a/SwiftPili/Features/Mine/Views/SettingsCategories/SettingsPlaybackBehaviorView.swift b/SwiftPili/Features/Mine/Views/SettingsCategories/SettingsPlaybackBehaviorView.swift
+index 4372d3c..26301aa 100644
+--- a/SwiftPili/Features/Mine/Views/SettingsCategories/SettingsPlaybackBehaviorView.swift
++++ b/SwiftPili/Features/Mine/Views/SettingsCategories/SettingsPlaybackBehaviorView.swift
+@@ -11,6 +11,7 @@ struct SettingsPlaybackBehaviorView: View {
+     @State private var pictureInPicture = PlayerPlaybackPreferences.pictureInPictureEnabled
+     @State private var inAppMiniPlayer = PlayerPlaybackPreferences.inAppMiniPlayerEnabled
+     @State private var resumePlayback = PlayerPlaybackPreferences.resumePlayback
++    @State private var autoPlayOnOpen = PlayerPlaybackPreferences.autoPlayOnOpen
+     @State private var animeSkipIntroOutro = PlayerPlaybackPreferences.animeSkipIntroOutro
+     @State private var highEnergyBarEnabled = PlayerPlaybackPreferences.highEnergyBarEnabled
+     @State private var loadingDisplayMode = PlayerPlaybackPreferences.loadingDisplayMode
+@@ -49,6 +50,7 @@ struct SettingsPlaybackBehaviorView: View {
+         pictureInPicture = PlayerPlaybackPreferences.pictureInPictureEnabled
+         inAppMiniPlayer = PlayerPlaybackPreferences.inAppMiniPlayerEnabled
+         resumePlayback = PlayerPlaybackPreferences.resumePlayback
++        autoPlayOnOpen = PlayerPlaybackPreferences.autoPlayOnOpen
+         animeSkipIntroOutro = PlayerPlaybackPreferences.animeSkipIntroOutro
+         highEnergyBarEnabled = PlayerPlaybackPreferences.highEnergyBarEnabled
+         loadingDisplayMode = PlayerPlaybackPreferences.loadingDisplayMode
+@@ -127,6 +129,16 @@ private extension SettingsPlaybackBehaviorView {
+                 settingsLabel("Resume Last Position", symbol: "clock.arrow.circlepath")
+             }
+ 
++            Toggle(isOn: Binding(
++                get: { autoPlayOnOpen },
++                set: { newValue in
++                    autoPlayOnOpen = newValue
++                    PlayerPlaybackPreferences.autoPlayOnOpen = newValue
++                }
++            )) {
++                settingsLabel("Auto-Play When Opening", symbol: "play.circle")
++            }
++
+             Toggle(isOn: Binding(
+                 get: { animeSkipIntroOutro },
+                 set: { newValue in
+@@ -185,6 +197,22 @@ private extension SettingsPlaybackBehaviorView {
+ 
+     var playerInterfaceSection: some View {
+         Section("Player Interface") {
++            NavigationLink {
++                BottomBarCustomizationView()
++            } label: {
++                LabeledContent {
++                    Text(
++                        BottomBarShortcuts.shared.selectedRows.isEmpty
++                            ? String(localized: "Off")
++                            : "\(BottomBarShortcuts.shared.selectedRows.count)"
++                    )
++                    .foregroundStyle(.secondary)
++                    .monospacedDigit()
++                } label: {
++                    settingsLabel("Bottom Bar Shortcuts", symbol: "dock.rectangle")
++                }
++            }
++
+             Toggle(isOn: Binding(
+                 get: { highEnergyBarEnabled },
+                 set: { newValue in
+@@ -367,7 +395,7 @@ struct QualityPickerView: View {
+     var body: some View {
+         List {
+             Section {
+-                ForEach(PlayerViewModel.selectableQualities, id: \.id) { quality in
++                ForEach(qualityOptions, id: \.id) { quality in
+                     qualityRow(quality)
+                 }
+             }
+@@ -379,6 +407,11 @@ struct QualityPickerView: View {
+         .navigationBarTitleDisplayMode(.inline)
+     }
+ 
++    private var qualityOptions: [(id: Int, desc: String)] {
++        [(id: PlayerViewModel.aiRepairQuality, desc: PlayerViewModel.qualityLabel(for: PlayerViewModel.aiRepairQuality))]
++            + PlayerViewModel.selectableQualities
++    }
++
+     private func qualityRow(_ quality: (id: Int, desc: String)) -> some View {
+         let isSelected = quality.id == selectedQuality
+         return Button {
+@@ -411,6 +444,7 @@ struct QualityPickerView: View {
+     private func qualityNote(_ qualityID: Int) -> String {
+         switch qualityID {
+         case 127, 126, 125, 120, 116, 112: return String(localized: "Requires VIP")
++        case 100: return String(localized: "Requires VIP")
+         case 80, 74: return String(localized: "Requires login")
+         case 64, 32, 16: return String(localized: "Free")
+         default: return ""
+diff --git a/SwiftPili/Player/AIQualityRepair.swift b/SwiftPili/Player/AIQualityRepair.swift
+new file mode 100644
+index 0000000..970fce8
+--- /dev/null
++++ b/SwiftPili/Player/AIQualityRepair.swift
+@@ -0,0 +1,8 @@
++import Foundation
++
++extension PlayerViewModel {
++    /// Bilibili's server-side AI repair tier (`qn=100`).
++    /// Requires an eligible account (大会员) and a video B站 has already repaired;
++    /// when unavailable the playurl response simply will not advertise it.
++    static let aiRepairQuality = 100
++}
+diff --git a/SwiftPili/Player/PlayerPlaybackPreferences.swift b/SwiftPili/Player/PlayerPlaybackPreferences.swift
+index adbabe7..2c8fc21 100644
+--- a/SwiftPili/Player/PlayerPlaybackPreferences.swift
++++ b/SwiftPili/Player/PlayerPlaybackPreferences.swift
+@@ -44,6 +44,7 @@ enum PlayerPlaybackPreferences {
+     static let portraitVideoModeKey = "player_portrait_video_mode"
+     static let highEnergyBarEnabledKey = "player.highEnergyBarEnabled"
+     static let aiVideoSummaryEnabledKey = "player.aiVideoSummaryEnabled"
++    static let autoPlayOnOpenKey = "player.autoPlayOnOpen"
+     static let loadingDisplayModeKey = "player.loadingDisplayMode"
+     static let speedCapsulePersistenceKey = "player.speedCapsulePersistence"
+     static let interactionHapticsEnabledKey = "player.interactionHapticsEnabled"
+@@ -123,6 +124,19 @@ enum PlayerPlaybackPreferences {
+         set { UserDefaults.standard.set(newValue, forKey: "anime_skip_op_ed") }
+     }
+ 
++    /// Whether a freshly opened video page starts playing on its own.
++    /// When disabled the player still loads the stream and shows the first frame,
++    /// but stays paused until the user taps play.
++    static var autoPlayOnOpen: Bool {
++        get {
++            guard let value = UserDefaults.standard.object(
++                forKey: autoPlayOnOpenKey
++            ) as? Bool else { return true }
++            return value
++        }
++        set { UserDefaults.standard.set(newValue, forKey: autoPlayOnOpenKey) }
++    }
++
+     static var highEnergyBarEnabled: Bool {
+         get {
+             PlayerDefaultBool.resolve(
+diff --git a/SwiftPili/Player/PlayerViewModel+Opening.swift b/SwiftPili/Player/PlayerViewModel+Opening.swift
+index 8051771..2cecdf8 100644
+--- a/SwiftPili/Player/PlayerViewModel+Opening.swift
++++ b/SwiftPili/Player/PlayerViewModel+Opening.swift
+@@ -236,6 +236,23 @@ extension PlayerViewModel {
+             setNowPlaying(title: meta.title, artist: meta.artist, cover: meta.cover)
+         }
+         flushPendingDecodeFallbackNoticeIfNeeded()
++        scheduleAutoPauseIfNeeded(isSeekReopen: isSeekReopen)
++    }
++
++    /// Honours the "auto-play on open" preference: with it disabled the stream is still
++    /// loaded so the first frame shows, but transport is held paused for the user.
++    private func scheduleAutoPauseIfNeeded(isSeekReopen: Bool) {
++        guard !isSeekReopen, !PlayerPlaybackPreferences.autoPlayOnOpen else { return }
++        Task { @MainActor [weak self] in
++            try? await Task.sleep(nanoseconds: 400_000_000)
++            guard let self,
++                  self.playbackIntent == .playing,
++                  self.isPlaying,
++                  self.error == nil else { return }
++            self.playbackIntent = .pausedByUser
++            self.suspendPlayback()
++            PlayerLog.log("[Player] auto-play disabled — holding the first frame paused")
++        }
+     }
+ 
+     private func resetStreamDisplayForOpen(videoURL: URL, audioURL: URL?, isSeekReopen: Bool) {
+diff --git a/SwiftPili/Player/PlayerViewModel+PlaybackSettings.swift b/SwiftPili/Player/PlayerViewModel+PlaybackSettings.swift
+index d549a0d..9f49f8e 100644
+--- a/SwiftPili/Player/PlayerViewModel+PlaybackSettings.swift
++++ b/SwiftPili/Player/PlayerViewModel+PlaybackSettings.swift
+@@ -131,7 +131,8 @@ extension PlayerViewModel {
+     }
+ 
+     static func qualityLabel(for code: Int) -> String {
+-        qualityMap[code] ?? "\(code)"
++        if code == aiRepairQuality { return String(localized: "AI Repair") }
++        return qualityMap[code] ?? "\(code)"
+     }
+ }
+ 
+diff --git a/SwiftPili/Player/PlayerViewModel+VODLoading.swift b/SwiftPili/Player/PlayerViewModel+VODLoading.swift
+index 856b50c..669b957 100644
+--- a/SwiftPili/Player/PlayerViewModel+VODLoading.swift
++++ b/SwiftPili/Player/PlayerViewModel+VODLoading.swift
+@@ -400,11 +400,8 @@ extension PlayerViewModel {
+             }
+ 
+             if let acceptQuality = dashResult.acceptQuality {
+-                availableQualities = acceptQuality.compactMap { qn in
+-                    if let desc = Self.qualityMap[qn] {
+-                        return (id: qn, desc: desc)
+-                    }
+-                    return (id: qn, desc: "\(qn)")
++                availableQualities = acceptQuality.map { qn in
++                    (id: qn, desc: Self.qualityLabel(for: qn))
+                 }
+                 PlayerLog.log("[Player] DASH quality=\(dashResult.quality) available=\(acceptQuality) requested=\(q) preservePlay=\(preservePlayState) currentQ=\(currentQuality) codecPref=\(PlayerPlaybackPreferences.preferredCodec)")
+             }
+@@ -470,7 +467,7 @@ extension PlayerViewModel {
+                 stats.codec = videoStream.codecs
+                 stats.bitrate = videoStream.bandwidth
+                 stats.quality = videoStream.id
+-                stats.qualityDesc = Self.qualityMap[videoStream.id] ?? "\(videoStream.id)"
++                stats.qualityDesc = Self.qualityLabel(for: videoStream.id)
+                 let runningEngine = backendKind
+                 let audioPreference = audioTierOverride ?? Self.preferredAudioQuality
+                 let bestAudio = AudioStreamSelection.select(

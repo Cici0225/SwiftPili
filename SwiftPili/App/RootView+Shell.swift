@@ -135,6 +135,18 @@ extension RootView {
                 .defaultVisibility(.automatic, for: .sidebar)
             }
 
+            if !showsSidebar {
+                ForEach(BottomBarShortcuts.shared.selectedRows) { row in
+                    Tab(
+                        LocalizedStringKey(row.titleKey),
+                        systemImage: row.systemImage,
+                        value: SidebarSelection.row(row)
+                    ) {
+                        sidebarRowScreen(row)
+                    }
+                }
+            }
+
             if showsSidebar {
                 TabSection("My Content") {
                     ForEach(SidebarDestination.myContent) { row in

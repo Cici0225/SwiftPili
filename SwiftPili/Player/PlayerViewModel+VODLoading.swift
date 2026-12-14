@@ -400,11 +400,8 @@ extension PlayerViewModel {
             }
 
             if let acceptQuality = dashResult.acceptQuality {
-                availableQualities = acceptQuality.compactMap { qn in
-                    if let desc = Self.qualityMap[qn] {
-                        return (id: qn, desc: desc)
-                    }
-                    return (id: qn, desc: "\(qn)")
+                availableQualities = acceptQuality.map { qn in
+                    (id: qn, desc: Self.qualityLabel(for: qn))
                 }
                 PlayerLog.log("[Player] DASH quality=\(dashResult.quality) available=\(acceptQuality) requested=\(q) preservePlay=\(preservePlayState) currentQ=\(currentQuality) codecPref=\(PlayerPlaybackPreferences.preferredCodec)")
             }
@@ -470,7 +467,7 @@ extension PlayerViewModel {
                 stats.codec = videoStream.codecs
                 stats.bitrate = videoStream.bandwidth
                 stats.quality = videoStream.id
-                stats.qualityDesc = Self.qualityMap[videoStream.id] ?? "\(videoStream.id)"
+                stats.qualityDesc = Self.qualityLabel(for: videoStream.id)
                 let runningEngine = backendKind
                 let audioPreference = audioTierOverride ?? Self.preferredAudioQuality
                 let bestAudio = AudioStreamSelection.select(
