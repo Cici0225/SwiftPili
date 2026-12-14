@@ -189,7 +189,13 @@ final class ChatViewModel {
                 hasMore = result.hasMore == 1 && result.minSeqno != nil
                     && (request.kind == .initial || result.minSeqno != request.olderBoundary)
                 if request.kind == .initial {
-                    latestSeqno = incoming.compactMap(\.msgSeqno).max()
+                    // Bilibili frequently returns private messages without `msg_seqno`, which used
+                    // to leave `latestSeqno` nil so `update_ack` was never sent and the DM badge
+                    // could never be cleared. Fall back to the server-reported `max_seqno`.
+                    let messageSeqno = incoming.compactMap(\.msgSeqno).max() ?? 0
+                    let serverSeqno = result.maxSeqno ?? 0
+                    let resolved = max(messageSeqno, serverSeqno)
+                    latestSeqno = resolved > 0 ? resolved : nil
                     loadedOnce = true
                     scrollTargetID = messages.last?.id
                     await acknowledgeLatest(request)
@@ -250,7 +256,11 @@ final class ChatViewModel {
                     Array(newestFirst.reversed()), retaining: messages, preservingCurrentPayload: false
                 )
                 publishMessagesIfChanged(merged)
-                let nextLatest = max(latestSeqno ?? 0, newestFirst.compactMap(\.msgSeqno).max() ?? 0)
+                let nextLatest = max(
+                    latestSeqno ?? 0,
+                    result.maxSeqno ?? 0,
+                    newestFirst.compactMap(\.msgSeqno).max() ?? 0
+                )
                 if latestSeqno != nextLatest { latestSeqno = nextLatest }
                 catchUp = nil
                 await acknowledgeLatest(request)
@@ -273,6 +283,8 @@ final class ChatViewModel {
             try await MessageAPI.markSessionRead(talkerId: talkerId, ackSeqno: latestSeqno)
             guard isCurrent(request) else { return }
             acknowledgedSeqno = latestSeqno
+            // Re-pull the badge counters so the DM dot disappears as soon as a thread is read.
+            await MessageUnreadCenter.shared.refreshIfNeeded(force: true)
         } catch {
             guard isCurrent(request), !error.isCancellation else { return }
             PlayerLog.log("[Chat] mark read failed: \(error)")

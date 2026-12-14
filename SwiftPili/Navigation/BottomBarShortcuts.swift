@@ -44,6 +44,18 @@ final class BottomBarShortcuts {
         persist()
     }
 
+    /// Explicit on/off entry point used by the switch-style rows, so the same
+    /// screen can both add and remove a shortcut.
+    func setSelected(_ row: SidebarDestination, _ isOn: Bool) {
+        if isOn {
+            guard !selectedIDs.contains(row.id), selectedIDs.count < Self.maxCount else { return }
+            selectedIDs.append(row.id)
+        } else {
+            selectedIDs.removeAll { $0 == row.id }
+        }
+        persist()
+    }
+
     func remove(at offsets: IndexSet) {
         selectedIDs.remove(atOffsets: offsets)
         persist()

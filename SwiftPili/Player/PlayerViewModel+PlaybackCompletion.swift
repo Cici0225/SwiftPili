@@ -608,7 +608,11 @@ extension PlayerViewModel {
         guard mode.isSeekable else { return false }
         let hasQueueNext = playbackQueue?.hasNext == true
         let hasLegacyAdvance = hasExternalPlaybackEndedCallback && onPlaybackEnded != nil
-        return hasQueueNext || hasLegacyAdvance
+        // Detail screens drive multi-part / next-episode playback through `onNextEpisode`
+        // instead of registering a queue. Without it "Play Next Part" stopped at the end
+        // and showed the replay button.
+        let hasEpisodeAdvance = hasExternalNextEpisodeCallback && onNextEpisode != nil
+        return hasQueueNext || hasLegacyAdvance || hasEpisodeAdvance
     }
 
     private var endedUpNextPreview: (
@@ -823,15 +827,21 @@ extension PlayerViewModel {
     ) {
         let hasQueueNext = playbackQueue?.hasNext == true
         let hasLegacyAdvance = hasExternalPlaybackEndedCallback && onPlaybackEnded != nil
-        guard hasQueueNext || hasLegacyAdvance else {
+        let hasEpisodeAdvance = hasExternalNextEpisodeCallback && onNextEpisode != nil
+        guard hasQueueNext || hasLegacyAdvance || hasEpisodeAdvance else {
             PlayerLog.log("[Player] end policy: playNext — nothing registered, stopping at end")
             settleTerminalPlaybackEndPresentation()
             return
         }
         PlayerLog.log("[Player] end policy: playNext → owner=\(ownerKey.isEmpty ? "-" : ownerKey)")
+        PlayerProgrammaticAdvance.begin()
         var advanced = false
         if hasQueueNext {
             advanced = playNextInQueue()
+        }
+        if !advanced, hasEpisodeAdvance, let advance = onNextEpisode {
+            advance()
+            advanced = true
         }
         if !advanced, hasLegacyAdvance, let advance = onPlaybackEnded {
             advance()

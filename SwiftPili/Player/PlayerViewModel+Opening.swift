@@ -243,6 +243,8 @@ extension PlayerViewModel {
     /// loaded so the first frame shows, but transport is held paused for the user.
     private func scheduleAutoPauseIfNeeded(isSeekReopen: Bool) {
         guard !isSeekReopen, !PlayerPlaybackPreferences.autoPlayOnOpen else { return }
+        // Auto-advance to the next part/episode is a continuation, not a fresh open.
+        guard !isAutonomousQueueAdvanceInFlight, !PlayerProgrammaticAdvance.isActive else { return }
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard let self,

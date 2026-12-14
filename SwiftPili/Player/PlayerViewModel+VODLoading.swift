@@ -406,6 +406,24 @@ extension PlayerViewModel {
                 PlayerLog.log("[Player] DASH quality=\(dashResult.quality) available=\(acceptQuality) requested=\(q) preservePlay=\(preservePlayState) currentQ=\(currentQuality) codecPref=\(PlayerPlaybackPreferences.preferredCodec)")
             }
 
+            // PGC (bangumi) only advertises 智能修复 on the v2 playurl route, so merge the
+            // v2 quality list in when the v1 payload does not already carry it.
+            if case .pgc(let epId) = source,
+               !availableQualities.contains(where: { $0.id == 100 }) {
+                let v2Qualities = await PGCAPI.v2QualityIDs(epId: epId, cid: cid)
+                if !v2Qualities.isEmpty {
+                    var mergedIDs = availableQualities.map(\.id)
+                    for id in v2Qualities where !mergedIDs.contains(id) {
+                        mergedIDs.append(id)
+                    }
+                    mergedIDs.sort(by: >)
+                    availableQualities = mergedIDs.map { qn in
+                        (id: qn, desc: Self.qualityLabel(for: qn))
+                    }
+                    PlayerLog.log("[Player] PGC v2 qualities ep=\(epId) merged=\(mergedIDs)")
+                }
+            }
+
             let effectiveQ = availableQualities.contains(where: { $0.id == q }) ? q : (dashResult.quality)
             currentQuality = effectiveQ
             SmartCDNSelector.shared.preferThroughput = effectiveQ >= 120

@@ -67,6 +67,83 @@ enum PGCAPI {
         )
     }
 
+    /// `/pgc/player/web/v2/playurl` — the endpoint the official app and PiliNara use.
+    /// The legacy v1 route above never advertises qn=100 (智能修复 / AI repair), so PGC
+    /// playback asks v2 whenever that quality is in play.
+    static func getPlayURLV2(
+        epId: Int,
+        cid: Int,
+        quality: Int,
+        fnval: Int = 4048
+    ) async throws(BiliError) -> PlayURLResult {
+        let payload = try await v2PlayURLPayload(epId: epId, cid: cid, quality: quality, fnval: fnval)
+        return try JSONDecoder().decode(PlayURLResult.self, from: payload)
+    }
+
+    /// Every quality id v2 is willing to serve, including `support_formats`
+    /// (where 智能修复 shows up) merged with `accept_quality`.
+    static func v2QualityIDs(epId: Int, cid: Int) async -> [Int] {
+        do {
+            let payload = try await v2PlayURLPayload(epId: epId, cid: cid, quality: 127, fnval: 4048)
+            var ids = Set<Int>()
+            if let root = try JSONSerialization.jsonObject(with: payload) as? [String: Any] {
+                if let accept = root["accept_quality"] as? [Any] {
+                    for case let number as NSNumber in accept {
+                        ids.insert(number.intValue)
+                    }
+                }
+                if let formats = root["support_formats"] as? [[String: Any]] {
+                    for format in formats {
+                        if let quality = (format["quality"] as? NSNumber)?.intValue, quality > 0 {
+                            ids.insert(quality)
+                        }
+                    }
+                }
+            }
+            return ids.filter { $0 > 0 }.sorted(by: >)
+        } catch {
+            PlayerLog.log("[PGCAPI] v2 quality probe failed for ep\(epId): \(error)")
+            return []
+        }
+    }
+
+    /// Returns the inner `result` object of the v2 envelope as JSON `Data`
+    /// (`Data` is `Sendable`, so this stays inside the strict-concurrency rules).
+    private static func v2PlayURLPayload(
+        epId: Int,
+        cid: Int,
+        quality: Int,
+        fnval: Int
+    ) async throws(BiliError) -> Data {
+        let data = try await BiliAPIClient.shared.requestRaw(
+            BiliEndpoint(
+                path: "/pgc/player/web/v2/playurl",
+                params: [
+                    "ep_id": String(epId),
+                    "cid": String(cid),
+                    "qn": String(quality),
+                    "fnval": String(fnval),
+                    "fnver": "0",
+                    "fourk": "1",
+                    "app_id": "100",
+                    "biz_type": "ogv",
+                    "scene": "normal",
+                    "from_client": "BROWSER",
+                    "drm_tech_type": "0",
+                    "web_location": "1315873",
+                ]
+            )
+        )
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = root["result"] as? [String: Any] else {
+            throw BiliError.decodingFailed(DecodingError.dataCorrupted(.init(
+                codingPath: [],
+                debugDescription: "PGC v2 playurl returned no result payload"
+            )))
+        }
+        return try JSONSerialization.data(withJSONObject: result)
+    }
+
     static func getFollowedBangumi(
         mid: Int,
         type: Int = 1,

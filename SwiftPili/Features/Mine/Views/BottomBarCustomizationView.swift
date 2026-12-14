@@ -35,28 +35,24 @@ struct BottomBarCustomizationView: View {
         }
     }
 
+    private func binding(for row: SidebarDestination) -> Binding<Bool> {
+        Binding(
+            get: { store.contains(row) },
+            set: { store.setSelected(row, $0) }
+        )
+    }
+
     private var candidatesSection: some View {
         Section {
             ForEach(BottomBarShortcuts.candidates) { row in
-                Button {
-                    store.toggle(row)
-                } label: {
-                    HStack(spacing: 12) {
-                        Label {
-                            Text(LocalizedStringKey(row.titleKey))
-                                .foregroundStyle(.primary)
-                        } icon: {
-                            SettingsIcon(symbol: row.systemImage)
-                        }
-                        Spacer(minLength: 0)
-                        if store.contains(row) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(accent)
-                        }
+                Toggle(isOn: binding(for: row)) {
+                    Label {
+                        Text(LocalizedStringKey(row.titleKey))
+                    } icon: {
+                        SettingsIcon(symbol: row.systemImage)
                     }
-                    .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .tint(accent)
                 .disabled(!store.canSelect(row))
                 .opacity(store.canSelect(row) ? 1 : 0.45)
             }

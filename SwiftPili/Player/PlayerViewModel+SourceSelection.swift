@@ -204,6 +204,14 @@ extension PlayerViewModel {
         case .ugc:
             try await VideoAPI.getPlayURL(aid: aid, cid: cid, quality: quality, fnval: fnval)
         case .pgc(let epId):
+            // qn=100 (智能修复 / AI repair) is only served by the v2 PGC endpoint.
+            if quality >= 100,
+               let upgraded = try? await PGCAPI.getPlayURLV2(
+                   epId: epId, cid: cid, quality: quality, fnval: fnval
+               ) {
+                PlayerLog.log("[Player] PGC v2 playurl served qn=\(quality) ep=\(epId)")
+                return upgraded
+            }
             try await PGCAPI.getPlayURL(epId: epId, cid: cid, quality: quality, fnval: fnval)
         }
     }
