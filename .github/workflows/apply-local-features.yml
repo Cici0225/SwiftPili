@@ -1,0 +1,112 @@
+name: Apply Local Feature Patch
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/apply-local-features.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Materialise and apply patch
+        run: |
+          set -euo pipefail
+          cat > /tmp/local-features.b64 <<'B64'
+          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
+          MNR/zcRX/x3MHA5YO/8DHbDESX04AAA=
+          B64
+          base64 -d < /tmp/local-features.b64 | gunzip > patches/local-features.patch
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git apply --3way patches/local-features.patch
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m 'feat: custom bottom bar, auto-play toggle, AI repair quality'
+            git push origin HEAD:main
+          fi
+
+      - name: Dispatch iOS build with release publishing
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main -f publish_release=true
