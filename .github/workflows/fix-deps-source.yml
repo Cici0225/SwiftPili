@@ -1,0 +1,53 @@
+name: Fix Deps Source
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/fix-deps-source.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Point dependency fetcher at the upstream release repo
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path('scripts/fetch-prebuilt-deps.sh')
+          text = path.read_text()
+          old = 'REPO="${GITHUB_REPOSITORY:-haikiseven/SwiftPili}"'
+          new = 'REPO="${SWIFTPILI_DEPS_REPO:-haikiseven/SwiftPili}"'
+          if old in text:
+              path.write_text(text.replace(old, new))
+              print('patched')
+          else:
+              print('already patched')
+          PY
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add scripts/fetch-prebuilt-deps.sh
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m 'build: fetch pinned XCFrameworks from upstream release repo'
+            git push origin HEAD:main
+          fi
+
+      - name: Dispatch iOS build with release publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main -f publish_release=true
