@@ -160,11 +160,18 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
 
     private var geometryTask: Task<Void, Never>?
 
-    var activeColumnCount: Int {
-        FeedColumnPolicy.columnCount(
-            layoutMode == .grid ? .videoGrid : .videoRow,
-            availableWidth: currentContentWidth
+    func columns(for width: CGFloat) -> Int {
+        guard layoutMode == .grid else {
+            return FeedColumnPolicy.columnCount(.videoRow, availableWidth: width)
+        }
+        return FeedColumnPolicy.homeGridColumns(
+            width: width, isPad: traitCollection.userInterfaceIdiom == .pad,
+            accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         )
+    }
+
+    var activeColumnCount: Int {
+        columns(for: currentContentWidth)
     }
 
     var activeColumnWidth: CGFloat {
@@ -191,10 +198,7 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
     }
 
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
-        let oldColumns = FeedColumnPolicy.columnCount(
-            layoutMode == .grid ? .videoGrid : .videoRow,
-            availableWidth: oldWidth
-        )
+        let oldColumns = columns(for: oldWidth)
         let oldHeroWide = FeedColumnPolicy.columnCount(.videoGrid, availableWidth: oldWidth) >= 3
         let columnsChanged = oldColumns != activeColumnCount
         let heroChanged = oldHeroWide != heroUsesWideRow

@@ -78,6 +78,15 @@ enum FeedColumnPolicy {
 
     private static let firstStep: CGFloat = 620
 
+    static func homeGridColumns(width: CGFloat, isPad: Bool, accessibility: Bool) -> Int {
+        let standard = columnCount(.videoGrid, availableWidth: width)
+        guard isPad, !accessibility, width.isFinite, width >= firstStep else { return standard }
+        // Width excludes the outer margins. Reserve space for each inter-item gap.
+        let gap = UIKitFeedLayoutMetrics.gridColumnSpacing
+        let minimumCardWidth: CGFloat = 196
+        return max(standard, Int(min(8, (width + gap) / (minimumCardWidth + gap))))
+    }
+
     static func columnCount(_ surface: Surface, availableWidth: CGFloat) -> Int {
         guard availableWidth.isFinite, availableWidth > 0 else { return 1 }
         switch surface {

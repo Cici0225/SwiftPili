@@ -250,8 +250,7 @@ extension HomeFeedCollectionViewController {
         showsHeader: Bool,
         isLast: Bool
     ) -> NSCollectionLayoutSection {
-        let surface: FeedColumnPolicy.Surface = layoutMode == .grid ? .videoGrid : .videoRow
-        let count = max(1, FeedColumnPolicy.columnCount(surface, availableWidth: contentWidth))
+        let count = columns(for: contentWidth)
         let colWidth = FeedColumnPolicy.columnWidth(
             availableWidth: contentWidth,
             count: count,
