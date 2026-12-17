@@ -53,6 +53,10 @@ final class DemandPacedPlayerBackend: PlayerBackend {
         return ReverseFrameReader(source: source, store: reverseStore)
     }
 
+    func setReverseLoadingActive(_ active: Bool) {
+        session.setMultiConnectionQuiet(active ? .policy : .admitted)
+    }
+
     func displayReverseFrame(_ frame: MediaVideoFrame, first: Bool) async throws {
         guard !session.isPlaying, parkedTicket == nil, isReadyToPlay else { throw CancellationError() }
         let renderer = session.videoRender

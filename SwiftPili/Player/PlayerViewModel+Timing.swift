@@ -44,6 +44,10 @@ extension PlayerViewModel {
     }
 
     var seekStripBufferedEnd: TimeInterval? {
+        if reversePlayback != nil {
+            let floor = reverseBufferedFloor ?? displayTime
+            return clampedSeekableDisplayTime(min(floor, displayTime))
+        }
         guard canPublishBufferedDisplay else { return nil }
         let published = displayedBufferedRange.map { clampedSeekableDisplayTime($0.end) }
         guard !isSeekInFlight, pendingSeekTarget == nil else { return published }
@@ -60,6 +64,10 @@ extension PlayerViewModel {
         guard mode.isSeekable, currentURL != nil, duration.isFinite, duration > 0 else { return nil }
         guard mode == .offline || backendKind != .vlc else { return nil }
         let position = seekStripDisplayPosition(gestureDisplay: gestureDisplay, samplingClock: false)
+        if reversePlayback != nil {
+            let floor = clampedSeekableDisplayTime(min(reverseBufferedFloor ?? position, position))
+            return max(0, position - floor)
+        }
         guard let end = seekStripBufferedEnd else { return nil }
         return max(0, end - position)
     }

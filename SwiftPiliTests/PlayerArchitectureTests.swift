@@ -185,6 +185,31 @@ struct PlayerArchitectureTests {
         #expect(dropouts == 0, "found \(dropouts) zero-sample dropouts in resampled reverse PCM")
     }
 
+    @Test func reverseLoadingSelectsBackwardSidxOrderAndUpdatesSeekStripFloor() {
+        let segments: [PathAFMP4.SidxEntry] = [
+            .init(offset: 0, size: 100, durationSeconds: 4, presentationStartSeconds: 0),
+            .init(offset: 100, size: 100, durationSeconds: 4, presentationStartSeconds: 4),
+            .init(offset: 200, size: 100, durationSeconds: 4, presentationStartSeconds: 8),
+            .init(offset: 300, size: 100, durationSeconds: 4, presentationStartSeconds: 12),
+            .init(offset: 400, size: 100, durationSeconds: 4, presentationStartSeconds: 16),
+        ]
+        let indices = PathAFMP4Demuxer.reverseSegmentIndices(in: segments, from: 5, to: 15)
+        #expect(indices == [3, 2, 1])
+
+        let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
+        bar.configure(.init(progress: 0.6, buffered: 0.35, reverseBuffered: true, style: .standard))
+        bar.layoutIfNeeded()
+        // Track sublayers: [buffered, played, bands, shimmer]
+        let track = bar.layer.sublayers?.first
+        let sublayers = track?.sublayers ?? []
+        #expect(sublayers.count >= 2)
+        // `buffered` spans [0 ..< 120] (dim remaining timeline), `played` spans [70 ..< 120] (loaded reverse runway).
+        #expect(abs((sublayers[0].frame.minX) - 0) < 0.5)
+        #expect(abs((sublayers[0].frame.width) - 120) < 0.5)
+        #expect(abs((sublayers[1].frame.minX) - 70) < 0.5)
+        #expect(abs((sublayers[1].frame.width) - 50) < 0.5)
+    }
+
     @Test func forwardRatesReachBackendClockAndAudioRenderer() throws {
         let session = DemandMediaEngineAssembly.makeDemandBringUp()
         let audio = try #require(session.audioRender as? EngineAudioRenderer)

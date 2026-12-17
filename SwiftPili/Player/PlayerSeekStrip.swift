@@ -604,7 +604,9 @@ extension SeekStripRuntime {
             let bar: @MainActor () -> CompactSeekBar.Configuration = {
                 let value = projection(samplingClock: clock.enabled)
                 return .init(
-                    progress: value.progress, buffered: value.buffered, segments: runtime.segments,
+                    progress: value.progress, buffered: value.buffered,
+                    reverseBuffered: player.reversePlayback != nil,
+                    segments: runtime.segments,
                     chapters: chapters, points: points, scrubbing: gestureDisplay.isSeeking,
                     prominent: embeddedInBottomBar || player.showControls, buffering: isBufferingForSeekBar,
                     pinned: isInlineBottomEdge, speedText: speed, enabled: interactive,
@@ -733,6 +735,7 @@ extension SeekStripRuntime {
         func track(samplingClock: Bool) -> CompactSeekBar.Configuration {
             let progress = displayedProgress(samplingClock: samplingClock)
             return .init(progress: progress, buffered: displayedBuffered(progress: progress),
+                         reverseBuffered: player.reversePlayback != nil,
                          segments: runtime.segments, buffering: player.isBuffering, style: .ambient,
                                  sampling: samplingClock ? .init(runtime: runtime) {
                 guard isOwner else { return nil }

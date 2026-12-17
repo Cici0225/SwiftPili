@@ -105,6 +105,16 @@ final class ReverseFrameReader {
             : nil
         return Segment(video: samples.values.sorted { $0.pts > $1.pts }, audio: pcm, audioTail: tail)
     }
+
+    func prefetchBackward(before time: TimeInterval, horizon: TimeInterval = 12) async -> TimeInterval {
+        guard opened else { return time }
+        return await demux.prefetchBackward(before: time, horizon: horizon)
+    }
+
+    func cachedBackwardFloor(before time: TimeInterval) async -> TimeInterval {
+        guard opened else { return time }
+        return await demux.cachedBackwardFloor(before: time)
+    }
 }
 
 @MainActor
@@ -112,6 +122,8 @@ final class ReversePlaybackDriver {
     private let origin: TimeInterval
     private let started = CACurrentMediaTime()
     private var nextStep: Task<Void, Never>?
+    private var backwardPrefetchTask: Task<Void, Never>?
+    private var bufferingArmTask: Task<Void, Never>?
     private var audio: ReverseAudioOutput?
     private var muted = false
 
@@ -141,17 +153,45 @@ final class ReversePlaybackDriver {
     private(set) var displayedTime: Double?
     private(set) var audioScheduledSegments = 0
 
-    func start(reader: ReverseFrameReader, display: @escaping @MainActor (MediaVideoFrame, Bool) async throws -> Void,
+    func start(reader: ReverseFrameReader,
+               onBufferingChanged: (@MainActor (Bool) -> Void)? = nil,
+               onBufferedFloorChanged: (@MainActor (TimeInterval) -> Void)? = nil,
+               display: @escaping @MainActor (MediaVideoFrame, Bool) async throws -> Void,
                finished: @escaping @MainActor (Bool) -> Void) {
         nextStep = Task { @MainActor [weak self] in
             var prefetch: Task<ReverseFrameReader.Segment, Error>?
+            var isReportingBuffering = false
+            @MainActor func armBuffering() {
+                self?.bufferingArmTask?.cancel()
+                self?.bufferingArmTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled, self != nil else { return }
+                    if !isReportingBuffering {
+                        isReportingBuffering = true
+                        onBufferingChanged?(true)
+                    }
+                }
+            }
+            @MainActor func clearBuffering() {
+                self?.bufferingArmTask?.cancel()
+                self?.bufferingArmTask = nil
+                if isReportingBuffering {
+                    isReportingBuffering = false
+                    onBufferingChanged?(false)
+                }
+            }
             defer {
+                clearBuffering()
                 self?.audio?.stop()
                 self?.audio = nil
                 prefetch?.cancel()
+                self?.backwardPrefetchTask?.cancel()
                 let pending = prefetch
+                let backward = self?.backwardPrefetchTask
+                self?.backwardPrefetchTask = nil
                 Task {
                     _ = try? await pending?.value
+                    _ = await backward?.value
                     await reader.close()
                 }
             }
@@ -159,9 +199,11 @@ final class ReversePlaybackDriver {
             var upper = origin
             var start: Double?
             var previousTail: AVAudioPCMBuffer?
+            var lastPrefetchAnchor: Double?
             do {
                 while upper > 0 {
                     let lower = max(0, upper - 1)
+                    armBuffering()
                     let segment: ReverseFrameReader.Segment
                     if let pending = prefetch {
                         prefetch = nil
@@ -170,6 +212,7 @@ final class ReversePlaybackDriver {
                         segment = try await reader.segment(from: lower, to: upper)
                     }
                     try Task.checkCancellation()
+                    clearBuffering()
                     if segment.video.isEmpty && upper > 0.2 { throw MediaEngineError.stopped }
 
                     if lower > 0 {
@@ -177,6 +220,25 @@ final class ReversePlaybackDriver {
                         prefetch = Task { @MainActor in
                             try await reader.segment(from: nextLower, to: lower)
                         }
+                        if lastPrefetchAnchor == nil || (lastPrefetchAnchor ?? 0) - lower >= 2 {
+                            lastPrefetchAnchor = lower
+                            self.backwardPrefetchTask?.cancel()
+                            let anchorLower = lower
+                            self.backwardPrefetchTask = Task { @MainActor [weak self] in
+                                let floor = await reader.prefetchBackward(before: anchorLower, horizon: 12)
+                                guard !Task.isCancelled, self != nil else { return }
+                                onBufferedFloorChanged?(floor)
+                            }
+                        } else {
+                            let anchorLower = lower
+                            Task { @MainActor [weak self] in
+                                let floor = await reader.cachedBackwardFloor(before: anchorLower)
+                                guard !Task.isCancelled, self != nil else { return }
+                                onBufferedFloorChanged?(floor)
+                            }
+                        }
+                    } else {
+                        onBufferedFloorChanged?(0)
                     }
 
                     if let pcm = segment.audio {
@@ -241,6 +303,10 @@ final class ReversePlaybackDriver {
 
     func cancel() {
         nextStep?.cancel()
+        bufferingArmTask?.cancel()
+        bufferingArmTask = nil
+        backwardPrefetchTask?.cancel()
+        backwardPrefetchTask = nil
         audio?.stop()
         audio = nil
     }
@@ -315,7 +381,10 @@ extension PlayerViewModel {
     func stopReversePlayback() {
         guard let driver = reversePlayback else { return }
         reversePlayback = nil
+        reverseBufferedFloor = nil
+        isBuffering = false
         driver.cancel()
+        (backend as? DemandPacedPlayerBackend)?.setReverseLoadingActive(false)
         if backend.pendingSeekTarget != nil { backend.pause() }
         noteDanmakuSeekSettled(at: mediaTime)
     }
@@ -351,28 +420,43 @@ extension PlayerViewModel {
             suspendPlayback()
             settledSeekDisplaySample = nil
             isBuffering = false
-            let driver = ReversePlaybackDriver(from: start > 0 ? min(start, duration) : duration)
+            let startTime = start > 0 ? min(start, duration) : duration
+            let driver = ReversePlaybackDriver(from: startTime)
             driver.setMuted(muteAuthority.isMuted)
             reversePlayback = driver
+            reverseBufferedFloor = startTime
             nearEndDisplayTime = nil
             if let engine = backend as? DemandPacedPlayerBackend, let reader = engine.makeReverseReader() {
                 let generation = engine.runtimeGeneration
-                driver.start(reader: reader) { [weak self, weak engine, weak driver] frame, first in
-                    guard let self, let engine, let driver, reversePlayback === driver, backend === engine,
-                          engine.runtimeGeneration == generation, canReversePlayback,
-                          PlaybackRateOptions.reverseEnabled() else { throw CancellationError() }
-                    try await engine.displayReverseFrame(frame, first: first)
-                    guard reversePlayback === driver else { throw CancellationError() }
-                    mediaTime = frame.pts
-                } finished: { [weak self, weak driver] reachedStart in
-                    guard let self, let driver, reversePlayback === driver else { return }
-                    if !reachedStart, driver.displayedTime == nil, canReversePlayback {
-                        scheduleReverseStep(driver)
-                    } else {
-                        if reachedStart { mediaTime = 0 }
-                        pause()
+                engine.setReverseLoadingActive(true)
+                driver.start(
+                    reader: reader,
+                    onBufferingChanged: { [weak self, weak driver] buffering in
+                        guard let self, let driver, reversePlayback === driver else { return }
+                        if isBuffering != buffering { isBuffering = buffering }
+                    },
+                    onBufferedFloorChanged: { [weak self, weak driver] floor in
+                        guard let self, let driver, reversePlayback === driver else { return }
+                        reverseBufferedFloor = floor
+                    },
+                    display: { [weak self, weak engine, weak driver] frame, first in
+                        guard let self, let engine, let driver, reversePlayback === driver, backend === engine,
+                              engine.runtimeGeneration == generation, canReversePlayback,
+                              PlaybackRateOptions.reverseEnabled() else { throw CancellationError() }
+                        try await engine.displayReverseFrame(frame, first: first)
+                        guard reversePlayback === driver else { throw CancellationError() }
+                        mediaTime = frame.pts
+                    },
+                    finished: { [weak self, weak driver] reachedStart in
+                        guard let self, let driver, reversePlayback === driver else { return }
+                        if !reachedStart, driver.displayedTime == nil, canReversePlayback {
+                            scheduleReverseStep(driver)
+                        } else {
+                            if reachedStart { mediaTime = 0 }
+                            pause()
+                        }
                     }
-                }
+                )
                 return
             }
             scheduleReverseStep(driver)

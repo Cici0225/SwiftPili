@@ -141,6 +141,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     }
 
     var reversePlayback: ReversePlaybackDriver?
+    var reverseBufferedFloor: TimeInterval?
     var playbackRate: Float {
         get { reversePlayback == nil ? session.playbackRate : -1 }
         set { session.playbackRate = newValue }

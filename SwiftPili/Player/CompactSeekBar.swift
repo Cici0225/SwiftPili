@@ -32,6 +32,7 @@ final class CompactSeekBar: UIView {
     struct Configuration {
         var progress: Double = 0
         var buffered: Double = 0
+        var reverseBuffered = false
         var segments: [SeekBarSegment] = []
         var chapters: [Double] = []
         var points: [CGFloat] = []
@@ -372,9 +373,16 @@ final class CompactSeekBar: UIView {
         let progress = drag?.progress ?? config.progress
         let playedWidth = width * progress
         let moved = played.bounds.width != playedWidth
-        setTrackFrame(CGRect(x: 0, y: 0, width: playedWidth, height: height), on: played)
-        setTrackFrame(CGRect(x: playedWidth, y: 0, width: max(0, width * config.buffered - playedWidth),
-                             height: height), on: buffered)
+        if config.reverseBuffered {
+            let reverseStart = min(playedWidth, max(0, width * config.buffered))
+            setTrackFrame(CGRect(x: 0, y: 0, width: playedWidth, height: height), on: buffered)
+            setTrackFrame(CGRect(x: reverseStart, y: 0, width: max(0, playedWidth - reverseStart),
+                                 height: height), on: played)
+        } else {
+            setTrackFrame(CGRect(x: 0, y: 0, width: playedWidth, height: height), on: played)
+            setTrackFrame(CGRect(x: playedWidth, y: 0, width: max(0, width * config.buffered - playedWidth),
+                                 height: height), on: buffered)
+        }
         let alpha: (back: CGFloat, buffer: CGFloat, played: CGFloat) = switch config.style {
         case .standard: bright ? (0.30, 0.50, 1) : (0.20, 0.35, 0.85)
         case .portrait: config.scrubbing ? (0.28, 0.45, 1) : (0.22, 0.38, 0.90)
@@ -382,7 +390,8 @@ final class CompactSeekBar: UIView {
         case .mini: (0.24, 0, 1)
         }
         tint(track, .white, opacity: alpha.back)
-        tint(buffered, .white, opacity: alpha.buffer)
+        tint(buffered, config.reverseBuffered ? config.accent : .white,
+             opacity: config.reverseBuffered ? alpha.played * 0.38 : alpha.buffer)
         tint(played, config.accent, opacity: alpha.played)
         let active = config.scrubbing && chapters.count > 1 ? chapter(at: progress) : nil
         if resized || maskHeight != height || activeChapter != active {

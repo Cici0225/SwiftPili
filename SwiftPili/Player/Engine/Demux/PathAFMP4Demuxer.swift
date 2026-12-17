@@ -3278,4 +3278,101 @@ extension PathAFMP4Demuxer {
         await audioSource?.setTailAssistHint(nil)
         await prefetcher?.cancel()
     }
+
+    // MARK: - Reverse loading
+
+    /// Prefetch uncached fMP4 segments in reverse order covering `[max(0, mediaTime - horizon), mediaTime]`
+    /// into `MediaByteRangeStore`, returning the contiguous backward-cached time floor across active tracks.
+    func prefetchBackward(before mediaTime: TimeInterval, horizon: TimeInterval = 12) async -> TimeInterval {
+        let target = max(0, mediaTime)
+        let floorTarget = max(0, target - max(1, horizon))
+        guard target > 0 else { return 0 }
+        let readers = [video, audio].compactMap { $0 }
+        guard !readers.isEmpty else { return target }
+        for reader in readers where !reader.isFileSource && !reader.segments.isEmpty {
+            guard let binding = reader.storeBinding else { continue }
+            let indices = Self.reverseSegmentIndices(in: reader.segments, from: floorTarget, to: target)
+            for idx in indices {
+                if Task.isCancelled { break }
+                let entry = reader.segments[idx]
+                guard entry.size > 0 else { continue }
+                let offset = Int64(entry.offset)
+                if let run = await binding.store.residentRun(binding.key, from: offset),
+                   run.byteCount >= Int64(entry.size) {
+                    continue
+                }
+                await binding.store.noteRead(binding.key, offset: offset)
+                _ = try? await reader.source.read(
+                    offset: offset,
+                    count: entry.size,
+                    recordReadPosition: false
+                )
+            }
+        }
+        return await cachedBackwardFloor(before: target)
+    }
+
+    /// Measure the earliest timestamp contiguously cached backward from `mediaTime` across active tracks.
+    func cachedBackwardFloor(before mediaTime: TimeInterval) async -> TimeInterval {
+        let target = max(0, mediaTime)
+        guard target > 0 else { return 0 }
+        let readers = [video, audio].compactMap { $0 }
+        guard !readers.isEmpty else { return target }
+        var combinedFloor: TimeInterval = 0
+        for reader in readers {
+            if reader.isFileSource { continue }
+            guard !reader.segments.isEmpty, let binding = reader.storeBinding else {
+                combinedFloor = max(combinedFloor, target)
+                continue
+            }
+            let trackFloor = await Self.cachedTrackBackwardFloor(
+                segments: reader.segments,
+                binding: binding,
+                before: target
+            )
+            combinedFloor = max(combinedFloor, trackFloor)
+        }
+        return min(target, max(0, combinedFloor))
+    }
+
+    static func reverseSegmentIndices(
+        in segments: [PathAFMP4.SidxEntry],
+        from lower: TimeInterval,
+        to upper: TimeInterval
+    ) -> [Int] {
+        guard !segments.isEmpty, upper > lower else { return [] }
+        var result: [Int] = []
+        for idx in stride(from: segments.count - 1, through: 0, by: -1) {
+            let seg = segments[idx]
+            let segStart = seg.presentationStartSeconds
+            let segEnd = segStart + max(0, seg.durationSeconds)
+            if segEnd <= lower { break }
+            if segStart < upper && segEnd > lower {
+                result.append(idx)
+            }
+        }
+        return result
+    }
+
+    private static func cachedTrackBackwardFloor(
+        segments: [PathAFMP4.SidxEntry],
+        binding: PathAByteStoreBinding,
+        before target: TimeInterval
+    ) async -> TimeInterval {
+        guard let anchor = segments.lastIndex(where: { $0.presentationStartSeconds < target }) else {
+            return target
+        }
+        var floorTime = target
+        for idx in stride(from: anchor, through: 0, by: -1) {
+            let entry = segments[idx]
+            guard entry.size > 0 else { continue }
+            let offset = Int64(entry.offset)
+            guard let run = await binding.store.residentRun(binding.key, from: offset),
+                  run.byteCount >= Int64(entry.size) else {
+                break
+            }
+            floorTime = min(floorTime, entry.presentationStartSeconds)
+        }
+        return max(0, floorTime)
+    }
 }
