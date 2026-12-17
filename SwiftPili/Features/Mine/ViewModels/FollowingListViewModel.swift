@@ -25,9 +25,31 @@ enum FollowingSortOrder: String, CaseIterable, Identifiable, Hashable, Sendable 
 @MainActor
 @Observable
 final class FollowingListViewModel {
-    typealias Mode = FollowingListView.Mode
-    typealias FollowingItem = FollowingListView.FollowingItem
-    typealias LoadFailure = FollowingFailureOverlay.Kind
+    enum Mode: Hashable, Sendable {
+        case following, followers
+
+        var title: String {
+            self == .following ? String(localized: "Following") : String(localized: "Followers")
+        }
+
+        var privacyMessage: String {
+            self == .following ? String(localized: "This user's following list is private.")
+                : String(localized: "This user's followers list is private.")
+        }
+    }
+
+    struct FollowingItem: Identifiable, Equatable, Sendable {
+        let mid: Int
+        let uname: String
+        let face: String
+        let sign: String?
+        var isFollowing: Bool
+        var id: Int { mid }
+    }
+
+    enum LoadFailure: Equatable {
+        case privacy, cancelled, other(String)
+    }
 
     static let defaultPageSize = 20
     static let searchPageSize = 50
@@ -102,8 +124,11 @@ final class FollowingListViewModel {
     @ObservationIgnored private var loadingRequest: PageRequest?
     @ObservationIgnored private var pageWork: Task<Void, Never>?
     @ObservationIgnored private var searchDebounceTask: Task<Void, Never>?
-    @ObservationIgnored private var authManager: AuthManager
-    @ObservationIgnored private var accountManager: AccountManager
+    private let authManager: AuthManager
+    private let accountManager: AccountManager
+    private let revision: UInt64
+    private let session: UUID
+    private var retired = false
 
     init(
         mode: Mode = .following,
@@ -115,11 +140,26 @@ final class FollowingListViewModel {
         self.mid = mid
         self.authManager = authManager
         self.accountManager = accountManager
+        revision = accountManager.identityRevision
+        session = authManager.sessionGeneration
     }
 
-    func bind(authManager: AuthManager, accountManager: AccountManager) {
-        self.authManager = authManager
-        self.accountManager = accountManager
+    var isCurrentSession: Bool {
+        !retired && revision == accountManager.identityRevision && session == authManager.sessionGeneration
+    }
+
+    func retire() {
+        retired = true
+        cancelPendingSearch()
+        pageWork?.cancel()
+    }
+
+    static func tagDisplayName(_ tag: RelationTag) -> String {
+        switch tag.tagid {
+        case -10: String(localized: "Special Follow")
+        case 0: String(localized: "Default Group")
+        default: tag.name ?? "\(tag.tagid)"
+        }
     }
 
     var isOwnList: Bool {
@@ -127,7 +167,7 @@ final class FollowingListViewModel {
     }
 
     var supportsGroups: Bool {
-        mode == .following && isOwnList && authManager.isLoggedIn
+        isCurrentSession && mode == .following && isOwnList && authManager.isLoggedIn
     }
 
     var trimmedSearchQuery: String {
@@ -207,9 +247,7 @@ final class FollowingListViewModel {
             let message: String
             switch receipt.failure {
             case .privacy:
-                message = mode == .following
-                    ? String(localized: "This user's following list is private.")
-                    : String(localized: "This user's followers list is private.")
+                message = mode.privacyMessage
             case .cancelled:
                 message = ""
             case .other(let text):
@@ -308,6 +346,8 @@ final class FollowingListViewModel {
     // MARK: - Loading, sorting & search
 
     func loadInitialIfNeeded() async {
+        guard isCurrentSession, !Task.isCancelled else { return }
+        if usesRemoteSearch, trimmedSearchQuery != activeRemoteSearchQuery { submitSearch() }
         if items.isEmpty { await loadMore() }
         if supportsGroups, tags.isEmpty { await loadTags() }
     }
@@ -330,6 +370,8 @@ final class FollowingListViewModel {
     }
 
     func handleSearchQueryChange(_ newValue: String) {
+        guard isCurrentSession else { return }
+        searchQuery = newValue
         searchDebounceTask?.cancel()
         searchDebounceTask = nil
         let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -377,6 +419,7 @@ final class FollowingListViewModel {
     }
 
     func loadTags() async {
+        guard supportsGroups, !Task.isCancelled else { return }
         let source = listSource
         do {
             let result = try await UserAPI.getRelationTags()
@@ -401,6 +444,7 @@ final class FollowingListViewModel {
     }
 
     func reloadList() {
+        guard isCurrentSession else { return }
         items = []
         page = 1
         hasMore = true
@@ -408,7 +452,7 @@ final class FollowingListViewModel {
     }
 
     func refresh() async {
-        guard !Task.isCancelled else { return }
+        guard isCurrentSession, !Task.isCancelled else { return }
         let source = listSource
         let work = startReplacement(for: source)
         await withTaskCancellationHandler {
@@ -444,11 +488,12 @@ final class FollowingListViewModel {
                 tags.append(RelationTag(tagid: tagID, name: name, count: 0))
             }
             await loadTags()
+            guard !Task.isCancelled, isSameAccountSession(as: source) else { return false }
             AppNoticeCenter.shared.show(String(localized: "Group created"), style: .success)
             return true
         } catch {
             PlayerLog.log("[FollowGroups] create group failed: \(error)")
-            guard !Task.isCancelled, !error.isCancellation else { return false }
+            guard isSameAccountSession(as: source), !Task.isCancelled, !error.isCancellation else { return false }
             groupActionError = error.localizedDescription
             return false
         }
@@ -477,11 +522,12 @@ final class FollowingListViewModel {
             guard !Task.isCancelled, isSameAccountSession(as: source) else { return false }
             tags = Self.tagsAfterRenaming(tags, tagID: tagID, name: name)
             await loadTags()
+            guard !Task.isCancelled, isSameAccountSession(as: source) else { return false }
             AppNoticeCenter.shared.show(String(localized: "Group renamed"), style: .success)
             return true
         } catch {
             PlayerLog.log("[FollowGroups] rename group \(tagID) failed: \(error)")
-            guard !Task.isCancelled, !error.isCancellation else { return false }
+            guard isSameAccountSession(as: source), !Task.isCancelled, !error.isCancellation else { return false }
             groupActionError = error.localizedDescription
             return false
         }
@@ -513,11 +559,12 @@ final class FollowingListViewModel {
                 reloadList()
             }
             await loadTags()
+            guard !Task.isCancelled, isSameAccountSession(as: source) else { return false }
             AppNoticeCenter.shared.show(String(localized: "Group deleted"), style: .success)
             return true
         } catch {
             PlayerLog.log("[FollowGroups] delete group \(tagID) failed: \(error)")
-            guard !Task.isCancelled, !error.isCancellation else { return false }
+            guard isSameAccountSession(as: source), !Task.isCancelled, !error.isCancellation else { return false }
             groupActionError = error.localizedDescription
             return false
         }
@@ -526,6 +573,7 @@ final class FollowingListViewModel {
     // MARK: - Pagination & follow actions
 
     func requestMore(retrying receipt: FailureReceipt? = nil) {
+        guard isCurrentSession else { return }
         if let receipt, receipt.replaces {
             guard !isLoading || pageWork?.isCancelled == true,
                   loadFailure == receipt, receipt.source == listSource else { return }
@@ -541,7 +589,7 @@ final class FollowingListViewModel {
     }
 
     func toggleFollow(userMid: Int) {
-        guard followOperations[userMid] == nil,
+        guard isCurrentSession, followOperations[userMid] == nil,
               let current = items.first(where: { $0.mid == userMid }) else { return }
         let request = FollowRequest(
             id: UUID(), mid: userMid, following: !current.isFollowing,
@@ -555,7 +603,7 @@ final class FollowingListViewModel {
 
     private func isSameAccountSession(as source: ListSource) -> Bool {
         let current = listSource
-        return current.mode == source.mode
+        return isCurrentSession && current.mode == source.mode
             && current.mid == source.mid
             && current.account == source.account
             && current.revision == source.revision
@@ -617,7 +665,7 @@ final class FollowingListViewModel {
     }
 
     private func isCurrent(_ request: PageRequest) -> Bool {
-        loadingRequest == request && loadAdmission.isCurrent(request.token)
+        isCurrentSession && loadingRequest == request && loadAdmission.isCurrent(request.token)
             && listSource == request.source
     }
 
@@ -728,7 +776,7 @@ final class FollowingListViewModel {
         defer {
             if followOperations[request.mid] == request.id { followOperations[request.mid] = nil }
         }
-        guard !Task.isCancelled, listSource == request.source,
+        guard isCurrentSession, !Task.isCancelled, listSource == request.source,
               loadAdmission.generation == request.generation else { return }
         do {
             if request.following {
@@ -736,13 +784,13 @@ final class FollowingListViewModel {
             } else {
                 try await UserAPI.unfollow(mid: request.mid)
             }
-            guard !Task.isCancelled, followOperations[request.mid] == request.id,
+            guard isCurrentSession, !Task.isCancelled, followOperations[request.mid] == request.id,
                   listSource == request.source, loadAdmission.generation == request.generation,
                   let index = items.firstIndex(where: { $0.mid == request.mid }) else { return }
             items[index].isFollowing = request.following
         } catch {
             PlayerLog.log("[Following] toggle failed: \(error)")
-            guard !Task.isCancelled, !error.isCancellation else { return }
+            guard isCurrentSession, !Task.isCancelled, !error.isCancellation else { return }
             AppNoticeCenter.shared.showError(String(localized: "Follow failed"))
         }
     }

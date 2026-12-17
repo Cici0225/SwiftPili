@@ -26,6 +26,17 @@ enum LiveSection: Equatable, Hashable {
 @MainActor
 @Observable
 final class LiveListViewModel {
+    typealias Page = (cards: [LiveListResult.LiveCard], hasMore: Bool)
+    typealias PageLoader = @MainActor (Int, LiveSection) async throws -> Page
+    private let fetchPage: PageLoader
+    private let fetchAreas: @MainActor () async throws -> [LiveParentArea]
+
+    init(fetchPage: @escaping PageLoader = { try await LiveListViewModel.requestPage($0, section: $1) },
+         fetchAreas: @escaping @MainActor () async throws -> [LiveParentArea] = { try await LiveAPI.getAreaList() }) {
+        self.fetchPage = fetchPage
+        self.fetchAreas = fetchAreas
+    }
+
     @MainActor
     @Observable
     final class SectionState {
@@ -79,46 +90,33 @@ final class LiveListViewModel {
         return created
     }
 
-    func selectSection(_ new: LiveSection) {
-        guard new != section else { return }
+    /// Returns true only when the page controller needs to start a new first-page request.
+    func selectSection(_ new: LiveSection) -> Bool {
+        guard new != section else { return false }
         let previousState = state(for: section)
         if previousState.isLoading {
             previousState.isLoading = false
         }
         loadGeneration &+= 1
-        let generation = loadGeneration
         section = new
         let targetState = state(for: new)
         targetState.loadFailure = nil
         if targetState.hasLoadedPage {
             targetState.isLoading = false
-            return
+            return false
         }
         if warmTasks[new] != nil {
             targetState.isLoading = true
-            return
+            return false
         }
-        Task { await fetchInitialSection(new, generation: generation) }
+        return true
     }
 
-    func switchSection(_ new: LiveSection) async {
-        selectSection(new)
-    }
-
-    func displayedCards(for target: LiveSection) -> [LiveListResult.LiveCard] {
-        state(for: target).cards
-    }
-
-    func displayedHasLoadedPage(for target: LiveSection) -> Bool {
-        state(for: target).hasLoadedPage
-    }
-
-    func displayedFailure(for target: LiveSection) -> LoadFailure? {
-        state(for: target).loadFailure
-    }
-
-    func displayedIsLoading(for target: LiveSection) -> Bool {
-        state(for: target).isLoading
+    func cancelLoads() {
+        loadGeneration &+= 1
+        for warm in warmTasks.values { warm.task.cancel() }
+        warmTasks.removeAll()
+        isLoading = false
     }
 
     func warmAdjacentSections(isLoggedIn: Bool) {
@@ -142,7 +140,7 @@ final class LiveListViewModel {
                 }
             }
             do {
-                let (cards, more) = try await self.fetchPage(1, section: target)
+                let (cards, more) = try await self.fetchPage(1, target)
                 guard !Task.isCancelled,
                       self.warmTasks[target]?.id == warmID,
                       !targetState.hasLoadedPage else { return }
@@ -168,35 +166,18 @@ final class LiveListViewModel {
         warmTasks[target] = (id: warmID, task: task)
     }
 
-    private func fetchInitialSection(_ new: LiveSection, generation: UInt64) async {
-        let targetState = state(for: new)
-        beginRequest(on: targetState)
-        defer { endRequest(on: targetState, generation: generation) }
-        do {
-            let (cards, more) = try await fetchPage(1, section: new)
-            guard !Task.isCancelled, generation == loadGeneration, section == new else { return }
-            targetState.cards = FeedCollectionPolicy.replaceDeduplicated(cards, id: \.id)
-            targetState.hasMore = more
-            targetState.page = 2
-            targetState.hasLoadedPage = true
-        } catch {
-            guard !Task.isCancelled, generation == loadGeneration, section == new else { return }
-            guard !error.isCancellation else { return }
-            targetState.loadFailure = LoadFailure(message: error.localizedDescription, retriesRefresh: false)
-            PlayerLog.log("[LiveVM] switchSection failed: \(error)")
-        }
-    }
-
     func loadAreas() async {
-        guard areas.isEmpty else { return }
+        guard !Task.isCancelled, areas.isEmpty else { return }
         do {
-            areas = try await LiveAPI.getAreaList()
+            let result = try await fetchAreas()
+            guard !Task.isCancelled else { return }
+            areas = result
         } catch {
             PlayerLog.log("[LiveVM] area list failed: \(error)")
         }
     }
 
-    private func fetchPage(
+    private static func requestPage(
         _ page: Int, section requestedSection: LiveSection
     ) async throws(BiliError) -> (cards: [LiveListResult.LiveCard], hasMore: Bool) {
         switch requestedSection {
@@ -217,7 +198,7 @@ final class LiveListViewModel {
 
     private enum CatalogueCodingKey: String, CodingKey { case list }
 
-    private func missingListError() -> BiliError {
+    private static func missingListError() -> BiliError {
         .decodingFailed(DecodingError.keyNotFound(
             CatalogueCodingKey.list,
             .init(codingPath: [], debugDescription: "Live catalogue response has no usable list")
@@ -234,7 +215,7 @@ final class LiveListViewModel {
         beginRequest(on: targetState)
         defer { endRequest(on: targetState, generation: generation) }
         do {
-            let (cards, more) = try await fetchPage(requestedPage, section: requested)
+            let (cards, more) = try await fetchPage(requestedPage, requested)
             guard !Task.isCancelled, generation == loadGeneration, section == requested else { return false }
             FeedCollectionPolicy.appendDeduplicated(
                 to: &targetState.cards,
@@ -247,7 +228,7 @@ final class LiveListViewModel {
             return true
         } catch {
             guard !Task.isCancelled, generation == loadGeneration, section == requested else { return false }
-            guard !error.isCancellation else { return false }
+            guard !Self.isCancellationError(error) else { return false }
             targetState.loadFailure = LoadFailure(message: error.localizedDescription, retriesRefresh: false)
             PlayerLog.log("[LiveVM] load failed: \(error)")
             return false
@@ -256,6 +237,7 @@ final class LiveListViewModel {
 
     @discardableResult
     func refresh() async -> Bool {
+        guard !Task.isCancelled else { return false }
         loadGeneration &+= 1
         let generation = loadGeneration
         let requested = section
@@ -265,17 +247,16 @@ final class LiveListViewModel {
         let targetState = state(for: requested)
         beginRequest(on: targetState)
         defer { endRequest(on: targetState, generation: generation) }
-        let fetch = Task { try await self.fetchPage(1, section: requested) }
         do {
-            let (cards, more) = try await fetch.value
-            guard generation == loadGeneration, section == requested else { return false }
+            let (cards, more) = try await fetchPage(1, requested)
+            guard !Task.isCancelled, generation == loadGeneration, section == requested else { return false }
             targetState.cards = FeedCollectionPolicy.replaceDeduplicated(cards, id: \.id)
             targetState.hasMore = more
             targetState.page = 2
             targetState.hasLoadedPage = true
             return true
         } catch {
-            guard generation == loadGeneration, section == requested else { return false }
+            guard !Task.isCancelled, generation == loadGeneration, section == requested else { return false }
             guard !Self.isCancellationError(error) else { return false }
             targetState.loadFailure = LoadFailure(message: error.localizedDescription, retriesRefresh: true)
             PlayerLog.log("[LiveVM] refresh failed (keeping current cards): \(error)")
@@ -538,6 +519,17 @@ final class LiveRoomViewModel {
             artist: room.areaName,
             cover: room.coverURL(for: .roomPoster)
         )
+    }
+
+    func retryAdmission(current: @escaping @MainActor () -> Bool) -> @MainActor () -> Bool {
+        let serial = loadRequestSerial
+        let lease = playerOwnerLease
+        let failure = error
+        return { [weak self] in
+            guard let self, let failure, current() else { return false }
+            return self.loadRequestSerial == serial && self.playerOwnerLease == lease
+                && self.error == failure && !self.isLoading && self.streamUnavailable == nil
+        }
     }
 
     func revokeLoadForRouteDeparture() {

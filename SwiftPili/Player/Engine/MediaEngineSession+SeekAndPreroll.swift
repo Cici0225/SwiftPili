@@ -442,10 +442,30 @@ extension MediaEngineSession {
             }
         } else {
             applyDisplayPlayback(rate: 0)
+            phase.presented = presentPausedSeekPreview()
             startPausedRunwayRefreshIfNeeded()
         }
         phase.result = true
         return true
+    }
+
+    // A paused display clock cannot reach a frame just beyond the requested
+    // time. Show a still without consuming the frame needed on resume.
+    func presentPausedSeekPreview() -> Bool {
+        guard !isPlaying, !isVideoLaneWarmSuspended,
+              let frame = pendingVideoFrames.first,
+              isVideoFrameUsableAtOutputFloor(frame, floor: outputMediaFloor) else { return false }
+        do {
+            if let renderer = videoRender as? SampleBufferVideoRenderer {
+                try renderer.previewPausedFrame(frame)
+            } else {
+                try videoRender.present(frame)
+            }
+            return true
+        } catch {
+            diagnostics.diagnostic("[PathA] paused seek preview unavailable: \(error)")
+            return false
+        }
     }
 
     func commitPreparedAudioSeek(

@@ -224,6 +224,7 @@ enum HomeLayoutMode: String, CaseIterable, Identifiable {
     case list
 
     static let storageKey = "home_layout_mode_v2"
+    static let showsHeroKey = "home_shows_leading_video"
 
     var id: String { rawValue }
 

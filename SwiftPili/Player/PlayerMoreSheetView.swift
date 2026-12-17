@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 // MARK: - Pure Policy & Menu Structure Types
@@ -74,7 +73,9 @@ enum PlayerMoreFeedbackItem: String, CaseIterable, Identifiable, Equatable, Hash
 }
 
 enum PlayerMoreSheetPolicy {
-    static let playbackRates: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    static func playbackRates(canReverse: Bool, defaults: UserDefaults = .standard) -> [Float] {
+        PlaybackRateOptions.rates(defaults: defaults).filter { $0 > 0 || (canReverse && $0 == -1) }
+    }
 
     static func portraitShortcuts(for context: PlayerMoreSheetContext) -> [PlayerMorePortraitShortcut] {
         guard context.isPortraitFullscreen else { return context.canOpenComments ? [.comments] : [] }
@@ -225,149 +226,6 @@ struct PlayerVideoEnhancementScope: Equatable {
 struct PlayerVideoEnhancementPresentation: Identifiable {
     let id = UUID()
     let scope: PlayerVideoEnhancementScope
-}
-
-// MARK: - Reusable SwiftUI Quick Subtitle Menu Items (Fullscreen CC Button)
-
-struct PlayerSubtitleQuickMenuItems: View {
-    let player: PlayerViewModel
-    var actionAdmission: () -> Bool = { true }
-    let onOpenSubtitleSettings: () -> Void
-
-    var body: some View {
-        Button {
-            guard actionAdmission() else { return }
-            player.turnOffAllSubtitles()
-        } label: {
-            HStack {
-                Text("Off")
-                if !player.hasAnyActiveSubtitle {
-                    Image(systemName: "checkmark")
-                }
-            }
-        }
-
-        if !player.availableSubtitles.isEmpty {
-            Section("Bilibili Cloud Subtitles") {
-                ForEach(Array(player.availableSubtitles.enumerated()), id: \.offset) { _, item in
-                    Button {
-                        guard actionAdmission() else { return }
-                        Task { await player.selectSubtitle(item) }
-                    } label: {
-                        HStack {
-                            Text(item.menuDisplayTitle)
-                            if let lan = item.lan,
-                               lan == player.activeSubtitleLan || lan == player.secondarySubtitleLan {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-
-                if player.availableSubtitles.count >= 2 {
-                    secondarySubtitleMenu
-                }
-            }
-        }
-
-        if !player.importedSubtitleTracks.isEmpty {
-            Section("Local Subtitle File (.srt / .vtt)") {
-                ForEach(player.importedSubtitleTracks) { track in
-                    Button {
-                        guard actionAdmission() else { return }
-                        Task { await player.selectPrimarySubtitleTrack(id: track.id) }
-                    } label: {
-                        HStack {
-                            Text(track.displayName)
-                            if track.id == player.activeSubtitleLan || track.id == player.secondarySubtitleLan {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if ((player.activeSubtitleLan != nil || player.isAutoTranslationEnabled) && player.supportsAutoSubtitleTranslation)
-            || player.supportsSystemSpeechSubtitles {
-            Divider()
-        }
-
-        if (player.activeSubtitleLan != nil || player.isAutoTranslationEnabled),
-           player.supportsAutoSubtitleTranslation {
-            Button {
-                guard actionAdmission() else { return }
-                player.setAutoSubtitleTranslationEnabled(!player.isAutoTranslationEnabled)
-            } label: {
-                HStack {
-                    Label {
-                        Text("Offline Translation")
-                            + Text(verbatim: " (\(player.subtitleTranslationTargetLanguage.shortLabel))")
-                    } icon: {
-                        Image(systemName: "translate")
-                    }
-                    if player.isAutoTranslationEnabled {
-                        Image(systemName: "checkmark")
-                    }
-                }
-            }
-        }
-
-        if player.supportsSystemSpeechSubtitles {
-            Button {
-                guard actionAdmission() else { return }
-                player.setSystemSpeechSubtitlesEnabled(!player.isSpeechSubtitleEnabled)
-            } label: {
-                HStack {
-                    Label("Live Speech", systemImage: "waveform")
-                    if player.isSpeechSubtitleEnabled {
-                        Image(systemName: "checkmark")
-                    }
-                }
-            }
-        }
-
-        Divider()
-        Button {
-            guard actionAdmission() else { return }
-            onOpenSubtitleSettings()
-        } label: {
-            Label("Subtitle Settings & Bilingual…", systemImage: "slider.horizontal.3")
-        }
-    }
-
-    private var secondarySubtitleMenu: some View {
-        Menu {
-            Button {
-                guard actionAdmission() else { return }
-                Task { await player.selectSecondarySubtitleTrack(id: nil) }
-            } label: {
-                HStack {
-                    Text("Off")
-                    if player.secondarySubtitleLan == nil {
-                        Image(systemName: "checkmark")
-                    }
-                }
-            }
-            ForEach(Array(player.availableSubtitles.enumerated()), id: \.offset) { _, item in
-                if let lan = item.lan, lan != player.activeSubtitleLan {
-                    Button {
-                        guard actionAdmission() else { return }
-                        Task { await player.selectSecondarySubtitleTrack(id: lan) }
-                    } label: {
-                        HStack {
-                            Text(item.menuDisplayTitle)
-                            if lan == player.secondarySubtitleLan {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
-        } label: {
-            Label("Secondary Subtitle (Bilingual)", systemImage: "captions.bubble")
-        }
-    }
 }
 
 // MARK: - Snapshot UIKit UIMenu Builder (Zero Live Observation Mutation While Open)
@@ -567,41 +425,10 @@ enum PlayerMoreUIMenuBuilder {
     ) -> UIMenuElement {
         switch item {
         case .playbackSpeed:
-            let rateText = "\(String(format: "%.2g", Double(player.playbackRate)))x"
-            let children = PlayerMoreSheetPolicy.playbackRates.map { rate in
-                let isSelected = abs(Double(player.playbackRate) - rate) < 0.01
-                return UIAction(
-                    title: "\(String(format: "%.2g", rate))x",
-                    state: isSelected ? .on : .off
-                ) { _ in
-                    guard actionAdmission() else { return }
-                    player.setRate(Float(rate), flushPipeline: true)
-                }
-            }
-            return UIMenu(
-                title: String(localized: "Speed"),
-                subtitle: rateText,
-                image: UIImage(systemName: "speedometer"),
-                children: children
-            )
+            return speedMenu(player: player, actionAdmission: actionAdmission)
 
         case .resolution:
-            let currentLabel = PlayerViewModel.qualityMap[player.currentQuality] ?? "\(player.currentQuality)"
-            let children = player.availableQualities.map { quality in
-                UIAction(
-                    title: quality.desc,
-                    state: quality.id == player.currentQuality ? .on : .off
-                ) { _ in
-                    guard actionAdmission() else { return }
-                    Task { await player.switchQuality(quality.id) }
-                }
-            }
-            return UIMenu(
-                title: String(localized: "Resolution"),
-                subtitle: currentLabel,
-                image: UIImage(systemName: "rectangle.on.rectangle"),
-                children: children
-            )
+            return resolutionMenu(player: player, actionAdmission: actionAdmission)
 
         case .subtitles:
             return buildSubtitleSubmenu(
@@ -659,25 +486,87 @@ enum PlayerMoreUIMenuBuilder {
             }
 
         case .sleepTimer:
-            let children = PlayerMoreSheetPolicy.sleepTimerOptions(for: player.mode).map { option in
-                UIAction(
-                    title: option.label,
-                    state: option == player.sleepTimerOption ? .on : .off
-                ) { _ in
-                    guard actionAdmission() else { return }
-                    player.setSleepTimer(option)
-                }
-            }
-            return UIMenu(
-                title: String(localized: "Sleep Timer"),
-                subtitle: player.sleepTimerMenuBadge,
-                image: UIImage(systemName: player.sleepTimerOption == .off ? "moon.zzz" : "moon.zzz.fill"),
-                children: children
-            )
+            return sleepMenu(player: player, actionAdmission: actionAdmission)
         }
     }
 
-    private static func buildSubtitleSubmenu(
+    static func speedLabel(_ rate: Double) -> String {
+        String(format: "%.3g×", rate)
+    }
+
+    static func speedMenu(player: PlayerViewModel, showsCurrent: Bool = true,
+                          actionAdmission: @escaping @MainActor () -> Bool) -> UIMenu {
+        let current = Double(player.playbackRate)
+        let rates = PlayerMoreSheetPolicy.playbackRates(canReverse: player.canReversePlayback)
+        let children = rates.map { rate in
+            let label = speedLabel(Double(rate))
+            let reverse = rate == -1
+            return UIAction(
+                title: label,
+                state: abs(current - Double(rate)) < 0.01 ? .on : .off
+            ) { _ in
+                // A menu can outlive the current media or a change to the allowed range.
+                guard actionAdmission(), player.mode.supportsPlaybackRate,
+                      PlayerMoreSheetPolicy.playbackRates(canReverse: player.canReversePlayback).contains(rate)
+                else { return }
+                if reverse {
+                    player.setRate(-1)
+                } else {
+                    player.setRate(rate, flushPipeline: true)
+                }
+            }
+        }
+        return UIMenu(
+            title: String(localized: "Speed"),
+            subtitle: showsCurrent ? speedLabel(current) : nil,
+            image: UIImage(systemName: "speedometer"),
+            options: .singleSelection,
+            children: children
+        )
+    }
+
+    static func resolutionMenu(player: PlayerViewModel, showsCurrent: Bool = true,
+                               actionAdmission: @escaping @MainActor () -> Bool) -> UIMenu {
+        let currentLabel = PlayerViewModel.qualityMap[player.currentQuality] ?? "\(player.currentQuality)"
+        let children = player.availableQualities.map { quality in
+            UIAction(
+                title: quality.desc,
+                state: quality.id == player.currentQuality ? .on : .off
+            ) { _ in
+                Task { @MainActor in
+                    guard actionAdmission() else { return }
+                    await player.switchQuality(quality.id)
+                }
+            }
+        }
+        return UIMenu(
+            title: String(localized: "Resolution"),
+            subtitle: showsCurrent ? currentLabel : nil,
+            image: UIImage(systemName: "rectangle.on.rectangle"),
+            options: .singleSelection,
+            children: children
+        )
+    }
+
+    static func sleepMenu(player: PlayerViewModel, actionAdmission: @escaping @MainActor () -> Bool) -> UIMenu {
+        let children = PlayerMoreSheetPolicy.sleepTimerOptions(for: player.mode).map { option in
+            UIAction(
+                title: option.label,
+                state: option == player.sleepTimerOption ? .on : .off
+            ) { _ in
+                guard actionAdmission() else { return }
+                player.setSleepTimer(option)
+            }
+        }
+        return UIMenu(
+            title: String(localized: "Sleep Timer"),
+            subtitle: player.sleepTimerMenuBadge,
+            image: UIImage(systemName: player.sleepTimerOption == .off ? "moon.zzz" : "moon.zzz.fill"),
+            children: children
+        )
+    }
+
+    static func buildSubtitleSubmenu(
         player: PlayerViewModel,
         actionAdmission: @escaping @MainActor () -> Bool,
         onOpenSubtitleSettings: @escaping () -> Void
@@ -845,6 +734,7 @@ enum PlayerMoreUIMenuBuilder {
                 title: String(localized: "Aspect Mode"),
                 subtitle: player.scaleMode.label,
                 image: UIImage(systemName: "aspectratio"),
+                options: .singleSelection,
                 children: aspectChildren
             )
         }
@@ -852,7 +742,7 @@ enum PlayerMoreUIMenuBuilder {
         var children: [UIMenuElement] = [
             UIMenu(
                 title: String(localized: "Aspect Mode"),
-                options: .displayInline,
+                options: [.displayInline, .singleSelection],
                 children: aspectChildren
             )
         ]
@@ -923,7 +813,8 @@ enum PlayerMoreUIMenuBuilder {
             eqChildren.append(
                 UIAction(
                     title: String(localized: "Custom Equalizer…"),
-                    image: UIImage(systemName: "slider.vertical.3")
+                    image: UIImage(systemName: "slider.vertical.3"),
+                    state: eq.enabled && eq.presetID == "custom" ? .on : .off
                 ) { _ in
                     guard actionAdmission() else { return }
                     actions.onOpenEqualizer()

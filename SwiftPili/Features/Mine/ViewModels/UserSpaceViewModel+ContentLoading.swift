@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 
 extension UserSpaceViewModel {
     func loadPrivacyGatedLists(mid: Int, generation: UInt64, force: Bool) async {
@@ -28,12 +27,8 @@ extension UserSpaceViewModel {
         guard loadGeneration == generation else { return }
         if case .apiError(let code, _) = error, code == 53013 {
             PlayerLog.log("[UserSpace] \(what) hidden by privacy (53013) — removing tab")
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                hiddenTabs.insert(tab)
-                if selectedTab == tab { selectedTab = .home }
-            }
+            hiddenTabs.insert(tab)
+            if selectedTab == tab { selectedTab = .home }
         } else {
             PlayerLog.log("[UserSpace] \(what) failed: \(error)")
         }
@@ -45,9 +40,7 @@ extension UserSpaceViewModel {
             guard !Task.isCancelled, loadGeneration == generation else { return }
             userCoins = coins
             bumpCoinRevision()
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { _ = hiddenTabs.remove(.coins) }
+            hiddenTabs.remove(.coins)
         } catch {
             handleGatedFailure(error, tab: .coins, what: "coin list", generation: generation)
         }
@@ -62,9 +55,7 @@ extension UserSpaceViewModel {
             guard !Task.isCancelled, loadGeneration == generation else { return }
             userLikes = likes
             bumpLikeRevision()
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { _ = hiddenTabs.remove(.likes) }
+            hiddenTabs.remove(.likes)
         } catch {
             handleGatedFailure(error, tab: .likes, what: "like list", generation: generation)
         }
@@ -79,9 +70,7 @@ extension UserSpaceViewModel {
             guard !Task.isCancelled, loadGeneration == generation else { return }
             userBangumi = bangumi
             bumpBangumiRevision()
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { _ = hiddenTabs.remove(.bangumi) }
+            hiddenTabs.remove(.bangumi)
         } catch {
             handleGatedFailure(error, tab: .bangumi, what: "bangumi list", generation: generation)
         }

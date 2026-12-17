@@ -1,21 +1,16 @@
 import OSLog
-import SwiftUI
 import UIKit
 
 extension UIKitCommentFeedViewController {
-    private var resolvedRowColumnWidth: CGFloat? {
-        guard currentColumnWidth > 1 else { return hostEnvironment.snapshot.rowCardColumnWidth }
-        if let outer = hostEnvironment.snapshot.rowCardColumnWidth, outer.isFinite, outer > 1 {
-            return min(outer, currentColumnWidth)
-        }
-        return currentColumnWidth
-    }
-
     func makeCollectionLayout() -> UICollectionViewLayout {
         UICollectionViewCompositionalLayout { [weak self] sectionIndex, environment in
-            guard let self else { return nil }
-            let sections = dataSource?.snapshot().sectionIdentifiers ?? []
-            guard sectionIndex < sections.count else { return nil }
+            guard let self else { return Self.makeEmptyFallbackSection() }
+            // Diffable owns the authoritative section order while an update is in
+            // flight. The cached list is only a fallback for the short window before
+            // the data source has received its first snapshot.
+            let snapshotSections = dataSource?.snapshot().sectionIdentifiers ?? []
+            let sections = snapshotSections.isEmpty ? currentSections : snapshotSections
+            guard sectionIndex < sections.count else { return Self.makeEmptyFallbackSection() }
             return makeSectionLayout(
                 sections[sectionIndex],
                 effectiveWidth: environment.container.effectiveContentSize.width,
@@ -23,6 +18,12 @@ extension UIKitCommentFeedViewController {
                 isLast: sectionIndex == sections.count - 1
             )
         }
+    }
+
+    private static func makeEmptyFallbackSection() -> NSCollectionLayoutSection {
+        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(1))
+        let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
+        return NSCollectionLayoutSection(group: group)
     }
 
     func measuredColumnWidth(for boundsWidth: CGFloat, safeAreaInsets: UIEdgeInsets) -> CGFloat {
@@ -33,11 +34,12 @@ extension UIKitCommentFeedViewController {
     func makeDiffableDataSource(
         for collectionView: UICollectionView
     ) -> UICollectionViewDiffableDataSource<CommentFeedSectionKey, CommentFeedCellKey> {
-        let hostedReg = UICollectionView.CellRegistration<UIKitCommentFeedCell, CommentFeedCellKey>(
-            handler: { [weak self] cell, _, key in
-                self?.configureHostedCell(cell, for: key)
-            }
-        )
+        typealias Registration = UICollectionView.CellRegistration<UIKitCommentFeedCell, CommentFeedCellKey>
+        let configure: Registration.Handler = { [weak self] cell, _, key in
+            self?.configureNativeCell(cell, for: key)
+        }
+        let rowReg = Registration(handler: configure)
+        let chromeReg = Registration(handler: configure)
         let skeletonReg = UICollectionView.CellRegistration<UIKitCommentSkeletonCell, Int>(
             handler: { cell, _, index in
                 cell.configure(accessibilityLabel: index == 0 ? String(localized: "Loading comments") : nil)
@@ -45,13 +47,16 @@ extension UIKitCommentFeedViewController {
         )
         return UICollectionViewDiffableDataSource<CommentFeedSectionKey, CommentFeedCellKey>(
             collectionView: collectionView
-        ) { collection, indexPath, cellKey in
+        ) { [weak self] collection, indexPath, cellKey in
+            let isRow: Bool
             switch cellKey {
             case .skeleton(let index):
                 return collection.dequeueConfiguredReusableCell(using: skeletonReg, for: indexPath, item: index)
-            case .header, .item, .footer:
-                return collection.dequeueConfiguredReusableCell(using: hostedReg, for: indexPath, item: cellKey)
+            case .header(let id): isRow = self?.headerByID[id]?.comment != nil
+            case .item(let id): isRow = self?.itemByID[id]?.comment != nil
+            case .footer: isRow = false
             }
+            return collection.dequeueConfiguredReusableCell(using: isRow ? rowReg : chromeReg, for: indexPath, item: cellKey)
         }
     }
 
@@ -86,30 +91,48 @@ extension UIKitCommentFeedViewController {
 
     func applySnapshot(
         reconfigureKeys: [CommentFeedCellKey] = [],
+        reloadKeys: Set<CommentFeedCellKey> = [],
         reconfigureAll: Bool = false,
         resetScrollToTop: Bool = false
     ) {
-        guard let dataSource,
-              let snapshot = buildSnapshot(
-                  currentSnapshot: dataSource.snapshot(),
+        guard let dataSource else { return }
+        let oldSnapshot = dataSource.snapshot()
+        guard let snapshot = buildSnapshot(
+                  currentSnapshot: oldSnapshot,
                   reconfigureKeys: reconfigureKeys,
+                  reloadKeys: reloadKeys,
                   reconfigureAll: reconfigureAll
               ) else { return }
-        let shouldResetOffset = resetScrollToTop
+        let oldSections = oldSnapshot.sectionIdentifiers
+        let newSections = snapshot.sectionIdentifiers
+        let replacedSkeletonOrItems = (oldSections.contains(.skeletons) != newSections.contains(.skeletons))
+            || (oldSections.contains(.items) != newSections.contains(.items))
+        let isSkeletonToItems = oldSections.contains(.skeletons) && newSections.contains(.items)
+        let shouldResetOffset = (resetScrollToTop || (isSkeletonToItems && !collectionView.isDecelerating))
             && !refreshControl.isRefreshing
             && !collectionView.isTracking
             && !collectionView.isDragging
-            && !collectionView.isDecelerating
             && pendingScrollToItemID == nil
+        let usesFullReload = resetScrollToTop || replacedSkeletonOrItems
         performWithoutLayoutAnimations {
             if shouldResetOffset {
                 resetContentOffsetToTopIfNeeded()
             }
-            dataSource.apply(snapshot, animatingDifferences: false)
+            currentSections = newSections
+            if usesFullReload {
+                // Full dataset or section-topology swaps (skeletons <-> items, sort change)
+                // reset CompositionalLayout's self-sizing solver so stale cell heights cannot overlap.
+                dataSource.applySnapshotUsingReloadData(snapshot)
+            } else {
+                dataSource.apply(snapshot, animatingDifferences: false)
+            }
             if shouldResetOffset {
                 collectionView.layoutIfNeeded()
                 resetContentOffsetToTopIfNeeded()
             }
+        }
+        if usesFullReload || !oldSections.contains(.items) {
+            warmInitialPrefetchIfNeeded()
         }
     }
 
@@ -151,6 +174,7 @@ extension UIKitCommentFeedViewController {
     private func buildSnapshot(
         currentSnapshot: NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>,
         reconfigureKeys: [CommentFeedCellKey],
+        reloadKeys: Set<CommentFeedCellKey>,
         reconfigureAll: Bool
     ) -> NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>? {
         if !reconfigureAll, reconfigureKeys.isEmpty, snapshotStructureMatches(currentSnapshot) {
@@ -188,7 +212,9 @@ extension UIKitCommentFeedViewController {
                 existing.contains($0) && valid.contains($0) && seen.insert($0).inserted
             }
             if !targets.isEmpty {
-                snapshot.reconfigureItems(targets)
+                // Reconfiguration must return the same cell. A different registration requires reload.
+                snapshot.reloadItems(targets.filter(reloadKeys.contains))
+                snapshot.reconfigureItems(targets.filter { !reloadKeys.contains($0) })
                 hasReconfigureTargets = true
             }
         }
@@ -217,14 +243,14 @@ extension UIKitCommentFeedViewController {
 
         var keys: [CommentFeedCellKey] = []
         for id in orderedHeaderIDs {
-            let item = headerByID[id]
-            let isUnkeyed = item?.hasExplicitFingerprint == false
-            if isUnkeyed || input.oldHeaderByID[id]?.fingerprint != item?.fingerprint {
+            if headerByID[id]?.needsUpdate(from: input.oldHeaderByID[id]) == true {
                 keys.append(.header(id))
             }
         }
-        for id in orderedItemIDs where input.oldItemByID[id] != nil && input.oldItemByID[id]?.fingerprint != itemByID[id]?.fingerprint {
-            keys.append(.item(id))
+        for id in orderedItemIDs {
+            if let previous = input.oldItemByID[id], itemByID[id]?.needsUpdate(from: previous) == true {
+                keys.append(.item(id))
+            }
         }
         if input.oldConfig.highlightedItemID != input.newConfig.highlightedItemID {
             for targetID in [input.oldConfig.highlightedItemID, input.newConfig.highlightedItemID].compactMap({ $0 }) {
@@ -334,7 +360,10 @@ private extension UIKitCommentFeedViewController {
         return max(horizontal, ((effectiveWidth - column) / 2).rounded(.down))
     }
 
-    func configureHostedCell(_ cell: UICollectionViewCell, for key: CommentFeedCellKey) {
+}
+
+extension UIKitCommentFeedViewController {
+    func configureNativeCell(_ cell: UICollectionViewCell, for key: CommentFeedCellKey) {
         cell.backgroundColor = .clear
         cell.contentView.backgroundColor = .clear
         cell.clipsToBounds = false
@@ -347,7 +376,17 @@ private extension UIKitCommentFeedViewController {
         case .item(let id): isItem = true; nativeItem = itemByID[id]
         case .footer, .skeleton: isItem = false; nativeItem = nil
         }
-        if let nativeItem, let row = nativeItem.makeNativeRow?() {
+        guard let nativeItem else {
+            if case .footer = key, let nativeFooter = config.nativeFooter {
+                cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: nativeFooter)
+            } else {
+                cell.contentConfiguration = nil
+            }
+            return
+        }
+        switch nativeItem.content {
+        case .row(let makeRow):
+            let row = makeRow()
             let gap: CGFloat = config.itemSpacing <= 10 ? 10 : 14
             let usesDividers = isItem && config.showsItemDividers
             let divider = usesDividers && nativeItem.id != orderedItemIDs.last
@@ -371,136 +410,83 @@ private extension UIKitCommentFeedViewController {
                 bottomInset: divider ? gap : 0,
                 initialWidth: currentColumnWidth
             )
-            return
-        }
-        if let makeView = nativeItem?.makeNativeView {
-            cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: makeView)
-            return
-        }
-
-        if case .footer = key, let nativeFooter = config.nativeFooter {
-            cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: nativeFooter)
-            return
-        }
-
-        let body: AnyView? = switch key {
-        case .header(let id):
-            headerByID[id]?.makeContent?()
-        case .item(let id):
-            itemByID[id].flatMap { item -> AnyView? in
-                guard let content = item.makeContent?() else { return nil }
-                let isHighlighted = config.highlightedItemID == id
-                let isFirst = id == orderedItemIDs.first
-                let showsDivider = config.showsItemDividers && id != orderedItemIDs.last
-                return AnyView(decoratedItemView(
-                    content,
-                    isHighlighted: isHighlighted,
-                    isFirst: isFirst,
-                    showsBottomDivider: showsDivider
-                ))
+        case .view(let makeView, let updateView):
+            guard isItem else {
+                cell.contentConfiguration = NativeCommentChromeConfiguration(updateView: updateView, makeView: makeView)
+                return
             }
-        case .footer:
-            config.footerContent
-        case .skeleton:
-            nil
+            let highlighted = config.highlightedItemID == nativeItem.id
+            let dividers = config.showsItemDividers
+            let gap: CGFloat = config.itemSpacing <= 10 ? 8 : 10
+            let top = dividers && nativeItem.id != orderedItemIDs.first ? gap : 0
+            let bottom = dividers && nativeItem.id != orderedItemIDs.last ? gap : 0
+            let inset = config.dividerLeadingInset
+            let scale = max(1, hostEnvironment.snapshot.displayScale)
+            cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: {
+                let view = makeView()
+                guard highlighted || top > 0 || bottom > 0 else { return view }
+                return Self.decorate(view, highlighted: highlighted, top: top, bottom: bottom,
+                                     dividerInset: inset, pixel: 1 / scale)
+            })
         }
-        guard let body else {
-            cell.contentConfiguration = nil
-            return
-        }
-        let env = hostEnvironment
-        let width = resolvedRowColumnWidth
-        let openURL = OpenURLAction { [weak self] url in
-            guard let action = self?.hostEnvironment.openURL else { return .systemAction }
-            action(url)
-            return .handled
-        }
-        let liveContentLinkContext: ContentLinkContext? = env.contentLinkContext.map { current in
-            current.forwarded(
-                isCurrent: { [weak self] in
-                    self?.hostEnvironment.contentLinkContext?.isCurrent() ?? false
-                },
-                beforeNavigate: { [weak self] in
-                    self?.hostEnvironment.contentLinkContext?.beforeNavigate()
-                }
-            )
-        }
-        cell.contentConfiguration = UIHostingConfiguration {
-            body
-                .modifier(CommentFeedHostedEnvironmentModifier(
-                    snapshot: env.snapshot,
-                    rawEnvironment: env.rawEnvironment,
-                    resolvedColumnWidth: width,
-                    coordinator: env.coordinator,
-                    noticeCenter: env.noticeCenter,
-                    contentLinkContext: liveContentLinkContext,
-                    openURL: openURL
-                ))
-        }
-        .margins(.all, 0)
-        .background(.clear)
     }
 
-    @ViewBuilder
-    func decoratedItemView(
-        _ base: AnyView,
-        isHighlighted: Bool,
-        isFirst: Bool,
-        showsBottomDivider: Bool
-    ) -> some View {
-        let halfGap: CGFloat = config.itemSpacing <= 10 ? 8 : 10
-        VStack(alignment: .leading, spacing: 0) {
-            base
-                .background {
-                    if isHighlighted {
-                        RoundedRectangle(cornerRadius: AppRadius.control)
-                            .fill(Color.biliAccent.opacity(0.14))
-                            .padding(-6)
-                    }
-                }
-                .padding(.top, (config.showsItemDividers && !isFirst) ? halfGap : 0)
-            if showsBottomDivider {
-                Divider()
-                    .opacity(0.45)
-                    .padding(.top, halfGap)
-                    .padding(.leading, config.dividerLeadingInset)
-            }
+    private static func decorate(_ view: UIView, highlighted: Bool, top: CGFloat, bottom: CGFloat,
+                                 dividerInset: CGFloat, pixel: CGFloat) -> UIView {
+        let container = UIView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            view.topAnchor.constraint(equalTo: container.topAnchor, constant: top),
+        ])
+        if highlighted {
+            let fill = UIView()
+            fill.translatesAutoresizingMaskIntoConstraints = false
+            fill.isUserInteractionEnabled = false
+            fill.backgroundColor = UIColor.biliAccent.withAlphaComponent(0.14)
+            fill.layer.cornerRadius = AppRadius.control
+            fill.layer.cornerCurve = .continuous
+            container.insertSubview(fill, belowSubview: view)
+            NSLayoutConstraint.activate([
+                fill.topAnchor.constraint(equalTo: view.topAnchor, constant: -6),
+                fill.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: 6),
+                fill.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: -6),
+                fill.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: 6),
+            ])
         }
-    }
-}
-
-private struct CommentFeedHostedEnvironmentModifier: ViewModifier {
-    let snapshot: CommentFeedEnvironmentSnapshot
-    let rawEnvironment: EnvironmentValues
-    let resolvedColumnWidth: CGFloat?
-    let coordinator: AppCoordinator?
-    let noticeCenter: AppNoticeCenter?
-    let contentLinkContext: ContentLinkContext?
-    let openURL: OpenURLAction
-
-    func body(content: Content) -> some View {
-        content
-            .environment(\.self, rawEnvironment)
-            .environment(\.colorScheme, snapshot.colorScheme)
-            .environment(\.dynamicTypeSize, snapshot.dynamicTypeSize)
-            .environment(\.horizontalSizeClass, snapshot.horizontalSizeClass)
-            .environment(\.appSurface, snapshot.appSurface)
-            .environment(\.layoutDirection, snapshot.layoutDirection)
-            .environment(\.displayScale, snapshot.displayScale)
-            .environment(\.locale, snapshot.locale)
-            .environment(\.contentLinkDefersToParent, snapshot.contentLinkDefersToParent)
-            .environment(\.navigationZoomNamespace, snapshot.navigationZoomNamespace)
-            .environment(\.contentLinkContext, contentLinkContext)
-            .environment(\.openURL, openURL)
-            .environment(\.appNoticeCenter, noticeCenter)
-            .rowCardColumnWidth(resolvedColumnWidth)
-            .environment(coordinator)
+        if bottom > 0 {
+            let line = UIView()
+            line.translatesAutoresizingMaskIntoConstraints = false
+            line.isUserInteractionEnabled = false
+            line.backgroundColor = .separator
+            line.alpha = 0.45
+            container.addSubview(line)
+            NSLayoutConstraint.activate([
+                line.topAnchor.constraint(equalTo: view.bottomAnchor, constant: bottom),
+                line.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: dividerInset),
+                line.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                line.heightAnchor.constraint(equalToConstant: pixel),
+                line.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+        } else {
+            view.bottomAnchor.constraint(equalTo: container.bottomAnchor).isActive = true
+        }
+        return container
     }
 }
 
 @MainActor
 final class UIKitCommentFeedCell: UICollectionViewCell {
     private static let sizingLog = Logger(subsystem: "com.swiftpili.app", category: "CommentFeedSizing")
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        let row = contentView as? NativeCommentRow
+            ?? contentView.subviews.lazy.compactMap { $0 as? NativeCommentRow }.first
+        row?.prepareMediaForReuse()
+    }
 
     override func preferredLayoutAttributesFitting(
         _ layoutAttributes: UICollectionViewLayoutAttributes

@@ -1,5 +1,4 @@
 import Kingfisher
-import SwiftUI
 import UIKit
 
 // MARK: - Normalized Episode Item Model
@@ -28,82 +27,6 @@ struct UIKitVideoEpisodeItem: Equatable {
 }
 
 // MARK: - Pure UIKit Episode Collection View (List + Grid)
-
-/// Pure UIKit `UICollectionView` backing both `VideoDetailPartsSheet` and
-/// `VideoDetailUGCSeasonSheet` in both `.list` and `.grid` display modes.
-/// Eliminates SwiftUI `List` / `LazyVGrid` / `ScrollViewReader` overhead on
-/// 50–300+ episode collections and scrolls immediately to the active episode.
-struct UIKitVideoEpisodeCollectionView: View {
-    let items: [UIKitVideoEpisodeItem]
-    let displayMode: VideoEpisodeDrawerDisplayMode
-    let gridColumnCount: Int
-    let scrollToActiveID: String?
-    var scrollContextKey: String = ""
-    let onSelectIndex: (Int) -> Void
-
-    @State private var bottomSafeAreaInset: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateBottomInset(proxy.safeAreaInsets.bottom) }
-                    .onChange(of: proxy.safeAreaInsets.bottom) { _, inset in
-                        updateBottomInset(inset)
-                    }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            VideoEpisodeCollectionRepresentable(
-                items: items,
-                displayMode: displayMode,
-                gridColumnCount: gridColumnCount,
-                scrollToActiveID: scrollToActiveID,
-                scrollContextKey: scrollContextKey,
-                desiredBottomSafeAreaInset: bottomSafeAreaInset,
-                onSelectIndex: onSelectIndex
-            )
-            .ignoresSafeArea(.container, edges: .bottom)
-        }
-    }
-
-    private func updateBottomInset(_ inset: CGFloat) {
-        let clamped = max(0, inset)
-        if abs(bottomSafeAreaInset - clamped) > 0.5 {
-            bottomSafeAreaInset = clamped
-        }
-    }
-}
-
-private struct VideoEpisodeCollectionRepresentable: UIViewControllerRepresentable {
-    let items: [UIKitVideoEpisodeItem]
-    let displayMode: VideoEpisodeDrawerDisplayMode
-    let gridColumnCount: Int
-    let scrollToActiveID: String?
-    let scrollContextKey: String
-    let desiredBottomSafeAreaInset: CGFloat
-    let onSelectIndex: (Int) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeUIViewController(context: Context) -> VideoEpisodeCollectionViewController {
-        VideoEpisodeCollectionViewController()
-    }
-
-    func updateUIViewController(_ controller: VideoEpisodeCollectionViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            items: items,
-            displayMode: displayMode,
-            gridColumnCount: gridColumnCount,
-            scrollToActiveID: scrollToActiveID,
-            scrollContextKey: scrollContextKey,
-            desiredBottomSafeAreaInset: desiredBottomSafeAreaInset,
-            onSelectIndex: onSelectIndex
-        )
-    }
-}
 
 @MainActor
 final class VideoEpisodeCollectionViewController: UIViewController,
@@ -175,8 +98,9 @@ final class VideoEpisodeCollectionViewController: UIViewController,
     }
 
     private func syncAdditionalSafeAreaInsets() {
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, desiredBottomSafeAreaInset - naturalBottom)
+        let desiredAdditional = CollectionBottomInset.additional(
+            required: desiredBottomSafeAreaInset, safeArea: view.safeAreaInsets.bottom, applied: additionalSafeAreaInsets.bottom
+        )
         if abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 {
             additionalSafeAreaInsets.bottom = desiredAdditional
         }
@@ -282,9 +206,18 @@ final class VideoEpisodeCollectionViewController: UIViewController,
         }
     }
 
+    static func readableColumns(preferred: Int, width: CGFloat, traits: UITraitCollection) -> Int {
+        guard width.isFinite, width > 32, !traits.preferredContentSizeCategory.isAccessibilityCategory else { return 1 }
+        let minimum = UIFontMetrics(forTextStyle: .caption1).scaledValue(for: preferred >= 4 ? 72 : 136,
+                                                                         compatibleWith: traits)
+        // 16 pt margins and a 10 pt gap between adjacent cells.
+        let capacity = floor((width - 32 + 10) / (minimum + 10))
+        return max(1, Int(min(CGFloat(max(1, preferred)), capacity)))
+    }
+
     private func makeLayout() -> UICollectionViewCompositionalLayout {
         let mode = displayMode
-        let columns = max(1, gridColumnCount)
+        let preferredColumns = max(1, gridColumnCount)
         return UICollectionViewCompositionalLayout { [weak self] _, env in
             switch mode {
             case .list:
@@ -304,6 +237,8 @@ final class VideoEpisodeCollectionViewController: UIViewController,
                 return section
 
             case .grid:
+                let columns = Self.readableColumns(preferred: preferredColumns,
+                    width: env.container.effectiveContentSize.width, traits: env.traitCollection)
                 let rowHeight = self?.estimatedGridRowHeight(for: env.traitCollection) ?? 72
                 let itemSize = NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0 / CGFloat(columns)),
@@ -323,7 +258,7 @@ final class VideoEpisodeCollectionViewController: UIViewController,
                 let section = NSCollectionLayoutSection(group: group)
                 section.interGroupSpacing = 10
                 section.contentInsets = NSDirectionalEdgeInsets(
-                    top: 16,
+                    top: 10,
                     leading: 16,
                     bottom: max(16, AppSpacing.l),
                     trailing: 16
@@ -354,8 +289,7 @@ final class VideoEpisodeCollectionViewController: UIViewController,
                 badge: badge,
                 title: title,
                 durationText: durationText,
-                isCurrent: item.isCurrent,
-                showsDivider: indexPath.item < items.count - 1
+                isCurrent: item.isCurrent
             )
             return cell
 
@@ -384,8 +318,7 @@ final class VideoEpisodeCollectionViewController: UIViewController,
                 metaText: metaText,
                 coverURL: coverURL,
                 durationText: durationText,
-                isCurrent: item.isCurrent,
-                showsDivider: indexPath.item < items.count - 1
+                isCurrent: item.isCurrent
             )
             return cell
 
@@ -423,7 +356,6 @@ private final class PartListEpisodeCell: UICollectionViewCell {
     private let titleLabel = UILabel()
     private let durationLabel = UILabel()
     private let waveformIcon = UIImageView()
-    private let divider = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -440,7 +372,11 @@ private final class PartListEpisodeCell: UICollectionViewCell {
         )
         badgeLabel.translatesAutoresizingMaskIntoConstraints = false
         badgeContainer.addSubview(badgeLabel)
+        let badgeWidth = badgeContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 46)
+        badgeWidth.priority = .defaultHigh
+        badgeLabel.textAlignment = .center
         NSLayoutConstraint.activate([
+            badgeWidth,
             badgeLabel.topAnchor.constraint(equalTo: badgeContainer.topAnchor, constant: 4),
             badgeLabel.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: -4),
             badgeLabel.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 8),
@@ -470,23 +406,15 @@ private final class PartListEpisodeCell: UICollectionViewCell {
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 10
+        row.setCustomSpacing(14, after: badgeContainer)
         row.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(row)
-
-        divider.backgroundColor = .separator.withAlphaComponent(0.35)
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(divider)
 
         NSLayoutConstraint.activate([
             row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
             row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
             row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-
-            divider.heightAnchor.constraint(equalToConstant: 0.5),
-            divider.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            divider.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            divider.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
         ])
     }
 
@@ -518,8 +446,7 @@ private final class PartListEpisodeCell: UICollectionViewCell {
         badge: String,
         title: String,
         durationText: String?,
-        isCurrent: Bool,
-        showsDivider: Bool
+        isCurrent: Bool
     ) {
         let accent = UIColor.biliAccent
         contentView.backgroundColor = isCurrent ? accent.withAlphaComponent(0.10) : .clear
@@ -530,7 +457,7 @@ private final class PartListEpisodeCell: UICollectionViewCell {
 
         let subheadlineSize = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection).pointSize
         titleLabel.font = .systemFont(ofSize: subheadlineSize, weight: isCurrent ? .semibold : .regular)
-        titleLabel.textColor = isCurrent ? accent : .label
+        titleLabel.textColor = .label
         titleLabel.text = title
 
         durationLabel.text = durationText
@@ -538,7 +465,6 @@ private final class PartListEpisodeCell: UICollectionViewCell {
 
         waveformIcon.tintColor = accent
         waveformIcon.isHidden = !isCurrent
-        divider.isHidden = !showsDivider
 
         isAccessibilityElement = true
         accessibilityTraits = isCurrent ? [.button, .selected] : [.button]
@@ -558,7 +484,6 @@ private final class PartGridEpisodeCell: UICollectionViewCell {
     private let badgeLabel = UILabel()
     private let durationLabel = UILabel()
     private let subtitleLabel = UILabel()
-    private var isCurrentState = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -567,7 +492,6 @@ private final class PartGridEpisodeCell: UICollectionViewCell {
 
         cardView.layer.cornerRadius = AppRadius.control
         cardView.layer.cornerCurve = .continuous
-        cardView.layer.borderWidth = AppStroke.hairlineWidth
         cardView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(cardView)
 
@@ -617,15 +541,12 @@ private final class PartGridEpisodeCell: UICollectionViewCell {
             cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
 
-            vStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 10),
+            vStack.topAnchor.constraint(greaterThanOrEqualTo: cardView.topAnchor, constant: 10),
+            vStack.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
             vStack.bottomAnchor.constraint(lessThanOrEqualTo: cardView.bottomAnchor, constant: -10),
             vStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
             vStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
         ])
-
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: PartGridEpisodeCell, _) in
-            self.applyCardSurface()
-        }
     }
 
     @available(*, unavailable)
@@ -661,17 +582,6 @@ private final class PartGridEpisodeCell: UICollectionViewCell {
         }
     }
 
-    private func applyCardSurface() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        let accent = UIColor.biliAccent
-        cardView.backgroundColor = isCurrentState
-            ? accent.withAlphaComponent(0.14)
-            : .secondarySystemBackground
-        cardView.layer.borderColor = isCurrentState
-            ? accent.withAlphaComponent(isDark ? 0.45 : 0.25).cgColor
-            : (isDark ? UIColor.white.withAlphaComponent(0.10) : UIColor.black.withAlphaComponent(0.08)).cgColor
-    }
-
     func configure(
         badge: String,
         subtitle: String,
@@ -679,9 +589,8 @@ private final class PartGridEpisodeCell: UICollectionViewCell {
         durationText: String?,
         isCurrent: Bool
     ) {
-        self.isCurrentState = isCurrent
         let accent = UIColor.biliAccent
-        applyCardSurface()
+        cardView.backgroundColor = isCurrent ? accent.withAlphaComponent(0.14) : .quaternarySystemFill
 
         playIcon.isHidden = !isCurrent
         playIcon.tintColor = accent
@@ -698,13 +607,13 @@ private final class PartGridEpisodeCell: UICollectionViewCell {
             weight: .regular
         )
         durationLabel.text = durationText
-        durationLabel.textColor = isCurrent ? accent.withAlphaComponent(0.85) : .secondaryLabel
+        durationLabel.textColor = .secondaryLabel
         durationLabel.isHidden = (durationText ?? "").isEmpty
 
         subtitleLabel.font = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
         subtitleLabel.isHidden = !showsSubtitle
         subtitleLabel.text = subtitle.isEmpty ? " " : subtitle
-        subtitleLabel.textColor = isCurrent ? accent : .secondaryLabel
+        subtitleLabel.textColor = isCurrent ? .label : .secondaryLabel
 
         isAccessibilityElement = true
         accessibilityTraits = isCurrent ? [.button, .selected] : [.button]
@@ -727,7 +636,6 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
     private let titleLabel = UILabel()
     private let metaLabel = UILabel()
     private let waveformIcon = UIImageView()
-    private let divider = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -783,7 +691,8 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
         ])
 
         titleLabel.numberOfLines = 2
-        metaLabel.font = .preferredFont(forTextStyle: .caption2)
+        metaLabel.font = .preferredFont(forTextStyle: .caption1)
+        metaLabel.adjustsFontForContentSizeCategory = true
         metaLabel.textColor = .secondaryLabel
         metaLabel.numberOfLines = 1
 
@@ -804,24 +713,15 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
         let row = UIStackView(arrangedSubviews: [thumbContainer, textStack, waveformIcon])
         row.axis = .horizontal
         row.alignment = .center
-        row.spacing = 12
+        row.spacing = 14
         row.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(row)
 
-        divider.backgroundColor = .separator.withAlphaComponent(0.35)
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(divider)
-
         NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
-            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
             row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-
-            divider.heightAnchor.constraint(equalToConstant: 0.5),
-            divider.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            divider.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            divider.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
         ])
     }
 
@@ -857,8 +757,7 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
         metaText: String,
         coverURL: String?,
         durationText: String?,
-        isCurrent: Bool,
-        showsDivider: Bool
+        isCurrent: Bool
     ) {
         let accent = UIColor.biliAccent
         contentView.backgroundColor = isCurrent ? accent.withAlphaComponent(0.10) : .clear
@@ -892,13 +791,13 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
 
         let subSize = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection).pointSize
         titleLabel.font = .systemFont(ofSize: subSize, weight: isCurrent ? .semibold : .medium)
-        titleLabel.textColor = isCurrent ? accent : .label
+        titleLabel.textColor = .label
         titleLabel.text = title
 
         metaLabel.text = metaText
+        metaLabel.isHidden = metaText.isEmpty
         waveformIcon.tintColor = accent
         waveformIcon.isHidden = !isCurrent
-        divider.isHidden = !showsDivider
 
         isAccessibilityElement = true
         accessibilityTraits = isCurrent ? [.button, .selected] : [.button]
@@ -918,7 +817,6 @@ private final class SeasonGridEpisodeCell: UICollectionViewCell {
     private let badgeLabel = UILabel()
     private let durationLabel = UILabel()
     private let titleLabel = UILabel()
-    private var isCurrentState = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -927,7 +825,6 @@ private final class SeasonGridEpisodeCell: UICollectionViewCell {
 
         cardView.layer.cornerRadius = AppRadius.control
         cardView.layer.cornerCurve = .continuous
-        cardView.layer.borderWidth = AppStroke.hairlineWidth
         cardView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(cardView)
 
@@ -977,15 +874,12 @@ private final class SeasonGridEpisodeCell: UICollectionViewCell {
             cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
 
-            vStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 10),
+            vStack.topAnchor.constraint(greaterThanOrEqualTo: cardView.topAnchor, constant: 10),
+            vStack.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
             vStack.bottomAnchor.constraint(lessThanOrEqualTo: cardView.bottomAnchor, constant: -10),
             vStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
             vStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
         ])
-
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: SeasonGridEpisodeCell, _) in
-            self.applyCardSurface()
-        }
     }
 
     @available(*, unavailable)
@@ -1021,26 +915,14 @@ private final class SeasonGridEpisodeCell: UICollectionViewCell {
         }
     }
 
-    private func applyCardSurface() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        let accent = UIColor.biliAccent
-        cardView.backgroundColor = isCurrentState
-            ? accent.withAlphaComponent(0.14)
-            : .secondarySystemBackground
-        cardView.layer.borderColor = isCurrentState
-            ? accent.withAlphaComponent(isDark ? 0.45 : 0.25).cgColor
-            : (isDark ? UIColor.white.withAlphaComponent(0.10) : UIColor.black.withAlphaComponent(0.08)).cgColor
-    }
-
     func configure(
         badge: String,
         title: String,
         durationText: String?,
         isCurrent: Bool
     ) {
-        self.isCurrentState = isCurrent
         let accent = UIColor.biliAccent
-        applyCardSurface()
+        cardView.backgroundColor = isCurrent ? accent.withAlphaComponent(0.14) : .quaternarySystemFill
 
         playIcon.isHidden = !isCurrent
         playIcon.tintColor = accent
@@ -1057,12 +939,12 @@ private final class SeasonGridEpisodeCell: UICollectionViewCell {
             weight: .regular
         )
         durationLabel.text = durationText
-        durationLabel.textColor = isCurrent ? accent.withAlphaComponent(0.85) : .secondaryLabel
+        durationLabel.textColor = .secondaryLabel
         durationLabel.isHidden = (durationText ?? "").isEmpty
 
         let captionSize = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection).pointSize
         titleLabel.font = .systemFont(ofSize: captionSize, weight: isCurrent ? .semibold : .regular)
-        titleLabel.textColor = isCurrent ? accent : .label
+        titleLabel.textColor = .label
         titleLabel.text = title
 
         isAccessibilityElement = true

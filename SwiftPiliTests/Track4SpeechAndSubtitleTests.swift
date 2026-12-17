@@ -2,6 +2,7 @@ import AVFoundation
 import CoreFoundation
 import Foundation
 import Testing
+import UIKit
 @testable import SwiftPili
 
 // MARK: - Track 4: SRT/VTT Parser
@@ -107,6 +108,230 @@ struct Track4SubtitleParserTests {
 @Suite("Track 4: SubtitleStylePreferences Persistence")
 @MainActor
 struct Track4SubtitleStylePreferencesTests {
+    @Test func subtitleDefaultsShowLanguageMenusAfterEnablingCloud() throws {
+        let suite = "com.swiftpili.tests.subtitleForm.\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let prefs = SubtitleStylePreferences(defaults: store)
+        let form = PlayerSettingsFormController()
+        form.view.frame = CGRect(x: 0, y: 0, width: 348, height: 640)
+        func render() {
+            form.configure(PlayerFormSection.subtitleDefaults(player: .shared, preferences: prefs), overlay: false) { true }
+            form.tableView.layoutIfNeeded()
+        }
+        render()
+        #expect(form.tableView.numberOfRows(inSection: 0) == 2)
+        let first = try #require(form.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+        let content = try #require(first.contentConfiguration as? UIListContentConfiguration)
+        #expect(content.image != nil)
+        let toggle = try #require(first.accessoryView as? UISwitch)
+        #expect(toggle.accessibilityIdentifier == "settings.subtitles.autoEnableCloud")
+        toggle.isOn = true
+        toggle.sendActions(for: .valueChanged)
+        render()
+        #expect(prefs.autoEnableCloudSubtitles)
+        #expect(form.tableView.numberOfRows(inSection: 0) == 4)
+        let second = try #require(form.tableView.cellForRow(at: IndexPath(row: 1, section: 0)))
+        let menu = try #require(second.contentView.subviews.compactMap { $0 as? UIButton }.first)
+        #expect(menu.accessibilityIdentifier == "settings.subtitles.primaryLanguage")
+        #expect(menu.menu?.children.count == SubtitlePreferredLanguage.allCases.count)
+        #expect(menu.accessibilityValue == prefs.preferredPrimaryLanguage.label)
+    }
+
+    @Test func subtitleAppearanceKeepsDistinctStepsAndResetScope() throws {
+        let suite = "com.swiftpili.tests.subtitleAppearance.\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let prefs = SubtitleStylePreferences(defaults: store)
+        prefs.autoEnableCloudSubtitles = true
+        for inPlayer in [true, false] {
+            let rows = PlayerFormSection.subtitleAppearance(preferences: prefs, inPlayer: inPlayer).rows
+            try #require(rows.count == 5)
+            guard case let .adjustment(value, _, step, stepper, format, change) = rows[2].control,
+                  case let .adjustment(_, _, bottomStep, _, _, offset) = rows[3].control else {
+                Issue.record("Missing opacity or offset control")
+                return
+            }
+            #expect(format(value) == "55%")
+            #expect(step == 5 && stepper == inPlayer)
+            #expect(bottomStep == (inPlayer ? 4 : 2))
+            change(65)
+            offset(32)
+            #expect(prefs.backgroundOpacity == 0.65 && prefs.bottomOffset == 32)
+            prefs.backgroundStyle = .solidBox
+            let updated = PlayerFormSection.subtitleAppearance(preferences: prefs, inPlayer: inPlayer).rows
+            try #require(updated.count == 4 && updated[3].enabled)
+            guard case let .button(reset) = updated[3].control else { Issue.record("Missing reset"); return }
+            reset()
+            #expect(prefs.backgroundStyle == .translucentBox && prefs.bottomOffset == 0)
+            #expect(prefs.autoEnableCloudSubtitles)
+        }
+    }
+
+    @MainActor
+    @Test func staleSubtitleClosePreservesReplacementHold() {
+        let panels = PlayerMorePanelController()
+        let old = UUID()
+        let next = UUID()
+        #expect(panels.present(.subtitles(old)))
+        #expect(panels.finishNative(old))
+        #expect(panels.present(.subtitles(next)))
+        #expect(!panels.finishNative(old))
+        #expect(panels.native?.id == next)
+        #expect(PlayerMoreSheetPolicy.shouldHoldControls(
+            isMenuPresented: false, hasActiveOwnedSubSheet: panels.occupied
+        ))
+    }
+
+    @Test func subtitleFormRetiresWhenPlaybackGenerationChanges() async {
+        let player = PlayerViewModel.shared
+        let generation = player.session.loadGeneration
+        defer { player.session.loadGeneration = generation }
+        let form = PlayerSubtitleFormController(player: player, overlay: false)
+        var closed = 0
+        form.onClose = { closed += 1 }
+        form.loadViewIfNeeded()
+        #expect(form.tableView.numberOfSections > 0)
+        player.session.loadGeneration += 1
+        await Task.yield()
+        #expect(closed == 1)
+        #expect(form.tableView.numberOfSections == 0)
+        #expect(form.onClose == nil)
+    }
+
+    @Test func sameTitleCanSwitchBetweenSettingAndSlider() throws {
+        let form = PlayerSettingsFormController()
+        form.view.frame = CGRect(x: 0, y: 0, width: 344, height: 400)
+        func render(_ control: PlayerFormRow.Control) throws -> UITableViewCell {
+            form.configure([.init(rows: [.init(title: "Value", control: control)])], overlay: false) { true }
+            form.tableView.layoutIfNeeded()
+            return try #require(form.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+        }
+        let text = try render(.text("1"))
+        let adjustment = try render(.adjustment(1, 0...10, 1, stepper: false, { String($0) }, { _ in }))
+        #expect(text !== adjustment)
+        #expect(adjustment is PlayerAdjustmentCell)
+        let toggle = try render(.toggle(true) { _ in })
+        #expect(toggle.accessoryView is UISwitch)
+    }
+
+    @Test func subtitleTracksKeepSymbolsAndEmptyCloudShowsBubble() throws {
+        let form = PlayerSettingsFormController()
+        form.view.frame = CGRect(x: 0, y: 0, width: 344, height: 400)
+        var rows = ["doc.text", "waveform"].map { symbol in
+            PlayerFormRow(title: symbol, symbol: symbol,
+                          control: .track(selected: true, remove: nil, select: {}))
+        }
+        rows.append(PlayerSubtitleFormController.emptyCloudRow)
+        form.configure([.init(rows: rows)], overlay: false) { true }
+        form.tableView.layoutIfNeeded()
+        for (index, symbol) in ["doc.text", "waveform", "captions.bubble"].enumerated() {
+            let cell = try #require(form.tableView.cellForRow(at: IndexPath(row: index, section: 0)))
+            let content = try #require(cell.contentConfiguration as? UIListContentConfiguration)
+            #expect(content.image == UIImage(systemName: symbol))
+            if index < 2 {
+                #expect((cell.accessoryView as? UIImageView)?.image == UIImage(systemName: "checkmark"))
+            } else {
+                #expect(cell.accessoryView == nil)
+            }
+        }
+    }
+
+    @Test func subtitleTrackDeleteRejectsReusedAndDetachedButtons() throws {
+        let form = PlayerSettingsFormController()
+        form.view.frame = CGRect(x: 0, y: 0, width: 344, height: 400)
+        var removed: [Int] = []
+        func render(_ id: Int) throws -> UIButton {
+            let track = PlayerFormRow(title: "same.srt", symbol: "doc.text", identifier: "local.\(id)", control: .track(selected: id == 1,
+                remove: { removed.append(id) }, select: { Issue.record("Remove must not select the track") }))
+            form.configure([.init(rows: [track])], overlay: true) { true }
+            form.tableView.layoutIfNeeded()
+            let cell = try #require(form.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+            let select = try #require(cell.contentView.subviews.compactMap { $0 as? UIButton }.first)
+            #expect(select.accessibilityTraits.contains(.selected) == (id == 1))
+            #expect(select.accessibilityIdentifier == "local.\(id)")
+            if id == 1 {
+                let stack = try #require(cell.accessoryView as? UIStackView)
+                #expect((stack.arrangedSubviews.first as? UIImageView)?.image == UIImage(systemName: "checkmark"))
+                return try #require(stack.arrangedSubviews.last as? UIButton)
+            }
+            return try #require(cell.accessoryView as? UIButton)
+        }
+        let old = try render(1)
+        let current = try render(2)
+        old.sendActions(for: .primaryActionTriggered)
+        current.sendActions(for: .primaryActionTriggered)
+        form.detach()
+        current.sendActions(for: .primaryActionTriggered)
+        #expect(removed == [2])
+    }
+
+    @Test func captionReusesLabelsAcrossTrackChanges() throws {
+        let view = SubtitleCaptionView()
+        let labels = view.subviews.compactMap { $0 as? UILabel }
+        try #require(labels.count == 2)
+        view.configure(primary: "  主字幕\n", secondary: "Translation", fullscreen: true,
+                       scale: .extraLarge, background: .noneWithStroke, opacity: 0.5)
+        #expect(labels[0].text == "主字幕")
+        #expect(labels[0].font.pointSize == 28)
+        #expect(labels[1].text == "Translation")
+        #expect(view.backgroundColor == .clear)
+        view.frame.size = view.sizeThatFits(CGSize(width: 320, height: 300))
+        view.layoutIfNeeded()
+        let frames = labels.map { $0.convert($0.bounds, to: view) }
+        #expect(frames[0].minX == 4 && frames[0].minY == 2)
+        #expect(frames[0].maxY + 4 == frames[1].minY)
+        #expect(frames[1].maxY + 2 == view.bounds.height)
+        for label in labels {
+            #expect(label.attributedText?.attribute(.strokeWidth, at: 0, effectiveRange: nil) == nil)
+            #expect(label.attributedText?.attribute(.strokeColor, at: 0, effectiveRange: nil) == nil)
+            let tight = try #require(label.superview)
+            let halo = try #require(tight.superview)
+            #expect(halo.superview === view)
+            #expect(label.isAccessibilityElement && !tight.isAccessibilityElement && !halo.isAccessibilityElement)
+            #expect(label.layer.shadowOpacity == 0.95 && label.layer.shadowRadius == 1.2)
+            #expect(label.layer.shadowOffset == CGSize(width: 0, height: 1))
+            #expect(tight.layer.shadowOpacity == 0.9 && tight.layer.shadowRadius == 0.6)
+            #expect(halo.layer.shadowOpacity == 0.75 && halo.layer.shadowRadius == 3)
+            #expect(tight.layer.shadowOffset == .zero && halo.layer.shadowOffset == .zero)
+        }
+        let firstHalo = try #require(labels[0].superview?.superview)
+        view.configure(primary: nil, secondary: "Only", fullscreen: false,
+                       scale: .small, background: .solidBox, opacity: 0)
+        #expect(view.subviews.count == 2 && labels.allSatisfy { $0.superview === view })
+        #expect(labels[0].isHidden && labels[0].text == nil)
+        #expect(labels[1].font.pointSize == 10)
+        #expect(labels[1].layer.shadowOpacity == 0.45 && labels[1].layer.shadowRadius == 1)
+        #expect(labels[1].layer.shadowOffset == CGSize(width: 0, height: 0.5))
+        #expect(labels[1].attributedText?.attribute(.strokeWidth, at: 0, effectiveRange: nil) == nil)
+        #expect(view.backgroundColor == .black)
+        view.configure(primary: "Back", secondary: nil, fullscreen: false,
+                       scale: .standard, background: .noneWithStroke, opacity: 0)
+        #expect(labels[0].superview?.superview === firstHalo && firstHalo.superview === view)
+        #expect(labels[0].text == "Back" && labels[1].isHidden)
+        view.configure(primary: " \n", secondary: nil, fullscreen: false,
+                       scale: .standard, background: .solidBox, opacity: 1)
+        #expect(view.isHidden && labels[1].text == nil)
+        #expect(view.sizeThatFits(CGSize(width: 320, height: 200)) == .zero)
+    }
+
+    @Test func bilingualCaptionWrapsAndClampsOpacity() throws {
+        let view = SubtitleCaptionView()
+        view.configure(primary: "一段需要在窄屏幕上换行的主字幕", secondary: "A second line of translated text",
+                       fullscreen: false, scale: .standard, background: .translucentBox, opacity: -1)
+        let narrow = view.sizeThatFits(CGSize(width: 104, height: 500))
+        let wide = view.sizeThatFits(CGSize(width: 400, height: 500))
+        #expect(narrow.width <= 104 && narrow.height > wide.height)
+        let alpha = try #require(view.backgroundColor?.cgColor.alpha)
+        #expect(abs(Double(alpha) - SubtitleStylePreferences.minBackgroundOpacity) < 0.0001)
+        view.frame = CGRect(origin: .zero, size: narrow)
+        view.layoutIfNeeded()
+        let labels = view.subviews.compactMap { $0 as? UILabel }
+        try #require(labels.count == 2)
+        #expect(labels.allSatisfy { $0.frame.height > $0.font.lineHeight && view.bounds.contains($0.frame) })
+        #expect(labels[0].frame.maxY + 2 == labels[1].frame.minY)
+    }
+
     @Test("Persists font scale, background style, clamped opacity, clamped bottom offset, and speech locale")
     func stylePreferencesRoundTripAndClamping() throws {
         let suiteName = "com.swiftpili.tests.subtitleStyle.\(UUID().uuidString)"
@@ -878,31 +1103,29 @@ struct Track4AudioPCMSubtitleTapTests {
         }
     }
 
-    @Test("Redesigned subtitle sheet and settings view maintain native picker and SettingsIcon design contracts")
-    func subtitleUIRedesignContracts() {
+    @Test("Subtitle sheet and global form preserve accessibility entry points and readable width")
+    func subtitleUIRedesignContracts() throws {
         let testFileURL = URL(fileURLWithPath: #filePath)
         let repoRoot = testFileURL.deletingLastPathComponent().deletingLastPathComponent()
         let sheetURL = repoRoot.appendingPathComponent("SwiftPili/Player/Subtitles/PlayerSubtitleSettingsSheet.swift")
-        let settingsURL = repoRoot.appendingPathComponent("SwiftPili/Features/Mine/Views/SubtitleSettingsView.swift")
+        let settingsURL = repoRoot.appendingPathComponent("SwiftPili/Features/Mine/Views/SettingsHubPageController.swift")
         let fm = FileManager.default
-        guard fm.fileExists(atPath: sheetURL.path), fm.fileExists(atPath: settingsURL.path) else {
-            return
-        }
+        guard fm.fileExists(atPath: repoRoot.appendingPathComponent("SwiftPili").path) else { return }
 
-        if let sheetSource = try? String(contentsOf: sheetURL, encoding: .utf8) {
+        do {
+            let sheetSource = try String(contentsOf: sheetURL, encoding: .utf8)
             #expect(!sheetSource.contains("trackRoleCapsuleButton"))
             #expect(sheetSource.contains("player.subtitles.primary.off"))
             #expect(sheetSource.contains("player.subtitles.secondaryPicker"))
             #expect(sheetSource.contains("player.subtitles.importButton"))
-            #expect(sheetSource.contains("player.subtitles.styleAndDefaults"))
+            let formURL = sheetURL.deletingLastPathComponent().appendingPathComponent("SubtitleSettingsForm.swift")
+            let formSource = try? String(contentsOf: formURL, encoding: .utf8)
+            #expect(formSource?.contains("player.subtitles.styleAndDefaults") == true)
         }
 
-        if let settingsSource = try? String(contentsOf: settingsURL, encoding: .utf8) {
-            #expect(!settingsSource.contains("previewSection"))
-            #expect(!settingsSource.contains("LinearGradient"))
-            #expect(settingsSource.contains("SettingsIcon(symbol:"))
-            #expect(settingsSource.contains(".readableFormWidth()"))
-        }
+        let settingsSource = try String(contentsOf: settingsURL, encoding: .utf8)
+        #expect(settingsSource.contains("form.configure(PlayerFormSection.subtitleDefaults("))
+        #expect(settingsSource.contains("column.widthAnchor.constraint(lessThanOrEqualToConstant: ReadableWidth.form)"))
     }
 }
 

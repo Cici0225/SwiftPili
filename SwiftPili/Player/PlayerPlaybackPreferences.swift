@@ -38,6 +38,40 @@ enum PlayerSpeedCapsulePersistence: String, CaseIterable, Identifiable, Sendable
     }
 }
 
+enum PlaybackRateOptions {
+    static let minimumKey = "player.minimumPlaybackRate"
+    static let maximumKey = "player.maximumPlaybackRate"
+    static let reverseEnabledKey = "player.reversePlaybackEnabled"
+
+    private static let forwardSteps: [Float] = [0.5, 1, 1.5, 2, 2.5, 3]
+    static let minimumChoices = forwardSteps.filter { $0 <= 1 }
+    static let maximumChoices = forwardSteps.filter { $0 >= 1 }
+
+    static func minimum(defaults: UserDefaults = .standard) -> Float {
+        let value = defaults.float(forKey: minimumKey)
+        return minimumChoices.contains(value) ? value : 0.5
+    }
+
+    static func maximum(defaults: UserDefaults = .standard) -> Float {
+        let value = defaults.float(forKey: maximumKey)
+        return maximumChoices.contains(value) ? value : 3
+    }
+
+    static func reverseEnabled(defaults: UserDefaults = .standard) -> Bool {
+        PlayerDefaultBool.resolve(key: reverseEnabledKey, defaultValue: true, defaults: defaults)
+    }
+
+    static func forwardRates(defaults: UserDefaults = .standard) -> [Float] {
+        let range = minimum(defaults: defaults)...maximum(defaults: defaults)
+        return forwardSteps.filter { range.contains($0) }
+    }
+
+    static func rates(defaults: UserDefaults = .standard) -> [Float] {
+        let forward = forwardRates(defaults: defaults)
+        return reverseEnabled(defaults: defaults) ? [-1] + forward : forward
+    }
+}
+
 enum PlayerPlaybackPreferences {
     static let ambientModeDefaultsKey = "player_ambient_mode_enabled"
     static let inAppMiniPlayerDefaultsKey = "in_app_mini_player_enabled"

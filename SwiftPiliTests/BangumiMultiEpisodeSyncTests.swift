@@ -5,6 +5,46 @@ import Testing
 @Suite("Bangumi Multi-Episode Sync, Sections & Queue Tests", .serialized)
 @MainActor
 struct BangumiMultiEpisodeSyncTests {
+    @Test func accountChangeStopsFollowBeforeStatusUpdate() async throws {
+        let vm = BangumiViewModel()
+        let season = try Self.makeSampleSeasonWithSectionsAndSeasons()
+        vm.configureLoadedSeason(season, seasonId: 41001, selectedEpisode: nil, lease: nil)
+        var account = BangumiViewModel.FollowAccount(mid: "1", identityRevision: 1, sessionGeneration: UUID())
+        vm.followAccount = { account }
+        var calls = 0
+        await vm.changeFollow(.status(.watching)) { action, id in
+            calls += 1
+            #expect(id == 41001)
+            guard case .follow = action else {
+                Issue.record("Unexpected status update after account switch")
+                return
+            }
+            #expect(vm.isUpdatingFollow)
+            account = .init(mid: "2", identityRevision: 2, sessionGeneration: UUID())
+        }
+        #expect(calls == 1)
+        #expect(!vm.isUpdatingFollow)
+        #expect(!vm.isFollowed)
+        #expect(vm.followStatus == nil)
+    }
+
+    @Test func staleFollowFailureCannotRollbackReloadedSeason() async throws {
+        let vm = BangumiViewModel()
+        let season = try Self.makeSampleSeasonWithSectionsAndSeasons()
+        let account = BangumiViewModel.FollowAccount(mid: "1", identityRevision: 1, sessionGeneration: UUID())
+        vm.followAccount = { account }
+        vm.configureLoadedSeason(season, seasonId: 41001, selectedEpisode: nil, lease: nil)
+        await vm.changeFollow(.follow) { _, _ in
+            vm.configureLoadedSeason(season, seasonId: 41001, selectedEpisode: nil, lease: nil)
+            vm.isFollowed = true
+            vm.followStatus = .watching
+            vm.isUpdatingFollow = true
+            throw CancellationError()
+        }
+        #expect(vm.isFollowed)
+        #expect(vm.followStatus == .watching)
+        #expect(vm.isUpdatingFollow)
+    }
 
     private static func decodeSeason(_ json: String) throws -> PGCSeasonInfo {
         try JSONDecoder().decode(PGCSeasonInfo.self, from: Data(json.utf8))

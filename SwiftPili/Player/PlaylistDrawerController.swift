@@ -1,0 +1,467 @@
+import Observation
+import UIKit
+
+@MainActor
+final class PlaylistDrawerController: UITableViewController {
+    private let player: PlayerViewModel
+    private var queue: PlaybackQueueContext?
+    private var playing = false
+    private var needsInitialScroll = true
+    private var closed = false
+    private weak var overlayHeader: UIStackView?
+    var onClose: (() -> Void)?
+
+    init(player: PlayerViewModel) {
+        self.player = player
+        super.init(style: .plain)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.backgroundColor = .clear
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 76
+        tableView.register(PlaylistDrawerCell.self, forCellReuseIdentifier: "item")
+        observeQueue()
+    }
+
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        guard needsInitialScroll, let queue, queue.currentItem != nil else { return }
+        needsInitialScroll = false
+        tableView.scrollToRow(at: IndexPath(row: queue.currentIndex, section: 0), at: .middle, animated: false)
+    }
+
+    private var currentQueue: PlaybackQueueContext? { player.activeDrawerQueue ?? player.activePlaylistQueue }
+
+    private func observeQueue() {
+        guard !closed else { return }
+        let (next, isPlaying) = withObservationTracking {
+            (currentQueue, player.isPlaying)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeQueue() }
+        }
+        let previous = queue
+        queue = next
+        playing = isPlaying
+        if previous?.kind != next?.kind || next?.isMutableQueue != true {
+            if isEditing { setEditing(false, animated: false) }
+        }
+        if next == nil {
+            var empty = UIContentUnavailableConfiguration.empty()
+            empty.text = String(localized: "Playlist Ended")
+            empty.image = UIImage(systemName: "list.bullet.rectangle")
+            contentUnavailableConfiguration = empty
+        } else {
+            contentUnavailableConfiguration = nil
+        }
+        if previous == nil || previous != next { updateNavigation() }
+        if previous?.items != next?.items || previous?.kind != next?.kind {
+            tableView.reloadData()
+        } else {
+            refreshVisibleRows()
+        }
+        if previous != nil, next == nil { close() }
+    }
+
+    func detach() {
+        closed = true
+        onClose = nil
+    }
+
+    private func close() {
+        guard !closed else { return }
+        let action = onClose
+        detach()
+        action?()
+    }
+
+    @objc func done() {
+        if isEditing { setEditing(false, animated: true) } else { close() }
+    }
+
+    override func setEditing(_ editing: Bool, animated: Bool) {
+        super.setEditing(editing && queue?.isMutableQueue == true, animated: animated)
+        updateNavigation()
+    }
+
+    func makeOverlay() -> UIViewController {
+        let container = UIViewController()
+        let header = UIStackView()
+        header.spacing = 8
+        header.alignment = .center
+        container.addChild(self)
+        loadViewIfNeeded()
+        tableView.separatorStyle = .none
+        overlayHeader = header
+        updateOverlayHeader(header)
+        let list = view!
+        for item in [header, list] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            container.view.addSubview(item)
+        }
+        let bounds = container.view!
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: bounds.leadingAnchor, constant: 16),
+            header.trailingAnchor.constraint(equalTo: bounds.trailingAnchor, constant: -16),
+            header.topAnchor.constraint(equalTo: bounds.topAnchor, constant: 6),
+            list.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
+            list.leadingAnchor.constraint(equalTo: bounds.leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: bounds.trailingAnchor),
+            list.bottomAnchor.constraint(equalTo: bounds.bottomAnchor)
+        ])
+        didMove(toParent: container)
+        return container
+    }
+
+    private func updateOverlayHeader(_ header: UIStackView) {
+        header.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let font = UIFontMetrics(forTextStyle: .subheadline)
+            .scaledFont(for: .systemFont(ofSize: 15, weight: .semibold))
+        let label = UILabel()
+        label.text = title
+        label.textColor = .white
+        label.font = font
+        label.accessibilityTraits.insert(.header)
+        label.lineBreakMode = .byTruncatingMiddle
+        label.adjustsFontForContentSizeCategory = true
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        header.addArrangedSubview(label)
+        if let item = navigationItem.rightBarButtonItems?.last, let menu = item.menu {
+            let order = UIButton(type: .system)
+            order.setImage(item.image, for: .normal)
+            order.menu = menu
+            order.showsMenuAsPrimaryAction = true
+            order.accessibilityLabel = item.accessibilityLabel
+            order.accessibilityValue = item.accessibilityValue
+            header.addArrangedSubview(order)
+        }
+        if let action = navigationItem.leftBarButtonItem?.primaryAction {
+            let exit = UIButton(type: .system, primaryAction: action)
+            exit.setTitle(String(localized: "Exit Playlist"), for: .normal)
+            exit.tintColor = .systemRed
+            exit.titleLabel?.font = UIFontMetrics(forTextStyle: .caption1)
+                .scaledFont(for: .systemFont(ofSize: 12, weight: .semibold))
+            exit.titleLabel?.adjustsFontForContentSizeCategory = true
+            exit.accessibilityIdentifier = "playlistDrawer.exit"
+            header.addArrangedSubview(exit)
+        }
+        let finish = UIButton(type: .system)
+        finish.setTitle(String(localized: "Done"), for: .normal)
+        finish.titleLabel?.font = font
+        finish.titleLabel?.adjustsFontForContentSizeCategory = true
+        finish.addTarget(self, action: #selector(done), for: .touchUpInside)
+        header.addArrangedSubview(finish)
+        for case let button as UIButton in header.arrangedSubviews {
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
+    }
+
+    struct MenuIdentity: Equatable {
+        let kind: PlaybackQueueContext.Kind
+        let itemIDs: [String]
+
+        init(_ queue: PlaybackQueueContext) {
+            kind = queue.kind
+            itemIDs = queue.items.map(\.id)
+        }
+
+        func matches(_ live: PlaybackQueueContext?) -> Bool {
+            guard let live, live.kind == kind else { return false }
+            return itemIDs.elementsEqual(live.items.lazy.map(\.id))
+        }
+    }
+
+    private func updateNavigation() {
+        defer { if let overlayHeader { updateOverlayHeader(overlayHeader) } }
+        title = queue.map { "\($0.drawerTitle) (\($0.displayIndex)/\($0.totalCount))" } ?? String(localized: "Episodes")
+        let done = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(done))
+        navigationItem.leftBarButtonItem = nil
+        navigationItem.rightBarButtonItems = [done]
+        guard let queue, queue.isMutableQueue else { return }
+        let identity = MenuIdentity(queue)
+        if queue.isPlaylist {
+            let exit = UIBarButtonItem(title: String(localized: "Exit Playlist"), primaryAction: UIAction { [weak self] _ in
+                guard let self, !self.closed, identity.matches(self.currentQueue) else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                self.player.exitPlaylistMode()
+                self.close()
+            })
+            exit.tintColor = .systemRed
+            exit.accessibilityIdentifier = "playlistDrawer.exit"
+            navigationItem.leftBarButtonItem = exit
+        }
+        let modes = PlaylistOrderMode.allCases.map { mode in
+            let action = UIAction(title: mode.label, image: UIImage(systemName: mode.systemImage),
+                                  state: mode == queue.playlistOrderMode ? .on : .off) { [weak self] _ in
+                guard let self, !self.closed, identity.matches(self.currentQueue) else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self.player.setPlaylistOrderMode(mode)
+            }
+            action.accessibilityIdentifier = "playlistDrawer.mode.\(mode.rawValue)"
+            return action
+        }
+        let reorder = UIAction(title: isEditing ? String(localized: "Done Reordering") : String(localized: "Reorder"),
+                               image: UIImage(systemName: "arrow.up.arrow.down")) { [weak self] _ in
+            guard let self, !self.closed, identity.matches(self.currentQueue) else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self.setEditing(!self.isEditing, animated: true)
+        }
+        reorder.accessibilityIdentifier = "playlistDrawer.reorder"
+        let menu = UIMenu(children: [UIMenu(options: [.displayInline, .singleSelection], children: modes), reorder])
+        let order = UIBarButtonItem(image: UIImage(systemName: queue.playlistOrderMode.systemImage), menu: menu)
+        order.accessibilityLabel = String(localized: "Playback Order")
+        order.accessibilityValue = queue.playlistOrderMode.label
+        navigationItem.rightBarButtonItems = [done, order]
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        queue?.totalCount ?? 0
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "item", for: indexPath)
+        configure(cell, at: indexPath)
+        return cell
+    }
+
+    private func refreshVisibleRows() {
+        for cell in tableView.visibleCells {
+            if let path = tableView.indexPath(for: cell) { configure(cell, at: path) }
+        }
+    }
+
+    private func configure(_ cell: UITableViewCell, at path: IndexPath) {
+        guard let queue, queue.items.indices.contains(path.row) else { return }
+        (cell as? PlaylistDrawerCell)?.configure(queue: queue, index: path.row, playing: playing,
+                                                overlay: overlayHeader != nil)
+    }
+
+    private func displayedItem(at path: IndexPath) -> PlaybackQueueItem? {
+        guard !closed, let queue, let live = currentQueue, live.kind == queue.kind,
+              queue.items.indices.contains(path.row), live.items.indices.contains(path.row),
+              live.items[path.row].id == queue.items[path.row].id else { return nil }
+        return live.items[path.row]
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: false)
+        guard !isEditing, let item = displayedItem(at: indexPath) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        _ = player.jumpToDrawerQueueItem(id: item.id)
+        close()
+    }
+
+    override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
+        queue?.isMutableQueue == true && displayedItem(at: indexPath) != nil
+    }
+
+    override func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+        self.tableView(tableView, canEditRowAt: indexPath)
+    }
+
+    override func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle,
+                            forRowAt indexPath: IndexPath) {
+        guard editingStyle == .delete, queue?.isMutableQueue == true,
+              let item = displayedItem(at: indexPath) else { return }
+        player.removePlaylistItem(id: item.id)
+    }
+
+    override func tableView(_ tableView: UITableView, moveRowAt source: IndexPath, to destination: IndexPath) {
+        guard !closed, let queue, queue.isMutableQueue, queue == currentQueue,
+              queue.items.indices.contains(source.row), queue.items.indices.contains(destination.row) else {
+            Task { @MainActor [weak self] in self?.tableView.reloadData() }
+            return
+        }
+        // UIKit reports the final row; the queue expects an insertion offset before removal.
+        let offset = destination.row + (source.row < destination.row ? 1 : 0)
+        player.movePlaylistItems(fromOffsets: IndexSet(integer: source.row), toOffset: offset)
+        self.queue = currentQueue
+        updateNavigation()
+    }
+}
+
+final class PlaylistDrawerCell: UITableViewCell {
+    private let number = UILabel()
+    private let waveform = UIImageView(image: UIImage(systemName: "waveform"))
+    private let cover = UIKitCoverBoxView()
+    private let placeholder = UIImageView(image: UIImage(systemName: "play.fill"))
+    private let duration = UILabel()
+    private let name = UILabel()
+    private let subtitle = UILabel()
+    private let badge = UILabel()
+    private let part = UILabel()
+    private let partRow = UIStackView()
+    private let row = UIStackView()
+    private var overlay = false
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        isAccessibilityElement = true
+        number.textAlignment = .center
+        number.textColor = .secondaryLabel
+        number.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+            for: .monospacedDigitSystemFont(ofSize: 12, weight: .medium))
+        number.adjustsFontSizeToFitWidth = true
+        number.minimumScaleFactor = 0.6
+        waveform.contentMode = .center
+        number.addSubview(waveform)
+        waveform.translatesAutoresizingMaskIntoConstraints = false
+        cover.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: false)
+        placeholder.tintColor = .tertiaryLabel
+        cover.addSubview(placeholder)
+        placeholder.translatesAutoresizingMaskIntoConstraints = false
+        duration.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(
+            for: .monospacedDigitSystemFont(ofSize: 11, weight: .semibold))
+        duration.textColor = .white
+        duration.backgroundColor = .black.withAlphaComponent(0.72)
+        duration.layer.cornerRadius = AppRadius.badge
+        duration.clipsToBounds = true
+        duration.adjustsFontSizeToFitWidth = true
+        cover.addSubview(duration)
+        duration.translatesAutoresizingMaskIntoConstraints = false
+
+        name.numberOfLines = 2
+        subtitle.font = .preferredFont(forTextStyle: .caption1)
+        subtitle.textColor = .secondaryLabel
+        part.font = .preferredFont(forTextStyle: .caption2)
+        part.textColor = .secondaryLabel
+        badge.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .monospacedDigitSystemFont(ofSize: 11, weight: .semibold))
+        badge.layer.cornerRadius = 7
+        badge.clipsToBounds = true
+        badge.setContentHuggingPriority(.required, for: .horizontal)
+        badge.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        for label in [number, duration, name, subtitle, part, badge] { label.adjustsFontForContentSizeCategory = true }
+        for label in [name, subtitle, part] { label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
+        partRow.spacing = 5
+        partRow.addArrangedSubview(badge)
+        partRow.addArrangedSubview(part)
+        let labels = UIStackView(arrangedSubviews: [name, partRow, subtitle])
+        labels.axis = .vertical
+        labels.alignment = .leading
+        labels.spacing = 4
+        for view in [number, cover, labels] as [UIView] { row.addArrangedSubview(view) }
+        row.spacing = 10
+        row.alignment = .center
+        row.isLayoutMarginsRelativeArrangement = true
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (cell: PlaylistDrawerCell, _) in
+            cell.updateWrapping()
+        }
+        row.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            row.topAnchor.constraint(equalTo: contentView.topAnchor),
+            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            number.widthAnchor.constraint(equalToConstant: 24),
+            waveform.centerXAnchor.constraint(equalTo: number.centerXAnchor),
+            waveform.centerYAnchor.constraint(equalTo: number.centerYAnchor),
+            cover.widthAnchor.constraint(equalToConstant: 88),
+            cover.heightAnchor.constraint(equalToConstant: 50),
+            placeholder.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
+            placeholder.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
+            duration.trailingAnchor.constraint(equalTo: cover.trailingAnchor, constant: -4),
+            duration.leadingAnchor.constraint(greaterThanOrEqualTo: cover.leadingAnchor, constant: 4),
+            duration.bottomAnchor.constraint(equalTo: cover.bottomAnchor, constant: -4),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func updateWrapping() {
+        let largeText = overlay && traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        name.numberOfLines = largeText ? 0 : 2
+        subtitle.numberOfLines = largeText ? 2 : 1
+        part.numberOfLines = largeText ? 2 : 1
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        cover.resetCover()
+        waveform.removeAllSymbolEffects()
+    }
+
+    func configure(queue: PlaybackQueueContext, index: Int, playing: Bool, overlay: Bool = false) {
+        self.overlay = overlay
+        updateWrapping()
+        row.directionalLayoutMargins = overlay
+            ? .init(top: 10, leading: 16, bottom: 10, trailing: 16)
+            : .init(top: 8, leading: 14, bottom: 8, trailing: 14)
+        row.setCustomSpacing(overlay ? 6 : 10, after: number)
+        waveform.tintColor = overlay ? .biliAccent : nil
+        let item = queue.items[index]
+        let active = index == queue.currentIndex
+        number.text = "\(index + 1)"
+        number.textColor = active ? .clear : .secondaryLabel
+        waveform.isHidden = !active
+        waveform.removeAllSymbolEffects()
+        if active, playing, !UIAccessibility.isReduceMotionEnabled {
+            waveform.addSymbolEffect(.variableColor.iterative, options: .repeating)
+        }
+        let source = item.coverURL ?? ""
+        placeholder.isHidden = !source.isEmpty
+        if source.isEmpty {
+            cover.resetCover()
+        } else {
+            cover.setCover(request: UIKitCoverPipeline.request(
+                urlString: source, drawnBox: CGSize(width: 88, height: 50),
+                scale: UIKitCoverPipeline.resolvedDisplayScale(for: cover)
+            ))
+        }
+        let time = item.duration.flatMap { seconds -> String? in
+            guard seconds > 0, let value = Int(exactly: seconds.rounded(.down)) else { return nil }
+            return FormatUtils.duration(value)
+        }
+        duration.text = time.map { " \($0) " }
+        duration.isHidden = time == nil
+        var inlinePart = item.partBadge == nil ? nil : item.partTitle
+        switch queue.kind {
+        case .bangumiSeason where !item.artist.isEmpty:
+            name.text = item.artist
+            subtitle.text = item.title
+        case .videoParts where item.partTitle?.isEmpty == false:
+            name.text = item.partTitle
+            subtitle.text = item.title
+            inlinePart = nil
+        default:
+            name.text = item.title
+            subtitle.text = item.artist
+        }
+        name.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: active ? .semibold : .medium))
+        subtitle.isHidden = subtitle.text?.isEmpty != false
+        partRow.isHidden = item.partBadge == nil
+        badge.text = item.partBadge.map { "  \($0)  " }
+        part.text = inlinePart
+        part.isHidden = inlinePart?.isEmpty != false
+        accessibilityLabel = [name.text, item.partBadge, inlinePart, subtitle.text, time]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        accessibilityTraits = active ? [.button, .selected] : .button
+        updateColors(active: active)
+    }
+
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        updateColors(active: !waveform.isHidden)
+    }
+
+    private func updateColors(active: Bool) {
+        let accent: UIColor = overlay ? .biliAccent : tintColor
+        name.textColor = active ? accent : .label
+        badge.textColor = active ? accent : .secondaryLabel
+        badge.backgroundColor = active ? accent.withAlphaComponent(0.15) : .tertiarySystemFill
+        if overlay {
+            var background = UIBackgroundConfiguration.clear()
+            background.backgroundInsets = .init(top: 2, leading: 8, bottom: 2, trailing: 8)
+            background.cornerRadius = 12
+            background.backgroundColor = active ? accent.withAlphaComponent(0.14) : .clear
+            backgroundConfiguration = background
+        } else {
+            backgroundColor = active ? accent.withAlphaComponent(0.1) : .clear
+        }
+    }
+}

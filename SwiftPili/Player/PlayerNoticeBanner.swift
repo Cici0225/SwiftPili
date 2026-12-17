@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import UIKit
 
 @MainActor
 struct PlayerNoticeBanner: Equatable, Identifiable {
@@ -66,50 +66,78 @@ struct PendingHistoryResumeNotice: Equatable, Sendable {
     }
 }
 
-struct PlayerNoticeBannerView: View {
-    let banner: PlayerNoticeBanner
-    let onTriggerAction: () -> Void
+@MainActor
+final class PlayerNoticeView: UIView {
+    private let title = PlayerHUDCapsule.label(.footnote, weight: .medium)
+    private let button = UIButton(type: .system)
+    private lazy var pill = PlayerHUDCapsule([title, button], spacing: 10, border: 0.16)
+    private var onAction: (() -> Void)?
 
-    var body: some View {
-        Group {
-            if let actionTitle = banner.actionTitle, banner.onAction != nil {
-                HStack(spacing: 10) {
-                    Text(banner.text)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        accessibilityIdentifier = "player.noticeBanner"
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        button.accessibilityIdentifier = "player.noticeBanner.action"
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
+        button.addAction(UIAction { [weak self] _ in self?.onAction?() }, for: .primaryActionTriggered)
+        addSubview(pill)
+    }
 
-                    Button(action: onTriggerAction) {
-                        Text(actionTitle)
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(AccentStore.shared.badgeFill, in: Capsule())
-                            .frame(minHeight: 32)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("player.noticeBanner.action")
-                }
-                .padding(.leading, 14)
-                .padding(.trailing, 6)
-                .padding(.vertical, 3)
-            } else {
-                Text(banner.text)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ banner: PlayerNoticeBanner, color: UIColor, action: @escaping () -> Void) {
+        title.text = banner.text
+        if banner.isInteractive {
+            var config = UIButton.Configuration.filled()
+            config.title = banner.actionTitle
+            config.cornerStyle = .capsule
+            config.baseBackgroundColor = color
+            config.baseForegroundColor = .white
+            config.contentInsets = .init(top: 4, leading: 10, bottom: 4, trailing: 10)
+            config.titleTextAttributesTransformer = .init { incoming in
+                var result = incoming
+                result.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13, weight: .semibold))
+                return result
             }
+            button.configuration = config
+            button.isHidden = false
+            isUserInteractionEnabled = true
+            onAction = action
+            pill.insets = interactiveInsets
+        } else {
+            clearAction()
+            pill.insets = .init(top: 6, left: 12, bottom: 6, right: 12)
         }
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(.white.opacity(0.16), lineWidth: 0.5)
+        setNeedsLayout()
+        pill.setNeedsLayout()
+        invalidateIntrinsicContentSize()
+    }
+
+    func cancelInteraction() {
+        onAction = nil
+        isUserInteractionEnabled = false
+    }
+
+    func clearAction() {
+        cancelInteraction()
+        button.isHidden = true
+        button.configuration = nil
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize { pill.sizeThatFits(size) }
+
+    private var interactiveInsets: UIEdgeInsets {
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        return .init(top: 3, left: rtl ? 6 : 14, bottom: 3, right: rtl ? 14 : 6)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if !button.isHidden, pill.insets != interactiveInsets {
+            pill.insets = interactiveInsets
+            pill.setNeedsLayout()
         }
-        .environment(\.colorScheme, .dark)
-        .accessibilityIdentifier("player.noticeBanner")
+        pill.frame = bounds
     }
 }

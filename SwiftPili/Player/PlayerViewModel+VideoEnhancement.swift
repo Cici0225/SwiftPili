@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// Observable preference store for global default frame interpolation backend & force-interpolation mode.
-/// Keeps `VideoEnhancementSettingsView` and active `PlayerViewModel` instances synchronized
+/// Keeps `VideoEnhancementSettingsPageController` and active `PlayerViewModel` instances synchronized
 /// without modifying `ExperimentalSettingsStore.swift`.
 @MainActor
 @Observable

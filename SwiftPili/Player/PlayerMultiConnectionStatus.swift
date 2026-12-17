@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 struct MultiConnectionDisplay: Equatable {
     enum State: String {
@@ -162,60 +162,10 @@ extension PlayerViewModel {
     }
 }
 
-struct PlayerMultiConnectionMenu: View {
-    let player: PlayerViewModel
-    @AppStorage(MultiConnectionFeatureGate.defaultsKey) private var enabled = false
-
-    func preferenceBinding(access: ExperimentalAccessReceipt?) -> Binding<Bool> {
-        let owner = player.currentOwnerLease
-        let generation = player.loadGeneration
-        return Binding(get: { enabled }, set: { value in
-            guard let access, ExperimentalSettingsStore.shared.isCurrentAccess(access),
-                  owner == player.currentOwnerLease, generation == player.loadGeneration else { return }
-            enabled = value
-            player.refreshMultiConnectionQuiet()
-            if value, !player.multiConnectionAdmissionAttempted, player.backendKind == .demandPaced {
-                player.showNotice(String(localized: "Applies to the next video"))
-            }
-        })
-    }
-
-    var body: some View {
-        let status = player.multiConnectionDisplay
-        let access = ExperimentalSettingsStore.shared.captureAccess(.multiConnection)
-        Menu {
-            Toggle("Multi-connection", isOn: preferenceBinding(access: access))
-                .disabled(!ExperimentalSettingsStore.shared.isAllowed(.multiConnection))
-            Text(LocalizedStringKey(status.state.rawValue))
-            Menu("Download details") {
-                Text("Concurrent requests: \(status.requestCountText)")
-                Text("Candidate hosts: \(status.candidateHosts)")
-                Text("Completed download data: \(Self.bytes(status.completedBytes))")
-                Text("Completed fragments: \(status.completedFragments)")
-                Text("Staged data: \(Self.bytes(status.stagedBytes))")
-                Text("Discarded staged data: \(Self.bytes(status.discardedBytes))")
-                if let rate = status.completedPayloadRate {
-                    Text("Helper download: \(Self.rate(rate))")
-                }
-                ForEach(status.activeHelperHosts, id: \.self) { host in
-                    Text("Active download node: \(CDNHostDisplay.formatted(host))")
-                }
-                Text("Speed counts completed helper downloads, excluding data still transferring.")
-            }
-        } label: {
-            Label {
-                Text("Multi-connection") + Text(": ") + Text(LocalizedStringKey(status.state.rawValue))
-            } icon: { Image(systemName: "network") }
-        }
-    }
-
+extension MultiConnectionDisplay {
     static func rate(_ value: Double) -> String {
         guard value.isFinite, value >= 0 else { return "—" }
         if value >= 1024 * 1024 { return String(format: "%.1f MB/s", value / (1024 * 1024)) }
         return String(format: "%.1f KB/s", value / 1024)
-    }
-
-    static func bytes(_ count: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: count, countStyle: .binary)
     }
 }

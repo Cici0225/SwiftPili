@@ -1,8 +1,479 @@
 import Foundation
 import Network
+import Observation
 import Testing
+import UIKit
 import os
 @testable import SwiftPili
+
+@MainActor @Observable
+private final class PickerCastSource: CastDeviceSource, CastStageSource {
+    var state: PlayerCastState = .idle
+    var discoveredDevices: [DLNADevice] = []
+    var isScanning = false
+    var starts = 0
+    var stops = 0
+    var disconnects = 0
+    var airPlayRequests = 0
+    var attempts: [String] = []
+    var sessionGeneration: UInt64 = 0
+    var remoteVolume = 50
+    var remoteDuration: Double = 200
+    var remoteCurrentTime: Double = 20
+    var remoteIsPlaying = false
+    var availableQualities = [(id: 80, desc: "1080p"), (id: 64, desc: "720p")]
+    var selectedQuality = 80
+    var seeks: [Double] = []
+    var pickerRequests = 0
+
+    func presentPicker() { pickerRequests += 1 }
+    func selectQuality(_ qn: Int) { selectedQuality = qn }
+    func setVolume(_ volume: Int) { remoteVolume = volume }
+    func togglePlayPause() { remoteIsPlaying.toggle() }
+    func seek(to seconds: TimeInterval) { seeks.append(seconds); remoteCurrentTime = seconds }
+    func stepSeek(by delta: TimeInterval) { seek(to: remoteCurrentTime + delta) }
+
+    func startDiscovery() { starts += 1; isScanning = true }
+    func stopDiscovery() { stops += 1; isScanning = false }
+    func connectDLNA(_ device: DLNADevice) {
+        attempts.append(device.id)
+        state = .connecting(deviceName: device.friendlyName)
+    }
+    func requestDisconnectFromUI() { disconnects += 1 }
+    func beginAirPlaySelectionAndPresentSystemPicker() { airPlayRequests += 1 }
+}
+
+@MainActor
+@Suite("UIKit cast device picker")
+struct CastDevicePickerTests {
+    @Test func blockedCastHostWaitsBeforeTakingDiscovery() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let session = CastPickerSession()
+        let source = PickerCastSource()
+        let first = CastPickerHost(session: session, source: source)
+        let next = CastPickerHost(session: session, source: source)
+        let primary = UIWindow(windowScene: scene)
+        let secondary = UIWindow(windowScene: scene)
+        primary.rootViewController = first
+        secondary.rootViewController = next
+        primary.isHidden = false
+        secondary.isHidden = false
+        defer {
+            first.relinquish()
+            next.relinquish()
+            primary.isHidden = true
+            secondary.isHidden = true
+            primary.rootViewController = nil
+            secondary.rootViewController = nil
+        }
+        func waitUntil(_ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(4)
+            while !ready() && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(ready())
+        }
+        session.setPresented(true)
+        first.update(request: session.request, isOwner: { true })
+        try await waitUntil { source.starts == 1 && first.presentedViewController?.isBeingPresented == false }
+        let blocker = UIViewController()
+        blocker.modalPresentationStyle = .pageSheet
+        await withCheckedContinuation { continuation in
+            next.present(blocker, animated: false) { continuation.resume() }
+        }
+        next.update(request: session.request, isOwner: { true })
+        await Task.yield()
+        #expect(source.stops == 0 && first.presentedViewController != nil)
+        #expect(next.presentedViewController === blocker)
+        await withCheckedContinuation { continuation in
+            next.dismiss(animated: false) { continuation.resume() }
+        }
+        try await waitUntil { source.starts == 2 && next.presentedViewController?.isBeingPresented == false }
+        #expect(source.stops == 1 && first.presentedViewController == nil)
+        #expect(session.request != nil)
+    }
+
+    @Test func pickerWaitsForWindowAndClosesOnce() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let source = PickerCastSource()
+        let session = CastPickerSession()
+        let host = CastPickerHost(session: session, source: source)
+        let parent = UIViewController()
+        func refresh() {
+            host.mount(in: parent, request: { session.request }, isOwner: { true })
+        }
+        refresh()
+        refresh()
+        #expect(parent.children.count == 1)
+        #expect(!host.view.isUserInteractionEnabled)
+        session.setPresented(true)
+        await Task.yield()
+        #expect(source.starts == 0)
+        window.rootViewController = parent
+        window.isHidden = false
+        defer {
+            host.unmount()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let deadline = ContinuousClock.now + .seconds(4)
+        while (parent.presentedViewController == nil || parent.presentedViewController?.isBeingPresented == true)
+                && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let nav = try #require(parent.presentedViewController as? UINavigationController)
+        let picker = try #require(nav.viewControllers.first as? CastDevicePickerController)
+        refresh()
+        refresh()
+        await Task.yield()
+        #expect(parent.presentedViewController === nav)
+        #expect(source.stops == 0)
+        #expect(source.starts == 1)
+        let done = try #require(picker.navigationItem.rightBarButtonItem)
+        let action = try #require(done.action)
+        UIApplication.shared.sendAction(action, to: picker, from: done, for: nil)
+        while parent.presentedViewController != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(parent.presentedViewController == nil)
+        #expect(source.stops == 1 && session.request == nil)
+        host.unmount()
+        #expect(parent.children.isEmpty)
+    }
+
+    @Test func pickerHandoffAndReopeningRejectOldDismissals() throws {
+        let session = CastPickerSession()
+        let source = PickerCastSource()
+        let inline = CastPickerHost(session: session, source: source)
+        let fullscreen = CastPickerHost(session: session, source: source)
+        session.setPresented(true)
+        let first = try #require(session.request)
+        #expect(session.claim(inline, request: first))
+        #expect(session.claim(fullscreen, request: first))
+        session.release(inline, request: first, userDismissed: true)
+        #expect(session.request == first)
+        session.release(fullscreen, request: first, userDismissed: false)
+        #expect(session.request == first)
+        session.setPresented(false)
+        session.setPresented(true)
+        let second = try #require(session.request)
+        #expect(first != second)
+        #expect(!session.claim(inline, request: first))
+        #expect(session.claim(fullscreen, request: second))
+        session.release(fullscreen, request: first, userDismissed: true)
+        #expect(session.request == second)
+        session.release(fullscreen, request: second, userDismissed: true)
+        #expect(session.request == nil && source.starts == 0)
+    }
+
+    private func device(_ id: String) throws -> DLNADevice {
+        let url = try #require(URL(string: "https://example.com/\(id)"))
+        return DLNADevice(id: id, friendlyName: "TV", modelName: " A ", manufacturer: " ACME ",
+                          locationURL: url, avTransportControlURL: url, renderingControlURL: nil)
+    }
+
+    private func makePicker(_ source: PickerCastSource) -> CastDevicePickerController {
+        let picker = CastDevicePickerController(source: source)
+        picker.view.frame = CGRect(x: 0, y: 0, width: 360, height: 640)
+        picker.beginAppearanceTransition(true, animated: false)
+        picker.endAppearanceTransition()
+        return picker
+    }
+
+    @Test func scanningFollowsAppearanceAndRetiredActionsAreIgnored() async {
+        let source = PickerCastSource()
+        let picker = makePicker(source)
+        let empty = IndexPath(row: 0, section: 1)
+        let rescan = IndexPath(row: 1, section: 1)
+        #expect(picker.tableView(picker.tableView, cellForRowAt: empty).accessoryView is UIActivityIndicatorView)
+        #expect(picker.tableView(picker.tableView, cellForRowAt: rescan).accessibilityIdentifier == "cast.rescanDLNA")
+        source.isScanning = false
+        await Task.yield()
+        #expect(picker.tableView(picker.tableView, cellForRowAt: empty).accessoryView == nil)
+        picker.tableView(picker.tableView, didSelectRowAt: rescan)
+        picker.beginAppearanceTransition(false, animated: false)
+        picker.endAppearanceTransition()
+        picker.beginAppearanceTransition(true, animated: false)
+        picker.endAppearanceTransition()
+        picker.detach()
+        picker.tableView(picker.tableView, didSelectRowAt: rescan)
+        #expect(source.starts == 3 && source.stops == 2)
+    }
+
+    @Test func sameNameDevicesRetryOnlyTheSelectedID() async throws {
+        let source = PickerCastSource()
+        let tv = try device("two")
+        source.discoveredDevices = [try device("one"), tv]
+        let picker = makePicker(source)
+        var closed = 0
+        picker.onClose = { closed += 1 }
+        let first = IndexPath(row: 0, section: 1)
+        let second = IndexPath(row: 1, section: 1)
+        picker.tableView(picker.tableView, didSelectRowAt: second)
+        await Task.yield()
+        #expect(picker.tableView(picker.tableView, cellForRowAt: first).accessoryView == nil)
+        #expect(picker.tableView(picker.tableView, cellForRowAt: second).accessoryView is UIActivityIndicatorView)
+        source.state = .failed(message: "Unavailable")
+        await Task.yield()
+        #expect(closed == 0)
+        #expect(picker.tableView.numberOfSections == 3)
+        picker.tableView(picker.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+        #expect(source.attempts == ["two", "two"])
+        source.state = .castingDLNA(device: tv)
+        await Task.yield()
+        #expect(closed == 1 && source.stops == 1)
+    }
+
+    @Test func omittedActiveDeviceRemainsSelectableForDisconnectOnly() async throws {
+        let source = PickerCastSource()
+        let picker = makePicker(source)
+        var closed = 0
+        picker.onClose = { closed += 1 }
+        let active = try device("active")
+        source.state = .castingDLNA(device: active)
+        await Task.yield()
+        #expect(closed == 0)
+        let first = IndexPath(row: 0, section: 1)
+        let end = IndexPath(row: 1, section: 1)
+        let cell = picker.tableView(picker.tableView, cellForRowAt: first)
+        #expect(cell.accessibilityTraits.contains(.selected))
+        #expect((cell.contentConfiguration as? UIListContentConfiguration)?.secondaryText == "ACME - A")
+        picker.tableView(picker.tableView, didSelectRowAt: first)
+        #expect(source.attempts.isEmpty)
+        picker.tableView(picker.tableView, didSelectRowAt: end)
+        #expect(source.disconnects == 1)
+        source.state = .castingDLNA(device: try device("other"))
+        picker.tableView(picker.tableView, didSelectRowAt: end)
+        #expect(source.disconnects == 1)
+        picker.detach()
+    }
+
+    @Test func delayedAirPlayActionsCannotDisconnectAReplacementRoute() async throws {
+        let source = PickerCastSource()
+        source.state = .castingAirPlay(routeName: "Living room")
+        let picker = makePicker(source)
+        var closed = 0
+        picker.onClose = { closed += 1 }
+        picker.tableView(picker.tableView, didSelectRowAt: IndexPath(row: 2, section: 0))
+        #expect(closed == 1 && source.disconnects == 0)
+        source.state = .castingAirPlay(routeName: "Kitchen")
+        let other = makePicker(source)
+        let airPlay = IndexPath(row: 0, section: 0)
+        #expect(other.tableView(other.tableView, cellForRowAt: airPlay).accessibilityIdentifier == "cast.airPlayCard")
+        other.tableView(other.tableView, didSelectRowAt: airPlay)
+        #expect(source.airPlayRequests == 0)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(source.disconnects == 0 && source.airPlayRequests == 1)
+    }
+}
+
+@MainActor
+@Suite("UIKit cast remote")
+struct CastStageTests {
+    private func mount(_ source: PickerCastSource) throws -> (CastStageController, CastStageView) {
+        let controller = CastStageController(source: source)
+        let stage = try #require(controller.view as? CastStageView)
+        stage.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        stage.layoutIfNeeded()
+        return (controller, stage)
+    }
+
+    @Test func pulseAnimatesOnlyGlyphNotBadge() throws {
+        let source = PickerCastSource()
+        source.state = .castingAirPlay(routeName: "TV")
+        let (controller, stage) = try mount(source)
+        defer { controller.detach() }
+        stage.configure(.init(reduceMotion: false), state: source.state, hasBack: true, hasToggle: true)
+
+        let badge = try #require(stage.subviews.first { $0.layer.borderWidth > 0 && $0.subviews.contains { $0 is UIImageView } })
+        let glyph = try #require(badge.subviews.compactMap { $0 as? UIImageView }.first)
+        #expect(badge.backgroundColor != nil)
+        #expect(badge.layer.animation(forKey: "cast.pulse") == nil)
+        #expect((glyph.layer.animation(forKey: "cast.pulse") as? CABasicAnimation)?.keyPath == "opacity")
+    }
+
+    @Test func compactTransportUsesFullWidthOnlyBelow300Points() throws {
+        let source = PickerCastSource()
+        source.state = .castingAirPlay(routeName: "TV")
+        let (controller, stage) = try mount(source)
+        defer { controller.detach() }
+        let insets = PlayerChromeInsets(top: 24, bottom: 24, horizontal: 0)
+        stage.configure(.init(insets: insets), state: source.state, hasBack: true, hasToggle: true)
+        stage.frame = CGRect(x: 0, y: 0, width: 844, height: 299)
+        stage.layoutIfNeeded()
+        #expect(stage.seek.frame.width == 820)
+
+        stage.frame.size.height = 300
+        stage.layoutIfNeeded()
+        #expect(stage.seek.frame.width == 720)
+    }
+
+    @Test func observationsPreserveScrubAndMenuAcrossClockTicks() async throws {
+        let source = PickerCastSource()
+        source.state = .castingAirPlay(routeName: "TV")
+        let (controller, stage) = try mount(source)
+        let menu = try #require(stage.quality.menu)
+        #expect((menu.children.first as? UIAction)?.state == .on)
+        #expect(stage.volume.isHidden)
+        stage.seek.scrub(to: stage.seek.bounds.width * 0.75, upward: 0)
+        source.remoteCurrentTime = 27
+        await Task.yield()
+        #expect(stage.quality.menu === menu)
+        #expect(stage.seek.accessibilityValue == "75%")
+        stage.seek.finishDrag()
+        #expect(source.seeks == [150])
+        stage.backward.sendActions(for: .touchUpInside)
+        stage.forward.sendActions(for: .touchUpInside)
+        #expect(source.seeks == [150, 135, 150])
+        controller.detach()
+    }
+
+    @Test func cancelledScrubRestoresLatestRemoteTimeWithoutSeeking() throws {
+        let source = PickerCastSource()
+        source.state = .castingAirPlay(routeName: "TV")
+        let (controller, stage) = try mount(source)
+        defer { controller.detach() }
+        let bar = stage.seek
+        bar.scrub(to: bar.bounds.width * 0.75, upward: 0)
+        #expect(bar.accessibilityValue == "75%")
+        // Cancel before the pending observation refresh has delivered the new time.
+        source.remoteCurrentTime = 60
+        bar.cancelDrag()
+        bar.cancelDrag()
+        bar.finishDrag(at: bar.bounds.width)
+        #expect(source.seeks.isEmpty && source.remoteCurrentTime == 60)
+        #expect(stage.time.text == "1:00 / 3:20")
+        #expect(bar.accessibilityValue == "30%")
+        bar.scrub(to: bar.bounds.width * 0.5, upward: 0)
+        bar.finishDrag()
+        bar.finishDrag()
+        #expect(source.seeks == [100])
+    }
+
+    @Test func sessionChangeLiveAndDetachDiscardRemoteDrafts() throws {
+        let source = PickerCastSource()
+        source.state = .castingAirPlay(routeName: "TV")
+        let (controller, stage) = try mount(source)
+        let bar = stage.seek
+        bar.scrub(to: 75, upward: 0)
+        source.sessionGeneration += 1
+        source.remoteCurrentTime = 80
+        controller.configure(.init(reduceMotion: true))
+        bar.finishDrag()
+        #expect(bar.accessibilityValue == "40%")
+        bar.scrub(to: 75, upward: 0)
+        controller.configure(.init(isLive: true))
+        bar.finishDrag()
+        #expect(!bar.isUserInteractionEnabled)
+        controller.configure(.init())
+        #expect(bar.accessibilityValue == "40%")
+        bar.scrub(to: 75, upward: 0)
+        controller.detach()
+        bar.finishDrag()
+        #expect(source.seeks.isEmpty)
+    }
+
+    @Test func replacingSameNamedSessionInvalidatesInFlightActions() async throws {
+        let source = PickerCastSource()
+        source.state = .castingAirPlay(routeName: "TV")
+        let (controller, stage) = try mount(source)
+        stage.seek.scrub(to: 75, upward: 0)
+        source.sessionGeneration += 1
+        stage.seek.finishDrag()
+        stage.disconnect.sendActions(for: .touchUpInside)
+        #expect(source.seeks.isEmpty && source.disconnects == 0)
+        await Task.yield()
+        #expect(stage.seek.accessibilityValue == "10%")
+        stage.disconnect.sendActions(for: .touchUpInside)
+        controller.detach()
+        stage.disconnect.sendActions(for: .touchUpInside)
+        stage.play.sendActions(for: .touchUpInside)
+        #expect(source.disconnects == 1 && !source.remoteIsPlaying)
+        #expect(stage.quality.menu == nil && !stage.seek.isUserInteractionEnabled)
+    }
+
+    @Test func liveConnectingAndFailureGateRemoteControls() async throws {
+        let source = PickerCastSource()
+        source.state = .connecting(deviceName: "TV")
+        let (controller, stage) = try mount(source)
+        #expect(!stage.play.isEnabled && !stage.seek.isUserInteractionEnabled)
+        source.state = .castingAirPlay(routeName: "TV")
+        await Task.yield()
+        controller.configure(.init(isLive: true))
+        #expect(stage.seek.isHidden && stage.forward.isHidden && stage.time.isHidden)
+        stage.play.sendActions(for: .touchUpInside)
+        #expect(source.remoteIsPlaying)
+        source.state = .failed(message: "Lost connection")
+        await Task.yield()
+        #expect(stage.play.isHidden && stage.quality.isHidden)
+        stage.switchDevice.sendActions(for: .touchUpInside)
+        #expect(source.airPlayRequests == 1 && source.pickerRequests == 0)
+        controller.detach()
+    }
+
+    @Test func invalidTimesAndChangingViewportAreBounded() async throws {
+        let source = PickerCastSource()
+        let url = try #require(URL(string: "https://example.com/tv"))
+        let device = DLNADevice(id: "1", friendlyName: "TV", modelName: "A", manufacturer: "B",
+                                locationURL: url, avTransportControlURL: url, renderingControlURL: nil)
+        source.state = .castingDLNA(device: device)
+        source.remoteDuration = .infinity
+        source.remoteCurrentTime = .nan
+        let (controller, stage) = try mount(source)
+        controller.configure(.init(reservedLeading: 94), toggleFullscreen: {})
+        stage.layoutIfNeeded()
+        #expect(stage.quality.frame.minX >= 106 && !stage.volume.isHidden)
+        #expect(!stage.seek.isUserInteractionEnabled && stage.time.text?.hasSuffix("--:--") == true)
+        #expect(stage.switchDevice.frame.maxY <= stage.seek.frame.minY)
+        source.remoteDuration = 1_000_000
+        source.remoteCurrentTime = 900_000
+        await Task.yield()
+        #expect(stage.seek.accessibilityValue == "100%")
+        stage.seek.tap(at: stage.seek.bounds.width / 2)
+        #expect(source.seeks == [302_400])
+        var exits = 0
+        stage.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        controller.configure(.init(insets: .init(top: 36, bottom: 20, horizontal: 48), fullscreen: true),
+                             toggleFullscreen: { exits += 1 })
+        stage.layoutIfNeeded()
+        #expect(stage.seek.frame.width == 720 && stage.back.frame.minY >= 36)
+        stage.back.sendActions(for: .touchUpInside)
+        #expect(exits == 1)
+        stage.switchDevice.sendActions(for: .touchUpInside)
+        #expect(source.pickerRequests == 1)
+        controller.detach()
+    }
+
+    @Test func volumeDraftSurvivesPollingAndCancelsWithoutWriting() throws {
+        let anchor = UIButton()
+        let panel = CastVolumeController(anchor: anchor)
+        panel.loadViewIfNeeded()
+        let stacks = panel.view.subviews.compactMap { $0 as? UIStackView }
+        let controls = try #require(stacks.first?.arrangedSubviews.last as? UIStackView)
+        let slider = try #require(controls.arrangedSubviews.compactMap { $0 as? UISlider }.first)
+        var commits: [Int] = []
+        panel.onCommit = { commits.append($0) }
+        panel.update(30)
+        slider.sendActions(for: .touchDown)
+        slider.value = 83
+        slider.sendActions(for: .valueChanged)
+        panel.update(42)
+        #expect(slider.value == 83 && commits.isEmpty)
+        slider.sendActions(for: .touchCancel)
+        #expect(slider.value == 42 && commits.isEmpty)
+        slider.sendActions(for: .touchDown)
+        slider.value = 98.2
+        slider.sendActions(for: .touchUpInside)
+        let plus = try #require(controls.arrangedSubviews.last as? UIButton)
+        plus.sendActions(for: .touchUpInside)
+        panel.detach()
+        plus.sendActions(for: .touchUpInside)
+        #expect(commits == [98, 100])
+    }
+}
 
 @Suite("Casting & Favorites Enrichment")
 struct CastingAndFavoritesEnrichmentTests {

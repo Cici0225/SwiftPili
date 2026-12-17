@@ -1,53 +1,73 @@
 import Kingfisher
-import SwiftUI
+import UIKit
 
-/// An uncropped picture with a reservation shared by loading and loaded states.
-struct ArticleImage: View {
-    let picture: ArticlePicture
-    var availableWidth: CGFloat?
-    var fallbackAspect: CGFloat = 4 / 3
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var displayScale
-
-    private var aspect: CGFloat {
-        // Keep extremely tall strip images scrollable. They remain uncropped
-        // and the previewer receives the original for full-resolution reading.
-        max(1 / 6, picture.aspectRatio.map { CGFloat($0) } ?? fallbackAspect)
+private extension ArticlePicture {
+    func readerAspect(fallback: CGFloat) -> CGFloat {
+        max(1 / 6, aspectRatio.map { CGFloat($0) } ?? fallback)
     }
+}
 
-    var body: some View {
-        if let width = availableWidth, width > 1 {
-            let box = CGSize(width: width.rounded(), height: max(1, (width / aspect).rounded()))
-            Color.imagePlaceholder
-                .frame(width: box.width, height: box.height)
-                .overlay { loadedImage(box: box) }
-        } else {
-            Color.imagePlaceholder
-                .aspectRatio(aspect, contentMode: .fit)
-                .frame(minHeight: 1)
-                .overlay {
-                    GeometryReader { proxy in
-                        let box = CGSize(width: proxy.size.width.rounded(), height: max(1, proxy.size.height.rounded()))
-                        if box.width > 1 { loadedImage(box: box) }
-                    }
-                }
+final class NativeArticleImage: UIControl {
+    private let picture: ArticlePicture
+    private let imageView = UIImageView()
+    private var requestBox: CGSize = .zero
+    private var requestScale: CGFloat = 0
+
+    init(picture: ArticlePicture, fallbackAspect: CGFloat = 4 / 3, openImage: (() -> Void)? = nil) {
+        self.picture = picture
+        super.init(frame: .zero)
+        backgroundColor = .secondarySystemFill
+        layer.cornerRadius = AppRadius.control
+        clipsToBounds = true
+        imageView.contentMode = .scaleAspectFit
+        addSubview(imageView)
+        // The downloaded bitmap must never change the collection cell's fitted height.
+        let aspect = picture.readerAspect(fallback: fallbackAspect)
+        let ratio = heightAnchor.constraint(equalTo: widthAnchor, multiplier: 1 / aspect)
+        ratio.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([ratio, heightAnchor.constraint(greaterThanOrEqualToConstant: 1)])
+        isUserInteractionEnabled = openImage != nil
+        if let openImage {
+            isAccessibilityElement = true
+            accessibilityTraits = [.button, .image]
+            accessibilityLabel = String(localized: "Image preview")
+            addAction(UIAction { _ in openImage() }, for: .touchUpInside)
         }
     }
 
-    private func loadedImage(box: CGSize) -> some View {
-        let requestBox = ImagePipelinePolicy.quantizedRequestBox(box)
-        let pixels = CGSize(width: requestBox.width * displayScale, height: requestBox.height * displayScale)
-        let url = picture.displayURL(pixelSize: pixels)
-        return KFImage(url)
-            .alternativeSources(url == picture.url ? nil : [.network(picture.url)])
-            .setProcessor(DownsamplingImageProcessor(size: requestBox))
-            .backgroundDecode()
-            .scaleFactor(displayScale)
-            .cancelOnDisappear(true)
-            .imageFadePolicy(reduceMotion: reduceMotion)
-            .resizable()
-            .imageLoadingCover(ground: .clear, shorterSide: min(box.width, box.height), showsIndicator: false)
-            .scaledToFit()
-            .frame(width: box.width, height: box.height)
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            imageView.kf.cancelDownloadTask()
+            requestBox = .zero
+        } else {
+            setNeedsLayout()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        imageView.frame = bounds
+        guard window != nil, bounds.width > 1, bounds.height > 0 else { return }
+        let box = ImagePipelinePolicy.quantizedRequestBox(
+            CGSize(width: bounds.width.rounded(), height: max(1, bounds.height.rounded()))
+        )
+        let scale = UIKitCoverPipeline.resolvedDisplayScale(for: self)
+        guard box != requestBox || scale != requestScale else { return }
+        requestBox = box
+        requestScale = scale
+        let url = picture.displayURL(pixelSize: CGSize(width: box.width * scale, height: box.height * scale))
+        var options: KingfisherOptionsInfo = [
+            .processor(DownsamplingImageProcessor(size: box)), .backgroundDecode, .scaleFactor(scale),
+            .keepCurrentImageWhileLoading
+        ]
+        if url != picture.url { options.append(.alternativeSources([.network(picture.url)])) }
+        if let fade = ImagePipelinePolicy.fadeSeconds(reduceMotion: UIAccessibility.isReduceMotionEnabled) {
+            options.append(.transition(.fade(fade)))
+        }
+        imageView.kf.setImage(with: url, options: options)
     }
 }

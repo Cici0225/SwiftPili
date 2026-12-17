@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import UIKit
 
@@ -72,552 +73,407 @@ struct InteractiveChoiceOverlayLayout: Equatable, Sendable {
     }
 }
 
-struct PlayerInteractiveChoiceOverlay: View {
+struct PlayerInteractionMount {
+    struct Presentations {
+        let selection: PlayerPanelSelection
+        let context: PlayerPanelHost.Context
+        let request: PlayerPanelHost.Request?
+        let syncHold: @MainActor () -> Void
+        let castOwner: () -> Bool
+        let comments: PortraitCommentsRequest?
+        let commentID: UUID?
+        let colorScheme: ColorScheme
+        let reducesGeometry: Bool
+    }
+
     let player: PlayerViewModel
-    let ownerLease: PlayerOwnerLease?
-    let isOwner: Bool
-    let isFullscreen: Bool
-    let isPortraitImmersive: Bool
-    let isPlaybackEnded: Bool
-    let chromeInsets: PlayerChromeInsets
+    let owner: PlayerOwnerLease?
+    let choices: Bool
+    let danmaku: Bool
+    let fullscreen: Bool
+    let portrait: Bool
+    let ended: Bool
+    let chrome: PlayerChromeInsets
+    var hud: PlayerStageHUD? = nil
+    var presentations: Presentations? = nil
 
-    @State private var showStoryTreeSheet = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var controller: InteractiveVideoController { InteractiveVideoController.shared }
-
-    private var isInteractiveActive: Bool {
-        isOwner && controller.isActive(for: ownerLease, aid: player.currentAid)
-    }
-
-    private var showsChoiceSurface: Bool {
-        isOwner && controller.shouldShowChoices(for: ownerLease, aid: player.currentAid)
-    }
-
-    private var showsStoryTreePill: Bool {
-        guard isInteractiveActive else { return false }
-        return player.showControls
-            || isPlaybackEnded
-            || controller.isAwaitingEndChoice
-            || showsChoiceSurface
-    }
-
-    private var showsVisibleVariables: Bool {
-        isInteractiveActive
-            && !controller.visibleVariables.isEmpty
-            && (showsStoryTreePill || showsChoiceSurface)
-    }
-
-    private var hasDualSubtitle: Bool {
-        player.activeSubtitleLan != nil
-            && (player.secondarySubtitleLan != nil || player.isAutoTranslationActive)
-    }
-
-    private var layout: InteractiveChoiceOverlayLayout {
-        InteractiveChoiceOverlayLayout.resolve(
-            isFullscreen: isFullscreen,
-            isPortraitImmersive: isPortraitImmersive,
-            portraitPureViewEnabled: player.portraitPureViewEnabled,
-            showControls: player.showControls,
-            isPlaybackEnded: isPlaybackEnded,
-            hasActiveNotice: player.activeNoticeBanner != nil,
-            hasSponsorManualSkip: player.mode.usesOnlineVODServices && player.pendingSponsorManualSegment != nil,
-            hasActiveSubtitle: player.hasAnyActiveSubtitle,
-            hasDualSubtitle: hasDualSubtitle,
-            chromeInsets: chromeInsets
-        )
-    }
-
-    var body: some View {
-        ZStack {
-            if isInteractiveActive {
-                InteractiveVideoPlaybackSyncProbe(
-                    player: player,
-                    ownerLease: ownerLease
-                )
-            }
-            if showsChoiceSurface, let question = controller.activeQuestion {
-                choiceLayer(question: question, choices: controller.visibleChoices)
-            }
-            if showsStoryTreePill || showsVisibleVariables {
-                topRightAccessoryStack
-            }
-        }
-        .sheet(isPresented: $showStoryTreeSheet) {
-            InteractiveStoryTreeSheet(
-                controller: controller,
-                onDismiss: { showStoryTreeSheet = false }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            .appStandardSheetSurface()
-        }
-        .onChange(of: player.currentAid) { _, _ in
-            showStoryTreeSheet = false
-        }
-        .onChange(of: player.isFullscreen) { _, _ in
-            showStoryTreeSheet = false
-        }
-    }
-
-    // MARK: - Choice Surface
-
-    @ViewBuilder
-    private func choiceLayer(
-        question: SteinEdgeInfo.Question,
-        choices: [SteinEdgeInfo.Choice]
-    ) -> some View {
-        let usesCanvasPositions = question.type == 2
-            && choices.contains(where: { $0.x != nil && $0.y != nil })
-
-        if usesCanvasPositions {
-            canvasChoiceLayer(question: question, choices: choices)
-        } else {
-            stackedChoiceLayer(question: question, choices: choices)
-        }
-    }
-
-    private func stackedChoiceLayer(
-        question: SteinEdgeInfo.Question,
-        choices: [SteinEdgeInfo.Choice]
-    ) -> some View {
-        ZStack(alignment: .bottom) {
-            if controller.isAwaitingEndChoice {
-                LinearGradient(
-                    colors: [.clear, .black.opacity(0.45), .black.opacity(0.72)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .allowsHitTesting(false)
-            }
-            stackedChoiceContent(question: question, choices: choices)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .transition(.opacity)
-    }
-
-    private func stackedChoiceContent(
-        question: SteinEdgeInfo.Question,
-        choices: [SteinEdgeInfo.Choice]
-    ) -> some View {
-        VStack(spacing: isFullscreen ? 12 : 8) {
-            questionHeader(question: question)
-            choiceButtonsGroup(choices: choices)
-        }
-        .padding(.leading, layout.stackedLeadingPadding)
-        .padding(.trailing, layout.stackedTrailingPadding)
-        .padding(.bottom, layout.stackedBottomPadding)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: layout)
-    }
-
-    @ViewBuilder
-    private func questionHeader(question: SteinEdgeInfo.Question) -> some View {
-        let cleanTitle = question.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !cleanTitle.isEmpty || controller.isCountdownActive {
-            HStack(spacing: 8) {
-                if controller.isCountdownActive {
-                    countdownRing
-                }
-                if !cleanTitle.isEmpty {
-                    Text(verbatim: cleanTitle)
-                        .font((isFullscreen ? Font.subheadline : Font.caption).weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.center)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
-            .environment(\.colorScheme, .dark)
-        }
-    }
-
-    @ViewBuilder
-    private func choiceButtonsGroup(choices: [SteinEdgeInfo.Choice]) -> some View {
-        let useGrid = choices.count >= 3 && !isPortraitImmersive
-        if useGrid {
-            let columns = [
-                GridItem(.flexible(minimum: 110, maximum: 220), spacing: 10),
-                GridItem(.flexible(minimum: 110, maximum: 220), spacing: 10),
-            ]
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(choices) { choice in
-                    choiceButton(choice, compact: !isFullscreen, maxCanvasWidth: nil)
-                }
-            }
-            .frame(maxWidth: isFullscreen ? 460 : 340)
-        } else {
-            VStack(spacing: isFullscreen ? 10 : 7) {
-                ForEach(choices) { choice in
-                    choiceButton(choice, compact: !isFullscreen, maxCanvasWidth: nil)
-                }
-            }
-            .frame(maxWidth: isPortraitImmersive ? 300 : (isFullscreen ? 360 : 280))
-        }
-    }
-
-    // MARK: - Type 2 Canvas-Positioned Choices
-
-    private func canvasChoiceLayer(
-        question: SteinEdgeInfo.Question,
-        choices: [SteinEdgeInfo.Choice]
-    ) -> some View {
-        GeometryReader { proxy in
-            let fitted = PlayerDanmakuPicture.rect(
-                in: proxy.size,
-                scaleMode: player.scaleMode,
-                resolution: player.videoResolution,
-                isPortraitContent: player.isPortraitContent,
-                portraitHint: player.danmakuPortraitHint
-            )
-            let canvasWidth = CGFloat(max(1, controller.currentEdge?.edges?.dimension?.width ?? 1920))
-            let canvasHeight = CGFloat(max(1, controller.currentEdge?.edges?.dimension?.height ?? 1080))
-            let maxButtonWidth = max(116, min(220, fitted.width * 0.44))
-            ZStack {
-                if fitted.width > 1, fitted.height > 1 {
-                    ForEach(choices) { choice in
-                        let point = canvasPosition(
-                            for: choice,
-                            in: fitted,
-                            canvasWidth: canvasWidth,
-                            canvasHeight: canvasHeight,
-                            maxButtonWidth: maxButtonWidth
-                        )
-                        choiceButton(choice, compact: true, maxCanvasWidth: maxButtonWidth)
-                            .position(x: point.x, y: point.y)
-                    }
-                    VStack {
-                        questionHeader(question: question)
-                            .padding(.top, max(12, fitted.minY + 14))
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .allowsHitTesting(false)
-                }
-            }
-        }
-        .transition(.opacity)
-    }
-
-    private func canvasPosition(
-        for choice: SteinEdgeInfo.Choice,
-        in fitted: CGRect,
-        canvasWidth: CGFloat,
-        canvasHeight: CGFloat,
-        maxButtonWidth: CGFloat
-    ) -> CGPoint {
-        let rawX = CGFloat(choice.x ?? Int(canvasWidth / 2))
-        let rawY = CGFloat(choice.y ?? Int(canvasHeight * 0.72))
-        let mappedX = fitted.minX + fitted.width * (rawX / canvasWidth)
-        let mappedY = fitted.minY + fitted.height * (rawY / canvasHeight)
-        let padX = min(maxButtonWidth * 0.5 + 8, fitted.width * 0.46)
-        let padY = min(32, fitted.height * 0.16)
-        return CGPoint(
-            x: min(max(mappedX, fitted.minX + padX), fitted.maxX - padX),
-            y: min(max(mappedY, fitted.minY + padY), fitted.maxY - padY)
-        )
-    }
-
-    // MARK: - Choice Button & Countdown Ring
-
-    private func choiceButton(
-        _ choice: SteinEdgeInfo.Choice,
-        compact: Bool,
-        maxCanvasWidth: CGFloat?
-    ) -> some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            controller.selectChoice(choice)
-        } label: {
-            if let maxCanvasWidth {
-                canvasChoiceButtonLabel(choice, maxWidth: maxCanvasWidth)
-            } else {
-                choiceButtonLabel(choice, compact: compact)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("player.interactiveChoice.\(choice.id)")
-    }
-
-    private func choiceButtonLabel(_ choice: SteinEdgeInfo.Choice, compact: Bool) -> some View {
-        let isHighlighted = choice.isDefaultChoice && controller.isCountdownActive
-        return HStack(spacing: 6) {
-            Text(verbatim: choice.option)
-                .font((compact ? Font.footnote : Font.subheadline).weight(.semibold))
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity, minHeight: compact ? 36 : 44)
-        .padding(.horizontal, compact ? 14 : 18)
-        .padding(.vertical, compact ? 7 : 9)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(
-                    isHighlighted ? Color.biliAccent : Color.white.opacity(0.28),
-                    lineWidth: isHighlighted ? 1.5 : 0.9
-                )
-        )
-        .environment(\.colorScheme, .dark)
-    }
-
-    private func canvasChoiceButtonLabel(_ choice: SteinEdgeInfo.Choice, maxWidth: CGFloat) -> some View {
-        let isHighlighted = choice.isDefaultChoice && controller.isCountdownActive
-        return HStack(spacing: 0) {
-            Text(verbatim: choice.option)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .frame(minWidth: 72, maxWidth: maxWidth, minHeight: 36)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(
-                    isHighlighted ? Color.biliAccent : Color.white.opacity(0.28),
-                    lineWidth: isHighlighted ? 1.5 : 0.9
-                )
-        )
-        .environment(\.colorScheme, .dark)
-    }
-
-    private var countdownRing: some View {
-        let clamped = min(max(controller.countdownProgress, 0), 1)
-        let remainingInt = max(0, Int(ceil(controller.countdownRemainingSeconds)))
-        return ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.24), lineWidth: 2.5)
-            Circle()
-                .trim(from: 0, to: CGFloat(clamped))
-                .stroke(Color.biliAccent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            Text(verbatim: "\(remainingInt)")
-                .font(.system(size: 10, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-        }
-        .frame(width: 24, height: 24)
-    }
-
-    // MARK: - Floating Story Tree Pill & Visible Variables
-
-    private var topRightAccessoryStack: some View {
-        VStack {
-            HStack {
-                Spacer()
-                VStack(alignment: .trailing, spacing: 6) {
-                    if showsStoryTreePill {
-                        storyTreePillButton
-                    }
-                    if showsVisibleVariables {
-                        visibleVariablesStack
-                    }
-                }
-            }
-            Spacer()
-        }
-        .padding(.top, layout.pillTopPadding)
-        .padding(.trailing, layout.pillTrailingPadding)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: layout.pillTopPadding)
-    }
-
-    private var visibleVariablesStack: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            ForEach(controller.visibleVariables) { item in
-                visibleVariableCapsule(item)
-            }
-        }
-        .allowsHitTesting(false)
-    }
-
-    private func visibleVariableCapsule(
-        _ item: InteractiveVideoController.VisibleVariable
-    ) -> some View {
-        HStack(spacing: 5) {
-            Text(verbatim: item.name)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.white.opacity(0.85))
-                .lineLimit(1)
-            Text(verbatim: item.formattedValue)
-                .font(.caption2.monospacedDigit().weight(.bold))
-                .foregroundStyle(Color.biliAccent)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
-        .environment(\.colorScheme, .dark)
-    }
-
-    private var storyTreePillButton: some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            showStoryTreeSheet = true
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.caption.weight(.semibold))
-                Text("Story Tree")
-                    .font(.caption.weight(.semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
-            .environment(\.colorScheme, .dark)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("player.storyTreeButton")
+    @MainActor
+    func apply(to controller: PlayerInteractionController, environment: AppServiceEnvironment, animated: Bool) {
+        controller.bind(self, reduced: environment.effectiveReduceMotion,
+                        opaque: environment.effectiveReduceTransparency, animated: animated)
+        controller.updatePresentations(presentations, environment: environment)
     }
 }
 
-// MARK: - Isolated Playback Progress Sync Probe
-
-private struct InteractiveVideoPlaybackSyncProbe: View {
-    let player: PlayerViewModel
-    let ownerLease: PlayerOwnerLease?
-
-    var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .onAppear {
-                syncProgress(mediaTime: player.mediaTime, isPlaying: player.isPlaying)
-            }
-            .onChange(of: player.mediaTime) { _, newTime in
-                syncProgress(mediaTime: newTime, isPlaying: player.isPlaying)
-            }
-            .onChange(of: player.isPlaying) { _, newPlaying in
-                syncProgress(mediaTime: player.mediaTime, isPlaying: newPlaying)
-            }
+final class PlayerInteractionController: UIViewController {
+    private final class PassThroughView: UIView {
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            let hit = super.hitTest(point, with: event)
+            return hit === self ? nil : hit
+        }
     }
 
-    private func syncProgress(mediaTime: TimeInterval, isPlaying: Bool) {
-        guard InteractiveVideoController.shared.isActive(
-            for: ownerLease,
-            aid: player.currentAid
-        ) else { return }
-        InteractiveVideoController.shared.updatePlaybackProgress(
-            mediaTime: mediaTime,
-            duration: player.duration,
-            isPlaying: isPlaying
-        )
+    private var choices: InteractiveChoiceController?
+    private var popover: DanmakuPopoverView?
+    private var hud: PlayerStageHUDView?
+    private let panelHost = PlayerPanelHost()
+    private var castPicker: CastPickerHost?
+    private var comments: PortraitFullscreenCommentsSheet.NativeMount?
+    private var commentSource: Int?
+
+    override func loadView() { view = PassThroughView() }
+
+    func bind(_ input: PlayerInteractionMount, reduced: Bool, opaque: Bool, animated: Bool) {
+        if input.choices {
+            if choices == nil {
+                let controller = InteractiveChoiceController()
+                controller.embed(in: self, container: view)
+                choices = controller
+                if let popover { view.bringSubviewToFront(popover) }
+            }
+            choices?.update(player: input.player, ownerLease: input.owner, isOwner: true,
+                            isFullscreen: input.fullscreen, isPortraitImmersive: input.portrait,
+                            isPlaybackEnded: input.ended, chromeInsets: input.chrome, reduceMotion: reduced)
+        } else {
+            choices?.removeFromHost()
+            choices = nil
+        }
+        if input.danmaku {
+            if popover == nil {
+                let overlay = DanmakuPopoverView(frame: view.bounds)
+                overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                view.addSubview(overlay)
+                popover = overlay
+            }
+            popover?.bind(player: input.player, chromeInsets: input.chrome,
+                          topSafeInset: input.portrait ? input.chrome.top : 0,
+                          fullscreen: input.fullscreen, immersive: input.portrait, accent: .biliAccent,
+                          reduceTransparency: opaque, reduceMotion: reduced, animated: animated)
+        } else {
+            removePopover()
+        }
+        if let display = input.hud {
+            if hud == nil {
+                let overlay = PlayerStageHUDView(frame: view.bounds)
+                overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                view.addSubview(overlay)
+                hud = overlay
+            }
+            if let hud {
+                if view.subviews.last !== hud { view.bringSubviewToFront(hud) }
+                hud.display(display)
+            }
+        } else {
+            removeHUD()
+        }
+    }
+
+    private func removeHUD() {
+        hud?.reset()
+        hud?.removeFromSuperview()
+        hud = nil
+    }
+
+    func updatePresentations(_ input: PlayerInteractionMount.Presentations?, environment: AppServiceEnvironment) {
+        guard let input else { removePresentations(); return }
+        if panelHost.parent == nil {
+            addChild(panelHost)
+            panelHost.view.frame = .zero
+            panelHost.view.isUserInteractionEnabled = false
+            panelHost.view.accessibilityElementsHidden = true
+            view.addSubview(panelHost.view)
+            panelHost.didMove(toParent: self)
+        }
+        let selection = input.selection
+        panelHost.bind(selection, context: input.context, syncHold: input.syncHold)
+        panelHost.update(input.request) { [weak selection] id in selection?.dismiss(id) }
+        if castPicker == nil { castPicker = CastPickerHost.makeSharedSourceHost() }
+        castPicker?.mount(in: self, request: { PlayerCastingController.shared.pickerSession.request },
+                          isOwner: input.castOwner)
+
+        guard let aid = input.context.aid, let request = input.comments, input.context.active else {
+            removeComments()
+            return
+        }
+        if aid != commentSource { removeComments() }
+        if comments == nil, input.commentID != nil {
+            let mount = PortraitFullscreenCommentsSheet.NativeMount()
+            commentSource = aid
+            comments = mount
+            mount.mount(in: self, container: view)
+        }
+        guard let comments else { return }
+        var values = environment
+        values.colorScheme = input.colorScheme
+        let id = input.commentID
+        comments.update(request: request, isPresented: id != nil, contentKey: aid,
+                        environment: values, reducesGeometry: input.reducesGeometry,
+                        onRequestDismiss: { [weak selection] in selection?.dismiss(id) },
+                        onDismissed: input.syncHold)
+        view.bringSubviewToFront(comments.controller.view)
+    }
+
+    private func removeComments() {
+        comments?.tearDown()
+        comments = nil
+        commentSource = nil
+    }
+
+    private func removePresentations() {
+        removeComments()
+        castPicker?.unmount()
+        castPicker = nil
+        if panelHost.parent != nil {
+            panelHost.willMove(toParent: nil)
+            panelHost.detach()
+            panelHost.viewIfLoaded?.removeFromSuperview()
+            panelHost.removeFromParent()
+        }
+    }
+
+    private func removePopover() {
+        popover?.detach()
+        popover?.removeFromSuperview()
+        popover = nil
+    }
+
+    func detach() {
+        removePresentations()
+        removeHUD()
+        removePopover()
+        choices?.removeFromHost()
+        choices = nil
     }
 }
 
-// MARK: - Story Tree Sheet
+@MainActor
+protocol InteractiveChoicePlayer: AnyObject {
+    var clock: PlaybackClockState { get }
+    var session: PlayerSessionState { get }
+    var routeOwnership: PlayerRouteOwnershipCoordinator { get }
+    var chrome: PlayerChromeState { get }
+    var videoResolution: String { get }
+    var danmakuPortraitHint: Bool? { get }
+    var hasAnyActiveSubtitle: Bool { get }
+    var hasDualChoiceSubtitle: Bool { get }
+    var hasChoiceNotice: Bool { get }
+    var hasChoiceSponsorSkip: Bool { get }
+}
 
-private struct InteractiveStoryTreeSheet: View {
-    let controller: InteractiveVideoController
-    let onDismiss: () -> Void
+extension PlayerViewModel: InteractiveChoicePlayer {
+    var hasDualChoiceSubtitle: Bool {
+        activeSubtitleLan != nil && (secondarySubtitleLan != nil || isAutoTranslationActive)
+    }
+    var hasChoiceNotice: Bool { activeNoticeBanner != nil }
+    var hasChoiceSponsorSkip: Bool { mode.usesOnlineVODServices && pendingSponsorManualSegment != nil }
+}
 
-    var body: some View {
-        NavigationStack {
-            storyTreeContent
-                .navigationTitle("Story Tree")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            controller.restartFromRoot()
-                            onDismiss()
-                        } label: {
-                            Label("Restart", systemImage: "arrow.counterclockwise")
-                        }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done", action: onDismiss)
-                    }
-                }
+final class InteractiveChoiceController: UIViewController, UIAdaptivePresentationControllerDelegate {
+    struct Surface: Equatable {
+        let owner: PlayerOwnerLease?
+        let isOwner: Bool
+        let fullscreen: Bool
+        let immersive: Bool
+        let ended: Bool
+        let insets: PlayerChromeInsets
+        let reduceMotion: Bool
+    }
+
+    private struct Identity: Equatable {
+        let owner: PlayerOwnerLease
+        let aid: Int
+        let generation: UInt64
+        let fullscreen: Bool
+    }
+
+    private let story: InteractiveVideoController
+    private let choices = InteractiveChoiceView()
+    private var player: (any InteractiveChoicePlayer)?
+    private var surface: Surface?
+    private var identity: Identity?
+    private var observationID: UInt64 = 0
+    private var retired = false
+    private weak var sheet: UINavigationController?
+
+    init(story: InteractiveVideoController = .shared) {
+        self.story = story
+        super.init(nibName: nil, bundle: nil)
+        choices.isHidden = true
+        choices.onWindowChange = { [weak self] in self?.refresh() }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() { view = choices }
+
+    static func shouldMount(player: PlayerViewModel, ownerLease: PlayerOwnerLease?, isOwner: Bool,
+                            surfaceLease: PlayerSurfaceLease?, presentationReceipt: PlayerPresentationReceipt?,
+                            isPlaybackUnavailable: Bool, isActiveCastingForOwner: Bool) -> Bool {
+        guard isOwner, surfaceLease != nil, !isPlaybackUnavailable, !isActiveCastingForOwner else { return false }
+        return presentationReceipt != nil || (!player.isFullscreenPresentationActive &&
+            !PlayerDetailSurfacePolicy.hostOwnsInlineSurface(player: player, lease: ownerLease))
+    }
+
+    func embed(in parent: UIViewController, container: UIView) {
+        guard !retired, self.parent == nil else { return }
+        parent.addChild(self)
+        choices.frame = container.bounds
+        choices.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(view)
+        didMove(toParent: parent)
+    }
+
+    func update(player: any InteractiveChoicePlayer, ownerLease: PlayerOwnerLease?, isOwner: Bool,
+                isFullscreen: Bool, isPortraitImmersive: Bool, isPlaybackEnded: Bool,
+                chromeInsets: PlayerChromeInsets, reduceMotion: Bool) {
+        configure(player: player, surface: Surface(
+            owner: ownerLease, isOwner: isOwner, fullscreen: isFullscreen, immersive: isPortraitImmersive,
+            ended: isPlaybackEnded, insets: chromeInsets, reduceMotion: reduceMotion
+        ))
+    }
+
+    func removeFromHost() {
+        detach()
+        guard parent != nil else { return }
+        willMove(toParent: nil)
+        viewIfLoaded?.removeFromSuperview()
+        removeFromParent()
+    }
+
+    func configure(player: any InteractiveChoicePlayer, surface: Surface) {
+        guard !retired, self.player !== player || self.surface != surface else { return }
+        if self.player !== player || self.surface?.fullscreen != surface.fullscreen {
+            deactivate()
+        }
+        self.player = player
+        self.surface = surface
+        refresh()
+    }
+
+    func detach() {
+        guard !retired else { return }
+        retired = true
+        observationID &+= 1
+        choices.onWindowChange = nil
+        deactivate()
+        player = nil
+        surface = nil
+    }
+
+    private func deactivate() {
+        identity = nil
+        choices.unbindPlayback()
+        dismissTree(animated: false)
+    }
+
+    private func currentIdentity(_ player: any InteractiveChoicePlayer, _ surface: Surface) -> Identity? {
+        guard surface.isOwner, let owner = surface.owner, player.routeOwnership.isCurrentOwner(owner),
+              let aid = player.session.currentAid, story.isActive(for: owner, aid: aid) else { return nil }
+        return Identity(owner: owner, aid: aid, generation: story.sessionGeneration, fullscreen: player.chrome.isFullscreen)
+    }
+
+    private func refresh() {
+        observationID &+= 1
+        guard choices.window != nil, let player, let surface else { deactivate(); return }
+        let id = observationID
+        let snapshot = withObservationTracking { () -> (Identity, InteractiveChoiceDisplay?, Double, Double)? in
+            guard let current = currentIdentity(player, surface) else { return nil }
+            let show = story.shouldShowChoices(for: current.owner, aid: current.aid)
+            let visible = player.chrome.showControls || surface.ended || story.isAwaitingEndChoice || show
+            let display = visible ? makeDisplay(player, surface, showChoices: show) : nil
+            return (current, display, show ? story.countdownProgress : 0, show ? story.countdownRemainingSeconds : 0)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.observationID == id else { return }
+                self.refresh()
+            }
+        }
+        guard let (current, display, progress, remaining) = snapshot else { deactivate(); return }
+        if identity != current {
+            deactivate()
+            identity = current
+            choices.bindPlayback(clock: player.clock, session: player.session, ownership: player.routeOwnership,
+                                 owner: current.owner, story: story)
+        }
+        choices.isHidden = display == nil
+        guard let display else { return }
+        choices.onTree = { [weak self] in self?.openTree(for: current) }
+        choices.onChoice = { [weak self] choice in
+            guard let self, self.accepts(current) else { return }
+            display.select(choice, in: self.story)
+        }
+        choices.configure(display, progress: progress, remaining: remaining, reduceMotion: surface.reduceMotion)
+    }
+
+    private func accepts(_ current: Identity) -> Bool {
+        guard let player, let surface, choices.window != nil, !choices.isHidden, identity == current,
+              currentIdentity(player, surface) == current else { return false }
+        return player.chrome.showControls || surface.ended || story.isAwaitingEndChoice
+            || story.shouldShowChoices(for: current.owner, aid: current.aid)
+    }
+
+    private func makeDisplay(_ player: any InteractiveChoicePlayer, _ surface: Surface,
+                             showChoices: Bool) -> InteractiveChoiceDisplay {
+        let layout = InteractiveChoiceOverlayLayout.resolve(
+            isFullscreen: surface.fullscreen, isPortraitImmersive: surface.immersive,
+            portraitPureViewEnabled: player.chrome.portraitPureViewEnabled, showControls: player.chrome.showControls,
+            isPlaybackEnded: surface.ended, hasActiveNotice: player.hasChoiceNotice,
+            hasSponsorManualSkip: player.hasChoiceSponsorSkip, hasActiveSubtitle: player.hasAnyActiveSubtitle,
+            hasDualSubtitle: player.hasDualChoiceSubtitle, chromeInsets: surface.insets
+        )
+        let dimension = story.currentEdge?.edges?.dimension
+        return InteractiveChoiceDisplay(
+            generation: story.sessionGeneration, edgeID: story.currentEdgeId,
+            question: showChoices ? story.activeQuestion : nil, choices: showChoices ? story.visibleChoices : [],
+            variables: story.visibleVariables, countdown: showChoices && story.isCountdownActive,
+            awaitingEnd: story.isAwaitingEndChoice,
+            canvas: CGSize(width: dimension?.width ?? 1920, height: dimension?.height ?? 1080),
+            scaleMode: player.session.scaleMode, resolution: player.videoResolution, portrait: player.chrome.isPortraitContent,
+            portraitHint: player.danmakuPortraitHint, fullscreen: surface.fullscreen, immersive: surface.immersive, layout: layout
+        )
+    }
+
+    private func openTree(for current: Identity) {
+        guard accepts(current), sheet == nil, presentedViewController == nil, !isBeingDismissed else { return }
+        let tree = InteractiveStoryTreeController(story: story)
+        let navigation = UINavigationController(rootViewController: tree)
+        navigation.modalPresentationStyle = .pageSheet
+        navigation.sheetPresentationController?.detents = [.medium(), .large()]
+        navigation.sheetPresentationController?.prefersGrabberVisible = true
+        navigation.presentationController?.delegate = self
+        let raw = UserDefaults.standard.string(forKey: AppearanceMode.storageKey) ?? AppearanceMode.system.rawValue
+        switch AppearanceMode(rawValue: raw) ?? .system {
+        case .system: navigation.overrideUserInterfaceStyle = choices.window?.traitCollection.userInterfaceStyle ?? .unspecified
+        case .light: navigation.overrideUserInterfaceStyle = .light
+        case .dark: navigation.overrideUserInterfaceStyle = .dark
+        }
+        tree.onDismiss = { [weak self, weak navigation] in
+            guard let self, let navigation, self.sheet === navigation else { return }
+            self.dismissTree(animated: self.surface?.reduceMotion == false)
+        }
+        sheet = navigation
+        present(navigation, animated: surface?.reduceMotion == false) { [weak self, weak navigation] in
+            // A fullscreen handoff can retire the tree during its presentation.
+            // UIKit cannot reliably start a second transition until this one finishes.
+            guard let navigation, self?.sheet !== navigation,
+                  navigation.presentingViewController != nil, !navigation.isBeingDismissed else { return }
+            navigation.dismiss(animated: false)
         }
     }
 
-    @ViewBuilder
-    private var storyTreeContent: some View {
-        if controller.storyList.isEmpty {
-            ContentUnavailableView(
-                "No Story Nodes Yet",
-                systemImage: "point.3.connected.trianglepath.dotted",
-                description: Text("Choices you explore will appear here so you can jump back at any time.")
-            )
-        } else {
-            List {
-                ForEach(Array(controller.storyList.enumerated()), id: \.element.id) { index, node in
-                    storyNodeRow(index: index, node: node)
-                }
-            }
-            .listStyle(.insetGrouped)
-        }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        guard presentationController.presentedViewController === sheet else { return }
+        dismissTree(animated: false, alreadyDismissed: true)
     }
 
-    private func storyNodeRow(index: Int, node: SteinEdgeInfo.StoryNode) -> some View {
-        let isCurrent = controller.isCurrentStoryNode(node)
-        return Button {
-            if !isCurrent {
-                controller.jumpToStoryNode(node)
-            }
-            onDismiss()
-        } label: {
-            storyNodeRowLabel(index: index, node: node, isCurrent: isCurrent)
+    private func dismissTree(animated: Bool, alreadyDismissed: Bool = false) {
+        guard let navigation = sheet else { return }
+        sheet = nil
+        navigation.presentationController?.delegate = nil
+        (navigation.viewControllers.first as? InteractiveStoryTreeController)?.detach()
+        if !alreadyDismissed, navigation.presentingViewController != nil,
+           !navigation.isBeingPresented, !navigation.isBeingDismissed {
+            navigation.dismiss(animated: animated)
         }
-        .buttonStyle(.plain)
-    }
-
-    private func storyNodeRowLabel(
-        index: Int,
-        node: SteinEdgeInfo.StoryNode,
-        isCurrent: Bool
-    ) -> some View {
-        HStack(spacing: 12) {
-            nodeBadge(index: index, isCurrent: isCurrent)
-            if let cover = node.cover, !cover.isEmpty {
-                CoverImage(
-                    urlString: cover,
-                    displaySize: CGSize(width: 64, height: 36),
-                    contentMode: .fill,
-                    requestsServerCrop: true,
-                    fillsOfferedBox: true
-                )
-                .frame(width: 64, height: 36)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: node.title.isEmpty ? String(localized: "Node \(index + 1)") : node.title)
-                    .font(.subheadline.weight(isCurrent ? .semibold : .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                if isCurrent {
-                    Text("Current")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.biliAccent)
-                }
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.vertical, 2)
-    }
-
-    private func nodeBadge(index: Int, isCurrent: Bool) -> some View {
-        Text(verbatim: "\(index + 1)")
-            .font(.caption.weight(.bold))
-            .monospacedDigit()
-            .foregroundStyle(isCurrent ? .white : .secondary)
-            .frame(width: 24, height: 24)
-            .background(
-                isCurrent ? Color.biliAccent : Color.secondary.opacity(0.16),
-                in: Circle()
-            )
     }
 }

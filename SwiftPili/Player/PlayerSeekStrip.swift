@@ -1,4 +1,6 @@
+import Observation
 import SwiftUI
+import UIKit
 
 enum PlayerSeekStripPresentationPolicy {
     static func shouldExpandThumbSpeedCapsule(
@@ -68,582 +70,696 @@ enum PlayerSeekStripPresentationPolicy {
     }
 }
 
-struct PlayerSeekStrip: View {
-    let player: PlayerViewModel
-    let owner: String
-    let isCurrentOwner: Bool
-    let gestureDisplay: PlayerGestureDisplay
-    let chromeInsets: PlayerChromeInsets
-    var inlineCornerRadius: CGFloat = 0
-    var containerHeight: CGFloat = 0
-    var suppressScrubPreview = false
-    var embeddedInBottomBar = false
-    let controlAnimation: Animation?
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.displayScale) private var displayScale
-    @AppStorage(PlayerPlaybackPreferences.highEnergyBarEnabledKey) private var highEnergyBarEnabled = true
-    @AppStorage(PlayerPlaybackPreferences.loadingDisplayModeKey) private var loadingDisplayModeRaw = ""
-    @AppStorage(PlayerPlaybackPreferences.speedCapsulePersistenceKey) private var speedCapsulePersistenceRaw = ""
-    @AppStorage("show_network_speed") private var legacyShowNetworkSpeed = false
-    @State private var stripWidth: CGFloat = 0
-    @State private var scrubBubbleHeight: CGFloat = 0
-    @State private var isVisible = false
-    @State private var scrubInteraction: ScrubInteraction?
-    @State private var cachedSponsorSegments: [SeekBarSegment] = []
-    @State private var retainedThumbSpeedText: String?
-    @State private var thumbSpeedClearTask: Task<Void, Never>?
-    private var isOwner: Bool { isCurrentOwner && player.ownerKey == owner }
+// The strip and portrait bar share the display with surface swipes. Only the bar
+// which started a preview may cancel it or commit its target.
+@MainActor
+struct PlayerBarScrub {
+    struct Source: Hashable {
+        let owner: String
+        let generation: UInt64
+        let load: Int
+        let backend: ObjectIdentifier
+        let runtime: UInt64
 
-    private struct ThumbSpeedSyncState: Equatable {
-        let isAllowed: Bool
-        let activeTrafficText: String?
-    }
-
-    private var effectiveLoadingDisplayMode: PlayerLoadingDisplayMode {
-        if let parsed = PlayerLoadingDisplayMode(rawValue: loadingDisplayModeRaw) {
-            return parsed
-        }
-        return legacyShowNetworkSpeed ? .seekBarCapsule : .centerOverlay
-    }
-
-    private var isLoadingForSeekBarCapsule: Bool {
-        (player.isBuffering || !player.hasRenderedFirstFrame) && !player.playbackEnded
-    }
-
-    private var shouldMountSeekStrip: Bool {
-        guard isOwner, player.mode.isSeekable else { return false }
-        if player.currentURL != nil {
-            return true
-        }
-        return effectiveLoadingDisplayMode == .seekBarCapsule && isLoadingForSeekBarCapsule
-    }
-
-    private var effectiveSpeedCapsulePersistence: PlayerSpeedCapsulePersistence {
-        PlayerSpeedCapsulePersistence(rawValue: speedCapsulePersistenceRaw) ?? .bufferingOrControlsOnly
-    }
-
-    private var isInlineBottomEdge: Bool {
-        !embeddedInBottomBar && !player.isFullscreen
-    }
-
-    private var isThumbSpeedCapsuleModeActive: Bool {
-        let controlsOrScrubActive = embeddedInBottomBar
-            ? (player.showControls || gestureDisplay.isSeeking)
-            : (player.showControls || gestureDisplay.isSeeking)
-        return PlayerSeekStripPresentationPolicy.shouldExpandThumbSpeedCapsule(
-            loadingDisplayMode: effectiveLoadingDisplayMode,
-            persistence: effectiveSpeedCapsulePersistence,
-            mode: player.mode,
-            isCenterBufferingOverlayPresented: player.isCenterBufferingOverlayPresented,
-            playbackEnded: player.playbackEnded,
-            isLoadingOrBuffering: isLoadingForSeekBarCapsule,
-            controlsOrScrubActive: controlsOrScrubActive
-        )
-    }
-
-    private var activeDownloadSpeedText: String? {
-        guard isThumbSpeedCapsuleModeActive else { return nil }
-        return PlayerBufferingPresentationPolicy.formattedActiveThumbSpeed(
-            player.stats.networkSpeed,
-            mode: player.mode
-        )
-    }
-
-    private var liveThumbSpeedText: String? {
-        let controlsOrScrubActive = player.showControls || gestureDisplay.isSeeking
-        return PlayerSeekStripPresentationPolicy.liveThumbSpeedText(
-            loadingDisplayMode: effectiveLoadingDisplayMode,
-            persistence: effectiveSpeedCapsulePersistence,
-            mode: player.mode,
-            isCenterBufferingOverlayPresented: player.isCenterBufferingOverlayPresented,
-            playbackEnded: player.playbackEnded,
-            isLoadingOrBuffering: isLoadingForSeekBarCapsule,
-            controlsOrScrubActive: controlsOrScrubActive,
-            networkSpeedBytesPerSecond: player.stats.networkSpeed
-        )
-    }
-
-    private var displayedThumbSpeedText: String? {
-        guard isThumbSpeedCapsuleModeActive else { return nil }
-        return liveThumbSpeedText ?? retainedThumbSpeedText
-    }
-
-    private var thumbSpeedSyncState: ThumbSpeedSyncState {
-        ThumbSpeedSyncState(
-            isAllowed: isThumbSpeedCapsuleModeActive,
-            activeTrafficText: liveThumbSpeedText
-        )
-    }
-
-    private var isBufferingForSeekBar: Bool {
-        if player.isBuffering {
-            return true
-        }
-        return effectiveLoadingDisplayMode == .seekBarCapsule && isLoadingForSeekBarCapsule
-    }
-
-    private var isStripVisible: Bool {
-        if embeddedInBottomBar {
-            return true
-        }
-        return player.showControls
-            || gestureDisplay.isSeeking
-            || !player.playbackEnded
-            || (effectiveLoadingDisplayMode == .seekBarCapsule && isLoadingForSeekBarCapsule)
-    }
-
-    private var isStripInteractive: Bool {
-        guard player.currentURL != nil else { return false }
-        if embeddedInBottomBar {
-            return true
-        }
-        return player.showControls || gestureDisplay.isSeeking
-    }
-
-    var body: some View {
-        if shouldMountSeekStrip {
-            applyChromeLayout(to: applyLifecycle(to: seekTimeline))
+        @MainActor static func current(player: PlayerViewModel, owner: String) -> Self? {
+            guard let lease = player.currentOwnerLease, lease.owner == owner,
+                  player.currentURL != nil, player.mode.isSeekable,
+                  player.duration.isFinite, player.duration > 0 else { return nil }
+            _ = player.playerGeneration
+            let backend = player.backend
+            return Self(owner: lease.owner, generation: lease.generation, load: player.loadGeneration,
+                        backend: ObjectIdentifier(backend), runtime: backend.runtimeGeneration)
         }
     }
 
-    private var seekTimeline: some View {
-        let interval = samplingInterval(
-            sceneIsActive: scenePhase == .active, isVisible: isVisible,
-            width: stripWidth, displayScale: displayScale
-        )
-        let chapterFractions = VideoChapter.tickFractions(
-            for: player.videoChapters,
-            duration: player.duration
-        )
-        let highEnergyPoints = currentHighEnergyPoints
-        let thumbSpeedText = displayedThumbSpeedText
-        let seekBarBuffering = isBufferingForSeekBar
-        return TimelineView(.animation(minimumInterval: interval ?? 0.25, paused: interval == nil)) { _ in
-            let shown = projection(samplingClock: interval != nil)
-            CompactSeekBar(
-                progress: shown.progress,
-                buffered: shown.buffered,
-                segments: cachedSponsorSegments,
-                chapterFractions: chapterFractions,
-                highEnergyPoints: highEnergyPoints,
-                isScrubbing: gestureDisplay.isSeeking,
-                prominent: embeddedInBottomBar ? true : player.showControls,
-                isBuffering: seekBarBuffering,
-                bottomEdgePinned: isInlineBottomEdge,
-                thumbSpeedText: thumbSpeedText,
-                onScrub: updateScrub,
-                onCommit: finishScrub,
-                onSpeedMultiplierChange: updateScrubSpeedMultiplier
-            )
+    private(set) var active: Source?
+    private(set) var interactionID: UUID?
+    private var previewTarget: TimeInterval?
+
+    func accepts(_ source: Source?, display: PlayerGestureDisplay) -> Bool {
+        guard let source else { return false }
+        if let active { return active == source && display.isSeeking }
+        return !display.isSeeking
+    }
+
+    mutating func update(_ fraction: Double, from source: Source?, duration: Double,
+                         display: PlayerGestureDisplay) -> Bool {
+        guard accepts(source, display: display) else { return false }
+        if active == nil { interactionID = UUID() }
+        active = source
+        display.scrub(fraction: fraction, duration: duration)
+        previewTarget = display.seekValue
+        return true
+    }
+
+    mutating func cancelObserved(_ id: UUID?, display: PlayerGestureDisplay) -> Bool {
+        guard let id, id == interactionID else { return false }
+        guard display.isSeeking, display.seekValue == previewTarget else {
+            clearInteraction()
+            return false
         }
-        .modifier(HighEnergyFetchTrigger(
-            key: highEnergyKey,
-            enabled: highEnergyBarEnabled,
-            isScrubbing: gestureDisplay.isSeeking,
-            player: player
-        ))
-        .overlay(alignment: .bottomLeading) {
-            if gestureDisplay.isSeeking, !suppressScrubPreview, stripWidth > 0, isStripVisible {
-                scrubPreviewOverlay
+        return cancel(from: active, display: display)
+    }
+
+    private mutating func clearInteraction() {
+        active = nil
+        interactionID = nil
+        previewTarget = nil
+    }
+
+    mutating func cancel(from source: Source?, display: PlayerGestureDisplay) -> Bool {
+        guard let source, source == active else { return false }
+        clearInteraction()
+        display.cancelSeek()
+        return true
+    }
+
+    mutating func finish(from source: Source?, current: Source?, display: PlayerGestureDisplay,
+                         seek: (TimeInterval) -> Void) -> Bool {
+        guard let source, source == active else { return false }
+        guard source == current, display.isSeeking else { return cancel(from: source, display: display) }
+        clearInteraction()
+        display.commitSeek(seek)
+        return true
+    }
+}
+
+private extension CompactSeekBar.Configuration {
+    var extendsHitArea: Bool { pinned && (prominent || scrubbing) }
+}
+
+final class InlineSeekStripView: UIView {
+    enum Mode {
+        case inline(gestureDisplay: PlayerGestureDisplay, chromeInsets: PlayerChromeInsets,
+                    containerHeight: CGFloat, suppressScrubPreview: Bool = false, animation: Animation? = nil)
+        case ambient
+    }
+
+    private var runtime = SeekStripRuntime()
+    private weak var boundPlayer: PlayerViewModel?
+    private var boundOwner: String?
+    private var source: PlayerBarScrub.Source?
+    private var revision = 0
+    private var refresh: (() -> Void)?
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: ambient ? 2.5 : CompactSeekBar.rowHeight)
+    }
+
+    func bind(_ mode: Mode, player: PlayerViewModel, owner: String, isCurrentOwner: Bool,
+              inlineCornerRadius: CGFloat = 0, display: PlayerControlsDisplay,
+              preferences: PlayerControlsContainer.Preferences = .current()) {
+        let thin: Bool
+        if case .ambient = mode { thin = true } else { thin = false }
+        if boundPlayer !== player || boundOwner != owner || ambient != thin {
+            detach()
+            runtime = SeekStripRuntime()
+            boundPlayer = player
+            boundOwner = owner
+            setGeometry(inset: 0, ambient: thin)
+        }
+        refresh = { [weak self] in
+            guard let self else { return }
+            self.revision &+= 1
+            let token = self.revision
+            let render: @MainActor () -> Void = withObservationTracking {
+                switch mode {
+                case .inline(let gesture, let insets, let height, let suppress, let animation):
+                    let session = SeekStripRuntime.Session(runtime: self.runtime, player: player, owner: owner,
+                        isCurrentOwner: isCurrentOwner, gestureDisplay: gesture, chromeInsets: insets,
+                        inlineCornerRadius: inlineCornerRadius, containerHeight: height, suppressScrubPreview: suppress,
+                        controlAnimation: animation, highEnergyBarEnabled: preferences.highEnergy,
+                        loadingDisplayModeRaw: preferences.loading, speedCapsulePersistenceRaw: preferences.persistence,
+                        legacyShowNetworkSpeed: preferences.legacySpeed)
+                    let plan = session.plan(active: display.active, scale: display.scale)
+                    guard plan.lifecycle.mounted else { return { self.clearStrip() } }
+                    let sample = plan.bar()
+                    return {
+                        if self.source != plan.source { self.clearStrip() }
+                        self.source = plan.source
+                        self.apply(sample, lifecycle: plan.lifecycle, inset: plan.inset, visible: plan.visible,
+                                   bubble: plan.preview, layout: plan.previewLayout, animation: animation, display: display)
+                    }
+                case .ambient:
+                    let session = SeekStripRuntime.Ambient(runtime: self.runtime, player: player, owner: owner,
+                        isCurrentOwner: isCurrentOwner, inlineCornerRadius: inlineCornerRadius)
+                    let lifecycle = session.lifecycle(active: display.active, scale: display.scale)
+                    guard lifecycle.mounted else { return { self.clearStrip() } }
+                    let sample = session.track(samplingClock: lifecycle.clock.enabled)
+                    return {
+                        self.apply(sample, lifecycle: lifecycle, inset: session.horizontalInset, visible: true,
+                                   bubble: nil, layout: nil, animation: nil, display: display)
+                    }
+                }
+            } onChange: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.revision == token else { return }
+                    self.refresh?()
+                }
             }
+            render()
         }
-        .background { widthReader }
+        refresh?()
     }
 
-    private var widthReader: some View {
-        GeometryReader { geometry in
-            Color.clear
-                .onAppear { stripWidth = geometry.size.width }
-                .onChange(of: geometry.size.width) { _, width in stripWidth = width }
+    fileprivate func apply(_ sample: CompactSeekBar.Configuration, lifecycle: SeekStripRuntime.Lifecycle,
+                           inset: CGFloat, visible: Bool, bubble: PlayerScrubPreviewBubble?,
+                           layout: InlineSeekPreviewView.Layout?, animation: Animation?, display: PlayerControlsDisplay) {
+        var config = sample
+        config.accent = display.accent
+        config.reduceMotion = display.motion.reducesGeometry
+        config.enabled = config.enabled && display.enabled
+        isHidden = false
+        mount.bind(lifecycle, to: self)
+        setGeometry(inset: inset, ambient: sample.style == .ambient)
+        configure(config, visible: visible, animation: animation)
+        updatePreview(visible && bubble != nil, animation: animation) { overlay in
+            guard let bubble else { return }
+            overlay.preview.configure(style: bubble.style, target: bubble.seekTime, duration: bubble.duration,
+                                      title: bubble.title, image: bubble.image, aspect: bubble.aspect,
+                                      fullscreen: bubble.fullscreen, speed: bubble.scrubSpeedMultiplier, accent: bubble.accent)
+            overlay.configuration = layout
         }
     }
 
-    private func applyLifecycle<Content: View>(to content: Content) -> some View {
-        content
-            .onChange(of: sponsorCacheKey, initial: true) { _, _ in
-                cachedSponsorSegments = SeekStripSponsorBuilder.segments(for: player)
-            }
-            .onChange(of: thumbSpeedSyncState, initial: true) { _, state in
-                syncThumbSpeedRetention(state)
-            }
-            .onAppear { isVisible = true }
-            .onChange(of: scrubSource) { _, current in
-                cancelThumbSpeedClearTask()
-                retainedThumbSpeedText = activeDownloadSpeedText
-                guard case .active(let source) = scrubInteraction, source != current else { return }
-                scrubInteraction = .retired
-                gestureDisplay.cancelSeek()
-            }
-            .onDisappear {
-                isVisible = false
-                clearThumbSpeedRetention()
-                if case .active = scrubInteraction { gestureDisplay.cancelSeek() }
-                scrubInteraction = nil
-            }
+    func detach() {
+        revision &+= 1
+        refresh = nil
+        boundPlayer = nil
+        boundOwner = nil
+        clearStrip()
     }
 
-    private func syncThumbSpeedRetention(_ state: ThumbSpeedSyncState) {
-        guard state.isAllowed else {
-            clearThumbSpeedRetention()
+    private func clearStrip() {
+        source = nil
+        mount.detach()
+        bar.reset()
+        overlay?.removeFromSuperview()
+        overlay = nil
+        visible = nil
+        isHidden = true
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+    }
+
+    let bar = CompactSeekBar()
+    let mount = SeekStripMount()
+    private var inset: CGFloat = 0
+    private var ambient = false
+
+    func setGeometry(inset: CGFloat, ambient: Bool) {
+        guard self.inset != inset || self.ambient != ambient else { return }
+        self.inset = inset
+        self.ambient = ambient
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        mount.schedule()
+    }
+    private var extended = false { didSet { if extended != oldValue { setNeedsLayout() } } }
+    private(set) var overlay: InlineSeekPreviewView?
+    private var visible: Bool?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(bar)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = max(0, bounds.width - 2 * inset)
+        let height = ambient ? 2.5 : CompactSeekBar.rowHeight
+        bar.frame = CGRect(x: inset, y: 0, width: width,
+                           height: height + (extended ? CompactSeekBar.hitExtension : 0))
+        overlay?.frame = CGRect(x: inset, y: 0, width: width, height: bounds.height)
+        mount.resize(width)
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bar.point(inside: bar.convert(point, from: self), with: event)
+    }
+
+    func extendedBarHit(at point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard extended, !ambient, isUserInteractionEnabled, !isHidden, alpha > 0.01,
+              point.y >= bounds.maxY, bar.frame.contains(point) else { return nil }
+        return bar.hitTest(bar.convert(point, from: self), with: event)
+    }
+
+    func configure(_ sample: CompactSeekBar.Configuration, visible: Bool, animation: Animation?) {
+        bar.configure(sample)
+        extended = sample.extendsHitArea
+        updateVisibility(visible, interactive: sample.enabled && !ambient, animation: animation)
+    }
+
+    func updateVisibility(_ shown: Bool, interactive: Bool, animation: Animation?) {
+        isUserInteractionEnabled = shown && interactive
+        accessibilityElementsHidden = !isUserInteractionEnabled
+        guard visible != shown else { return }
+        let opacity: CGFloat = shown ? 1 : 0
+        if visible != nil, let animation {
+            UIView.animate(animation) { self.alpha = opacity }
+        } else {
+            alpha = opacity
+        }
+        visible = shown
+    }
+
+    func updatePreview(_ shown: Bool, animation: Animation?, configure: (InlineSeekPreviewView) -> Void) {
+        guard shown else {
+            guard let overlay, overlay.alpha != 0 else { return }
+            if let animation {
+                UIView.animate(animation) { overlay.alpha = 0 } completion: { [weak self] in
+                    guard self?.overlay === overlay, overlay.alpha == 0 else { return }
+                    overlay.removeFromSuperview()
+                    self?.overlay = nil
+                }
+            } else {
+                overlay.removeFromSuperview()
+                self.overlay = nil
+            }
             return
         }
-        if let activeText = state.activeTrafficText {
-            cancelThumbSpeedClearTask()
-            if retainedThumbSpeedText != activeText {
-                retainedThumbSpeedText = activeText
-            }
-            return
+        let view = overlay ?? InlineSeekPreviewView(frame: bounds.insetBy(dx: inset, dy: 0))
+        configure(view)
+        if overlay == nil {
+            overlay = view
+            view.alpha = 0
+            addSubview(view)
         }
-        guard retainedThumbSpeedText != nil, thumbSpeedClearTask == nil else { return }
-        thumbSpeedClearTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(PlayerBufferingPresentationPolicy.thumbSpeedCollapseDelay))
-            guard !Task.isCancelled else { return }
-            if liveThumbSpeedText == nil {
-                retainedThumbSpeedText = nil
-            }
-            thumbSpeedClearTask = nil
+        guard view.alpha != 1 else { return }
+        if let animation {
+            UIView.animate(animation) { view.alpha = 1 }
+        } else {
+            view.layer.removeAllAnimations()
+            view.alpha = 1
         }
     }
+}
 
-    private func cancelThumbSpeedClearTask() {
-        thumbSpeedClearTask?.cancel()
-        thumbSpeedClearTask = nil
+final class InlineSeekPreviewView: UIView {
+    struct Layout {
+        let target: TimeInterval
+        let duration: TimeInterval
+        let fullscreen: Bool
+        let controls: Bool
+        let embedded: Bool
+        let containerHeight: CGFloat
+        let insets: UIEdgeInsets
+        let hasImage: Bool
     }
 
-    private func clearThumbSpeedRetention() {
-        cancelThumbSpeedClearTask()
-        retainedThumbSpeedText = nil
+    let preview = PlayerSeekPreviewView()
+    var configuration: Layout? { didSet { setNeedsLayout() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        addSubview(preview)
     }
 
-    private func applyChromeLayout<Content: View>(to content: Content) -> some View {
-        let horizontalPadding: CGFloat = embeddedInBottomBar
-            ? 0
-            : (player.isFullscreen ? chromeInsets.horizontal : inlineCornerRadius)
-        return content
-            .padding(.horizontal, horizontalPadding)
-            .opacity(isStripVisible ? 1 : 0)
-            .allowsHitTesting(isStripInteractive)
-            .accessibilityHidden(!isStripInteractive)
-            .animation(controlAnimation, value: isStripVisible)
-            .animation(controlAnimation, value: gestureDisplay.isSeeking)
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private var scrubPreviewOverlay: some View {
-        let fraction = player.duration > 0
-            ? min(max(gestureDisplay.seekValue / player.duration, 0), 1)
-            : 0
-        let halfWidth: CGFloat = player.isFullscreen ? 96 : 74
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let config = configuration else { return }
+        let stripWidth = bounds.width
+        let fullscreen = config.fullscreen
+        let controls = config.controls
+        let embeddedInBottomBar = config.embedded
+        let containerHeight = config.containerHeight
+        let insets = config.insets
+        let hasPreviewImage = config.hasImage
+        let fraction: CGFloat = config.duration > 0 && config.target.isFinite
+            ? CGFloat(min(max(config.target / config.duration, 0), 1)) : 0
+        let halfWidth: CGFloat = fullscreen ? 96 : 74
+        let size = preview.sizeThatFits(CGSize(width: halfWidth * 2, height: CGFloat.greatestFiniteMagnitude))
         let minCenter = min(halfWidth + 4, stripWidth * 0.5)
         let maxCenter = max(minCenter, stripWidth - halfWidth - 4)
         let clampedCenter = min(max(fraction * stripWidth, minCenter), maxCenter)
-        let isCompactInline = !player.isFullscreen && containerHeight > 0 && containerHeight < 250
-        let hasPreviewImage = PlayerStoryboardPreviewLoader.shared.previewImage != nil
+        let isCompactInline = !fullscreen && containerHeight > 0 && containerHeight < 250
         let compactScale: CGFloat = (isCompactInline && hasPreviewImage) ? 0.84 : 1.0
         let desiredOffsetY: CGFloat = if embeddedInBottomBar {
-            if player.isFullscreen {
+            if fullscreen {
                 -54
             } else if isCompactInline {
                 -44
             } else {
                 -48
             }
-        } else if player.isFullscreen {
+        } else if fullscreen {
             -92
         } else if isCompactInline {
-            player.showControls ? -56 : -30
+            controls ? -56 : -30
         } else {
-            player.showControls ? -72 : -34
+            controls ? -72 : -34
         }
         let previewOffsetY: CGFloat = {
             guard containerHeight > 0 else { return desiredOffsetY }
             let seekBottom: CGFloat = if embeddedInBottomBar {
-                player.isFullscreen
-                    ? (44 + max(10, chromeInsets.bottom + 6))
-                    : (44 + 6 + chromeInsets.bottom)
+                fullscreen
+                    ? (44 + max(10, insets.bottom + 6))
+                    : (44 + 6 + insets.bottom)
             } else {
-                player.isFullscreen ? (chromeInsets.bottom + 14) : 0
+                fullscreen ? (insets.bottom + 14) : 0
             }
-            let topClearance = chromeInsets.top + (player.showControls ? 54 : 10)
+            let topClearance = insets.top + (controls ? 54 : 10)
             let availableFromSeekBottom = max(0, containerHeight - seekBottom - topClearance)
-            let fallbackHeight: CGFloat = hasPreviewImage ? (player.isFullscreen ? 128 : 100) : 34
-            let effectiveHeight = (scrubBubbleHeight > 0 ? scrubBubbleHeight : fallbackHeight) * compactScale
+            let effectiveHeight = size.height * compactScale
             let maxUpwardTravel = max(28, availableFromSeekBottom - effectiveHeight)
             return max(desiredOffsetY, -maxUpwardTravel)
         }()
-        return PlayerScrubPreviewBubble(
-            player: player,
-            seekTime: gestureDisplay.seekValue,
-            scrubSpeedMultiplier: gestureDisplay.scrubSpeedMultiplier
-        )
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            if abs(scrubBubbleHeight - height) > 0.5 {
-                scrubBubbleHeight = height
-            }
-        }
-        .scaleEffect(compactScale, anchor: .bottom)
-        .frame(width: halfWidth * 2, alignment: .center)
-        .offset(x: clampedCenter - halfWidth, y: previewOffsetY)
-        .allowsHitTesting(false)
-        .transition(.opacity)
-    }
-
-    private struct ScrubSource: Equatable {
-        let owner: PlayerOwnerLease
-        let load: Int
-        let backend: ObjectIdentifier
-        let runtime: UInt64
-    }
-
-    private enum ScrubInteraction {
-        case active(ScrubSource)
-        case retired
-    }
-
-    private var scrubSource: ScrubSource? {
-        guard isOwner, let lease = player.currentOwnerLease, lease.owner == owner,
-              player.currentURL != nil, player.mode.isSeekable else { return nil }
-        _ = player.playerGeneration
-        let backend = player.backend
-        return ScrubSource(
-            owner: lease, load: player.loadGeneration,
-            backend: ObjectIdentifier(backend), runtime: backend.runtimeGeneration
-        )
-    }
-
-    private func updateScrubSpeedMultiplier(_ multiplier: Double) {
-        if gestureDisplay.scrubSpeedMultiplier != multiplier {
-            gestureDisplay.scrubSpeedMultiplier = multiplier
-        }
-    }
-
-    private func updateScrub(_ fraction: Double) {
-        guard let source = scrubSource else { return }
-        switch scrubInteraction {
-        case .none:
-            guard !gestureDisplay.isSeeking else { return }
-            scrubInteraction = .active(source)
-        case .active(let accepted):
-            guard source == accepted, gestureDisplay.isSeeking else { return }
-        case .retired:
-            return
-        }
-        player.scheduleHideControls(isSeeking: true)
-        gestureDisplay.scrub(fraction: fraction, duration: player.duration)
-    }
-
-    private func finishScrub() {
-        defer { scrubInteraction = nil }
-        guard case .active(let source) = scrubInteraction, gestureDisplay.isSeeking else { return }
-        guard source == scrubSource else {
-            gestureDisplay.cancelSeek()
-            player.scheduleHideControls()
-            return
-        }
-        gestureDisplay.commitSeek { player.seek(to: $0) }
-        player.scheduleHideControls()
-    }
-
-    struct Projection: Equatable {
-        let progress: Double
-        let buffered: Double
-    }
-
-    func projection(samplingClock: Bool) -> Projection {
-        guard isOwner, player.duration.isFinite, player.duration > 0 else {
-            return Projection(progress: 0, buffered: 0)
-        }
-        let position = player.seekStripDisplayPosition(gestureDisplay: gestureDisplay, samplingClock: samplingClock)
-        let end = player.seekStripBufferedEnd ?? 0
-        return Projection(progress: position / player.duration, buffered: end / player.duration)
-    }
-
-    func samplingInterval(
-        sceneIsActive: Bool, isVisible: Bool, width: CGFloat, displayScale: CGFloat
-    ) -> TimeInterval? {
-        guard sceneIsActive, isVisible, isOwner,
-              player.mode.isSeekable, player.currentURL != nil,
-              isStripVisible,
-              player.duration.isFinite, player.duration > 0,
-              width.isFinite, width > 0, displayScale.isFinite, displayScale > 0 else { return nil }
-        if gestureDisplay.isSeeking { return BufferedTimeUIProjection.defaultCadence }
-        guard player.canSampleSeekStripClock,
-              player.playbackRate.isFinite, player.playbackRate > 0 else { return nil }
-        let pixels = Double(width * displayScale)
-        let interval = player.duration / pixels / Double(player.playbackRate)
-        return min(max(interval, 1.0 / 60), BufferedTimeUIProjection.defaultCadence)
-    }
-
-    private var sponsorCacheKey: SeekStripSponsorBuilder.CacheKey {
-        SeekStripSponsorBuilder.cacheKey(for: player)
-    }
-
-    private var highEnergyKey: PlayerHighEnergyStore.ContentKey? {
-        guard highEnergyBarEnabled,
-              let cid = player.currentCid, cid > 0 else {
-            return nil
-        }
-        switch player.mode {
-        case .vod:
-            guard let aid = player.currentAid, aid > 0 else { return nil }
-            return PlayerHighEnergyStore.ContentKey(aid: aid, cid: cid)
-        case .offline:
-            return PlayerHighEnergyStore.ContentKey(aid: player.currentAid ?? 0, cid: cid)
-        case .live:
-            return nil
-        }
-    }
-
-    private var currentHighEnergyPoints: [CGFloat] {
-        guard highEnergyBarEnabled, let key = highEnergyKey else { return [] }
-        return PlayerHighEnergyStore.shared.points(aid: key.aid, cid: key.cid)
+        preview.bounds = CGRect(origin: .zero, size: size)
+        preview.transform = CGAffineTransform(scaleX: compactScale, y: compactScale)
+        preview.center = CGPoint(x: bounds.minX + clampedCenter,
+                                 y: bounds.maxY + previewOffsetY - size.height * compactScale / 2)
     }
 }
 
-struct PlayerInlineAmbientSeekStrip: View {
-    let player: PlayerViewModel
-    let owner: String
-    let isCurrentOwner: Bool
-    let inlineCornerRadius: CGFloat
-
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.displayScale) private var displayScale
-    @State private var stripWidth: CGFloat = 0
-    @State private var isVisible = false
-    @State private var cachedSponsorSegments: [SeekBarSegment] = []
-
-    init(
-        player: PlayerViewModel,
-        owner: String,
-        isCurrentOwner: Bool,
-        inlineCornerRadius: CGFloat = 0
-    ) {
-        self.player = player
-        self.owner = owner
-        self.isCurrentOwner = isCurrentOwner
-        self.inlineCornerRadius = inlineCornerRadius
+extension SeekStripRuntime {
+    static func cadence(duration: Double, width: CGFloat, scale: CGFloat, seeking: Bool,
+                        canSample: @autoclosure () -> Bool, rate: @autoclosure () -> Double) -> TimeInterval? {
+        guard duration.isFinite, duration > 0, width.isFinite, width > 0,
+              scale.isFinite, scale > 0 else { return nil }
+        if seeking { return BufferedTimeUIProjection.defaultCadence }
+        guard canSample() else { return nil }
+        let speed = rate()
+        guard speed.isFinite, speed > 0 else { return nil }
+        let interval = duration / Double(width * scale) / speed
+        return min(max(interval, 1.0 / 60), BufferedTimeUIProjection.defaultCadence)
     }
 
-    private var isOwner: Bool { isCurrentOwner && player.ownerKey == owner }
-
-    private var horizontalInset: CGFloat {
-        max(0, inlineCornerRadius * 0.45)
-    }
-
-    var body: some View {
-        if isOwner, player.mode.isSeekable, player.currentURL != nil {
-            ambientTimeline
-                .padding(.horizontal, horizontalInset)
-                .onChange(of: SeekStripSponsorBuilder.cacheKey(for: player), initial: true) { _, _ in
-                    cachedSponsorSegments = SeekStripSponsorBuilder.segments(for: player)
-                }
-                .onAppear { isVisible = true }
-                .onDisappear { isVisible = false }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+    @MainActor
+    struct Session {
+        let runtime: SeekStripRuntime
+        let player: PlayerViewModel
+        let owner: String
+        let isCurrentOwner: Bool
+        let gestureDisplay: PlayerGestureDisplay
+        let chromeInsets: PlayerChromeInsets
+        var inlineCornerRadius: CGFloat = 0
+        var containerHeight: CGFloat = 0
+        var suppressScrubPreview = false
+        var embeddedInBottomBar = false
+        let controlAnimation: Animation?
+        var bottomChrome: PlayerBottomChromeContent? = nil
+        let highEnergyBarEnabled: Bool
+        let loadingDisplayModeRaw: String
+        let speedCapsulePersistenceRaw: String
+        let legacyShowNetworkSpeed: Bool
+        struct Projection: Equatable {
+            let progress: Double
+            let buffered: Double
         }
-    }
 
-    private var ambientTimeline: some View {
-        let interval = samplingInterval(
-            sceneIsActive: scenePhase == .active,
-            isVisible: isVisible,
-            width: stripWidth,
-            displayScale: displayScale
-        )
-        return TimelineView(.animation(minimumInterval: interval ?? 0.25, paused: interval == nil)) { _ in
-            let progress = displayedProgress(samplingClock: interval != nil)
-            let buffered = displayedBuffered(progress: progress)
-            ambientTrack(progress: progress, buffered: buffered)
+        private var isOwner: Bool {
+            guard isCurrentOwner, player.ownerKey == owner else { return false }
+            return bottomChrome?.scope.isCurrent(for: player) ?? true
         }
-        .frame(height: 2.5)
-        .background { widthReader }
-    }
 
-    private var widthReader: some View {
-        GeometryReader { geometry in
-            Color.clear
-                .onAppear { stripWidth = geometry.size.width }
-                .onChange(of: geometry.size.width) { _, width in stripWidth = width }
+        private var effectiveLoadingDisplayMode: PlayerLoadingDisplayMode {
+            if let parsed = PlayerLoadingDisplayMode(rawValue: loadingDisplayModeRaw) {
+                return parsed
+            }
+            return legacyShowNetworkSpeed ? .seekBarCapsule : .centerOverlay
         }
-    }
 
-    private func ambientTrack(progress: Double, buffered: Double) -> some View {
-        GeometryReader { geo in
-            let width = max(geo.size.width, 1)
-            let playedWidth = CGFloat(progress) * width
-            let bufferedWidth = CGFloat(max(progress, buffered)) * width
-            ZStack(alignment: .leading) {
-                Rectangle().fill(.white.opacity(0.20))
-                Rectangle()
-                    .fill(.white.opacity(0.38))
-                    .frame(width: max(0, bufferedWidth - playedWidth))
-                    .offset(x: playedWidth)
-                Rectangle()
-                    .fill(Color.biliAccent.opacity(0.90))
-                    .frame(width: playedWidth)
-                ForEach(cachedSponsorSegments) { seg in
-                    ambientSponsorBand(seg, width: width)
-                }
-                PlayerSeekBarBufferingShimmer(
-                    isActive: player.isBuffering,
-                    cornerRadius: 1.25
+        private var isLoadingForSeekBarCapsule: Bool {
+            (player.isBuffering || !player.hasRenderedFirstFrame) && !player.playbackEnded
+        }
+
+        private var loadingCapsule: Bool {
+            effectiveLoadingDisplayMode == .seekBarCapsule && isLoadingForSeekBarCapsule
+        }
+
+        private var effectiveSpeedCapsulePersistence: PlayerSpeedCapsulePersistence {
+            PlayerSpeedCapsulePersistence(rawValue: speedCapsulePersistenceRaw) ?? .bufferingOrControlsOnly
+        }
+
+        private var isInlineBottomEdge: Bool {
+            !embeddedInBottomBar && !player.isFullscreen
+        }
+
+        private var isThumbSpeedCapsuleModeActive: Bool {
+            let controlsOrScrubActive = player.showControls || gestureDisplay.isSeeking
+            return PlayerSeekStripPresentationPolicy.shouldExpandThumbSpeedCapsule(
+                loadingDisplayMode: effectiveLoadingDisplayMode,
+                persistence: effectiveSpeedCapsulePersistence,
+                mode: player.mode,
+                isCenterBufferingOverlayPresented: player.isCenterBufferingOverlayPresented,
+                playbackEnded: player.playbackEnded,
+                isLoadingOrBuffering: isLoadingForSeekBarCapsule,
+                controlsOrScrubActive: controlsOrScrubActive
+            )
+        }
+
+        private var liveThumbSpeedText: String? {
+            let controlsOrScrubActive = player.showControls || gestureDisplay.isSeeking
+            return PlayerSeekStripPresentationPolicy.liveThumbSpeedText(
+                loadingDisplayMode: effectiveLoadingDisplayMode,
+                persistence: effectiveSpeedCapsulePersistence,
+                mode: player.mode,
+                isCenterBufferingOverlayPresented: player.isCenterBufferingOverlayPresented,
+                playbackEnded: player.playbackEnded,
+                isLoadingOrBuffering: isLoadingForSeekBarCapsule,
+                controlsOrScrubActive: controlsOrScrubActive,
+                networkSpeedBytesPerSecond: player.stats.networkSpeed
+            )
+        }
+
+        private var displayedThumbSpeedText: String? {
+            guard isThumbSpeedCapsuleModeActive else { return nil }
+            return liveThumbSpeedText ?? runtime.retainedSpeed
+        }
+
+        private var isBufferingForSeekBar: Bool {
+            player.isBuffering || loadingCapsule
+        }
+
+        private var isStripVisible: Bool {
+            if embeddedInBottomBar {
+                return true
+            }
+            return player.showControls
+                || gestureDisplay.isSeeking
+                || !player.playbackEnded
+                || loadingCapsule
+        }
+
+        private var isStripInteractive: Bool {
+            guard runtime.scrub.accepts(scrubSource, display: gestureDisplay) else { return false }
+            return embeddedInBottomBar || player.showControls || gestureDisplay.isSeeking
+        }
+
+        struct Plan {
+            let layout: PlayerBottomChromeLayout?
+            let inset: CGFloat
+            let lifecycle: Lifecycle
+            let source: PlayerBarScrub.Source?
+            let visible: Bool
+            let preview: PlayerScrubPreviewBubble?
+            let previewLayout: InlineSeekPreviewView.Layout?
+            let bar: @MainActor () -> CompactSeekBar.Configuration
+            let bottomStrip: @MainActor () -> PlayerBottomChromeView.Strip?
+        }
+
+        func plan(active: Bool, scale: CGFloat) -> Plan {
+            let layout = bottomChrome.flatMap { bottomChrome in
+                PlayerBottomChromeLayout.resolve(
+                    insets: chromeInsets, showsTransport: bottomChrome.showsTransport,
+                    fullscreen: player.isFullscreen, seekable: player.mode.isSeekable,
+                    isOwner: isOwner, hasURL: player.currentURL != nil, loadingCapsule: loadingCapsule
                 )
             }
-            .clipShape(Capsule())
+            let mounted = bottomChrome == nil
+                ? isOwner && player.mode.isSeekable && (player.currentURL != nil || loadingCapsule)
+                : layout?.mountsSeekStrip == true
+            let inset = bottomChrome == nil
+                ? (embeddedInBottomBar ? 0 : (player.isFullscreen ? chromeInsets.horizontal : inlineCornerRadius))
+                : (layout?.horizontal ?? 0)
+            let clock = ClockInput(player: player, active: active && mounted && isStripVisible,
+                                   seeking: gestureDisplay.isSeeking, scale: scale)
+            let source = mounted ? scrubSource : nil
+            // A deferred observer callback can outlive a drag even on the same source.
+            let observedID = runtime.scrub.interactionID
+            let chapters = mounted ? VideoChapter.tickFractions(for: player.videoChapters, duration: player.duration) : []
+            let points = mounted ? runtime.points : []
+            let speed = mounted ? displayedThumbSpeedText : nil
+            let preview = mounted && showsPreview ? previewBubble : nil
+            let enabled = highEnergyBarEnabled
+            let live = liveThumbSpeedText
+            let allowed = isThumbSpeedCapsuleModeActive
+            let lifecycle = Lifecycle(runtime: runtime, player: player, energyEnabled: enabled,
+                                      mounted: mounted, clock: clock, refresh: {
+                if runtime.scrub.active != source { cancelObservedScrub(observedID) }
+                runtime.refresh(player: player, source: source, energyEnabled: enabled,
+                                seeking: gestureDisplay.isSeeking, speed: live, allowed: allowed)
+            }, cancel: { cancelObservedScrub(observedID) })
+            let visible = mounted && isStripVisible
+            let interactive = visible && isStripInteractive
+            let bar: @MainActor () -> CompactSeekBar.Configuration = {
+                let value = projection(samplingClock: clock.enabled)
+                return .init(
+                    progress: value.progress, buffered: value.buffered, segments: runtime.segments,
+                    chapters: chapters, points: points, scrubbing: gestureDisplay.isSeeking,
+                    prominent: embeddedInBottomBar || player.showControls, buffering: isBufferingForSeekBar,
+                    pinned: isInlineBottomEdge, speedText: speed, enabled: interactive,
+                    onScrub: { updateScrub($0, from: source) },
+                    onCommit: { finishScrub(from: source) },
+                    onSpeed: { updateScrubSpeedMultiplier($0, from: source) },
+                    onCancel: { cancelScrub(from: source) },
+                    sampling: !clock.enabled ? nil : .init(runtime: runtime) {
+                        guard source == scrubSource else { return nil }
+                        let sample = projection(samplingClock: true)
+                        return (sample.progress, sample.buffered)
+                    }
+                )
+            }
+            return Plan(layout: layout, inset: inset, lifecycle: lifecycle, source: source,
+                        visible: visible, preview: preview,
+                        previewLayout: preview.map(inlineLayout), bar: bar) {
+                guard mounted else { return nil }
+                return .init(bar: bar(), source: source, preview: preview,
+                             containerHeight: containerHeight, topClearance: chromeInsets.top + (player.showControls ? 54 : 10),
+                             animation: controlAnimation)
+            }
+        }
+
+        private var showsPreview: Bool {
+            gestureDisplay.isSeeking && !suppressScrubPreview && isStripVisible
+        }
+
+        private var previewBubble: PlayerScrubPreviewBubble {
+            PlayerScrubPreviewBubble(player: player, seekTime: gestureDisplay.seekValue,
+                                     scrubSpeedMultiplier: gestureDisplay.scrubSpeedMultiplier)
+        }
+
+        private func inlineLayout(_ bubble: PlayerScrubPreviewBubble) -> InlineSeekPreviewView.Layout {
+            .init(
+                target: bubble.seekTime, duration: bubble.duration, fullscreen: bubble.fullscreen,
+                controls: player.showControls, embedded: embeddedInBottomBar, containerHeight: containerHeight,
+                insets: .init(top: chromeInsets.top, left: 0, bottom: chromeInsets.bottom, right: 0),
+                hasImage: bubble.image != nil
+            )
+        }
+
+        private var scrubSource: PlayerBarScrub.Source? {
+            isOwner ? .current(player: player, owner: owner) : nil
+        }
+
+        private func updateScrubSpeedMultiplier(_ multiplier: Double, from source: PlayerBarScrub.Source?) {
+            guard source == scrubSource, runtime.scrub.accepts(source, display: gestureDisplay) else { return }
+            if gestureDisplay.scrubSpeedMultiplier != multiplier {
+                gestureDisplay.scrubSpeedMultiplier = multiplier
+            }
+        }
+
+        private func updateScrub(_ fraction: Double, from source: PlayerBarScrub.Source?) {
+            guard source == scrubSource,
+                  runtime.scrub.update(fraction, from: source, duration: player.duration, display: gestureDisplay) else { return }
+            player.scheduleHideControls(isSeeking: true)
+        }
+
+        private func cancelObservedScrub(_ id: UUID?) {
+            let source = runtime.scrub.active
+            if runtime.scrub.cancelObserved(id, display: gestureDisplay), source == scrubSource {
+                player.scheduleHideControls()
+            }
+        }
+
+        private func cancelScrub(from source: PlayerBarScrub.Source?) {
+            if runtime.scrub.cancel(from: source, display: gestureDisplay), source == scrubSource {
+                player.scheduleHideControls()
+            }
+        }
+
+        private func finishScrub(from source: PlayerBarScrub.Source?) {
+            let current = scrubSource
+            let ended = runtime.scrub.finish(from: source, current: current, display: gestureDisplay) {
+                player.seek(to: $0)
+            }
+            if ended && source == current { player.scheduleHideControls() }
+        }
+
+        func projection(samplingClock: Bool) -> Projection {
+            guard isOwner, player.duration.isFinite, player.duration > 0 else {
+                return Projection(progress: 0, buffered: 0)
+            }
+            let position = player.seekStripDisplayPosition(gestureDisplay: gestureDisplay, samplingClock: samplingClock)
+            let end = player.seekStripBufferedEnd ?? 0
+            return Projection(progress: position / player.duration, buffered: end / player.duration)
+        }
+
+        func samplingInterval(
+            sceneIsActive: Bool, isVisible: Bool, width: CGFloat, displayScale: CGFloat
+        ) -> TimeInterval? {
+            guard sceneIsActive, isVisible, isOwner, player.mode.isSeekable,
+                  player.currentURL != nil, isStripVisible else { return nil }
+            return SeekStripRuntime.cadence(duration: player.duration, width: width, scale: displayScale,
+                                            seeking: gestureDisplay.isSeeking, canSample: player.canSampleSeekStripClock,
+                                            rate: Double(player.playbackRate))
         }
     }
+}
 
-    @ViewBuilder
-    private func ambientSponsorBand(_ seg: SeekBarSegment, width: CGFloat) -> some View {
-        let start = min(max(seg.start, 0), 1) * width
-        if seg.isPOI {
-            Capsule()
-                .fill(seg.color.opacity(0.85))
-                .frame(width: 2)
-                .offset(x: start - 1)
-        } else {
-            let end = min(max(seg.end, 0), 1) * width
-            Capsule()
-                .fill(seg.color.opacity(0.75))
-                .frame(width: max(end - start, 1.5))
-                .offset(x: start)
+extension SeekStripRuntime {
+    @MainActor
+    struct Ambient {
+        let runtime: SeekStripRuntime
+        let player: PlayerViewModel
+        let owner: String
+        let isCurrentOwner: Bool
+        let inlineCornerRadius: CGFloat
+        private var isOwner: Bool { isCurrentOwner && player.ownerKey == owner }
+
+        var horizontalInset: CGFloat {
+            max(0, inlineCornerRadius * 0.45)
         }
-    }
 
-    private static let idleGestureDisplay = PlayerGestureDisplay()
+        func lifecycle(active: Bool, scale: CGFloat) -> Lifecycle {
+            let mounted = isOwner && player.mode.isSeekable && player.currentURL != nil
+            let clock = ClockInput(player: player, active: active && mounted, seeking: false, scale: scale)
+            return Lifecycle(runtime: runtime, player: player, energyEnabled: false,
+                             mounted: mounted, clock: clock, refresh: {
+                runtime.refresh(player: player, source: nil, energyEnabled: false,
+                                seeking: false, speed: nil, allowed: false)
+            })
+        }
 
-    private func displayedProgress(samplingClock: Bool) -> Double {
-        guard isOwner, player.duration.isFinite, player.duration > 0 else { return 0 }
-        let position = player.seekStripDisplayPosition(
-            gestureDisplay: Self.idleGestureDisplay,
-            samplingClock: samplingClock
-        )
-        let raw = position / player.duration
-        return raw.isFinite ? min(max(raw, 0), 1) : 0
-    }
+        func track(samplingClock: Bool) -> CompactSeekBar.Configuration {
+            let progress = displayedProgress(samplingClock: samplingClock)
+            return .init(progress: progress, buffered: displayedBuffered(progress: progress),
+                         segments: runtime.segments, buffering: player.isBuffering, style: .ambient,
+                                 sampling: samplingClock ? .init(runtime: runtime) {
+                guard isOwner else { return nil }
+                let position = displayedProgress(samplingClock: true)
+                return (position, displayedBuffered(progress: position))
+            } : nil)
+        }
 
-    private func displayedBuffered(progress: Double) -> Double {
-        guard isOwner, player.duration.isFinite, player.duration > 0 else { return progress }
-        let end = player.seekStripBufferedEnd ?? 0
-        let raw = end / player.duration
-        return raw.isFinite ? min(max(raw, 0), 1) : progress
-    }
+        private static let idleGestureDisplay = PlayerGestureDisplay()
 
-    private func samplingInterval(
-        sceneIsActive: Bool,
-        isVisible: Bool,
-        width: CGFloat,
-        displayScale: CGFloat
-    ) -> TimeInterval? {
-        guard sceneIsActive, isVisible, isOwner,
-              player.mode.isSeekable, player.currentURL != nil,
-              player.duration.isFinite, player.duration > 0,
-              width.isFinite, width > 0, displayScale.isFinite, displayScale > 0 else { return nil }
-        guard player.canSampleSeekStripClock,
-              player.playbackRate.isFinite, player.playbackRate > 0 else { return nil }
-        let pixels = Double(width * displayScale)
-        let interval = player.duration / pixels / Double(player.playbackRate)
-        return min(max(interval, 1.0 / 60), BufferedTimeUIProjection.defaultCadence)
+        private func displayedProgress(samplingClock: Bool) -> Double {
+            guard isOwner, player.duration.isFinite, player.duration > 0 else { return 0 }
+            let position = player.seekStripDisplayPosition(
+                gestureDisplay: Self.idleGestureDisplay,
+                samplingClock: samplingClock
+            )
+            let raw = position / player.duration
+            return raw.isFinite ? min(max(raw, 0), 1) : 0
+        }
+
+        private func displayedBuffered(progress: Double) -> Double {
+            guard isOwner, player.duration.isFinite, player.duration > 0 else { return progress }
+            let end = player.seekStripBufferedEnd ?? 0
+            let raw = end / player.duration
+            return raw.isFinite ? min(max(raw, 0), 1) : progress
+        }
+
     }
 }
 
@@ -668,7 +784,6 @@ private enum SeekStripSponsorBuilder {
         guard !sourceBands.isEmpty || !sourcePOIs.isEmpty else { return [] }
         let bands = sourceBands.map {
             SeekBarSegment(
-                id: $0.uuid,
                 start: $0.start / player.duration,
                 end: $0.end / player.duration,
                 color: $0.category.color,
@@ -677,7 +792,6 @@ private enum SeekStripSponsorBuilder {
         }
         let pois = sourcePOIs.map {
             SeekBarSegment(
-                id: $0.uuid,
                 start: $0.start / player.duration,
                 end: $0.start / player.duration,
                 color: $0.category.color,
@@ -688,64 +802,271 @@ private enum SeekStripSponsorBuilder {
     }
 }
 
-private struct HighEnergyFetchTrigger: ViewModifier {
-    private struct FetchIdentity: Equatable {
-        let key: PlayerHighEnergyStore.ContentKey?
-        let hasDuration: Bool
-        let isOffline: Bool
+extension SeekStripRuntime {
+    @MainActor
+    struct ClockInput {
         let enabled: Bool
+        let duration: Double
+        let scale: CGFloat
+        let seeking: Bool
+        let rate: Double
+
+        init(player: PlayerViewModel, active: Bool, seeking: Bool, scale: CGFloat) {
+            let duration = player.duration
+            self.duration = duration
+            self.scale = scale
+            self.seeking = seeking
+            let rate = seeking ? 1 : Double(player.playbackRate)
+            self.rate = rate
+            enabled = active && player.currentURL != nil && player.mode.isSeekable
+                && duration.isFinite && duration > 0 && scale.isFinite && scale > 0
+                && (seeking || (player.canSampleSeekStripClock && rate.isFinite && rate > 0))
+        }
+
+        func interval(width: CGFloat) -> TimeInterval? {
+            guard enabled else { return nil }
+            return SeekStripRuntime.cadence(duration: duration, width: width, scale: scale,
+                                            seeking: seeking, canSample: true, rate: rate)
+        }
     }
 
-    let key: PlayerHighEnergyStore.ContentKey?
-    let enabled: Bool
-    let isScrubbing: Bool
-    let player: PlayerViewModel
+    @MainActor
+    struct Lifecycle {
+        let runtime: SeekStripRuntime
+        let player: PlayerViewModel
+        let energyEnabled: Bool
+        let mounted: Bool
+        let clock: ClockInput
+        let refresh: @MainActor () -> Void
+        var cancel: @MainActor () -> Void = {}
 
-    private var fetchIdentity: FetchIdentity {
-        FetchIdentity(
-            key: key,
-            hasDuration: player.duration.isFinite && player.duration > 0,
-            isOffline: player.mode == .offline,
-            enabled: enabled
-        )
+        func start(width: CGFloat) {
+            runtime.sample(every: clock.interval(width: width))
+            refresh()
+        }
+
+        func stop() {
+            runtime.stop()
+            cancel()
+        }
+    }
+}
+
+@MainActor
+final class SeekStripMount {
+    private let id = UUID()
+    private weak var host: UIView?
+    private var width: CGFloat = 0
+    private var input: SeekStripRuntime.Lifecycle?
+    private var active: SeekStripRuntime.Lifecycle?
+    private var revision = 0
+    private var observation = 0
+
+    func bind(_ input: SeekStripRuntime.Lifecycle, to host: UIView) {
+        self.host = host
+        self.input = input
+        schedule()
     }
 
-    func body(content: Content) -> some View {
-        content
-            .task(id: fetchIdentity) {
-                guard enabled, let key else { return }
-                triggerFetch()
+    func resize(_ width: CGFloat) {
+        guard self.width != width else { return }
+        self.width = width
+        schedule()
+    }
+
+    func detach() {
+        input = nil
+        host = nil
+        schedule()
+    }
+
+    func schedule() {
+        revision &+= 1
+        let token = revision
+        Task { @MainActor [self] in
+            guard revision == token else { return }
+            guard host?.window != nil, let input, input.mounted else {
+                observation &+= 1
+                if let active, active.runtime.mountID == id { active.stop() }
+                active = nil
+                return
+            }
+            if let previous = active, previous.runtime !== input.runtime, previous.runtime.mountID == id {
+                previous.stop()
+            }
+            let needsObservation = active?.player !== input.player || active?.energyEnabled != input.energyEnabled
+                || active?.runtime !== input.runtime
+            input.runtime.mountID = id
+            active = input
+            input.start(width: width)
+            if needsObservation { observe(input) }
+        }
+    }
+
+    // Keep one observation across clock ticks and speed label updates.
+    private func observe(_ input: SeekStripRuntime.Lifecycle) {
+        observation &+= 1
+        let token = observation
+        withObservationTracking {
+            _ = SeekStripSponsorBuilder.cacheKey(for: input.player)
+            if input.energyEnabled { input.runtime.observeCurve(for: input.player) }
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.observation == token, self.host?.window != nil,
+                      let current = self.input, current.mounted, current.runtime.mountID == self.id else { return }
+                self.schedule()
+                self.observe(current)
+            }
+        }
+    }
+}
+
+@MainActor @Observable
+final class SeekStripRuntime {
+    @ObservationIgnored fileprivate var mountID: UUID?
+    struct Sampling {
+        let runtime: SeekStripRuntime
+        let read: @MainActor () -> (progress: Double, buffered: Double)?
+    }
+
+    @ObservationIgnored private weak var sampledBar: CompactSeekBar?
+
+    func attach(_ bar: CompactSeekBar) { sampledBar = bar }
+
+    func detach(_ bar: CompactSeekBar) {
+        if sampledBar === bar { sampledBar = nil }
+    }
+
+    func samplePosition() {
+        if let sampledBar { sampledBar.samplePosition() }
+        else { tick &+= 1 }
+    }
+
+    var scrub = PlayerBarScrub()
+    var tick = 0
+    var segments: [SeekBarSegment] = []
+    var retainedSpeed: String?
+    var points: [CGFloat] = []
+
+    @ObservationIgnored private var clock: Task<Void, Never>?
+    @ObservationIgnored private var interval: TimeInterval?
+    @ObservationIgnored private var collapse: Task<Void, Never>?
+    @ObservationIgnored private var fallback: Task<Void, Never>?
+    @ObservationIgnored private var sponsor: SeekStripSponsorBuilder.CacheKey?
+    @ObservationIgnored private var source: PlayerBarScrub.Source?
+    @ObservationIgnored private var energy: Energy?
+    @ObservationIgnored private var scrubbing = false
+
+    private struct Energy: Equatable {
+        let key: PlayerHighEnergyStore.ContentKey
+        let offline: Bool
+        let hasDuration: Bool
+        let generation: Int
+
+        @MainActor init?(_ player: PlayerViewModel) {
+            guard let cid = player.currentCid, cid > 0, player.mode != .live else { return nil }
+            let aid = player.currentAid ?? 0
+            offline = player.mode == .offline
+            guard offline || aid > 0 else { return nil }
+            key = .init(aid: aid, cid: cid)
+            hasDuration = player.duration.isFinite && player.duration > 0
+            generation = player.loadGeneration
+        }
+    }
+
+    fileprivate func observeCurve(for player: PlayerViewModel) {
+        guard let key = Energy(player)?.key else { return }
+        _ = PlayerHighEnergyStore.shared.points(aid: key.aid, cid: key.cid)
+    }
+
+    func sample(every next: TimeInterval?) {
+        guard interval != next else { return }
+        interval = next
+        clock?.cancel()
+        clock = nil
+        guard let next else { return }
+        clock = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(next)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.samplePosition()
+            }
+        }
+    }
+
+    func retainSpeed(_ text: String?, allowed: Bool) {
+        if !allowed || text != nil {
+            collapse?.cancel()
+            collapse = nil
+            let next = allowed ? text : nil
+            if retainedSpeed != next { retainedSpeed = next }
+        } else if retainedSpeed != nil && collapse == nil {
+            collapse = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(PlayerBufferingPresentationPolicy.thumbSpeedCollapseDelay)) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                self?.retainedSpeed = nil
+                self?.collapse = nil
+            }
+        }
+    }
+
+    func refresh(player: PlayerViewModel, source next: PlayerBarScrub.Source?, energyEnabled: Bool,
+                 seeking: Bool, speed: String?, allowed: Bool) {
+        if source != next {
+            source = next
+            retainSpeed(nil, allowed: false)
+        }
+        retainSpeed(speed, allowed: allowed)
+        let cache = SeekStripSponsorBuilder.cacheKey(for: player)
+        if sponsor != cache {
+            sponsor = cache
+            segments = SeekStripSponsorBuilder.segments(for: player)
+        }
+        let identity = energyEnabled ? Energy(player) : nil
+        let changed = identity != energy
+        let began = seeking && !scrubbing
+        scrubbing = seeking
+        if changed {
+            fallback?.cancel()
+            fallback = nil
+            energy = identity
+        }
+        guard let identity else {
+            if !points.isEmpty { points = [] }
+            return
+        }
+        let key = identity.key
+        let store = PlayerHighEnergyStore.shared
+        if changed || began {
+            store.loadIfNeeded(aid: key.aid, cid: key.cid, danmakuStore: player.danmakuStore,
+                               duration: player.duration, isOffline: identity.offline)
+        }
+        if changed {
+            fallback = Task { @MainActor [weak self, weak player] in
                 while !Task.isCancelled {
-                    guard PlayerHighEnergyStore.shared.canAcceptDanmakuFallback(
-                        aid: key.aid,
-                        cid: key.cid
-                    ) else {
-                        break
-                    }
-                    PlayerHighEnergyStore.shared.syncDanmakuFallback(
-                        aid: key.aid,
-                        cid: key.cid,
-                        danmakuStore: player.danmakuStore,
-                        duration: player.duration
-                    )
-                    try? await Task.sleep(for: .seconds(1.5))
+                    guard let player, self?.energy == identity, Energy(player) == identity,
+                          store.canAcceptDanmakuFallback(aid: key.aid, cid: key.cid) else { return }
+                    store.syncDanmakuFallback(aid: key.aid, cid: key.cid, danmakuStore: player.danmakuStore,
+                                              duration: player.duration)
+                    do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
                 }
             }
-            .onChange(of: isScrubbing) { _, scrubbing in
-                if scrubbing, enabled {
-                    triggerFetch()
-                }
-            }
+        }
+        let values = store.points(aid: key.aid, cid: key.cid)
+        if points != values { points = values }
     }
 
-    private func triggerFetch() {
-        guard enabled, let key else { return }
-        PlayerHighEnergyStore.shared.loadIfNeeded(
-            aid: key.aid,
-            cid: key.cid,
-            danmakuStore: player.danmakuStore,
-            duration: player.duration,
-            isOffline: player.mode == .offline
-        )
+    func stop() {
+        sample(every: nil)
+        retainSpeed(nil, allowed: false)
+        fallback?.cancel()
+        fallback = nil
+        source = nil
+        energy = nil
+        sponsor = nil
+        scrubbing = false
+        if !segments.isEmpty { segments = [] }
+        if !points.isEmpty { points = [] }
     }
 }

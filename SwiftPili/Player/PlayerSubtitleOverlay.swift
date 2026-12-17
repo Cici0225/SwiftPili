@@ -1,145 +1,99 @@
 import SwiftUI
+import UIKit
 #if canImport(Translation)
 import Translation
 #endif
 
-struct SubtitleStyledCaptionView: View {
-    let primaryText: String?
-    let secondaryText: String?
-    let isFullscreen: Bool
-    let fontSizeScale: SubtitleFontSizeScale
-    let backgroundStyle: SubtitleBackgroundStyle
-    let backgroundOpacity: Double
+/// Single UIKit container for Apple's SwiftUI-only `.translationTask` modifier.
+@MainActor
+final class SystemTranslationHostController: UIViewController {
+    private let host = UIHostingController(
+        rootView: SystemTranslationSurface(configuration: nil, immersive: false, sceneID: nil, admits: nil)
+    )
 
-    private var cleanPrimary: String? {
-        guard let text = primaryText?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty else { return nil }
-        return text
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        host.safeAreaRegions = .container
+        host.view.backgroundColor = .clear
+        host.view.isUserInteractionEnabled = false
+        host.view.accessibilityElementsHidden = true
+        host.view.frame = .zero
+        addChild(host)
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
     }
 
-    private var cleanSecondary: String? {
-        guard let text = secondaryText?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty else { return nil }
-        return text
+    func update(
+        configuration: PlayerViewportController.Configuration?,
+        immersive: Bool = false,
+        sceneID: UUID? = nil,
+        admits: (@MainActor () -> Bool)? = nil
+    ) {
+        loadViewIfNeeded()
+        host.rootView = SystemTranslationSurface(
+            configuration: configuration,
+            immersive: immersive,
+            sceneID: sceneID,
+            admits: admits
+        )
     }
 
-    private var primaryFontSize: CGFloat {
-        (isFullscreen ? 20 : 13) * fontSizeScale.multiplier
+    func clear() {
+        host.rootView = SystemTranslationSurface(configuration: nil, immersive: false, sceneID: nil, admits: nil)
     }
+}
 
-    private var secondaryFontSize: CGFloat {
-        max(10, (isFullscreen ? 17 : 11) * fontSizeScale.multiplier)
-    }
+private struct SystemTranslationSurface: View {
+    let configuration: PlayerViewportController.Configuration?
+    let immersive: Bool
+    let sceneID: UUID?
+    let admits: (@MainActor () -> Bool)?
 
-    private var captionBackgroundColor: Color {
-        switch backgroundStyle {
-        case .noneWithStroke:
-            .clear
-        case .translucentBox:
-            .black.opacity(SubtitleStylePreferences.clampOpacity(backgroundOpacity))
-        case .solidBox:
-            .black
-        }
-    }
-
-    var body: some View {
-        if cleanPrimary != nil || cleanSecondary != nil {
-            VStack(spacing: isFullscreen ? 4 : 2) {
-                if let primary = cleanPrimary {
-                    styledText(
-                        primary,
-                        size: primaryFontSize,
-                        weight: .medium,
-                        opacity: 1.0
-                    )
+    @ViewBuilder var body: some View {
+        if let configuration {
+            let player = configuration.input.player
+            let allowed = admits?() ?? true
+            if allowed {
+                if let id = configuration.panels.subtitleID {
+                    SubtitleTranslationTask(player: player, sceneID: sceneID, priority: 2).id(id)
+                } else if let drawer = configuration.overlays.drawer, case .subtitles = drawer.page {
+                    SubtitleTranslationTask(player: player, sceneID: sceneID, priority: 2).id(drawer.id)
+                } else if configuration.interaction.presentations?.request?.sheet == .subtitles {
+                    SubtitleTranslationTask(player: player, sceneID: sceneID, priority: 2)
                 }
-                if let secondary = cleanSecondary {
-                    styledText(
-                        secondary,
-                        size: secondaryFontSize,
-                        weight: .regular,
-                        opacity: 0.88
-                    )
+                if configuration.input.active, !configuration.input.casting,
+                   player.hasAnyActiveSubtitle || player.isAutoTranslationEnabled {
+                    SubtitleTranslationTask(player: player, sceneID: sceneID, priority: immersive ? 1 : 0)
                 }
             }
-            .padding(.horizontal, backgroundStyle == .noneWithStroke ? 4 : 11)
-            .padding(.vertical, backgroundStyle == .noneWithStroke ? 2 : 5)
-            .background(
-                captionBackgroundColor,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-        }
-    }
-
-    @ViewBuilder
-    private func styledText(
-        _ content: String,
-        size: CGFloat,
-        weight: Font.Weight,
-        opacity: Double
-    ) -> some View {
-        let base = Text(content)
-            .font(.system(size: size, weight: weight))
-            .foregroundStyle(.white.opacity(opacity))
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-
-        if backgroundStyle == .noneWithStroke {
-            base
-                .shadow(color: .black.opacity(0.95), radius: 1.2, x: 0, y: 1)
-                .shadow(color: .black.opacity(0.9), radius: 0.6, x: 0, y: 0)
-                .shadow(color: .black.opacity(0.75), radius: 3.0, x: 0, y: 0)
-        } else {
-            base
-                .shadow(color: .black.opacity(0.45), radius: 1, x: 0, y: 0.5)
         }
     }
 }
 
-/// Invisible SwiftUI bridge that hosts Apple's `.translationTask` modifier on whichever
-/// player surface or settings sheet currently owns top-most translation host priority.
-struct SubtitleTranslationHostBridge: View {
+/// Inline, fullscreen and settings use priorities 0, 1 and 2 respectively.
+private struct SubtitleTranslationTask: View {
+    @State private var host = SubtitleTranslationHost()
     let player: PlayerViewModel
+    let sceneID: UUID?
     let priority: Int
 
-    @State private var hostID = UUID()
-    #if canImport(Translation)
-    @State private var configuration: TranslationSession.Configuration?
-    @State private var activeKey: SubtitleTranslationSessionKey?
-    #endif
-
-    private var desiredKey: SubtitleTranslationSessionKey? {
-        guard player.activeTranslationHostID == hostID else { return nil }
-        return player.subtitleTranslationSessionKey
-    }
-
     var body: some View {
-        Color.clear
+        PlayerSubtitleViewport(player: player, translation: host, presentation: .init(),
+                               translationOnlyPriority: priority, sceneID: sceneID)
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .onAppear {
-                player.registerSubtitleTranslationHost(hostID, priority: priority)
-            }
-            .onChange(of: priority) { _, newPriority in
-                player.registerSubtitleTranslationHost(hostID, priority: newPriority)
-            }
-            .onDisappear {
-                #if canImport(Translation)
-                configuration = nil
-                activeKey = nil
-                #endif
-                player.unregisterSubtitleTranslationHost(hostID)
-            }
             #if canImport(Translation)
-            .onChange(of: desiredKey, initial: true) { _, newKey in
-                syncConfiguration(for: newKey)
-            }
             .translationTask(
-                configuration,
+                host.configuration,
                 action: Self.makeTranslationAction(
-                    service: player.session.subtitleTranslationService,
-                    hostID: hostID
+                    service: host.service, hostID: host.id, expectedKey: host.activeKey,
+                    admitted: { [player, sceneID, priority] in
+                        SubtitleTranslationHost.admits(player, sceneID: sceneID, priority: priority)
+                    }
                 )
             )
             #endif
@@ -147,11 +101,14 @@ struct SubtitleTranslationHostBridge: View {
 
     #if canImport(Translation)
     private nonisolated static func makeTranslationAction(
-        service: SystemSubtitleTranslationService,
-        hostID: UUID
+        service: SystemSubtitleTranslationService?,
+        hostID: UUID,
+        expectedKey: SubtitleTranslationSessionKey?,
+        admitted: @escaping @MainActor @Sendable () -> Bool
     ) -> (TranslationSession) async -> Void {
         { session in
-            guard let key = await service.activeSessionKey(for: hostID) else { return }
+            guard let service, let key = expectedKey, !Task.isCancelled,
+                  await service.activeSessionKey(for: hostID) == key, await admitted() else { return }
             await SystemSubtitleTranslationService.runTranslationSession(
                 session,
                 service: service,
@@ -159,168 +116,26 @@ struct SubtitleTranslationHostBridge: View {
             )
         }
     }
-
-    private func syncConfiguration(for newKey: SubtitleTranslationSessionKey?) {
-        guard let newKey else {
-            activeKey = nil
-            configuration = nil
-            return
-        }
-        let previousKey = activeKey
-        activeKey = newKey
-        let sourceLanguage = newKey.sourceIdentifier.map { Locale.Language(identifier: $0) }
-        let targetLanguage = Locale.Language(identifier: newKey.targetIdentifier)
-        if var existing = configuration,
-           previousKey?.sourceIdentifier == newKey.sourceIdentifier,
-           previousKey?.targetIdentifier == newKey.targetIdentifier {
-            if previousKey?.revision != newKey.revision {
-                existing.invalidate()
-                configuration = existing
-            }
-        } else {
-            configuration = TranslationSession.Configuration(
-                source: sourceLanguage,
-                target: targetLanguage
-            )
-        }
-    }
     #endif
 }
 
-struct PlayerSubtitleLayoutPadding: Equatable, Sendable {
-    static let portraitAvoidanceBaseBottom: CGFloat = 158
-    static let storyMetadataAvoidanceBaseBottom: CGFloat = 232
-
-    let avoidsPortraitAlwaysOnChrome: Bool
-    let leading: CGFloat
-    let trailing: CGFloat
-    let bottom: CGFloat
-
-    static func resolve(
-        isFullscreenHost: Bool,
-        isPlayerFullscreen: Bool,
-        isPortraitContent: Bool,
-        mode: PlayerMode,
-        portraitPureViewEnabled: Bool,
-        portraitChromeBottomInset: CGFloat,
-        styleBottomOffset: Double
-    ) -> Self {
-        let avoids = isFullscreenHost
-            && isPortraitContent
-            && mode != .live
-            && !portraitPureViewEnabled
-        let portraitExtraSafeArea = max(0, portraitChromeBottomInset - PlayerChromeInsets.fullscreenBottomFloor)
-        let bottom = (
-            avoids
-                ? (Self.portraitAvoidanceBaseBottom + portraitExtraSafeArea)
-                : (isPlayerFullscreen ? 52 : 28)
-        ) + CGFloat(styleBottomOffset)
-        return Self(
-            avoidsPortraitAlwaysOnChrome: avoids,
-            leading: avoids ? 20 : 24,
-            trailing: avoids ? 64 : 24,
-            bottom: bottom
-        )
-    }
-
-    static func resolve(
-        isFullscreenHost: Bool,
-        isPlayerFullscreen: Bool,
-        isPortraitContent: Bool,
-        isPortraitImmersive: Bool,
-        mode: PlayerMode,
-        portraitPureViewEnabled: Bool,
-        portraitChromeBottomInset: CGFloat,
-        controlsVisible: Bool,
-        bottomSafeArea: CGFloat,
-        styleBottomOffset: Double
-    ) -> Self {
-        let avoids = isFullscreenHost
-            && isPortraitImmersive
-            && mode != .live
-            && !portraitPureViewEnabled
-        let baseBottom: CGFloat
-        if avoids {
-            let portraitExtraSafeArea = max(0, portraitChromeBottomInset - PlayerChromeInsets.fullscreenBottomFloor)
-            baseBottom = Self.storyMetadataAvoidanceBaseBottom + portraitExtraSafeArea
-        } else if isPortraitImmersive && portraitPureViewEnabled {
-            let effectiveBottomSafe = max(bottomSafeArea, portraitChromeBottomInset)
-            baseBottom = max(52, effectiveBottomSafe + 36)
-        } else if isPlayerFullscreen {
-            baseBottom = controlsVisible
-                ? ((mode.isSeekable ? 102 : 96) + bottomSafeArea)
-                : max(28, bottomSafeArea + 18)
-        } else {
-            baseBottom = controlsVisible
-                ? ((mode.isSeekable ? 88 : 74) + bottomSafeArea)
-                : (28 + bottomSafeArea)
-        }
-        return Self(
-            avoidsPortraitAlwaysOnChrome: avoids,
-            leading: avoids ? 20 : 24,
-            trailing: avoids ? 64 : 24,
-            bottom: max(0, baseBottom + CGFloat(styleBottomOffset))
-        )
-    }
-}
-
-struct PlayerSubtitleOverlay: View {
+private struct PlayerSubtitleViewport: UIViewRepresentable {
     let player: PlayerViewModel
-    var isFullscreenSurface: Bool? = nil
-    var portraitChromeBottomInset: CGFloat = 0
-    var isPortraitImmersive: Bool? = nil
-    var controlsVisible: Bool? = nil
-    var bottomSafeArea: CGFloat? = nil
-    private let stylePreferences = SubtitleStylePreferences.shared
+    var translation: SubtitleTranslationHost? = nil
+    let presentation: PlayerSubtitleOverlayView.Presentation
+    var translationOnlyPriority: Int? = nil
+    var sceneID: UUID? = nil
 
-    var body: some View {
-        let primary = player.subtitleText
-        let secondary = player.secondarySubtitleText
-        let hasPrimary = primary.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
-        let hasSecondary = secondary.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
-        let isFullscreenHost = isFullscreenSurface ?? player.isFullscreen
-        let isImmersivePresentation = player.isFullscreen || isFullscreenHost
-        let effectivePortraitImmersive = isPortraitImmersive
-            ?? (isFullscreenHost && (player.isPortraitContent || portraitChromeBottomInset > 0) && player.mode != .live)
-        let effectiveControlsVisible = controlsVisible
-            ?? (effectivePortraitImmersive ? false : player.showControls)
-        let effectiveBottomSafeArea = bottomSafeArea ?? portraitChromeBottomInset
-        let padding = PlayerSubtitleLayoutPadding.resolve(
-            isFullscreenHost: isFullscreenHost,
-            isPlayerFullscreen: isImmersivePresentation,
-            isPortraitContent: player.isPortraitContent || portraitChromeBottomInset > 0,
-            isPortraitImmersive: effectivePortraitImmersive,
-            mode: player.mode,
-            portraitPureViewEnabled: player.portraitPureViewEnabled,
-            portraitChromeBottomInset: portraitChromeBottomInset,
-            controlsVisible: effectiveControlsVisible,
-            bottomSafeArea: effectiveBottomSafeArea,
-            styleBottomOffset: stylePreferences.bottomOffset
-        )
+    func makeUIView(context: Context) -> PlayerSubtitleOverlayView { PlayerSubtitleOverlayView() }
 
-        ZStack(alignment: .bottom) {
-            if hasPrimary || hasSecondary {
-                SubtitleStyledCaptionView(
-                    primaryText: primary,
-                    secondaryText: secondary,
-                    isFullscreen: isImmersivePresentation,
-                    fontSizeScale: stylePreferences.fontSizeScale,
-                    backgroundStyle: stylePreferences.backgroundStyle,
-                    backgroundOpacity: stylePreferences.backgroundOpacity
-                )
-                .padding(.leading, padding.leading)
-                .padding(.trailing, padding.trailing)
-                .padding(.bottom, padding.bottom)
-                .animation(.easeInOut(duration: 0.2), value: padding)
-            }
-
-            if player.hasAnyActiveSubtitle || player.isAutoTranslationEnabled {
-                SubtitleTranslationHostBridge(
-                    player: player,
-                    priority: isFullscreenHost ? 1 : 0
-                )
-            }
-        }
-        .allowsHitTesting(false)
+    func updateUIView(_ view: PlayerSubtitleOverlayView, context: Context) {
+        view.bind(player: player, presentation: presentation, reduceMotion: context.environment.accessibilityReduceMotion,
+                  translation: translation, translationOnlyPriority: translationOnlyPriority, sceneID: sceneID)
     }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: PlayerSubtitleOverlayView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    static func dismantleUIView(_ view: PlayerSubtitleOverlayView, coordinator: ()) { view.unbind() }
 }

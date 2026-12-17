@@ -2,6 +2,13 @@ import Kingfisher
 import UIKit
 
 enum UIKitCoverPipeline {
+    enum LoadState: Equatable {
+        case empty
+        case loading
+        case loaded(fromMemory: Bool)
+        case failed
+    }
+
     struct CoverRequest: Equatable, Sendable {
         let url: URL?
         let requestBox: CGSize
@@ -9,6 +16,7 @@ enum UIKitCoverPipeline {
         let displayMode: CoverDisplayMode
         let sourceURL: String
         let bypassesDownsampling: Bool
+        let onlyLoadFirstFrame: Bool
 
         init(
             url: URL?,
@@ -16,7 +24,8 @@ enum UIKitCoverPipeline {
             scale: CGFloat,
             displayMode: CoverDisplayMode,
             sourceURL: String,
-            bypassesDownsampling: Bool = false
+            bypassesDownsampling: Bool = false,
+            onlyLoadFirstFrame: Bool = false
         ) {
             self.url = url
             self.requestBox = requestBox
@@ -24,11 +33,41 @@ enum UIKitCoverPipeline {
             self.displayMode = displayMode
             self.sourceURL = sourceURL
             self.bypassesDownsampling = bypassesDownsampling
+            self.onlyLoadFirstFrame = onlyLoadFirstFrame
         }
 
         var contentMode: UIView.ContentMode {
             displayMode == .fill ? .scaleAspectFill : .scaleAspectFit
         }
+    }
+
+    @MainActor
+    static func resolvedDisplayScale(for view: UIView? = nil, explicit: CGFloat? = nil) -> CGFloat {
+        if let explicit, explicit.isFinite, explicit > 0 {
+            return explicit
+        }
+        if let view {
+            let traitScale = view.traitCollection.displayScale
+            if traitScale.isFinite, traitScale > 0 {
+                return traitScale
+            }
+            if let screenScale = view.window?.windowScene?.screen.scale, screenScale.isFinite, screenScale > 0 {
+                return screenScale
+            }
+        }
+        let currentScale = UITraitCollection.current.displayScale
+        if currentScale.isFinite, currentScale > 0 {
+            return currentScale
+        }
+        for scene in UIApplication.shared.connectedScenes {
+            if let windowScene = scene as? UIWindowScene {
+                let scale = windowScene.screen.scale
+                if scale.isFinite, scale > 0 {
+                    return scale
+                }
+            }
+        }
+        return 3
     }
 
     private struct RequestSpec {
@@ -38,6 +77,7 @@ enum UIKitCoverPipeline {
         let requestsServerCrop: Bool
         let headroom: CoverRequestHeadroom
         let scale: CGFloat
+        let onlyLoadFirstFrame: Bool
     }
 
     static func request(
@@ -53,7 +93,8 @@ enum UIKitCoverPipeline {
             displayMode: presentation.display,
             requestsServerCrop: false,
             headroom: headroom,
-            scale: scale
+            scale: scale,
+            onlyLoadFirstFrame: false
         ))
     }
 
@@ -62,7 +103,8 @@ enum UIKitCoverPipeline {
         drawnBox: CGSize,
         displayMode: CoverDisplayMode = .fill,
         requestsServerCrop: Bool = false,
-        scale: CGFloat
+        scale: CGFloat,
+        onlyLoadFirstFrame: Bool = false
     ) -> CoverRequest {
         makeRequest(RequestSpec(
             sourceURL: urlString.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -70,7 +112,8 @@ enum UIKitCoverPipeline {
             displayMode: displayMode,
             requestsServerCrop: requestsServerCrop,
             headroom: .none,
-            scale: scale
+            scale: scale,
+            onlyLoadFirstFrame: onlyLoadFirstFrame
         ))
     }
 
@@ -107,9 +150,15 @@ enum UIKitCoverPipeline {
         let heightPoints: Int
         let scaleTenths: Int
         let bypassesDownsampling: Bool
+        let onlyLoadFirstFrame: Bool
     }
 
-    @MainActor private static var optionsCache: [OptionsCacheKey: KingfisherOptionsInfo] = [:]
+    private struct CachedOptionsEntry {
+        let options: KingfisherOptionsInfo
+        let processorIdentifier: String
+    }
+
+    @MainActor private static var optionsCache: [OptionsCacheKey: CachedOptionsEntry] = [:]
 
     @MainActor
     static func invalidateOptionsCache() {
@@ -117,30 +166,52 @@ enum UIKitCoverPipeline {
     }
 
     @MainActor
-    static func options(for request: CoverRequest) -> KingfisherOptionsInfo {
+    private static func cachedOptionsEntry(for request: CoverRequest) -> CachedOptionsEntry {
         let key = OptionsCacheKey(
             widthPoints: Int(request.requestBox.width.rounded()),
             heightPoints: Int(request.requestBox.height.rounded()),
             scaleTenths: Int((request.scale * 10).rounded()),
-            bypassesDownsampling: request.bypassesDownsampling
+            bypassesDownsampling: request.bypassesDownsampling,
+            onlyLoadFirstFrame: request.onlyLoadFirstFrame
         )
         if let cached = optionsCache[key] {
             return cached
         }
         var items = KingfisherManager.shared.defaultOptions
+        let processorID: String
         if !request.bypassesDownsampling {
-            items.append(.processor(DownsamplingImageProcessor(size: request.requestBox)))
+            let processor = DownsamplingImageProcessor(size: request.requestBox)
+            processorID = processor.identifier
+            items.append(.processor(processor))
+        } else {
+            processorID = ""
+        }
+        if request.onlyLoadFirstFrame {
+            items.append(.onlyLoadFirstFrame)
         }
         items.append(contentsOf: [
             .backgroundDecode,
             .scaleFactor(request.scale),
             .transition(.none),
         ])
+        let entry = CachedOptionsEntry(options: items, processorIdentifier: processorID)
         if optionsCache.count >= 128 {
             optionsCache.removeAll(keepingCapacity: true)
         }
-        optionsCache[key] = items
-        return items
+        optionsCache[key] = entry
+        return entry
+    }
+
+    @MainActor
+    static func options(for request: CoverRequest) -> KingfisherOptionsInfo {
+        cachedOptionsEntry(for: request).options
+    }
+
+    @MainActor
+    static func memoryCacheKey(for url: URL, request: CoverRequest) -> String {
+        let processorID = cachedOptionsEntry(for: request).processorIdentifier
+        let base = url.cacheKey
+        return processorID.isEmpty ? base : "\(base)@\(processorID)"
     }
 
     @MainActor
@@ -148,7 +219,9 @@ enum UIKitCoverPipeline {
         to imageView: UIImageView,
         request: CoverRequest,
         activeRequest: inout CoverRequest?,
-        placeholderImage: UIImage? = nil
+        placeholderImage: UIImage? = nil,
+        setsDefaultBackground: Bool = true,
+        onStateChange: ((LoadState) -> Void)? = nil
     ) {
         if imageView.contentMode != request.contentMode {
             imageView.contentMode = request.contentMode
@@ -156,7 +229,7 @@ enum UIKitCoverPipeline {
         if !imageView.clipsToBounds {
             imageView.clipsToBounds = true
         }
-        if imageView.backgroundColor == nil {
+        if setsDefaultBackground, imageView.backgroundColor == nil {
             imageView.backgroundColor = .secondarySystemBackground
         }
 
@@ -166,13 +239,46 @@ enum UIKitCoverPipeline {
         guard let url = request.url else {
             imageView.kf.cancelDownloadTask()
             imageView.image = placeholderImage
+            onStateChange?(.empty)
             return
         }
-        imageView.kf.setImage(
-            with: url,
-            placeholder: placeholderImage,
-            options: options(for: request)
-        )
+
+        let entry = cachedOptionsEntry(for: request)
+        let cacheKey = entry.processorIdentifier.isEmpty
+            ? url.cacheKey
+            : "\(url.cacheKey)@\(entry.processorIdentifier)"
+
+        // Fast synchronous RAM lookup: avoids .asyncCacheTypeCheck's 1-frame blank flicker
+        // and skips Kingfisher task/options allocation on already-decoded images.
+        if let cached = KingfisherManager.shared.cache.memoryStorage.value(forKey: cacheKey) {
+            imageView.kf.cancelDownloadTask()
+            imageView.image = cached
+            onStateChange?(.loaded(fromMemory: true))
+            return
+        }
+
+        onStateChange?(.loading)
+        if let onStateChange {
+            imageView.kf.setImage(
+                with: url,
+                placeholder: placeholderImage,
+                options: entry.options
+            ) { result in
+                switch result {
+                case .success(let value):
+                    onStateChange(.loaded(fromMemory: value.cacheType == .memory))
+                case .failure(let error):
+                    guard !error.isTaskCancelled else { return }
+                    onStateChange(.failed)
+                }
+            }
+        } else {
+            imageView.kf.setImage(
+                with: url,
+                placeholder: placeholderImage,
+                options: entry.options
+            )
+        }
     }
 
     @MainActor
@@ -207,7 +313,8 @@ enum UIKitCoverPipeline {
                 requestBox: requestBox,
                 scale: safeScale,
                 displayMode: spec.displayMode,
-                sourceURL: spec.sourceURL
+                sourceURL: spec.sourceURL,
+                onlyLoadFirstFrame: spec.onlyLoadFirstFrame
             )
         }
         let pixelSize = CGSize(
@@ -220,7 +327,8 @@ enum UIKitCoverPipeline {
             requestBox: requestBox,
             scale: safeScale,
             displayMode: spec.displayMode,
-            sourceURL: spec.sourceURL
+            sourceURL: spec.sourceURL,
+            onlyLoadFirstFrame: spec.onlyLoadFirstFrame
         )
     }
 
@@ -240,7 +348,7 @@ enum UIKitCoverPipeline {
 
 @MainActor
 final class UIKitPrefetchCoordinator {
-    private static let maxConcurrentPrefetches = 4
+    private static let maxConcurrentPrefetches = 6
 
     private struct QueuedJob {
         let token: UInt64
@@ -280,15 +388,11 @@ final class UIKitPrefetchCoordinator {
             var addedAny = false
             for request in valid {
                 guard let url = request.url else { continue }
-                let options = UIKitCoverPipeline.options(for: request)
-                let parsed = KingfisherParsedOptionsInfo(options)
-                let cacheKey = url.cacheKey
-                let computedKey = parsed.processor.identifier.isEmpty
-                    ? cacheKey
-                    : "\(cacheKey)@\(parsed.processor.identifier)"
+                let computedKey = UIKitCoverPipeline.memoryCacheKey(for: url, request: request)
                 if memoryCache.isCached(forKey: computedKey) {
                     continue
                 }
+                let options = UIKitCoverPipeline.options(for: request)
                 nextToken &+= 1
                 pendingQueue.append(QueuedJob(
                     token: nextToken,

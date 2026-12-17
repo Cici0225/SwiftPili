@@ -1,7 +1,30 @@
 import Foundation
 import Observation
-import SwiftUI
 import UIKit
+
+@MainActor
+struct PortraitCommentsRequest {
+    let model: VideoDetailViewModel
+    let requestedVideoID: VideoID
+    let coordinator: AppCoordinator
+    let isRouteActive: @MainActor () -> Bool
+    let composer: VideoCommentComposerState
+    let onNavigateRoute: @MainActor (Route) -> Void
+    let onCommentPosted: @MainActor () -> Void
+    let onCommentCountChanged: @MainActor () -> Void
+    let onRetryUnavailable: @MainActor () -> Void
+}
+
+@MainActor
+struct PortraitDetailsRequest {
+    let model: VideoDetailViewModel
+    let coordinator: AppCoordinator
+    let isRouteActive: @MainActor () -> Bool
+    let onCollapseToStandardView: @MainActor () -> Void
+    let onNavigateRoute: @MainActor (Route) -> Void
+    let onSelectSeasonEpisode: @MainActor (VideoInfo.UGCSeason.Episode, VideoInfo.UGCSeason, String) -> Void
+    let onSyncContext: @MainActor () -> Void
+}
 
 @MainActor
 @Observable
@@ -52,11 +75,11 @@ final class PlayerPortraitFullscreenContext {
     var onRequestFavoriteSheet: (@MainActor () async -> [FavoriteFolderResult.FavoriteFolder])?
     var onCommitFavoriteFolders: (@MainActor (Set<Int>) async -> Void)?
     var onRecordShare: (@MainActor () async -> Void)?
-    var makeShareSheetView: (@MainActor () -> AnyView)?
+    var sharePayload: VideoSharePayload?
     var onRequestLogin: (@MainActor () -> Void)?
-    var makeCommentsSheetView: (@MainActor () -> AnyView)?
+    var commentsRequest: PortraitCommentsRequest?
     var onOpenDetailsSheet: (@MainActor () -> Void)?
-    var makeDetailsSheetView: (@MainActor () -> AnyView)?
+    var detailsRequest: PortraitDetailsRequest?
 
     init(ownerLease: PlayerOwnerLease) {
         self.ownerLease = ownerLease

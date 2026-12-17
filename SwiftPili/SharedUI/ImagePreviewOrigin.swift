@@ -19,11 +19,23 @@ import UIKit
 
     func openingImageFrame(aspect: CGFloat, tileSize: CGSize) -> CGRect? {
         guard tileSize.width > 0, tileSize.height > 0, aspect.isFinite, aspect > 0 else { return nil }
-        let size = ImagePreviewMath.fittedSize(in: tileSize, aspect: aspect)
-        // A cropped tile opens with a dissolve to the complete composition.
-        if sourceUsesAspectFill, abs(aspect / (tileSize.width / tileSize.height) - 1) > 0.02 {
-            return nil
+        if sourceUsesAspectFill {
+            let tileAspect = tileSize.width / tileSize.height
+            let fillSize: CGSize
+            if aspect > tileAspect {
+                fillSize = CGSize(width: tileSize.height * aspect, height: tileSize.height)
+            } else {
+                fillSize = CGSize(width: tileSize.width, height: tileSize.width / aspect)
+            }
+            let originY = topAligned ? 0 : (tileSize.height - fillSize.height) / 2
+            return CGRect(
+                x: (tileSize.width - fillSize.width) / 2,
+                y: originY,
+                width: fillSize.width,
+                height: fillSize.height
+            )
         }
+        let size = ImagePreviewMath.fittedSize(in: tileSize, aspect: aspect)
         return CGRect(x: (tileSize.width - size.width) / 2, y: (tileSize.height - size.height) / 2,
                       width: size.width, height: size.height)
     }

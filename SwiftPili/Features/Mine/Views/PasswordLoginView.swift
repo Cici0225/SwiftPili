@@ -1,71 +1,46 @@
-import SwiftUI
+import UIKit
 
-struct PasswordLoginView: View {
-    @State private var viewModel = PasswordLoginViewModel()
-    @Environment(\.dismiss) private var dismiss
+extension PasswordLoginViewModel: CaptchaLoginModel {
+    func verified(_ validation: CaptchaValidation) async {
+        await login(captcha: validation)
+    }
+}
 
-    var body: some View {
-        Form {
-            Section {
-                TextField("Phone / Email", text: $viewModel.username)
-                    .textContentType(.username)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                SecureField("Password", text: $viewModel.password)
-                    .textContentType(.password)
-            }
+final class PasswordLoginView: CaptchaLoginController<PasswordLoginViewModel> {
+    let username = LoginForm.field(String(localized: "Phone / Email"), type: .username)
+    let password = LoginForm.field(String(localized: "Password"), type: .password)
 
-            Section {
-                Button(action: { Task { await viewModel.requestCaptcha() } }) {
-                    if viewModel.isLoading {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        Text("Login")
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                .disabled(viewModel.username.isEmpty || viewModel.password.isEmpty || viewModel.isLoading)
-            }
+    convenience init() { self.init(model: PasswordLoginViewModel()) }
 
-            if let error = viewModel.errorMessage {
-                Section {
-                    Text(error)
-                        .foregroundStyle(.red)
-                        .font(.caption)
-                }
-            }
+    override func buildForm() {
+        username.returnKeyType = .next
+        password.returnKeyType = .go
+        username.addAction(UIAction { [weak self] _ in
+            self?.password.becomeFirstResponder()
+        }, for: .editingDidEndOnExit)
+        password.addAction(UIAction { [weak self] _ in self?.submitForm() }, for: .editingDidEndOnExit)
+        for field in [username, password] {
+            field.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.model.username = self.username.text ?? ""
+                self.model.password = self.password.text ?? ""
+                self.render()
+            }, for: .editingChanged)
         }
-        .scrollContentBackground(.hidden)
-        .navigationTitle("Password Login")
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $viewModel.needsCaptcha) {
-            NavigationStack {
-                GeetestView(
-                    gt: viewModel.captchaGT,
-                    challenge: viewModel.captchaChallenge,
-                    token: viewModel.captchaToken,
-                    onSuccess: { captcha in
-                        viewModel.needsCaptcha = false
-                        Task { await viewModel.login(captcha: captcha) }
-                    },
-                    onFailure: {
-                        viewModel.needsCaptcha = false
-                        viewModel.errorMessage = String(localized: "Captcha verification failed")
-                    }
-                )
-                .navigationTitle("Verify")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { viewModel.needsCaptcha = false }
-                    }
-                }
-            }
-            .presentationDetents([.large])
-        }
-        .onChange(of: viewModel.loginSuccess) {
-            if viewModel.loginSuccess { dismiss() }
-        }
+        stack.addArrangedSubview(LoginForm.group(username, password))
+        super.buildForm()
+    }
+
+    override func render() {
+        username.isEnabled = !model.isLoading
+        password.isEnabled = !model.isLoading
+        updateButton(title: String(localized: "Login"), enabled: !model.username.isEmpty && !model.password.isEmpty)
+    }
+
+    override func tearDown() {
+        super.tearDown()
+        username.text = nil
+        password.text = nil
+        model.password = ""
     }
 }

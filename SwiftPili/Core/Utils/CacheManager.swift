@@ -1,5 +1,7 @@
 import Foundation
+import ImageIO
 import Kingfisher
+import UniformTypeIdentifiers
 
 enum CacheManager {
     static let sizeLimitKey = "cache_size_limit_mb"
@@ -82,6 +84,9 @@ struct FastCoverCacheSerializer: CacheSerializer {
             return original
         }
         if Self.hasAlpha(image) {
+            if let cgImage = image.cgImage, let heic = Self.heicData(for: cgImage, quality: 0.82) {
+                return heic
+            }
             return image.pngData()
         }
         return image.jpegData(compressionQuality: 0.85)
@@ -89,6 +94,24 @@ struct FastCoverCacheSerializer: CacheSerializer {
 
     func image(with data: Data, options: KingfisherParsedOptionsInfo) -> KFCrossPlatformImage? {
         DefaultCacheSerializer.default.image(with: data, options: options)
+    }
+
+    private static func heicData(for cgImage: CGImage, quality: CGFloat) -> Data? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data as CFMutableData,
+            UTType.heic.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: quality,
+        ]
+        CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
+        guard CGImageDestinationFinalize(dest), data.length > 0 else { return nil }
+        return data as Data
     }
 
     private static func hasAlpha(_ image: KFCrossPlatformImage) -> Bool {

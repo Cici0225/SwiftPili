@@ -6,10 +6,10 @@ import Testing
 struct Track9ScheduleAndCuratedFeedsTests {
     @Test func adaptiveHomeGridColumns() {
         for (width, expected) in [(500, 2), (712, 3), (802, 3), (820, 4), (1028, 5), (1101, 5), (1334, 6)] {
-            #expect(FeedColumnPolicy.homeGridColumns(width: CGFloat(width), isPad: true, accessibility: false) == expected)
+            #expect(FeedColumnPolicy.homeGridColumns(width: CGFloat(width), regularWidth: true, accessibility: false) == expected)
         }
-        #expect(FeedColumnPolicy.homeGridColumns(width: 1101, isPad: false, accessibility: false) == 4)
-        #expect(FeedColumnPolicy.homeGridColumns(width: 1101, isPad: true, accessibility: true) == 4)
+        #expect(FeedColumnPolicy.homeGridColumns(width: 1101, regularWidth: false, accessibility: false) == 4)
+        #expect(FeedColumnPolicy.homeGridColumns(width: 1101, regularWidth: true, accessibility: true) == 4)
     }
 
     private struct IsolatedFilterEnv {

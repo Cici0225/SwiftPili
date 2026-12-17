@@ -17,6 +17,7 @@ final class HomeViewModel {
 
     @ObservationIgnored
     private let fetchRecommendations: @MainActor (Int, Int) async throws -> RecommendResult
+    private let fetchRanking: @MainActor (HomeRankingPartition) async throws -> RankingResult
     @ObservationIgnored
     private let fetchWeeklySeriesList: @MainActor () async throws -> PopularSeriesListResult
     @ObservationIgnored
@@ -64,6 +65,9 @@ final class HomeViewModel {
         fetchRecommendations: @escaping @MainActor (Int, Int) async throws -> RecommendResult = {
             try await HomeAPI.getRecommended(freshIdx: $0, ps: $1)
         },
+        fetchRanking: @escaping @MainActor (HomeRankingPartition) async throws -> RankingResult = {
+            try await HomeAPI.getRanking(rid: $0.rid, type: $0.apiType)
+        },
         fetchWeeklySeriesList: @escaping @MainActor () async throws -> PopularSeriesListResult = {
             try await HomeAPI.getWeeklySeriesList()
         },
@@ -98,6 +102,7 @@ final class HomeViewModel {
         }
     ) {
         self.fetchRecommendations = fetchRecommendations
+        self.fetchRanking = fetchRanking
         self.fetchWeeklySeriesList = fetchWeeklySeriesList
         self.fetchWeeklySeriesDetail = fetchWeeklySeriesDetail
         self.fetchMustWatchClassics = fetchMustWatchClassics
@@ -641,11 +646,14 @@ final class HomeViewModel {
     }
 
     func selectRankingPartition(_ partition: HomeRankingPartition) async {
-        guard selectedRankingPartition != partition else { return }
+        guard !Task.isCancelled, selectedRankingPartition != partition else { return }
+        admissions[.ranking, default: FeedLoadAdmission()].supersede()
+        rankingFeedback = HomeFeedFeedback()
         selectedRankingPartition = partition
-        if let cached = rankingCacheByPartition[partition], !cached.isEmpty {
+        if let cached = rankingCacheByPartition[partition] {
             rawRankingItems = cached
             rankingItems = rawRankingItems.filter { !shouldHideRankingItem($0) }
+            rankingFeedback.hasSucceeded = true
             return
         }
         rawRankingItems = []
@@ -655,6 +663,7 @@ final class HomeViewModel {
 
     @discardableResult
     func loadRanking(retrying failure: HomeFeedFailure? = nil) async -> Bool {
+        guard !Task.isCancelled else { return false }
         let key: HomeFeedKey = .ranking
         guard let token = admit(key, kind: .initial, cursor: "ranking", retrying: failure) else {
             recordDuplicate(for: key, kind: .initial)
@@ -683,10 +692,8 @@ final class HomeViewModel {
 
         let requestedPartition = selectedRankingPartition
         do {
-            let result = try await HomeAPI.getRanking(
-                rid: requestedPartition.rid,
-                type: requestedPartition.apiType
-            )
+            let result = try await fetchRanking(requestedPartition)
+            try Task.checkCancellation()
             guard isCurrent(key, token: token), selectedRankingPartition == requestedPartition else {
                 outcome = .superseded
                 return false
@@ -705,7 +712,7 @@ final class HomeViewModel {
         } catch {
             if !isCurrent(key, token: token) {
                 outcome = .superseded
-            } else if Task.isCancelled || error.isCancellation {
+            } else if Task.isCancelled || error is CancellationError || (error as? BiliError)?.isCancellation == true {
                 outcome = .cancelled
             } else {
                 publishFailure(key, token: token, error: error)

@@ -1,0 +1,285 @@
+import Foundation
+import Testing
+import UIKit
+@testable import SwiftPili
+
+@MainActor
+@Suite(.serialized)
+struct UserSpacePageTests {
+    @Test func narrowBioSupportsExpansionAndLargeType() throws {
+        let cell = UIKitUserSpaceBioCell(frame: CGRect(x: 0, y: 0, width: 220, height: 160))
+        cell.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+        let sign = String(repeating: "个人简介 ", count: 15)
+        cell.configure(model: .init(isPlaceholder: false, sign: sign, isExpanded: false, horizontalInset: 16),
+                       onToggle: {})
+        func height() -> CGFloat {
+            cell.contentView.systemLayoutSizeFitting(
+                CGSize(width: 220, height: 0), withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel
+            ).height
+        }
+        let collapsed = height()
+        cell.setExpanded(true, animated: false)
+        #expect(height() > collapsed)
+        cell.setExpanded(false, animated: false)
+        #expect(height() == collapsed)
+    }
+
+    @Test func tabScrollSurvivesStatsRefreshButRefocusesAfterResizing() {
+        func viewport(mid: Int = 1, tab: UserSpaceTab = .video, width: CGFloat = 300,
+                      content: CGFloat = 520) -> SpaceTabViewport {
+            SpaceTabViewport(mid: mid, tabs: UserSpaceTab.allCases, selection: tab,
+                             width: width, contentWidth: content,
+                             selectedFrame: CGRect(x: 170, y: 0, width: 88, height: 44))
+        }
+        let previous = viewport()
+        #expect(viewport().restoredOffset(from: previous, offset: 150) == 150)
+        #expect(viewport().restoredOffset(from: previous, offset: 230) == 220)
+        #expect(viewport(width: 240).restoredOffset(from: previous, offset: 150) == nil)
+        #expect(viewport(content: 700).restoredOffset(from: previous, offset: 150) == nil)
+        #expect(viewport(mid: 2).restoredOffset(from: previous, offset: 150) == nil)
+        #expect(viewport(tab: .likes).restoredOffset(from: previous, offset: 150) == nil)
+    }
+
+    @Test func profileStatisticsKeepBothLinesVisible() throws {
+        for size in [UIContentSizeCategory.large, .accessibilityExtraLarge] {
+            let traits = UITraitCollection(preferredContentSizeCategory: size)
+            let stat = SpaceStatistic(title: "关注", value: "5689.3万", traits: traits)
+            stat.frame.size = stat.intrinsicContentSize
+            stat.layoutIfNeeded()
+            let stack = try #require(stat.subviews.first as? UIStackView)
+            #expect(stack.arrangedSubviews.count == 2)
+            #expect(stat.bounds.height >= 44)
+            #expect(stat.bounds.insetBy(dx: -0.5, dy: -0.5).contains(stack.frame))
+            for label in stack.arrangedSubviews {
+                #expect(label.bounds.width + 0.5 >= label.intrinsicContentSize.width)
+            }
+        }
+    }
+
+    @Test func spaceStatsUseWidestFittingOriginalSpacing() {
+        let widths: [CGFloat] = [44, 58, 60, 58]
+        #expect(SpaceStatsLayout.spacing(available: 304, widths: widths) == 28)
+        #expect(SpaceStatsLayout.spacing(available: 286, widths: widths) == 22)
+        #expect(SpaceStatsLayout.spacing(available: 285, widths: widths) == 16)
+        #expect(SpaceStatsLayout.spacing(available: 200, widths: widths) == 16)
+        #expect(SpaceStatsLayout.spacing(available: 218, widths: Array(widths.prefix(3))) == 28)
+    }
+
+    private let page = UserSpacePage(
+        identity: .capture(mid: 12345), viewModel: UserSpaceViewModel(), relation: UserSpaceRelationModel()
+    )
+
+    @Test func routeStateKeepsModelsAndValidatesHandoff() {
+        let state = UserSpaceRouteState(mid: 12345)
+        let initial = state.page
+        #expect(state.page.viewModel === initial.viewModel)
+        #expect(state.page.relation === initial.relation)
+        #expect(state.title.isEmpty)
+        #expect(state.handoff == .userSpace(mid: 12345, name: initial.viewModel.userInfo?.name ?? ""))
+        #expect(UserSpaceRouteState(mid: 0).handoff == nil)
+    }
+
+    @Test func routeObservationRearmsAndDropsQueuedUpdatesAfterTeardown() async {
+        let state = UserSpaceRouteState(mid: 12345)
+        let controller = UserSpacePageController()
+        var tabs: [UserSpaceTab] = []
+        controller.observeRoute(state) { _, page, _, _ in
+            tabs.append(page.viewModel.selectedTab)
+        }
+        func drainMainQueue() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        let model = state.page.viewModel
+        model.selectedTab = .video
+        await drainMainQueue()
+        model.selectedTab = .dynamic
+        await drainMainQueue()
+        model.selectedTab = .favorite
+        controller.tearDown()
+        await drainMainQueue()
+        #expect(tabs == [.home, .video, .dynamic])
+    }
+
+    private func feedTrigger() throws -> UserSpaceFeedTrigger {
+        let trigger: UserSpaceFeedTrigger? = if case .feed(let value) = page.content { value } else { nil }
+        return try #require(trigger)
+    }
+
+    private func makeActions() -> UserSpaceFeedActions {
+        UserSpaceFeedActions(
+            onInlineTitleChange: { _ in }, onSelectVideo: { _ in }, onNavigate: { _ in },
+            onOpenURL: { _ in }, onPreviewImages: { _ in }, onCommentDynamic: { _ in },
+            onRepostDynamic: { _ in }, onSelectDynamicFilter: { _ in }, isOwnProfile: false,
+            interactionStore: MomentInteractionStore(logTag: "UserSpacePageTests"),
+            onToggleFollow: {}, onUnblock: {}, onUnblockLocally: {}, onOpenCollections: {}
+        )
+    }
+
+    @Test func interactionsFollowPageIdentityAndTeardown() throws {
+        let controller = UserSpacePageController()
+        defer { controller.tearDown() }
+        controller.loadViewIfNeeded()
+        func update(_ target: UserSpacePage) {
+            controller.updatePage(target, content: .failure, ownProfile: false, comments: .init(),
+                                  parentLink: nil, defersLinks: false, reducesMotion: false, onTitle: { _ in })
+        }
+        update(page)
+        let initial = try #require(controller.interactions)
+        update(page)
+        #expect(controller.interactions === initial)
+        let next = UserSpacePage(identity: .capture(mid: page.mid + 1), viewModel: page.viewModel,
+                                 relation: page.relation)
+        update(next)
+        let replacement = try #require(controller.interactions)
+        #expect(replacement !== initial)
+        controller.tearDown()
+        #expect(controller.interactions == nil)
+    }
+
+    @Test func pageLoadsFollowAppearanceAndModelIdentity() throws {
+        let controller = UserSpacePageController()
+        defer { controller.tearDown() }
+        controller.loadViewIfNeeded()
+        let actions = makeActions()
+        controller.update(page: page, content: .failure, actions: actions)
+        #expect(controller.spaceTask == nil && controller.relationTask == nil)
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        let space = try #require(controller.spaceTask)
+        let relation = try #require(controller.relationTask)
+        controller.update(page: page, content: .failure, actions: actions)
+        #expect(controller.spaceTask == space && controller.relationTask == relation)
+
+        let next = UserSpacePage(identity: page.identity, viewModel: page.viewModel, relation: UserSpaceRelationModel())
+        controller.update(page: next, content: .failure, actions: actions)
+        let replacement = try #require(controller.relationTask)
+        #expect(relation.isCancelled && !replacement.isCancelled)
+        #expect(controller.spaceTask == space && !space.isCancelled)
+        controller.beginAppearanceTransition(false, animated: false)
+        controller.endAppearanceTransition()
+        #expect(space.isCancelled && replacement.isCancelled)
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        let resumed = try #require(controller.spaceTask)
+        let resumedRelation = try #require(controller.relationTask)
+        #expect(!resumed.isCancelled && !resumedRelation.isCancelled)
+        controller.tearDown()
+        #expect(resumed.isCancelled && resumedRelation.isCancelled)
+    }
+
+    @Test func failureReplacesFeedAndRecoveryRestoresHostSettings() throws {
+        let controller = UserSpacePageController()
+        let navigation = UINavigationController(rootViewController: controller)
+        navigation.loadViewIfNeeded()
+        defer { controller.tearDown() }
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+        let actions = makeActions()
+        controller.applyHostEnvironment(.init(bottomSafeAreaInset: 12, onRefresh: { false }))
+        controller.update(page: page, content: page.content, actions: actions)
+        let first = try #require(controller.children.first as? UserSpaceFeedCollectionViewController)
+        let menu = try #require(controller.navigationItem.rightBarButtonItem)
+        #expect(menu.customView is UIButton)
+        #expect(first.collectionView.refreshControl != nil)
+        page.viewModel.selectedTab = .video
+        page.viewModel.attemptedVideos = true
+        controller.update(page: page, content: page.content, actions: actions)
+        #expect(controller.children.count == 1 && controller.children.first === first)
+
+        controller.update(page: page, content: .failure, actions: actions)
+        #expect(controller.navigationItem.rightBarButtonItem == nil)
+        #expect(first.parent == nil && first.view.superview == nil)
+        let scroll = try #require(controller.view.subviews.first as? UIScrollView)
+        #expect(scroll.contentInset.bottom == 12)
+        #expect(scroll.subviews.contains { $0 is UIContentUnavailableView })
+        controller.applyHostEnvironment(.init(bottomSafeAreaInset: 24, keyboardDismissMode: .interactive))
+        controller.update(page: page, content: .failure, actions: actions)
+        #expect(controller.children.isEmpty && controller.view.subviews.count == 1)
+        #expect(scroll.superview === controller.view && scroll.contentInset.bottom == 24)
+
+        controller.update(page: page, content: page.content, actions: actions)
+        let restored = try #require(controller.children.first as? UserSpaceFeedCollectionViewController)
+        #expect(controller.navigationItem.rightBarButtonItem === menu)
+        #expect(scroll.superview == nil && restored !== first)
+        #expect(restored.collectionView.keyboardDismissMode == .interactive)
+        #expect(restored.collectionView.refreshControl == nil)
+        controller.tearDown()
+        #expect(controller.navigationItem.rightBarButtonItem == nil)
+        #expect(controller.children.isEmpty && controller.view.subviews.isEmpty)
+    }
+
+    @Test func draftDoesNotReconfigureSearchAndTabFailureStaysInline() throws {
+        let model = page.viewModel
+        model.selectedTab = .video
+        let initial = try feedTrigger()
+        model.videoSearchQuery = "pin"
+        let draft = try feedTrigger()
+        #expect(initial == draft)
+        #expect(!draft.needsRefresh(.submissionFilter, from: initial, dynamicsChanged: false))
+
+        model.submittedVideoQuery = model.videoSearchQuery
+        let submitted = try feedTrigger()
+        #expect(submitted.needsRefresh(.submissionFilter, from: draft, dynamicsChanged: false))
+        model.videoOrder = .click
+        let sorted = try feedTrigger()
+        #expect(sorted.needsRefresh(.submissionFilter, from: submitted, dynamicsChanged: false))
+        model.attemptedVideos = true
+        model.videosLoadFailed = true
+        let failed = try feedTrigger()
+        let videoCells = failed.buildSections(viewModel: model, videoCols: 2, posterCols: 3).flatMap { $0.1 }
+        #expect(videoCells == [.submissionFilter, .feedback(.videosFailed)])
+        model.showsArticles = true
+        model.attemptedArticles = true
+        let articles = try feedTrigger()
+        #expect(articles.needsRefresh(.submissionFilter, from: failed, dynamicsChanged: false))
+        let articleCells = articles.buildSections(viewModel: model, videoCols: 2, posterCols: 3).flatMap { $0.1 }
+        #expect(articleCells == [.submissionFilter, .feedback(.articlesEmpty)])
+    }
+
+    @Test func menuSeparatesLocalAndAccountActions() throws {
+        let button = UserSpacePageMenuButton(type: .system)
+        func configure(loggedIn: Bool, own: Bool = false, blocked: Bool = false, busy: Bool = false) -> [UIMenu] {
+            let identity = UserSpaceViewModel.LoadIdentity(
+                mid: page.mid, identityRevision: 1, isLoggedIn: loggedIn, sessionGeneration: page.identity.sessionGeneration
+            )
+            let target = UserSpacePage(identity: identity, viewModel: page.viewModel, relation: page.relation)
+            button.configure(page: target, state: .init(
+                identity: identity, isOwnProfile: own, locallyBlocked: blocked, blocked: blocked, blockingBusy: busy
+            ))
+            return button.menu?.children.compactMap { $0 as? UIMenu } ?? []
+        }
+
+        let own = configure(loggedIn: true, own: true)
+        #expect(button.showsMenuAsPrimaryAction && button.state == .normal)
+        #expect(own.map { $0.children.count } == [2])
+        let guest = configure(loggedIn: false)
+        #expect(guest.map { $0.children.count } == [2, 1])
+        let local = try #require(guest.last?.children.first as? UIAction)
+        #expect(local.attributes.contains(.destructive))
+        let busy = configure(loggedIn: true, busy: true)
+        #expect(busy.map { $0.children.count } == [2, 1, 1])
+        let account = try #require(busy.last?.children.first as? UIAction)
+        #expect(account.attributes.contains([.disabled, .destructive]))
+        let blocked = configure(loggedIn: true, blocked: true)
+        let unblock = try #require(blocked.last?.children.first as? UIAction)
+        #expect(!unblock.attributes.contains(.destructive) && !unblock.attributes.contains(.disabled))
+        let menu = button.menu
+        _ = configure(loggedIn: true, blocked: true)
+        #expect(button.menu === menu)
+    }
+
+    @Test func staleSessionCannotChangeDynamicFilter() {
+        let oldIdentity = UserSpaceViewModel.LoadIdentity(
+            mid: page.mid, identityRevision: page.identity.identityRevision,
+            isLoggedIn: page.identity.isLoggedIn, sessionGeneration: UUID()
+        )
+        let stale = UserSpacePage(identity: oldIdentity, viewModel: page.viewModel, relation: page.relation)
+        page.viewModel.dynamicsHasMore = false
+        stale.selectDynamicFilter(.photos)
+        #expect(page.viewModel.dynamicFilter == .all)
+        page.selectDynamicFilter(.photos)
+        #expect(page.viewModel.dynamicFilter == .photos)
+    }
+}

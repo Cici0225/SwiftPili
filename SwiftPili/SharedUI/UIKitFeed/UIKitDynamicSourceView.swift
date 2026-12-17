@@ -1,8 +1,14 @@
-import SwiftUI
 import UIKit
 
 @MainActor
 final class UIKitDynamicSourceContentView: UIView {
+    private static var loggedAdditionalTypes = Set<String>()
+
+    private static func logUnhandledAdditional(_ type: String, id: String) {
+        guard PlayerLog.isCapturing, loggedAdditionalTypes.insert("\(id)/\(type)").inserted else { return }
+        PlayerLog.log("[Vote] unhandled additional type in dynamic \(id): \(type)")
+    }
+
     struct Actions {
         var onOpenPost: (() -> Void)?
         var onOpenProfile: ((Int) -> Void)?
@@ -22,8 +28,7 @@ final class UIKitDynamicSourceContentView: UIView {
     private let drawGridView = UIKitDynamicDrawGridView()
     private let readArticleButton = UIButton(type: .system)
     private let fallbackMajorLabel = UILabel()
-    private var voteHostController: UIHostingController<VoteCardView>?
-    private var hostedVoteID: Int?
+    private var pollView: UIKitVoteCardView?
 
     private var quotedAuthorMID: Int?
     private var articleCvid: Int?
@@ -114,7 +119,7 @@ final class UIKitDynamicSourceContentView: UIView {
     }
 
     func containsInteractivePoll(at view: UIView) -> Bool {
-        guard let pollView = voteHostController?.view else { return false }
+        guard let pollView else { return false }
         return view.isDescendant(of: pollView)
     }
 
@@ -126,7 +131,7 @@ final class UIKitDynamicSourceContentView: UIView {
         opusBodyView.prepareForReuse()
         mediaCardView.prepareForReuse()
         drawGridView.prepareForReuse()
-        removeVoteHost()
+        removePoll()
         resetArrangedVisibility()
     }
 
@@ -156,7 +161,7 @@ private extension UIKitDynamicSourceContentView {
         quotedAuthorButton.accessibilityLabel = quotedAuthorMID != nil
             ? String(format: String(localized: "View profile: %@"), name) : nil
         let font = UIKitFeedFont.systemFont(textStyle: .subheadline, weight: .semibold, traitCollection: traits)
-        let accent = UIColor(AccentStore.shared.semanticAccent)
+        let accent = UIColor.biliAccent
         quotedAuthorButton.configuration = nil
         quotedAuthorButton.titleLabel?.font = font
         quotedAuthorButton.titleLabel?.numberOfLines = 1
@@ -396,7 +401,7 @@ private extension UIKitDynamicSourceContentView {
         if let cvid = owner.articleCvid, cvid > 0 {
             articleCvid = cvid
             readArticleButton.isHidden = false
-            let accent = UIColor(AccentStore.shared.semanticAccent)
+            let accent = UIColor.biliAccent
             let font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .medium, traitCollection: traits)
             var config = UIButton.Configuration.plain()
             config.image = UIImage(systemName: "doc.richtext")
@@ -412,34 +417,37 @@ private extension UIKitDynamicSourceContentView {
     }
 
     func configureAdditional(_ owner: DynamicFeedResult.DynamicItem) {
-        guard let additional = owner.modules?.moduleDynamic?.additional else {
-            removeVoteHost()
+        guard let configuration = owner.pollConfiguration else {
+            removePoll()
+            if let type = owner.modules?.moduleDynamic?.additional?.type, type != "ADDITIONAL_TYPE_NONE" {
+                Self.logUnhandledAdditional(type, id: owner.idStr ?? "?")
+            }
             return
         }
-        if let vote = additional.vote, let voteId = vote.voteId {
-            if hostedVoteID == voteId, voteHostController != nil { return }
-            removeVoteHost()
-            let voteView = VoteCardView(voteId: voteId, initialTitle: vote.desc, initialJoinNum: vote.joinNum)
-            let host = UIHostingController(rootView: voteView)
-            host.sizingOptions = [.intrinsicContentSize]
-            host.view.backgroundColor = .clear
-            voteHostController = host
-            hostedVoteID = voteId
-            stack.addArrangedSubview(host.view)
-        } else {
-            removeVoteHost()
-            if let type = additional.type, type != "ADDITIONAL_TYPE_NONE" {
-                DynamicCardView.logUnhandledAdditional(type, id: owner.idStr ?? "?")
+        let poll = pollView ?? UIKitVoteCardView()
+        poll.onHeightChange = { [weak self, weak poll] in
+            guard let self, let poll, self.pollView === poll else { return }
+            self.invalidateIntrinsicContentSize()
+            var ancestor = self.superview
+            while let view = ancestor {
+                if let cell = view as? UICollectionViewCell {
+                    cell.contentView.invalidateIntrinsicContentSize()
+                    break
+                }
+                ancestor = view.superview
             }
+        }
+        poll.configure(configuration)
+        if pollView == nil {
+            pollView = poll
+            stack.addArrangedSubview(poll)
         }
     }
 
-    func removeVoteHost() {
-        guard let host = voteHostController else { return }
-        stack.removeArrangedSubview(host.view)
-        host.view.removeFromSuperview()
-        voteHostController = nil
-        hostedVoteID = nil
+    func removePoll() {
+        pollView?.prepareForReuse()
+        pollView?.removeFromSuperview()
+        pollView = nil
     }
 
     static func alternateOpusBody(_ owner: DynamicFeedResult.DynamicItem) -> DynamicRichContent.Body? {

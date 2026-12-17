@@ -1,32 +1,9 @@
-import SwiftUI
+import Observation
 import UIKit
 
-/// Pure UIKit high-frequency live chat list (`UITableView`) for both standard
-/// and immersive live room layouts. Uses inline rich-text `UILabel` rendering
-/// with cached medal attachments for natural full-width wrapping, zero
-/// baseline/compression glitches, and reliable bottom pinning.
-struct UIKitLiveChatTableView: UIViewControllerRepresentable {
-    enum Mode: Equatable {
-        case standard(isWide: Bool)
-        case immersive
-    }
-
-    let messages: [ChatMessage]
-    let mode: Mode
-    let onSelectUser: (Int) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.appSurface) private var appSurface
-
-    func makeUIViewController(context: Context) -> LiveChatTableViewController {
-        LiveChatTableViewController(mode: mode)
-    }
-
-    func updateUIViewController(_ controller: LiveChatTableViewController, context: Context) {
-        let isDark = mode == .immersive || appSurface == .cinematic || colorScheme == .dark
-        controller.overrideUserInterfaceStyle = isDark ? .dark : .light
-        controller.update(messages: messages, mode: mode, onSelectUser: onSelectUser)
-    }
+enum LiveChatMode: Equatable {
+    case standard(isWide: Bool)
+    case immersive
 }
 
 // MARK: - LiveChatTableViewController
@@ -55,7 +32,9 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
     private let emptyStateView = LiveChatEmptyStateView()
     private var topFadeMaskLayer: CAGradientLayer?
 
-    private var mode: UIKitLiveChatTableView.Mode
+    private var mode: LiveChatMode
+    private weak var source: LiveRoomViewModel?
+    private var observationID: UInt64 = 0
     private var messages: [ChatMessage] = []
     private var onSelectUser: ((Int) -> Void)?
 
@@ -65,7 +44,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
     private var lastTableBoundsHeight: CGFloat = 0
     private var lastSignature: (count: Int, firstID: UUID?, lastID: UUID?) = (0, nil, nil)
 
-    init(mode: UIKitLiveChatTableView.Mode) {
+    init(mode: LiveChatMode) {
         self.mode = mode
         super.init(nibName: nil, bundle: nil)
     }
@@ -163,13 +142,38 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         }
     }
 
-    func update(
-        messages: [ChatMessage],
-        mode: UIKitLiveChatTableView.Mode,
-        onSelectUser: @escaping (Int) -> Void
-    ) {
+    func bind(_ model: LiveRoomViewModel, mode: LiveChatMode, onSelectUser: @escaping (Int) -> Void) {
+        loadViewIfNeeded()
         self.onSelectUser = onSelectUser
+        guard source !== model || self.mode != mode else { return }
+        if source !== model {
+            isPinnedToBottom = true
+            hasPerformedInitialScroll = false
+        }
+        source = model
+        observationID &+= 1
+        observeMessages(mode: mode, id: observationID)
+    }
 
+    func unbind() {
+        observationID &+= 1
+        source = nil
+        onSelectUser = nil
+    }
+
+    private func observeMessages(mode: LiveChatMode, id: UInt64) {
+        guard id == observationID, let source else { return }
+        let messages = withObservationTracking {
+            source.chatMessages
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeMessages(mode: mode, id: id) }
+        }
+        let visible = mode == .immersive ? LiveChatRenderPolicy.immersiveVisibleMessages(from: messages)
+            : LiveChatRenderPolicy.standardVisibleMessages(from: messages)
+        update(messages: Array(visible), mode: mode)
+    }
+
+    private func update(messages: [ChatMessage], mode: LiveChatMode) {
         let modeChanged = self.mode != mode
         self.mode = mode
         if modeChanged {
@@ -859,7 +863,7 @@ private final class LiveChatMessageCell: UITableViewCell {
 
     func configure(
         message: ChatMessage,
-        mode: UIKitLiveChatTableView.Mode,
+        mode: LiveChatMode,
         onSelectUser: @escaping (Int) -> Void
     ) {
         self.currentUID = message.uid
@@ -1120,13 +1124,13 @@ private final class LiveChatSuperChatCell: UITableViewCell {
     func configure(
         message: ChatMessage,
         price: Int,
-        mode: UIKitLiveChatTableView.Mode,
+        mode: LiveChatMode,
         onSelectUser: @escaping (Int) -> Void
     ) {
         self.currentUID = message.uid
         self.onSelectUser = onSelectUser
 
-        let accent = UIColor(LiveSuperChatColorPolicy.accentColor(hex: message.superChatAccentHex, price: price))
+        let accent = LiveSuperChatColorPolicy.uiColor(hex: message.superChatAccentHex, price: price)
         let badgeText = "SC ¥\(price)"
         let badgeFont = LiveChatTypography.superChatBadgeFont()
         let senderAccessibilityLabel = message.uid > 0

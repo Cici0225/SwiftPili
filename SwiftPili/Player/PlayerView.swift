@@ -1,30 +1,396 @@
 import Combine
 import SwiftUI
+import UIKit
 
-private final class PlayerSurfaceDragStore {
-    var translation: CGSize = .zero
-    var appliedAdjust: Double?
+@MainActor @Observable
+final class PlayerStagePreferences: NSObject {
+    static let shared = PlayerStagePreferences()
 
-    func reset() {
-        translation = .zero
-        appliedAdjust = nil
+    struct ControlValues: Equatable {
+        let danmaku: Bool
+        let highEnergy: Bool
+        let loading: String
+        let persistence: String
+        let legacySpeed: Bool
+
+        init(_ defaults: UserDefaults) {
+            danmaku = DanmakuFeatureGate.isEnabled(defaults)
+            highEnergy = defaults.object(forKey: PlayerPlaybackPreferences.highEnergyBarEnabledKey) as? Bool ?? true
+            loading = defaults.string(forKey: PlayerPlaybackPreferences.loadingDisplayModeKey) ?? ""
+            persistence = defaults.string(forKey: PlayerPlaybackPreferences.speedCapsulePersistenceKey) ?? ""
+            legacySpeed = defaults.bool(forKey: "show_network_speed")
+        }
+    }
+
+    struct Snapshot: Equatable {
+        let controls: ControlValues
+        var danmaku: Bool { controls.danmaku }
+        var highEnergy: Bool { controls.highEnergy }
+        var loading: String { controls.loading }
+        var persistence: String { controls.persistence }
+        var legacySpeed: Bool { controls.legacySpeed }
+        let summaryEnabled: Bool
+        let episodeMode: String
+        let appearance: String
+
+        init(_ defaults: UserDefaults) {
+            controls = ControlValues(defaults)
+            summaryEnabled = defaults.object(forKey: PlayerPlaybackPreferences.aiVideoSummaryEnabledKey) as? Bool ?? true
+            episodeMode = defaults.string(forKey: VideoEpisodeDrawerDisplayMode.storageKey) ?? VideoEpisodeDrawerDisplayMode.list.rawValue
+            appearance = defaults.string(forKey: AppearanceMode.storageKey) ?? AppearanceMode.system.rawValue
+        }
+    }
+
+    private let defaults: UserDefaults
+    private(set) var snapshot: Snapshot
+    private var controlValues: ControlValues
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let initial = Snapshot(defaults)
+        snapshot = initial
+        controlValues = initial.controls
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged),
+                                               name: UserDefaults.didChangeNotification, object: defaults)
+    }
+
+    @objc nonisolated private func defaultsChanged() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { self.refresh() }
+        } else {
+            Task { @MainActor [weak self] in self?.refresh() }
+        }
+    }
+
+    private func refresh() {
+        let next = Snapshot(defaults)
+        if next.controls != controlValues { controlValues = next.controls }
+        if next != snapshot { snapshot = next }
+    }
+
+    var controls: PlayerControlsContainer.Preferences {
+        makeControls(controlValues)
+    }
+
+    func currentControls() -> PlayerControlsContainer.Preferences {
+        // Track only control changes, but don't depend on notification delivery for freshness.
+        access(keyPath: \.controlValues)
+        return makeControls(ControlValues(defaults))
+    }
+
+    private func makeControls(_ value: ControlValues) -> PlayerControlsContainer.Preferences {
+        return .init(danmaku: Binding(get: { DanmakuFeatureGate.isEnabled(self.defaults) },
+                                       set: { self.defaults.set($0, forKey: DanmakuFeatureGate.defaultsKey) }),
+                     highEnergy: value.highEnergy, loading: value.loading, persistence: value.persistence,
+                     legacySpeed: value.legacySpeed)
     }
 }
 
-private struct PlayerLiveBufferingHost: View {
-    let player: PlayerViewModel
-    let isBuffering: Bool
-    let isSuppressed: Bool
-    let reportsCenterVisibility: Bool
+/// The native container and its environment can mount in either order. Neither
+/// the current source nor the controller should be kept alive by the page state.
+@MainActor
+final class PlayerViewportTarget {
+    @MainActor
+    final class Source: UIView {
+        weak var target: PlayerViewportTarget?
+        var apply: ((PlayerViewportController) -> Void)?
+        fileprivate var retired = false
 
-    var body: some View {
-        PlayerDebouncedBufferingOverlay(
-            isBuffering: isBuffering,
-            isSuppressed: isSuppressed,
-            networkSpeedBytesPerSecond: isBuffering ? player.stats.networkSpeed : 0,
-            mode: player.mode,
-            reportsCenterVisibility: reportsCenterVisibility
-        )
+        func disconnect() {
+            if target?.source === self {
+                target?.source = nil
+                target?.controller?.detach()
+            }
+            target = nil
+            apply = nil
+        }
+    }
+
+    private weak var source: Source?
+    weak var controller: PlayerViewportController? {
+        didSet {
+            guard oldValue !== controller else { return }
+            oldValue?.detach()
+            if let controller { source?.apply?(controller) }
+        }
+    }
+
+    func bind(_ next: Source, apply: @escaping (PlayerViewportController) -> Void) {
+        guard !next.retired else { return }
+        if next.target !== self { next.disconnect() }
+        if source !== next {
+            source?.retired = true
+            source?.disconnect()
+        }
+        source = next
+        next.target = self
+        next.apply = apply
+        if let controller { apply(controller) }
+    }
+}
+
+final class PlayerStageController: UIViewController {
+    struct Drawer {
+        let id: UUID
+        let page: PlayerLandscapeDrawerPage
+        let enhancementRows: [PlayerFormSection]?
+        let dismiss: () -> Void
+    }
+
+    struct Overlays {
+        let insets: PlayerChromeInsets
+        let drawer: Drawer?
+        let stats: PlayerGestureDisplay?
+        let currentOwner: Bool
+    }
+
+    enum Chrome {
+        case none
+        case standard(PlayerControlsInput, visible: Bool)
+        case portrait(PlayerPortraitChromeController.Configuration, visible: Bool)
+        case cast(cover: String?, live: Bool, insets: PlayerChromeInsets, fullscreen: Bool,
+                  reserved: Bool, back: (() -> Void)?, toggle: () -> Void)
+    }
+
+    private final class StageRoot: UIView {
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            let hit = super.hitTest(point, with: event)
+            return hit === self ? nil : hit
+        }
+    }
+
+    let media = PlayerMediaStageView()
+    private let keyboardBus = PlayerKeyboardBusView()
+    private(set) var standard: PlayerControlsContainer?
+    private(set) var portrait: PlayerPortraitChromeController?
+    private(set) var cast: CastStageController?
+    private var fadingChrome: UIView?
+    private(set) var drawer: PlayerLandscapeDrawerController?
+    private var drawerID: UUID?
+    private var stats: PlayerStatsOverlayView?
+    var fullscreenPanes: DetailSplitPolicy.Panes? {
+        didSet { viewIfLoaded?.setNeedsLayout() }
+    }
+
+    override func loadView() {
+        view = StageRoot()
+        install(media)
+        keyboardBus.isUserInteractionEnabled = false
+        view.addSubview(keyboardBus)
+    }
+
+    private func frame(for layer: UIView) -> CGRect {
+        guard let fullscreenPanes else { return view.bounds }
+        return layer === media ? fullscreenPanes.primary : fullscreenPanes.companion
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        for layer in view.subviews where layer !== keyboardBus {
+            layer.frame = frame(for: layer)
+        }
+    }
+
+    private func install(_ layer: UIView) {
+        layer.frame = frame(for: layer)
+        layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(layer)
+    }
+
+    private func install(_ child: UIViewController) {
+        addChild(child)
+        install(child.view)
+        child.didMove(toParent: self)
+    }
+
+    func bind(_ input: PlayerMediaStageView.Input, chrome: Chrome, panels: PlayerMorePanelController,
+              overlays: Overlays? = nil,
+              environment: AppServiceEnvironment, motion: AppMotionPreferences,
+              preferences: PlayerControlsContainer.Preferences, disablesAnimations: Bool = false) {
+        loadViewIfNeeded()
+        media.bind(input, scale: environment.displayScale, showNetworkSpeed: preferences.resolvedShowNetworkSpeed)
+        keyboardBus.configure(active: input.active && !input.player.fullscreenDanmakuComposerPresented,
+                              player: input.player, bus: .shared)
+        let animated = !disablesAnimations && view.window != nil && !environment.effectiveReduceMotion
+        let previous = standard ?? portrait?.viewIfLoaded ?? cast?.viewIfLoaded
+        let replacing: Bool
+        switch chrome {
+        case .standard: replacing = standard == nil
+        case .portrait: replacing = portrait == nil
+        case .cast: replacing = cast == nil
+        case .none: replacing = previous != nil
+        }
+        if replacing || disablesAnimations {
+            fadingChrome?.removeFromSuperview()
+            fadingChrome = nil
+        }
+        let fade: Bool
+        if case .none = chrome { fade = false }
+        else { fade = animated && replacing && previous != nil }
+        if fade, let previous, previous.alpha > 0, let snapshot = previous.snapshotView(afterScreenUpdates: false) {
+            fadingChrome = snapshot
+            snapshot.isUserInteractionEnabled = false
+            snapshot.accessibilityElementsHidden = true
+            install(snapshot)
+            UIView.animate(withDuration: AppMotionPolicy.duration(for: .control, reduceMotion: false),
+                           delay: 0, options: [.allowUserInteraction, .curveEaseInOut]) {
+                snapshot.alpha = 0
+            } completion: { [weak self] _ in
+                snapshot.removeFromSuperview()
+                if self?.fadingChrome === snapshot { self?.fadingChrome = nil }
+            }
+        }
+        switch chrome {
+        case .none:
+            removeStandard()
+            removePortrait()
+            removeCast()
+        case .standard(let configuration, let visible):
+            removePortrait()
+            removeCast()
+            let controls = standard ?? PlayerControlsContainer(frame: view.bounds)
+            let fresh = standard == nil
+            if fresh { standard = controls; install(controls) }
+            controls.bind(configuration, display: .init(environment, motion: motion), panels: panels,
+                          preferences: preferences)
+            if fade { controls.alpha = 0 }
+            show(controls, visible: visible, enabled: environment.isEnabled, animated: fade || animated && !fresh)
+        case .portrait(let configuration, let visible):
+            removeStandard()
+            removeCast()
+            let controller = portrait ?? PlayerPortraitChromeController()
+            let fresh = portrait == nil
+            if fresh { portrait = controller; install(controller) }
+            controller.configure(configuration, environment: environment, danmakuEnabled: preferences.danmaku,
+                                 motion: motion)
+            if fade { controller.view.alpha = 0 }
+            show(controller.view, visible: visible, enabled: environment.isEnabled, animated: fade || animated && !fresh)
+        case .cast(let cover, let live, let insets, let fullscreen, let reserved, let back, let toggle):
+            removeStandard()
+            removePortrait()
+            let controller = cast ?? CastStageController(source: PlayerCastingController.shared)
+            if cast == nil { cast = controller; install(controller) }
+            controller.bind(coverURL: cover, isLive: live, chromeInsets: insets, isFullscreen: fullscreen,
+                            reservesInlineLeadingNavigationSlot: reserved, onBack: back, onToggleFullscreen: toggle)
+            if fade { controller.view.alpha = 0 }
+            show(controller.view, visible: true, enabled: environment.isEnabled, animated: fade)
+        }
+        updateOverlays(overlays, player: input.player, environment: environment, disablesAnimations: disablesAnimations)
+    }
+
+    func updateOverlays(_ overlays: Overlays?, player: PlayerViewModel, environment: AppServiceEnvironment,
+                        disablesAnimations: Bool = false) {
+        let reduced = environment.effectiveReduceMotion
+        let duration = disablesAnimations || view.window == nil ? 0 : AppMotionPolicy.duration(for: .control, reduceMotion: reduced)
+        if let overlays, let request = overlays.drawer {
+            let entering = drawerID == nil
+            let controller = drawer ?? PlayerLandscapeDrawerController()
+            drawerID = request.id
+            if drawer == nil {
+                drawer = controller
+                install(controller)
+                controller.setTransitionProgress(0)
+            }
+            controller.view.isUserInteractionEnabled = true
+            controller.view.accessibilityElementsHidden = false
+            controller.bind(request.page, chrome: overlays.insets, reduced: reduced,
+                            opaque: environment.effectiveReduceTransparency,
+                            enhancementRows: request.enhancementRows, dismiss: request.dismiss)
+            if entering || disablesAnimations {
+                controller.animatePresentation(visible: true, duration: duration, completion: {})
+            }
+        } else if let drawer, drawerID != nil || disablesAnimations {
+            drawerID = nil
+            drawer.view.isUserInteractionEnabled = false
+            drawer.view.accessibilityElementsHidden = true
+            drawer.animatePresentation(visible: false, duration: duration) { [weak self, weak drawer] in
+                guard let self, self.drawerID == nil, self.drawer === drawer else { return }
+                self.removeDrawer()
+            }
+        }
+        if let drawer { view.bringSubviewToFront(drawer.view) }
+        if let overlays, let gestures = overlays.stats {
+            let overlay = stats ?? PlayerStatsOverlayView(frame: view.bounds)
+            if stats == nil {
+                stats = overlay
+                overlay.clipsToBounds = true
+                install(overlay)
+            }
+            overlay.bind(player: player, gestureDisplay: gestures, currentOwner: overlays.currentOwner,
+                         snapshot: nil, insets: overlays.insets, onPanelBounds: nil)
+            view.bringSubviewToFront(overlay)
+        } else {
+            removeStats()
+        }
+    }
+
+    private func removeDrawer() {
+        guard let drawer else { return }
+        self.drawer = nil
+        drawerID = nil
+        drawer.willMove(toParent: nil)
+        drawer.detach()
+        drawer.viewIfLoaded?.removeFromSuperview()
+        drawer.removeFromParent()
+    }
+
+    private func removeStats() {
+        stats?.unbind()
+        stats?.removeFromSuperview()
+        stats = nil
+    }
+
+    private func show(_ controls: UIView, visible: Bool, enabled: Bool, animated: Bool) {
+        controls.isUserInteractionEnabled = enabled && visible
+        controls.accessibilityElementsHidden = !visible
+        let target: CGFloat = visible ? 1 : 0
+        guard animated else {
+            controls.layer.removeAnimation(forKey: "opacity")
+            controls.alpha = target
+            return
+        }
+        guard controls.alpha != target else { return }
+        UIView.animate(withDuration: AppMotionPolicy.duration(for: .control, reduceMotion: false),
+                       delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseInOut]) {
+            controls.alpha = target
+        }
+    }
+
+    private func removeStandard() {
+        standard?.reset()
+        standard?.removeFromSuperview()
+        standard = nil
+    }
+
+    private func removePortrait() {
+        guard let portrait else { return }
+        self.portrait = nil
+        portrait.willMove(toParent: nil)
+        portrait.detach()
+        portrait.viewIfLoaded?.removeFromSuperview()
+        portrait.removeFromParent()
+    }
+
+    private func removeCast() {
+        guard let cast else { return }
+        self.cast = nil
+        cast.willMove(toParent: nil)
+        cast.detach()
+        cast.viewIfLoaded?.removeFromSuperview()
+        cast.removeFromParent()
+    }
+
+    func detach() {
+        removeStats()
+        removeDrawer()
+        fadingChrome?.removeFromSuperview()
+        fadingChrome = nil
+        keyboardBus.detach()
+        removeStandard()
+        removePortrait()
+        removeCast()
+        media.detach()
     }
 }
 
@@ -69,9 +435,329 @@ struct PlayerPageNavigationActions {
     var onBlockOwner: (() -> Void)?
 }
 
-struct PlayerView: View {
+final class PlayerPanelHost: UIViewController {
+    struct Context: Equatable {
+        let aid: Int?
+        let drawer: Bool
+        let active: Bool
+        let danmakuEnabled: Bool
+    }
+
+    private var appliedContext: Context?
+    private var appliedID: UUID?
+    private var retiringID: UUID?
+    private var pendingUpdate: Task<Void, Never>?
+    private weak var selection: PlayerPanelSelection?
+
+    func bind(_ panels: PlayerPanelSelection, context: Context, syncHold: @escaping () -> Void) {
+        pendingUpdate?.cancel()
+        if selection !== panels {
+            selection = panels
+            appliedContext = nil
+            appliedID = nil
+            retiringID = nil
+        }
+        let id = panels.current?.id
+        if !context.active { retiringID = id }
+        if retiringID != id { retiringID = nil }
+        guard context != appliedContext || appliedID != id || retiringID != nil else { return }
+        // Defer observable writes until UIKit has received the complete stage update.
+        pendingUpdate = Task { @MainActor [weak self, weak panels] in
+            guard !Task.isCancelled, let self, let panels, selection === panels,
+                  panels.current?.id == id else { return }
+            if let retiringID {
+                panels.dismiss(retiringID)
+                self.retiringID = nil
+            } else if let previous = appliedContext {
+                if previous.aid != context.aid && panels.showsComments {
+                    panels.dismiss(id)
+                } else if previous.drawer != context.drawer {
+                    panels.changeDrawerMode(isDrawer: context.drawer)
+                }
+            }
+            appliedContext = context
+            appliedID = panels.current?.id
+            pendingUpdate = nil
+            if context.active { syncHold() }
+        }
+    }
+
+    struct Request {
+        let id: UUID
+        let sheet: PlayerPanelSelection.Sheet
+        let player: PlayerViewModel
+        let danmaku: DanmakuPresentation
+        let accent: UIColor
+    }
+
+    private let sheet = PageNavigationSheet()
+    private var request: Request?
+    private var activeID: UUID?
+    private var onClose: ((UUID) -> Void)?
+    private var retry: Task<Void, Never>?
+    private var dismissing = false
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        schedule()
+    }
+
+    func update(_ next: Request?, onClose: @escaping (UUID) -> Void) {
+        self.onClose = onClose
+        request = next
+        if let next, next.id == activeID {
+            sheet.root?.navigationController?.view.tintColor = next.accent
+            if let page = sheet.root?.viewIfLoaded as? DanmakuPanelPage {
+                page.configure(presentation: next.danmaku, accent: next.accent) { [weak self, id = next.id] in
+                    self?.close(id)
+                }
+            }
+            return
+        }
+        if next != nil || activeID != nil { schedule() }
+    }
+
+    func detach() {
+        pendingUpdate?.cancel()
+        pendingUpdate = nil
+        selection = nil
+        retiringID = nil
+        appliedContext = nil
+        appliedID = nil
+        retry?.cancel()
+        retry = nil
+        request = nil
+        activeID = nil
+        onClose = nil
+        sheet.dismiss(animated: false)
+    }
+
+    private func schedule(after delay: Duration = .zero) {
+        guard retry == nil, !dismissing else { return }
+        retry = Task { @MainActor [weak self] in
+            if delay != .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let self else { return }
+            self.retry = nil
+            self.reconcile()
+        }
+    }
+
+    private func reconcile() {
+        guard !dismissing, activeID != request?.id else { return }
+        if activeID != nil {
+            if let nav = sheet.root?.navigationController, nav.isBeingPresented || nav.isBeingDismissed {
+                schedule(after: .milliseconds(100))
+                return
+            }
+            activeID = nil
+            dismissing = true
+            let resume: () -> Void = { [weak self] in
+                self?.dismissing = false
+                self?.schedule()
+            }
+            if !sheet.dismiss(completion: resume) { resume() }
+            return
+        }
+        guard let request, viewIfLoaded?.window != nil else { return }
+        if let selection {
+            guard selection.current?.id == request.id, retiringID != request.id,
+                  appliedContext?.drawer == false, appliedContext?.active == true else { return }
+        }
+        var ancestor: UIViewController? = self
+        while let host = ancestor {
+            if host.isBeingDismissed || host.presentedViewController != nil {
+                schedule(after: .milliseconds(200))
+                return
+            }
+            ancestor = host.parent
+        }
+        presentPanel(request)
+    }
+
+    private func presentPanel(_ input: Request) {
+        let id = input.id
+        let close: () -> Void = { [weak self] in self?.close(id) }
+        let root: UIViewController
+        let cleanup: () -> Void
+        switch input.sheet {
+        case .playlist:
+            let page = PlaylistDrawerController(player: input.player)
+            page.onClose = close
+            root = page
+            cleanup = { page.detach() }
+        case .sponsor:
+            let page = SponsorBlockPanelController(client: SponsorBlockPanelPlayer(vm: input.player), overlay: false)
+            page.onClose = close
+            root = page
+            cleanup = { page.detach() }
+        case .subtitles:
+            let page = PlayerSubtitleFormController(player: input.player, overlay: false)
+            page.onClose = close
+            root = page
+            cleanup = { page.detach() }
+        case .danmaku:
+            let page = DanmakuPanelPage(presentation: input.danmaku, overlay: false)
+            page.configure(presentation: input.danmaku, accent: input.accent, onClose: close)
+            root = UIViewController()
+            root.view = page
+            cleanup = { page.detach() }
+        }
+        activeID = id
+        let accepted = sheet.present(root, from: self, detents: [.medium(), .large()], configure: { nav, regular in
+            nav.view.tintColor = input.accent
+            Self.configure(nav, sheet: input.sheet, regular: regular)
+        }) { [weak self] in
+            cleanup()
+            guard let self, self.activeID == id else { return }
+            self.activeID = nil
+            if self.request?.id == id {
+                self.request = nil
+                self.onClose?(id)
+            } else {
+                self.schedule()
+            }
+        }
+        if !accepted {
+            activeID = nil
+            cleanup()
+            schedule(after: .milliseconds(200))
+        }
+    }
+
+    static func configure(_ navigation: UINavigationController, sheet: PlayerPanelSelection.Sheet, regular: Bool) {
+        navigation.configureReadingSheet()
+        let danmaku = sheet == .danmaku
+        navigation.setNavigationBarHidden(danmaku, animated: false)
+        if sheet == .subtitles {
+            PlayerSubtitleFormController.configurePresentation(navigation)
+            return
+        }
+        guard !regular, let presentation = navigation.sheetPresentationController else { return }
+        presentation.prefersScrollingExpandsWhenScrolledToEdge = false
+        if danmaku {
+            let id = UISheetPresentationController.Detent.Identifier("player.danmaku")
+            presentation.detents = [.custom(identifier: id) { min(352, $0.maximumDetentValue) }]
+            presentation.largestUndimmedDetentIdentifier = id
+        } else {
+            presentation.largestUndimmedDetentIdentifier = .medium
+        }
+    }
+
+    private func close(_ id: UUID) {
+        guard activeID == id, request?.id == id else { return }
+        request = nil
+        onClose?(id)
+        schedule()
+    }
+}
+
+@MainActor @Observable
+final class PlayerPanelSelection {
+    enum Sheet: Equatable { case danmaku, subtitles, playlist, sponsor }
+    enum Destination {
+        case sheet(Sheet)
+        case comments
+        case enhancement(PlayerVideoEnhancementPresentation)
+        case equalizer(PlayerEqualizerDrawerRequest)
+    }
+
+    struct Presentation: Identifiable {
+        let id = UUID()
+        let destination: Destination
+    }
+
+    private(set) var current: Presentation?
+
+    var sheet: Sheet? {
+        guard case let .sheet(value) = current?.destination else { return nil }
+        return value
+    }
+
+    var showsComments: Bool {
+        if case .comments = current?.destination { return true }
+        return false
+    }
+
+    func present(_ destination: Destination) {
+        if case let .sheet(next) = destination, next == sheet { return }
+        if case .comments = destination, showsComments { return }
+        current = Presentation(destination: destination)
+    }
+
+    // A sheet may finish dismissing after a different panel (or a new copy) has opened.
+    func dismiss(_ id: UUID?) {
+        guard let id, current?.id == id else { return }
+        current = nil
+    }
+
+    func changeDrawerMode(isDrawer: Bool) {
+        guard let active = current else { return }
+        switch active.destination {
+        case .enhancement, .equalizer:
+            if !isDrawer { current = nil }
+        case .sheet:
+            // Retire dismissal callbacks from the outgoing sheet or drawer.
+            current = Presentation(destination: active.destination)
+        case .comments:
+            break
+        }
+    }
+}
+
+@MainActor @Observable
+final class PlayerStageSession {
+    let mountID = UUID()
+    let panels = PlayerPanelSelection()
+    let morePanels = PlayerMorePanelController()
+    let gestures = PlayerSurfaceGestureSession()
+    let display: PlayerGestureDisplay
+    var swipeSeekBase: TimeInterval = 0
+    var verticalAdjustIsVolume = false
+    @ObservationIgnored var verticalAdjustBase: Double = 0
+    var portraitVerticalDragOffset: CGFloat = 0
+    var isDraggingHairlineBar = false
+    private(set) var doubleTapLikePulse: PortraitDoubleTapPulse?
+    @ObservationIgnored private var pulseTask: Task<Void, Never>?
+    private(set) var surfaceSize: CGSize = .zero
+
+    init(display: PlayerGestureDisplay) { self.display = display }
+
+    func publishSize(_ candidate: CGSize, context: PlayerSurfaceGeometryPublicationPolicy.Context) -> Bool {
+        let decision = PlayerSurfaceGeometryPublicationPolicy.decision(
+            for: candidate, context: context, currentPublishedSize: surfaceSize
+        )
+        if case let .publish(size) = decision { surfaceSize = size }
+        return surfaceSize == candidate
+    }
+
+    func pulse(at location: CGPoint) {
+        let pulse = PortraitDoubleTapPulse(location: location)
+        doubleTapLikePulse = pulse
+        pulseTask?.cancel()
+        pulseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(650))
+            guard !Task.isCancelled, let self, doubleTapLikePulse?.id == pulse.id else { return }
+            doubleTapLikePulse = nil
+            pulseTask = nil
+        }
+    }
+
+    func clearTransientState() {
+        panels.dismiss(panels.current?.id)
+        portraitVerticalDragOffset = 0
+        gestures.endPinch()
+        isDraggingHairlineBar = false
+        pulseTask?.cancel()
+        pulseTask = nil
+        doubleTapLikePulse = nil
+    }
+}
+
+@MainActor
+struct PlayerStageInput {
     let owner: String
     let surfaceRole: PlayerSurfaceRole
+    let viewportTarget: PlayerViewportTarget
     let verticalPagingGestureSink: PlayerVerticalPagingCoordinator?
     let liveQualityControl: LiveQualityControl?
     let container: PlayerContainerPresentation
@@ -90,127 +776,39 @@ struct PlayerView: View {
     let endedRecommendations: [PlayerEndedRecommendation]
     let onSelectEndedRecommendation: ((PlayerEndedRecommendation) -> Void)?
 
-    init(
-        owner: String,
-        surfaceRole: PlayerSurfaceRole = .inline,
-        verticalPagingGestureSink: PlayerVerticalPagingCoordinator? = nil,
-        liveQualityControl: LiveQualityControl? = nil,
-        container: PlayerContainerPresentation = .inlineSafeArea,
-        pageNavigationActions: PlayerPageNavigationActions? = nil,
-        showsAnimeOptions: Bool = false,
-        fullscreenViewportAspect: CGFloat? = nil,
-        inlineViewportSize: CGSize? = nil,
-        inlineCornerRadius: CGFloat = 0,
-        isInlinePortraitImmersive: Bool = false,
-        fullscreenSafeAreaInsets: EdgeInsets? = nil,
-        screenLease: PlayerOwnerLease? = nil,
-        presentationReceipt: PlayerPresentationReceipt? = nil,
-        fullscreenHostIdentity: UUID? = nil,
-        placeholderCoverURL: String? = nil,
-        showsLoadingIndicator: Bool = true,
-        gestureDisplay: PlayerGestureDisplay = PlayerGestureDisplay(),
-        endedRecommendations: [PlayerEndedRecommendation] = [],
-        onSelectEndedRecommendation: ((PlayerEndedRecommendation) -> Void)? = nil
-    ) {
-        self.owner = owner
-        self.surfaceRole = surfaceRole
-        self.verticalPagingGestureSink = verticalPagingGestureSink
-        self.liveQualityControl = liveQualityControl
-        self.container = container
-        self.pageNavigationActions = pageNavigationActions
-        self.showsAnimeOptions = showsAnimeOptions
-        self.fullscreenViewportAspect = fullscreenViewportAspect
-        self.inlineViewportSize = inlineViewportSize
-        self.inlineCornerRadius = inlineCornerRadius
-        self.isInlinePortraitImmersive = isInlinePortraitImmersive
-        self.fullscreenSafeAreaInsets = fullscreenSafeAreaInsets
-        self.screenLease = screenLease
-        self.presentationReceipt = presentationReceipt
-        self.fullscreenHostIdentity = fullscreenHostIdentity
-        self.placeholderCoverURL = placeholderCoverURL
-        self.showsLoadingIndicator = showsLoadingIndicator
-        _gestureDisplay = State(initialValue: gestureDisplay)
-        self.endedRecommendations = endedRecommendations
-        self.onSelectEndedRecommendation = onSelectEndedRecommendation
-    }
+    let appSceneID: UUID?
+    let playerColorScheme: ColorScheme
+    let stageContrast: ColorSchemeContrast
+    let verticalSizeClass: UserInterfaceSizeClass?
+    let reduceMotion: Bool
+    let reduceTransparency: Bool
+    let motion: AppMotionPreferences
+    let session: PlayerStageSession
 
     private var vm: PlayerViewModel { PlayerViewModel.shared }
-    @Environment(\.appSceneID) private var appSceneID
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @AppMotion private var motion
-    @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
-    @AppStorage(DanmakuFeatureGate.defaultsKey) private var danmakuEnabled = false
-    @State private var danmakuPanelPresented = false
-    @State private var subtitlePanelPresented = false
-    @State private var playlistPanelPresented = false
-    @State private var landscapeEnhancementPresentation: PlayerVideoEnhancementPresentation?
-    @State private var landscapeEqualizerPresentation: PlayerEqualizerDrawerRequest?
-    @State private var gestureDisplay: PlayerGestureDisplay
+    private var appearanceRaw: String { PlayerStagePreferences.shared.snapshot.appearance }
+    private var danmakuEnabled: Bool { PlayerStagePreferences.shared.snapshot.danmaku }
+    private var panels: PlayerPanelSelection { session.panels }
+    private var gestureDisplay: PlayerGestureDisplay { session.display }
     private var isSeeking: Bool {
         get { gestureDisplay.isSeeking }
         nonmutating set { gestureDisplay.isSeeking = newValue }
     }
-    @State private var swipeSeekActive = false
-    @State private var swipeSeekBase: TimeInterval = 0
-    @State private var swipeSeekRejected = false
-    @State private var verticalAdjustActive = false
-    @State private var verticalPagingActive = false
-    @State private var verticalAdjustIsVolume = false
-    @State private var verticalAdjustBase: Double = 0
-    @State private var portraitDismissDragActive = false
-    @State private var portraitVerticalDragOffset: CGFloat = 0
-    @State private var isDraggingHairlineBar = false
-    @State private var doubleTapLikePulse: PortraitDoubleTapPulse?
-    @State private var doubleTapPulseClearTask: Task<Void, Never>?
-    @State private var pinchTransitionLatched = false
-    @State private var surfaceSize: CGSize = .zero
-    @GestureState private var isSurfacePressing = false
-    @State private var surfaceTouchInFlight = false
-    @State private var surfaceHoldEngaged = false
-    private var surfaceOwnsTouch: Bool {
-        surfaceHoldEngaged
-            || swipeSeekActive
-            || verticalAdjustActive
-            || verticalPagingActive
-            || portraitDismissDragActive
-    }
-    @State private var surfaceHoldTask: Task<Void, Never>?
-    @State private var pendingTapTask: Task<Void, Never>?
-    @State private var surfaceDrag = PlayerSurfaceDragStore()
-    @State private var surfaceStartLocation: CGPoint = .zero
-    @State private var surfaceGlobalStartLocation: CGPoint = .zero
-    @State private var surfaceGlobalOrigin: CGPoint = .zero
-    private enum KeyboardBannerHUD: Equatable {
-        case seek(delta: TimeInterval, target: TimeInterval)
-        case mute(isMuted: Bool)
-    }
-
-    private static let keyboardHUDNotification = Notification.Name("SwiftPili.PlayerKeyboardHUD")
-
-    @State private var showSponsorBlock = false
-    @State private var showCommentsSheet = false
-    @State private var keyboardVolumeHUDVisible = false
-    @State private var keyboardBannerHUD: KeyboardBannerHUD?
-    @State private var keyboardHUDDismissTask: Task<Void, Never>?
-
+    private var surfaceGestures: PlayerSurfaceGestureSession { session.gestures }
+    private var swipeSeekActive: Bool { surfaceGestures.phase == .seek }
+    private var verticalAdjustActive: Bool { surfaceGestures.phase == .adjust }
+    private var portraitDismissDragActive: Bool { surfaceGestures.phase == .dismiss }
+    private var surfaceHoldEngaged: Bool { surfaceGestures.phase == .hold }
     private var allocatedInlineViewport: CGSize? {
-        guard surfaceRole == .inline, !vm.isFullscreen, let size = inlineViewportSize,
-              size.width.isFinite, size.height.isFinite,
-              size.width >= 0, size.height >= 0 else { return nil }
-        return size
+        PlayerViewportController.Layout.allocatedInlineSize(
+            inlineViewportSize, role: surfaceRole, fullscreen: vm.isFullscreen
+        )
     }
 
     private var resolvedContainerHeight: CGFloat {
-        surfaceSize.height > 0
-            ? surfaceSize.height
+        session.surfaceSize.height > 0
+            ? session.surfaceSize.height
             : (allocatedInlineViewport?.height ?? 0)
-    }
-
-    private var isInlineViewportCollapsed: Bool {
-        guard let size = allocatedInlineViewport else { return false }
-        return size.width == 0 || size.height == 0
     }
 
     private var isFullscreenPresentation: Bool {
@@ -221,8 +819,13 @@ struct PlayerView: View {
         isFullscreenPresentation || isInlinePortraitImmersive
     }
 
+    private var isHovering: Bool {
+        surfaceRole == .fullscreen && viewportTarget.controller?.fullscreenPanes != nil
+    }
+
     private var isFullscreenLandscapePresentation: Bool {
         guard isFullscreenPresentation else { return false }
+        if isHovering { return true }
         if DeviceCapability.supportsOrientationLock, AppOrientation.shared.mask.contains(.landscape) {
             return true
         }
@@ -242,90 +845,42 @@ struct PlayerView: View {
         guard isOwner,
               isInlinePortraitImmersive || (surfaceRole == .fullscreen && vm.isFullscreen && vm.isPortraitContent),
               let context = vm.portraitFullscreenContext, context.ownerLease == screenLease,
-              !context.commentsClosed, context.makeCommentsSheetView != nil else { return nil }
+              !context.commentsClosed, context.commentsRequest != nil else { return nil }
         return context
     }
 
     private func openPortraitComments() {
         guard portraitCommentContext != nil else { return }
-        showCommentsSheet = true
-        let hadOtherPanels = (danmakuPanelPresented && danmakuEnabled)
-            || subtitlePanelPresented
-            || playlistPanelPresented
-            || showSponsorBlock
-            || landscapeEnhancementPresentation != nil
-            || landscapeEqualizerPresentation != nil
-        if hadOtherPanels {
-            danmakuPanelPresented = false
-            subtitlePanelPresented = false
-            playlistPanelPresented = false
-            showSponsorBlock = false
-            landscapeEnhancementPresentation = nil
-            landscapeEqualizerPresentation = nil
-        }
-        DispatchQueue.main.async {
-            syncSettingsHoldIfOwner()
-        }
+        panels.present(.comments)
     }
 
     private var usesLandscapeDanmakuDrawer: Bool {
         surfaceRole == .fullscreen && vm.isFullscreen && !isPortraitImmersiveFullscreen
     }
 
-    private var danmakuSheetBinding: Binding<Bool> {
-        Binding(
-            get: { !usesLandscapeDanmakuDrawer && danmakuPanelPresented && danmakuEnabled },
+    private func panelBinding(_ sheet: PlayerPanelSelection.Sheet) -> Binding<Bool> {
+        let id = panels.sheet == sheet ? panels.current?.id : nil
+        return Binding(
+            get: { panels.sheet == sheet },
             set: { presented in
-                danmakuPanelPresented = presented
-                syncSettingsHoldIfOwner()
+                if presented { panels.present(.sheet(sheet)) }
+                else { panels.dismiss(id) }
             }
         )
     }
 
-    private var subtitleSheetBinding: Binding<Bool> {
-        Binding(
-            get: { !usesLandscapeDanmakuDrawer && subtitlePanelPresented },
-            set: { presented in
-                subtitlePanelPresented = presented
-                syncSettingsHoldIfOwner()
-            }
-        )
-    }
-
-    private var playlistSheetBinding: Binding<Bool> {
-        Binding(
-            get: { !usesLandscapeDanmakuDrawer && playlistPanelPresented },
-            set: { presented in
-                playlistPanelPresented = presented
-                syncSettingsHoldIfOwner()
-            }
-        )
-    }
-
-    private var sponsorBlockSheetBinding: Binding<Bool> {
-        Binding(
-            get: { !usesLandscapeDanmakuDrawer && showSponsorBlock },
-            set: { presented in
-                showSponsorBlock = presented
-                syncSettingsHoldIfOwner()
-            }
-        )
-    }
-
-    private var hasAnyActiveSidePanel: Bool {
-        (danmakuPanelPresented && danmakuEnabled)
-            || subtitlePanelPresented
-            || playlistPanelPresented
-            || showSponsorBlock
-            || showCommentsSheet
-            || landscapeEnhancementPresentation != nil
-            || landscapeEqualizerPresentation != nil
+    private var sheetRequest: PlayerPanelHost.Request? {
+        guard !usesLandscapeDanmakuDrawer, surfaceLease != nil, let active = panels.current,
+              case let .sheet(sheet) = active.destination,
+              sheet != .danmaku || danmakuEnabled else { return nil }
+        return .init(id: active.id, sheet: sheet, player: vm,
+                     danmaku: isImmersiveStagePresentation ? .fullscreen : .inline,
+                     accent: sheet == .danmaku ? UIColor(AccentStore.shared.badgeFill) : .biliAccent)
     }
 
     private func syncSettingsHoldIfOwner() {
-        if isOwner {
-            vm.setDanmakuSettingsHold(hasAnyActiveSidePanel)
-        }
+        guard surfaceLease != nil else { return }
+        vm.setDanmakuSettingsHold(panels.current != nil && (panels.sheet != .danmaku || danmakuEnabled))
     }
 
     private var isActiveCastingForOwner: Bool {
@@ -344,41 +899,14 @@ struct PlayerView: View {
         }
     }
 
-    private var castPickerSheetBinding: Binding<Bool> {
-        Binding(
-            get: { isActiveCastSheetHost && PlayerCastingController.shared.isPickerPresented },
-            set: { presented in
-                if !presented, PlayerCastingController.shared.isPickerPresented {
-                    PlayerCastingController.shared.isPickerPresented = false
-                }
-            }
-        )
-    }
-
-    private func dismissDanmakuPanel() {
-        danmakuPanelPresented = false
-        syncSettingsHoldIfOwner()
-    }
-
-    private func dismissSubtitlePanel() {
-        subtitlePanelPresented = false
-        syncSettingsHoldIfOwner()
-    }
-
     private func dismissAllSidePanels() {
-        danmakuPanelPresented = false
-        subtitlePanelPresented = false
-        playlistPanelPresented = false
-        showSponsorBlock = false
-        showCommentsSheet = false
-        landscapeEnhancementPresentation = nil
-        landscapeEqualizerPresentation = nil
+        panels.dismiss(panels.current?.id)
         syncSettingsHoldIfOwner()
     }
 
     private func canEditLandscapeEnhancement(_ request: PlayerVideoEnhancementPresentation) -> Bool {
-        guard isOwner,
-              landscapeEnhancementPresentation?.id == request.id,
+        guard isOwner, case let .enhancement(active) = panels.current?.destination,
+              active.id == request.id,
               ExperimentalSettingsStore.shared.isCurrentAccess(request.scope.access),
               screenLease == request.scope.screenLease,
               presentationReceipt == request.scope.receipt,
@@ -399,15 +927,6 @@ struct PlayerView: View {
             return nil
         }
         return vm.portraitFullscreenContext
-    }
-
-    private var portraitStageOffsetY: CGFloat {
-        guard isPortraitImmersiveFullscreen, portraitVerticalDragOffset != 0 else { return 0 }
-        return portraitVerticalDragOffset * 0.18
-    }
-
-    private var portraitStageScale: CGFloat {
-        1.0
     }
 
     private var containerAspect: CGFloat {
@@ -464,19 +983,41 @@ struct PlayerView: View {
         return vm.isCurrentPresentationReceipt(presentationReceipt, hostIdentity: fullscreenHostIdentity)
     }
 
+    private var mountID: UUID { session.mountID }
+
+    private var ownsMount: Bool {
+        guard isOwner, let screenLease else { return false }
+        return vm.routeOwnership.ownsMount(mountID, owner: screenLease, role: surfaceRole)
+    }
+
     private var surfaceLease: PlayerSurfaceLease? {
-        guard isOwner, let screenLease else { return nil }
+        guard ownsMount, let screenLease else { return nil }
         return vm.surfaceLease(matching: screenLease, role: surfaceRole)
     }
 
-    @State private var claimedSurfaceLease: PlayerSurfaceLease?
+    private func mountScreenSurface() {
+        guard isOwner, let screenLease else {
+            releaseScreenSurface()
+            return
+        }
+        if let retiring = vm.routeOwnership.mount(mountID, owner: screenLease, role: surfaceRole) {
+            vm.releaseSurfaceSlot(lease: retiring)
+        }
+        claimScreenSurfaceIfCurrent()
+        syncInlineEndedRecommendationsIfNeeded()
+    }
+
+    private func releaseScreenSurface() {
+        if let lease = vm.routeOwnership.unmount(mountID) {
+            vm.releaseSurfaceSlot(lease: lease)
+        }
+    }
 
     private func claimScreenSurfaceIfCurrent() {
-        guard isOwner, let screenLease else { return }
+        guard ownsMount, let screenLease else { return }
         vm.routeOwnership.bindActiveSceneIfUnbound(appSceneID)
-        if let lease = vm.claimSurfaceSlot(ownerLease: screenLease, role: surfaceRole) {
-            claimedSurfaceLease = lease
-        }
+        guard vm.activeSurfaceLease == nil else { return }
+        _ = vm.claimSurfaceSlot(ownerLease: screenLease, role: surfaceRole)
     }
 
     private var controlAnimation: Animation? {
@@ -538,7 +1079,7 @@ struct PlayerView: View {
 
     private func syncInlineEndedRecommendationsIfNeeded() {
         guard surfaceRole == .inline,
-              isOwner,
+              ownsMount,
               let screenLease,
               !endedRecommendations.isEmpty || onSelectEndedRecommendation != nil else {
             return
@@ -565,10 +1106,8 @@ struct PlayerView: View {
     }
 
     private var usableCoverViewportSize: CGSize? {
-        guard let size = allocatedInlineViewport, size.width > 1, size.height > 1 else {
-            return nil
-        }
-        return size
+        if let size = allocatedInlineViewport, PlayerStageCover.usable(size) { return size }
+        return PlayerStageCover.usable(session.surfaceSize) ? session.surfaceSize : nil
     }
 
     private var showsUnifiedInlineAmbient: Bool {
@@ -583,365 +1122,175 @@ struct PlayerView: View {
         return true
     }
 
-    var body: some View {
-        let overlays = applyInteractiveAndDanmakuOverlays(to: applyStageOverlays(to: playerStageCore))
-        let staged = applyPanelSheetsAndListeners(to: overlays)
-        let hudStage = applyHUDOverlays(to: applyViewportMetrics(to: staged))
-            .overlay {
-                if let portraitContext = portraitCommentContext,
-                   let makeComments = portraitContext.makeCommentsSheetView {
-                    PortraitCommentsDrawerOverlay(
-                        isPresented: $showCommentsSheet,
-                        contentKey: portraitContext.aid,
-                        contentBuilder: makeComments,
-                        onDismissed: syncSettingsHoldIfOwner
-                    )
-                }
-            }
-        let seekObserved = applyLifecycleAndSeekObservers(to: hudStage)
-        let observed = applyHapticsObservers(
-            to: applyInteractiveAndDanmakuObservers(
-                to: applyOwnershipObservers(to: seekObserved)
-            )
-        )
-        return applyOrientationAndCollapseObservers(to: observed)
-            .playerKeyboardShortcuts(
-                isActive: isOwner && surfaceLease != nil && !vm.fullscreenDanmakuComposerPresented,
-                player: vm
-            )
-    }
-
-    private var playerStageCore: some View {
+    func makeConfiguration() -> PlayerViewportController.Configuration {
         let isFullscreenTransitioning = surfaceRole == .fullscreen
             && PlayerFullscreenTransitionState.shared.isGeometryTransitioning
-        let effectiveCornerRadius: CGFloat = if isImmersiveStagePresentation {
-            0
-        } else {
-            max(
-                inlineCornerRadius,
-                PlayerPresentationCornerPolicy.cornerRadius(
-                    isPiPRestoringInline: vm.isPiPRestoringInline
-                )
-            )
-        }
-        let outgoingStill = !isOwner ? vm.outgoingRouteStill(for: owner) : nil
-        let activeFreezeFrame = isOwner ? vm.freezeFrame.flatMap { $0.size.width > 0 ? $0 : nil } : nil
-        let showsFirstFrameCover = !hasRenderedFirstFrameForOwner
-            && outgoingStill == nil
-            && activeFreezeFrame == nil
-            && !isPlaybackUnavailable
-            && !isActiveCastingForOwner
+        let layout = PlayerViewportController.Layout.resolve(
+            immersive: isImmersiveStagePresentation, portraitImmersive: isPortraitImmersiveFullscreen,
+            aspect: containerAspect, dragOffset: session.portraitVerticalDragOffset,
+            inlineRadius: inlineCornerRadius, restoringInline: vm.isPiPRestoringInline
+        )
+        let stageFrame = PlayerStageFrame.resolve(
+            isOwner: isOwner, casting: isActiveCastingForOwner, unavailable: isPlaybackUnavailable,
+            rendered: hasRenderedFirstFrameForOwner, freeze: vm.freezeFrame, outgoing: vm.outgoingRouteStill(for: owner)
+        )
         let showsCoverProgress = showsLoadingIndicator && (!isOwner || vm.playbackIntent != .pausedByUser)
-        return ZStack {
-            if isImmersiveStagePresentation {
-                Color.black
-            } else if surfaceRole == .inline {
-                Color.black
-                    .opacity(showsUnifiedInlineAmbient ? 0 : 1)
-                    .animation(
-                        motion.animation(normal: .easeInOut(duration: 0.45)),
-                        value: showsUnifiedInlineAmbient
-                    )
-            } else {
-                Color.clear
-            }
-
-            if isOwner, isImmersiveStagePresentation, !isActiveCastingForOwner {
-                PlayerFullscreenAmbientBackdrop(
-                    player: vm,
-                    isPortraitImmersive: isPortraitImmersiveFullscreen,
-                    fallbackCoverURL: resolvedPlaceholderCoverURL
-                )
-            }
-
-            if vm.currentURL != nil || vm.retainsRecoveryRenderContainer(owner: owner), isOwner, let surfaceLease {
-                PlayerRenderView(
-                    generation: vm.playerGeneration,
-                    viewController: vm.backend.renderViewController,
-                    surfaceLease: surfaceLease,
-                    presentationCornerRadius: effectiveCornerRadius
-                )
-                .opacity(isActiveCastingForOwner ? 0 : 1)
-                .allowsHitTesting(!isActiveCastingForOwner)
-            }
-
-            if isOwner {
-                PlayerSystemAirPlayRoutePickerHost()
-            }
-
-            if !isActiveCastingForOwner,
-               PlayerDanmakuMountPolicy.shouldMount(
-                mode: vm.mode,
-                source: vm.currentURL,
-                isOwner: isOwner,
-                hasSurfaceLease: surfaceLease != nil,
-                enabled: danmakuEnabled,
-                hasOfflineDanmaku: vm.hasRegisteredOfflineDanmaku
-            ) {
-                PlayerDanmakuOverlay(
-                    player: vm,
-                    topSafeInset: isPortraitImmersiveFullscreen ? chromeInsets.top : 0
-                )
-            }
-
-            if !isActiveCastingForOwner, let still = outgoingStill {
-                Image(uiImage: still)
-                    .resizable()
-                    .scaledToFit()
-                    .allowsHitTesting(false)
-            }
-
-            if !isActiveCastingForOwner, let frame = activeFreezeFrame {
-                Image(uiImage: frame)
-                    .resizable()
-                    .scaledToFit()
-                    .allowsHitTesting(false)
-            }
-
-            ZStack {
-                if showsFirstFrameCover {
-                    PlayerFirstFrameCoverOverlay(
-                        coverURL: resolvedPlaceholderCoverURL,
-                        viewportSize: usableCoverViewportSize ?? (surfaceSize.width > 1 && surfaceSize.height > 1 ? surfaceSize : nil),
-                        showsProgress: showsCoverProgress,
-                        isPortraitImmersive: isPortraitImmersiveFullscreen,
-                        reportsCenterVisibility: isOwner
-                    )
-                    .transition(.opacity)
-                }
-            }
-            .animation(
-                (reduceMotion || showsFirstFrameCover) ? nil : .easeOut(duration: 0.18),
-                value: showsFirstFrameCover
-            )
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            PlayerLiveBufferingHost(
+        let leadingReserve: CGFloat = !isFullscreenPresentation || isPortraitImmersiveFullscreen
+            ? Self.systemBackEdgeReserve : 0
+        let drawer = stageDrawer
+        let stage = PlayerViewportController.Configuration(input: .init(
                 player: vm,
-                isBuffering: isOwner && vm.isBuffering && !showsFirstFrameCover && !isActiveCastingForOwner,
-                isSuppressed: PlayerBufferingPresentationPolicy.shouldSuppressCenterSpinner(
-                    isSeeking: isSeeking,
-                    isSwipeSeeking: swipeSeekActive,
-                    isDraggingHairlineBar: isDraggingHairlineBar,
-                    isVerticalAdjusting: verticalAdjustActive,
+                backdrop: .init(lease: isOwner && !isActiveCastingForOwner ? screenLease : nil,
+                                immersive: isImmersiveStagePresentation, portrait: isPortraitImmersiveFullscreen,
+                                inline: surfaceRole == .inline, unified: showsUnifiedInlineAmbient,
+                                fallbackCoverURL: resolvedPlaceholderCoverURL,
+                                reduceTransparency: reduceTransparency, increasedContrast: stageContrast == .increased,
+                                reduceMotion: reduceMotion, animateGround: !motion.reducesGeometry),
+                generation: vm.playerGeneration,
+                renderLease: vm.currentURL != nil || vm.retainsRecoveryRenderContainer(owner: owner) ? surfaceLease : nil,
+                cornerRadius: layout.radius, casting: isActiveCastingForOwner,
+                active: surfaceLease != nil,
+                danmakuInset: !isActiveCastingForOwner && PlayerDanmakuMountPolicy.shouldMount(
+                    mode: vm.mode, source: vm.currentURL, isOwner: isOwner, hasSurfaceLease: surfaceLease != nil,
+                    enabled: danmakuEnabled, hasOfflineDanmaku: vm.hasRegisteredOfflineDanmaku
+                ) ? (isPortraitImmersiveFullscreen ? chromeInsets.top : 0) : nil,
+                frame: stageFrame,
+                cover: PlayerStageCover(url: resolvedPlaceholderCoverURL, viewport: usableCoverViewportSize,
+                                        portraitImmersive: isPortraitImmersiveFullscreen),
+                coverProgress: showsCoverProgress,
+                buffering: isOwner && vm.isBuffering && stageFrame != .firstFrame && !isActiveCastingForOwner,
+                suppressSpinner: PlayerBufferingPresentationPolicy.shouldSuppressCenterSpinner(
+                    isSeeking: isSeeking, isSwipeSeeking: swipeSeekActive,
+                    isDraggingHairlineBar: session.isDraggingHairlineBar, isVerticalAdjusting: verticalAdjustActive,
                     hasDanmakuPopover: DanmakuTapCoordinator.shared.selectedBullet != nil,
-                    isPlaybackUnavailable: isPlaybackUnavailable,
-                    isPlaybackEnded: isPlaybackEnded
+                    isPlaybackUnavailable: isPlaybackUnavailable, isPlaybackEnded: isPlaybackEnded
                 ),
-                reportsCenterVisibility: isOwner
-            )
-            .allowsHitTesting(false)
-
-            HStack(spacing: 0) {
-                if !isFullscreenPresentation || isPortraitImmersiveFullscreen {
-                    Color.clear
-                        .frame(width: Self.systemBackEdgeReserve)
-                        .allowsHitTesting(false)
-                }
-                Color.clear
-                    .contentShape(Rectangle())
-                    .simultaneousGesture(surfaceGesture)
-                    .simultaneousGesture(pinchGesture)
-                    .interactiveDismissDisabled(surfaceOwnsTouch)
-                    .background(PresentationDismissGestureGate(isHeld: surfaceOwnsTouch))
-            }
-            .allowsHitTesting(
-                !isPlaybackUnavailable
-                    && !isPlaybackEnded
-                    && !isActiveCastingForOwner
-                    && !vm.fullscreenDanmakuComposerPresented
-            )
-            .zIndex(0)
-
-            if !isActiveCastingForOwner {
-                playbackStatusOverlays
-                    .zIndex(1)
-            }
-
-            playbackControls(isFullscreenTransitioning: isFullscreenTransitioning)
-                .zIndex(2)
-
-            if isActiveCastingForOwner {
-                PlayerCastingStageOverlay(
-                    coverURL: resolvedPlaceholderCoverURL,
-                    isLive: vm.mode == .live,
-                    chromeInsets: chromeInsets,
-                    isFullscreen: isFullscreenPresentation,
-                    showsTopLeadingBackButton: !isFullscreenPresentation
-                        && pageNavigationActions != nil
-                        && !(pageNavigationActions?.pageOwnsInlineNavigation ?? true),
-                    reservesInlineLeadingNavigationSlot: !isFullscreenPresentation
-                        && (pageNavigationActions?.pageOwnsInlineNavigation ?? false),
-                    onBack: pageNavigationActions?.onBack,
-                    onToggleFullscreen: {
-                        vm.requestFullscreenTransition(
-                            target: !isFullscreenPresentation,
-                            source: .button
-                        )
-                    }
-                )
-                .transition(.opacity)
-                .zIndex(2.5)
-            }
-
-            landscapeSideDrawersOverlay
-
-            if vm.showStats {
-                Color.clear
-                    .overlay(alignment: .topLeading) {
-                        PlayerStatsOverlay(
-                            player: vm,
-                            isCurrentOwner: isOwner && !isPlaybackUnavailable,
-                            gestureDisplay: gestureDisplay,
-                            chromeInsets: chromeInsets
-                        )
-                    }
-                    .clipped()
-                    .allowsHitTesting(false)
-                    .zIndex(4)
-            }
-        }
-        .ignoresSafeArea(.keyboard, edges: .all)
-        .clipShape(
-            RoundedRectangle(
-                cornerRadius: effectiveCornerRadius,
-                style: .continuous
-            )
-        )
+                onSize: publishSurfaceSizeIfAllowed,
+                touch: .init(leadingReserve: leadingReserve, paging: verticalPagingGestureSink != nil,
+                             enabled: surfaceInputEnabled, send: handleSurfaceEvent),
+                lifecycle: stageLifecycle, paging: pagingBinding(leadingReserve: leadingReserve), status: playbackStatus
+            ), chrome: playbackControls(isFullscreenTransitioning: isFullscreenTransitioning),
+            panels: session.morePanels,
+            overlays: .init(insets: chromeInsets, drawer: drawer, stats: vm.showStats ? gestureDisplay : nil,
+                            currentOwner: isOwner && !isPlaybackUnavailable),
+            layout: layout, allocatedInlineSize: allocatedInlineViewport, ownsTouch: surfaceGestures.ownsTouch,
+            accessories: stageAccessories, interaction: interactionInput, motion: motion)
+        return stage
     }
 
-    private func playbackControls(isFullscreenTransitioning: Bool) -> some View {
+    private func playbackControls(isFullscreenTransitioning: Bool) -> PlayerStageController.Chrome {
+        if isActiveCastingForOwner {
+            let reserves = !isFullscreenPresentation && (pageNavigationActions?.pageOwnsInlineNavigation ?? false)
+            return .cast(cover: resolvedPlaceholderCoverURL, live: vm.mode == .live, insets: chromeInsets,
+                         fullscreen: isFullscreenPresentation, reserved: reserves,
+                         back: !isFullscreenPresentation && !reserves ? pageNavigationActions?.onBack : nil,
+                         toggle: {
+                guard surfaceLease != nil, isActiveCastingForOwner else { return }
+                vm.requestFullscreenTransition(target: !isFullscreenPresentation, source: .button)
+            })
+        }
         let openComments: (() -> Void)? = portraitCommentContext == nil ? nil : { openPortraitComments() }
-        return ZStack {
-            if !isActiveCastingForOwner {
-                if isPortraitImmersiveFullscreen {
-                    let showsPortraitChrome = !isFullscreenTransitioning
-                        && (isInlinePortraitImmersive || vm.isFullscreen)
-                    if isInlinePortraitImmersive || surfaceRole == .inline || vm.isFullscreen {
-                        PlayerPortraitFullscreenChrome(
-                            player: vm,
-                            owner: owner,
-                            isCurrentOwner: isOwner,
-                            screenLease: screenLease,
-                            presentationReceipt: presentationReceipt,
-                            fullscreenHostIdentity: fullscreenHostIdentity,
-                            gestureDisplay: gestureDisplay,
-                            chromeInsets: chromeInsets,
-                            isScrubbingOrFastForwarding: swipeSeekActive
-                                || isSeeking
-                                || surfaceHoldEngaged
-                                || isDraggingHairlineBar,
-                            isPlaybackUnavailable: isPlaybackUnavailable,
-                            isPlaybackEnded: isPlaybackEnded,
-                            doubleTapLikePulse: doubleTapLikePulse,
-                            danmakuPanelPresented: $danmakuPanelPresented,
-                            subtitlePanelPresented: $subtitlePanelPresented,
-                            showSponsorBlock: $showSponsorBlock,
-                            isDraggingHairlineBar: $isDraggingHairlineBar,
-                            onOpenComments: openComments
-                        )
-                        .opacity(showsPortraitChrome ? 1 : 0)
-                        .allowsHitTesting(showsPortraitChrome)
-                        .animation(controlAnimation, value: isFullscreenTransitioning)
-                        .transition(.opacity)
-                    }
-                } else {
-                    let showsControlsOverlay = (vm.showControls || gestureDisplay.isSeeking || isPlaybackUnavailable || isPlaybackEnded)
-                        && !isFullscreenTransitioning
-                        && (surfaceRole == .inline || vm.isFullscreen)
-                    if surfaceRole == .inline || vm.isFullscreen {
-                        PlayerControlsOverlay(
-                            player: vm,
-                            owner: owner,
-                            isCurrentOwner: isOwner,
-                            screenLease: screenLease,
-                            presentationReceipt: presentationReceipt,
-                            fullscreenHostIdentity: fullscreenHostIdentity,
-                            gestureDisplay: gestureDisplay,
-                            liveQualityControl: liveQualityControl,
-                            pageNavigationActions: pageNavigationActions,
-                            showsAnimeOptions: showsAnimeOptions,
-                            chromeInsets: chromeInsets,
-                            transportPlacement: transportPlacement,
-                            suppressTransportRow: isPlaybackUnavailable,
-                            containerHeight: resolvedContainerHeight,
-                            suppressScrubPreview: swipeSeekActive,
-                            controlAnimation: controlAnimation,
-                            danmakuPanelPresented: $danmakuPanelPresented,
-                            subtitlePanelPresented: $subtitlePanelPresented,
-                            showSponsorBlock: $showSponsorBlock,
-                            playlistPanelPresented: $playlistPanelPresented,
-                            onOpenComments: openComments,
-                            onOpenVideoEnhancementDrawer: usesLandscapeDanmakuDrawer ? { request in
-                                withAnimation(controlAnimation) {
-                                    landscapeEnhancementPresentation = request
-                                }
-                            } : nil,
-                            onOpenEqualizerDrawer: usesLandscapeDanmakuDrawer ? { request in
-                                withAnimation(controlAnimation) {
-                                    landscapeEqualizerPresentation = request
-                                }
-                            } : nil
-                        )
-                        .opacity(showsControlsOverlay ? 1 : 0)
-                        .allowsHitTesting(showsControlsOverlay)
-                        .animation(controlAnimation, value: isFullscreenTransitioning)
-                        .animation(controlAnimation, value: showsControlsOverlay)
-                        .transition(.opacity)
-                    }
-                }
-            }
-        }
-        .animation(controlAnimation, value: isPortraitImmersiveFullscreen)
-    }
-
-    @ViewBuilder
-    private var playbackStatusOverlays: some View {
-        let allowsOverlayPaging = isPortraitImmersiveFullscreen && verticalPagingGestureSink != nil
-        if let error = ownerPlaybackError {
-            PlayerPlaybackErrorOverlay(
-                message: error,
-                unavailability: vm.unavailability,
-                isFullscreen: isImmersiveStagePresentation,
-                chromeInsets: chromeInsets,
-                onRetry: { vm.retryPlayback() }
-            )
-            .simultaneousGesture(portraitOverlayPagingGesture, isEnabled: allowsOverlayPaging)
-            .zIndex(1)
-        }
-
-        ZStack {
-            if isPlaybackEnded {
-                PlayerPlaybackEndedOverlay(
-                    isFullscreen: isImmersiveStagePresentation,
-                    isPortraitFullscreen: isPortraitImmersiveFullscreen,
+        if isPortraitImmersiveFullscreen {
+            guard isInlinePortraitImmersive || surfaceRole == .inline || vm.isFullscreen else { return .none }
+            let visible = !isFullscreenTransitioning && (isInlinePortraitImmersive || vm.isFullscreen)
+            return .portrait(.init(
+                    player: vm,
+                    owner: owner,
+                    isCurrentOwner: isOwner,
+                    screenLease: screenLease,
+                    presentationReceipt: presentationReceipt,
+                    fullscreenHostIdentity: fullscreenHostIdentity,
+                    gestureDisplay: gestureDisplay,
                     chromeInsets: chromeInsets,
-                    transportPlacement: transportPlacement,
-                    autoAdvance: vm.endedAutoAdvance,
-                    recommendations: resolvedEndedRecommendations,
-                    onReplay: { vm.play() },
-                    onNextEpisode: vm.endedNextEpisodeAction,
-                    onPlayAutoAdvanceNow: { vm.playEndedAutoAdvanceNow() },
-                    onCancelAutoAdvance: { vm.cancelEndedAutoAdvance() },
-                    onSelectRecommendation: resolvedOnSelectEndedRecommendation
-                )
-                .transition(.opacity)
-            }
+                    isScrubbingOrFastForwarding: swipeSeekActive
+                        || isSeeking
+                        || surfaceHoldEngaged
+                        || session.isDraggingHairlineBar,
+                    isPlaybackUnavailable: isPlaybackUnavailable,
+                    isPlaybackEnded: isPlaybackEnded,
+                    doubleTapLikePulse: session.doubleTapLikePulse,
+                    danmakuPanelPresented: panelBinding(.danmaku),
+                    subtitlePanelPresented: panelBinding(.subtitles),
+                    showSponsorBlock: panelBinding(.sponsor),
+                    isDraggingHairlineBar: Binding(get: { session.isDraggingHairlineBar }, set: { session.isDraggingHairlineBar = $0 }),
+                    onOpenComments: openComments
+            ), visible: visible)
         }
-        .animation(controlAnimation, value: isPlaybackEnded)
-        .simultaneousGesture(portraitOverlayPagingGesture, isEnabled: allowsOverlayPaging && isPlaybackEnded)
-        .allowsHitTesting(isPlaybackEnded)
+        guard surfaceRole == .inline || vm.isFullscreen else { return .none }
+        let visible = !isFullscreenTransitioning &&
+            (isHovering || vm.showControls || gestureDisplay.isSeeking || isPlaybackUnavailable || isPlaybackEnded)
+        return .standard(.init(
+                player: vm,
+                owner: owner,
+                isCurrentOwner: isOwner,
+                screenLease: screenLease,
+                presentationReceipt: presentationReceipt,
+                fullscreenHostIdentity: fullscreenHostIdentity,
+                gestureDisplay: gestureDisplay,
+                liveQualityControl: liveQualityControl,
+                pageNavigationActions: pageNavigationActions,
+                showsAnimeOptions: showsAnimeOptions,
+                chromeInsets: chromeInsets,
+                transportPlacement: transportPlacement,
+                suppressTransportRow: isPlaybackUnavailable,
+                containerHeight: resolvedContainerHeight,
+                suppressScrubPreview: swipeSeekActive,
+                controlAnimation: controlAnimation,
+                danmakuPanelPresented: panelBinding(.danmaku),
+                subtitlePanelPresented: panelBinding(.subtitles),
+                showSponsorBlock: panelBinding(.sponsor),
+                playlistPanelPresented: panelBinding(.playlist),
+                onOpenComments: openComments,
+                onOpenVideoEnhancementDrawer: usesLandscapeDanmakuDrawer ? { request in
+                    withAnimation(controlAnimation) {
+                        panels.present(.enhancement(request))
+                    }
+                } : nil,
+                onOpenEqualizerDrawer: usesLandscapeDanmakuDrawer ? { request in
+                    withAnimation(controlAnimation) {
+                        panels.present(.equalizer(request))
+                    }
+                } : nil
+        ), visible: visible)
     }
 
-    private func applyStageOverlays<Content: View>(to content: Content) -> some View {
+    private var playbackStatus: PlayerMediaStageView.Status? {
+        guard !isActiveCastingForOwner, let lease = surfaceLease else { return nil }
+        let generation = vm.loadGeneration
+        if let error = ownerPlaybackError {
+            return .error(error, vm.unavailability, isImmersiveStagePresentation, chromeInsets) {
+                guard surfaceLease == lease, vm.loadGeneration == generation, ownerPlaybackError == error,
+                      !isActiveCastingForOwner, vm.unavailability?.isRetryable != false else { return }
+                vm.retryPlayback()
+            }
+        }
+        guard isPlaybackEnded else { return nil }
+        let valid = {
+            surfaceLease == lease && vm.loadGeneration == generation && isPlaybackEnded && !isActiveCastingForOwner
+        }
+        return .ended(.init(
+            isFullscreen: isImmersiveStagePresentation, isPortraitFullscreen: isPortraitImmersiveFullscreen,
+            chromeInsets: chromeInsets, transportPlacement: transportPlacement,
+            autoAdvance: vm.endedAutoAdvance, recommendations: resolvedEndedRecommendations,
+            onReplay: { if valid() { vm.play() } },
+            onNextEpisode: vm.endedNextEpisodeAction.map { action in { if valid() { action() } } },
+            onPlayAutoAdvanceNow: { if valid() { vm.playEndedAutoAdvanceNow() } },
+            onCancelAutoAdvance: { if valid() { vm.cancelEndedAutoAdvance() } },
+            onSelectRecommendation: resolvedOnSelectEndedRecommendation.map { action in
+                { recommendation in if valid() { action(recommendation) } }
+            },
+            reduceMotion: reduceMotion, reduceTransparency: reduceTransparency, accent: .biliAccent
+        ))
+    }
+
+    private var stageAccessories: PlayerStageAccessories {
         let isFullscreenTransitioning = surfaceRole == .fullscreen
             && PlayerFullscreenTransitionState.shared.isGeometryTransitioning
-        let fullscreenControlsOverlayActive = vm.showControls
+        let fullscreenControlsOverlayActive = !isHovering && (vm.showControls
             || gestureDisplay.isSeeking
             || isPlaybackUnavailable
             || isPlaybackEnded
-            || isFullscreenTransitioning
+            || isFullscreenTransitioning)
         let mountsInlineSeekStrip = PlayerSeekStripPresentationPolicy.shouldMountStageSeekStrip(
             surfaceRoleIsInline: surfaceRole == .inline,
             isPlayerFullscreen: vm.isFullscreen
@@ -952,436 +1301,149 @@ struct PlayerView: View {
             && !isPlaybackEnded
             && !isPlaybackUnavailable
             && !isActiveCastingForOwner
-        return content
-            .overlay(alignment: .bottom) {
-                if !isActiveCastingForOwner {
-                    PlayerSubtitleOverlay(
-                        player: vm,
-                        isFullscreenSurface: surfaceRole == .fullscreen || isInlinePortraitImmersive,
-                        portraitChromeBottomInset: isPortraitImmersiveFullscreen ? chromeInsets.bottom : 0,
-                        isPortraitImmersive: isPortraitImmersiveFullscreen,
-                        controlsVisible: isPortraitImmersiveFullscreen
-                            ? false
-                            : (vm.showControls || gestureDisplay.isSeeking || isPlaybackUnavailable || isPlaybackEnded),
-                        bottomSafeArea: chromeInsets.bottom
-                    )
-                    .ignoresSafeArea(.keyboard, edges: .all)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if !isPlaybackUnavailable,
-                   !isActiveCastingForOwner,
-                   !isPortraitImmersiveFullscreen,
-                   mountsInlineSeekStrip {
-                    PlayerSeekStrip(
-                        player: vm,
-                        owner: owner,
-                        isCurrentOwner: isOwner,
-                        gestureDisplay: gestureDisplay,
-                        chromeInsets: chromeInsets,
-                        inlineCornerRadius: inlineCornerRadius,
-                        containerHeight: resolvedContainerHeight,
-                        suppressScrubPreview: swipeSeekActive,
-                        embeddedInBottomBar: false,
-                        controlAnimation: controlAnimation
-                    )
-                    .ignoresSafeArea(.keyboard, edges: .all)
-                }
-            }
-            .overlay(alignment: .bottomLeading) {
-                if surfaceRole == .fullscreen && vm.isFullscreen && !isActiveCastingForOwner {
-                    PlayerFullscreenLongStallCornerBadge(
-                        isStalled: isFullscreenStalled,
-                        isFullscreen: vm.isFullscreen,
-                        isPortraitImmersive: isPortraitImmersiveFullscreen,
-                        controlsOrSeekVisible: fullscreenControlsOverlayActive,
-                        isSuppressed: PlayerBufferingPresentationPolicy.shouldSuppressCenterSpinner(
-                            isSeeking: isSeeking,
-                            isSwipeSeeking: swipeSeekActive,
-                            isDraggingHairlineBar: isDraggingHairlineBar,
-                            isVerticalAdjusting: verticalAdjustActive,
-                            hasDanmakuPopover: DanmakuTapCoordinator.shared.selectedBullet != nil,
-                            isPlaybackUnavailable: isPlaybackUnavailable,
-                            isPlaybackEnded: isPlaybackEnded
-                        ),
-                        networkSpeedBytesPerSecond: vm.stats.networkSpeed,
-                        mode: vm.mode,
-                        chromeInsets: chromeInsets
-                    )
-                }
-            }
-            .overlay(
-                alignment: (isPortraitImmersiveFullscreen && !vm.portraitPureViewEnabled)
-                    ? .topTrailing
-                    : .bottomTrailing
-            ) {
-                if !isActiveCastingForOwner {
-                    sponsorManualSkipOverlay
-                }
-            }
-            .scaleEffect(portraitStageScale)
-            .offset(y: portraitStageOffsetY)
-            .ignoresSafeArea(.keyboard, edges: .all)
+        let fullscreenSurface = surfaceRole == .fullscreen || isInlinePortraitImmersive
+        let captions: PlayerSubtitleOverlayView.Presentation? = isActiveCastingForOwner ? nil : .init(
+            fullscreenSurface: fullscreenSurface,
+            portraitInset: isPortraitImmersiveFullscreen ? chromeInsets.bottom : 0,
+            portraitImmersive: isPortraitImmersiveFullscreen,
+            controlsVisible: !isHovering && !isPortraitImmersiveFullscreen &&
+                (vm.showControls || gestureDisplay.isSeeking || isPlaybackUnavailable || isPlaybackEnded),
+            bottomSafeArea: isHovering ? 0 : chromeInsets.bottom
+        )
+        let showStrip = mountsInlineSeekStrip && !isPlaybackUnavailable &&
+            !isActiveCastingForOwner && !isPortraitImmersiveFullscreen
+        let strip: PlayerStageAccessories.Strip? = showStrip ? .init(
+            owner: owner, current: isOwner, radius: inlineCornerRadius,
+            mode: .inline(gestureDisplay: gestureDisplay, chromeInsets: chromeInsets,
+                          containerHeight: resolvedContainerHeight, suppressScrubPreview: swipeSeekActive,
+                          animation: controlAnimation)
+        ) : nil
+        return PlayerStageAccessories(
+                    player: vm, captions: captions, strip: strip, chrome: chromeInsets, fullscreen: isFullscreenPresentation,
+                    portrait: isPortraitImmersiveFullscreen, controls: fullscreenControlsOverlayActive,
+                    corner: surfaceRole == .fullscreen && vm.isFullscreen && !isActiveCastingForOwner,
+                    stalled: isFullscreenStalled,
+                    suppressed: PlayerBufferingPresentationPolicy.shouldSuppressCenterSpinner(
+                        isSeeking: isSeeking, isSwipeSeeking: swipeSeekActive,
+                        isDraggingHairlineBar: session.isDraggingHairlineBar, isVerticalAdjusting: verticalAdjustActive,
+                        hasDanmakuPopover: DanmakuTapCoordinator.shared.selectedBullet != nil,
+                        isPlaybackUnavailable: isPlaybackUnavailable, isPlaybackEnded: isPlaybackEnded
+                    ),
+                    skip: sponsorSkipAction
+                )
     }
 
     private var shouldMountInteractiveChoiceOverlay: Bool {
-        guard isOwner, surfaceLease != nil, !isPlaybackUnavailable, !isActiveCastingForOwner else {
-            return false
-        }
-        if presentationReceipt == nil {
-            guard !vm.isFullscreenPresentationActive,
-                  !PlayerDetailSurfacePolicy.hostOwnsInlineSurface(player: vm, lease: screenLease) else {
-                return false
-            }
-        }
-        return true
+        InteractiveChoiceController.shouldMount(
+            player: vm, ownerLease: screenLease, isOwner: isOwner, surfaceLease: surfaceLease,
+            presentationReceipt: presentationReceipt, isPlaybackUnavailable: isPlaybackUnavailable,
+            isActiveCastingForOwner: isActiveCastingForOwner
+        )
     }
 
-    private func applyInteractiveAndDanmakuOverlays<Content: View>(to content: Content) -> some View {
-        content
-            .overlay {
-                if shouldMountInteractiveChoiceOverlay {
-                    PlayerInteractiveChoiceOverlay(
-                        player: vm,
-                        ownerLease: screenLease,
-                        isOwner: isOwner,
-                        isFullscreen: isImmersiveStagePresentation,
-                        isPortraitImmersive: isPortraitImmersiveFullscreen,
-                        isPlaybackEnded: isPlaybackEnded,
-                        chromeInsets: chromeInsets
-                    )
-                }
-            }
-            .overlay {
-                if isOwner, surfaceLease != nil, !isActiveCastingForOwner {
-                    PlayerDanmakuTapOverlay(
-                        player: vm,
-                        chromeInsets: chromeInsets,
-                        topSafeInset: isPortraitImmersiveFullscreen ? chromeInsets.top : 0,
-                        isFullscreen: isImmersiveStagePresentation,
-                        isPortraitImmersive: isPortraitImmersiveFullscreen
-                    )
-                }
-            }
+    private var interactionInput: PlayerInteractionMount {
+        let comments = portraitCommentContext
+        let request = sheetRequest
+        let presentations = PlayerInteractionMount.Presentations(
+            selection: panels,
+            context: .init(aid: comments?.aid, drawer: usesLandscapeDanmakuDrawer,
+                           active: surfaceLease != nil, danmakuEnabled: danmakuEnabled),
+            request: request, syncHold: syncSettingsHoldIfOwner,
+            castOwner: { surfaceLease != nil && isActiveCastSheetHost },
+            comments: comments?.commentsRequest, commentID: panels.showsComments ? panels.current?.id : nil,
+            colorScheme: AppearanceMode(rawValue: appearanceRaw)?.colorScheme ?? playerColorScheme,
+            reducesGeometry: motion.reducesGeometry
+        )
+        return PlayerInteractionMount(
+            player: vm, owner: screenLease, choices: shouldMountInteractiveChoiceOverlay,
+            danmaku: surfaceLease != nil && !isActiveCastingForOwner,
+            fullscreen: isImmersiveStagePresentation, portrait: isPortraitImmersiveFullscreen,
+            ended: isPlaybackEnded, chrome: chromeInsets, hud: stageHUD, presentations: presentations
+        )
     }
 
-    private var sponsorManualSkipOverlay: some View {
-        let placesAtPortraitTop = isPortraitImmersiveFullscreen && !vm.portraitPureViewEnabled
-        let hasPortraitTopNotice = isOwner && vm.activeNoticeBanner != nil
-        let topPadding: CGFloat = placesAtPortraitTop
-            ? (chromeInsets.top + (hasPortraitTopNotice ? 102 : 54))
-            : 0
-        let trailingPadding: CGFloat = placesAtPortraitTop
-            ? 16
-            : (isPortraitImmersiveFullscreen
-                ? 20
-                : ((isFullscreenPresentation ? 4 : 12) + chromeInsets.horizontal))
-        let bottomPadding: CGFloat = if placesAtPortraitTop {
-            0
-        } else if isPortraitImmersiveFullscreen {
-            24 + chromeInsets.bottom
-        } else if vm.showControls || isPlaybackEnded || gestureDisplay.isSeeking {
-            (isFullscreenPresentation ? 104 : 88) + chromeInsets.bottom
-        } else {
-            (isFullscreenPresentation ? 28 : 16) + chromeInsets.bottom
-        }
-        return ZStack(alignment: placesAtPortraitTop ? .topTrailing : .bottomTrailing) {
-            if vm.mode.usesOnlineVODServices, let seg = vm.pendingSponsorManualSegment {
-                Button {
-                    vm.skipSponsorSegment(seg)
-                } label: {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(seg.category.color)
-                            .frame(width: 9, height: 9)
-                        Text(String(format: String(localized: "Skip %@"), seg.category.displayName))
-                        Image(systemName: "forward.fill")
-                    }
-                    .playerChromeCapsule(horizontal: 14, vertical: 9, minHeight: 44)
-                }
-                .padding(.top, topPadding)
-                .padding(.trailing, trailingPadding)
-                .padding(.bottom, bottomPadding)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-            }
-        }
-        .animation(microControlAnimation, value: vm.pendingSponsorManualSegment?.uuid)
-        .animation(controlAnimation, value: vm.showControls)
-        .animation(controlAnimation, value: gestureDisplay.isSeeking)
-        .animation(microControlAnimation, value: hasPortraitTopNotice)
-        .ignoresSafeArea(.keyboard, edges: .all)
-    }
-
-    @ViewBuilder
-    private var landscapeSideDrawersOverlay: some View {
-        if usesLandscapeDanmakuDrawer {
-            if subtitlePanelPresented {
-                PlayerLandscapeSideDrawerHost(
-                    chromeInsets: chromeInsets,
-                    reduceMotion: reduceMotion,
-                    controlAnimation: controlAnimation,
-                    onDismiss: dismissSubtitlePanel
-                ) {
-                    SubtitlePlayerSettingsPanel(player: vm, surface: .overlay) {
-                        withAnimation(controlAnimation) {
-                            dismissSubtitlePanel()
-                        }
-                    }
-                }
-            } else if danmakuPanelPresented, danmakuEnabled {
-                PlayerLandscapeSideDrawerHost(
-                    chromeInsets: chromeInsets,
-                    reduceMotion: reduceMotion,
-                    controlAnimation: controlAnimation,
-                    onDismiss: dismissDanmakuPanel
-                ) {
-                    DanmakuPlayerSettingsPanel(presentation: .fullscreen, surface: .overlay) {
-                        withAnimation(controlAnimation) {
-                            dismissDanmakuPanel()
-                        }
-                    }
-                }
-            } else if playlistPanelPresented {
-                PlayerLandscapeSideDrawerHost(
-                    chromeInsets: chromeInsets,
-                    reduceMotion: reduceMotion,
-                    controlAnimation: controlAnimation,
-                    onDismiss: { playlistPanelPresented = false }
-                ) {
-                    PlayerPlaylistDrawerSheet(player: vm, surface: .overlay) {
-                        withAnimation(controlAnimation) {
-                            playlistPanelPresented = false
-                        }
-                    }
-                }
-            } else if showSponsorBlock {
-                PlayerLandscapeSideDrawerHost(
-                    chromeInsets: chromeInsets,
-                    reduceMotion: reduceMotion,
-                    controlAnimation: controlAnimation,
-                    onDismiss: { showSponsorBlock = false }
-                ) {
-                    SponsorBlockPanel(vm: vm, surface: .overlay) {
-                        withAnimation(controlAnimation) {
-                            showSponsorBlock = false
-                        }
-                    }
-                }
-            } else if let enhancement = landscapeEnhancementPresentation {
-                PlayerLandscapeSideDrawerHost(
-                    chromeInsets: chromeInsets,
-                    reduceMotion: reduceMotion,
-                    controlAnimation: controlAnimation,
-                    onDismiss: { landscapeEnhancementPresentation = nil }
-                ) {
-                    PlayerVideoEnhancementSheet(
-                        player: vm,
-                        surface: .overlay,
-                        canEdit: { canEditLandscapeEnhancement(enhancement) },
-                        onClose: {
-                            withAnimation(controlAnimation) {
-                                landscapeEnhancementPresentation = nil
-                            }
-                        }
-                    )
-                }
-            } else if let eqRequest = landscapeEqualizerPresentation {
-                PlayerLandscapeSideDrawerHost(
-                    chromeInsets: chromeInsets,
-                    reduceMotion: reduceMotion,
-                    controlAnimation: controlAnimation,
-                    onDismiss: { landscapeEqualizerPresentation = nil }
-                ) {
-                    PlayerEqualizerView(
-                        player: vm,
-                        presentation: eqRequest.identity,
-                        access: eqRequest.access,
-                        surface: .overlay,
-                        onClose: {
-                            withAnimation(controlAnimation) {
-                                landscapeEqualizerPresentation = nil
-                            }
-                        },
-                        presentationAdmission: {
-                            isOwner && screenLease == eqRequest.screenLease
-                                && presentationReceipt == eqRequest.receipt
-                                && fullscreenHostIdentity == eqRequest.hostIdentity
-                        }
-                    )
-                }
-            }
+    private var sponsorSkipAction: PlayerStageAccessoriesView.Skip? {
+        guard let lease = surfaceLease, !isActiveCastingForOwner, vm.mode.usesOnlineVODServices,
+              let segment = vm.pendingSponsorManualSegment else { return nil }
+        let generation = vm.loadGeneration
+        return .init(category: segment.category, atTop: isPortraitImmersiveFullscreen && !vm.portraitPureViewEnabled,
+                     notice: vm.activeNoticeBanner != nil,
+                     controls: vm.showControls || isPlaybackEnded || gestureDisplay.isSeeking) {
+            guard surfaceLease == lease, vm.loadGeneration == generation, !isActiveCastingForOwner,
+                  vm.mode.usesOnlineVODServices, vm.pendingSponsorManualSegment == segment else { return }
+            vm.skipSponsorSegment(segment)
         }
     }
 
-    private func applyPanelSheetsAndListeners<Content: View>(to content: Content) -> some View {
-        let withSheets = content
-            .sheet(isPresented: sponsorBlockSheetBinding) {
-                SponsorBlockPanel(vm: vm)
-                    .appStandardSheetSurface()
-            }
-            .background {
-                Color.clear
-                    .sheet(isPresented: playlistSheetBinding) {
-                        PlayerPlaylistDrawerSheet(player: vm)
-                            .appStandardSheetSurface()
-                    }
-            }
-            .background {
-                Color.clear
-                    .sheet(isPresented: danmakuSheetBinding) {
-                        PlayerDanmakuSettingsSheet(
-                            presentation: isImmersiveStagePresentation ? .fullscreen : .inline,
-                            onClose: { dismissDanmakuPanel() }
-                        )
-                        .appStandardSheetSurface()
-                    }
-            }
-            .background {
-                Color.clear
-                    .sheet(isPresented: subtitleSheetBinding) {
-                        PlayerSubtitleSettingsSheet(
-                            player: vm,
-                            onClose: { dismissSubtitlePanel() }
-                        )
-                        .appStandardSheetSurface()
-                    }
-            }
-            .background {
-                Color.clear
-                    .sheet(isPresented: castPickerSheetBinding) {
-                        PlayerCastDeviceSheet()
-                            .appStandardSheetSurface()
-                    }
-            }
-        let withComments = withSheets
-            .onChange(of: portraitCommentContext?.aid) { _, _ in
-                showCommentsSheet = false
-                syncSettingsHoldIfOwner()
-            }
-            .onChange(of: showCommentsSheet) { _, _ in
-                syncSettingsHoldIfOwner()
-            }
-        return applyPanelExclusivityListeners(to: withComments)
+    private func drawerPage(_ destination: PlayerPanelSelection.Destination) -> PlayerLandscapeDrawerPage? {
+        switch destination {
+        case .sheet(.subtitles): return .subtitles(player: vm)
+        case .sheet(.danmaku): return danmakuEnabled ? .danmaku(presentation: .fullscreen) : nil
+        case .sheet(.playlist): return .playlist(player: vm)
+        case .sheet(.sponsor): return .sponsor(player: vm)
+        case .comments: return nil
+        case .enhancement(let request):
+            return .enhancement(player: vm, canEdit: { canEditLandscapeEnhancement(request) })
+        case .equalizer(let request):
+            return .equalizer(player: vm, presentation: request.identity, access: request.access,
+                              presentationAdmission: {
+                surfaceLease != nil && screenLease == request.screenLease &&
+                    presentationReceipt == request.receipt && fullscreenHostIdentity == request.hostIdentity
+            })
+        }
     }
 
-    private func applyPanelExclusivityListeners<Content: View>(to content: Content) -> some View {
-        let primary = content
-            .onChange(of: danmakuPanelPresented) { _, presented in
-                if presented {
-                    subtitlePanelPresented = false
-                    playlistPanelPresented = false
-                    showSponsorBlock = false
-                    showCommentsSheet = false
-                    landscapeEnhancementPresentation = nil
-                    landscapeEqualizerPresentation = nil
-                }
-                syncSettingsHoldIfOwner()
-            }
-            .onChange(of: subtitlePanelPresented) { _, presented in
-                if presented {
-                    danmakuPanelPresented = false
-                    playlistPanelPresented = false
-                    showSponsorBlock = false
-                    showCommentsSheet = false
-                    landscapeEnhancementPresentation = nil
-                    landscapeEqualizerPresentation = nil
-                }
-                syncSettingsHoldIfOwner()
-            }
-            .onChange(of: playlistPanelPresented) { _, presented in
-                if presented {
-                    danmakuPanelPresented = false
-                    subtitlePanelPresented = false
-                    showSponsorBlock = false
-                    showCommentsSheet = false
-                    landscapeEnhancementPresentation = nil
-                    landscapeEqualizerPresentation = nil
-                }
-                syncSettingsHoldIfOwner()
-            }
-            .onChange(of: showSponsorBlock) { _, presented in
-                if presented {
-                    danmakuPanelPresented = false
-                    subtitlePanelPresented = false
-                    playlistPanelPresented = false
-                    showCommentsSheet = false
-                    landscapeEnhancementPresentation = nil
-                    landscapeEqualizerPresentation = nil
-                }
-                syncSettingsHoldIfOwner()
-            }
-        return primary
-            .onChange(of: landscapeEnhancementPresentation?.id) { _, id in
-                if id != nil {
-                    danmakuPanelPresented = false
-                    subtitlePanelPresented = false
-                    playlistPanelPresented = false
-                    showSponsorBlock = false
-                    showCommentsSheet = false
-                    landscapeEqualizerPresentation = nil
-                }
-                syncSettingsHoldIfOwner()
-            }
-            .onChange(of: landscapeEqualizerPresentation?.id) { _, id in
-                if id != nil {
-                    danmakuPanelPresented = false
-                    subtitlePanelPresented = false
-                    playlistPanelPresented = false
-                    showSponsorBlock = false
-                    showCommentsSheet = false
-                    landscapeEnhancementPresentation = nil
-                }
-                syncSettingsHoldIfOwner()
-            }
+    private var stageDrawer: PlayerStageController.Drawer? {
+        guard usesLandscapeDanmakuDrawer, surfaceLease != nil, let active = panels.current,
+              let page = drawerPage(active.destination) else { return nil }
+        let rows: [PlayerFormSection]?
+        if case .enhancement = page { rows = PlayerFormSection.enhancement(player: vm) }
+        else { rows = nil }
+        return .init(id: active.id, page: page, enhancementRows: rows) {
+            withAnimation(controlAnimation) { panels.dismiss(active.id) }
+        }
     }
 
-    private func applyViewportMetrics<Content: View>(to content: Content) -> some View {
-        content
-            .modifier(
-                PlayerViewportFrameModifier(
-                    surfaceRole: surfaceRole,
-                    containerAspect: containerAspect,
-                    allocatedInlineViewport: allocatedInlineViewport,
-                    fillsAllocatedViewport: isImmersiveStagePresentation
-                )
-            )
-            .coordinateSpace(name: Self.surfaceCoordinateSpace)
-            .background { if isImmersiveStagePresentation { Color.black } }
-            .ignoresSafeArea(.keyboard, edges: .all)
-            .ignoresSafeArea(.all, edges: isImmersiveStagePresentation ? .all : [])
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { newValue in
-                publishSurfaceSizeIfAllowed(newValue)
+    private var stageHUD: PlayerStageHUD {
+        let showsMute = isOwner && surfaceLease != nil && !isPlaybackUnavailable && !isPlaybackEnded
+            && !isActiveCastingForOwner && vm.muteAuthority.holds(.userMute)
+        let showsPreview = swipeSeekActive && (!isPortraitImmersiveFullscreen || vm.portraitPureViewEnabled)
+        let preview = showsPreview ? PlayerScrubPreviewBubble(
+            player: vm, seekTime: gestureDisplay.seekValue, style: .swipe(base: session.swipeSeekBase)
+        ) : nil
+        let adjustment = verticalAdjustActive ? gestureDisplay.verticalAdjustValue : nil
+        let scope = surfaceLease.map {
+            PlayerStageHUD.KeyboardScope(surface: $0, load: vm.loadGeneration, fullscreen: vm.isFullscreen)
+        }
+        let unmute: (() -> Void)? = showsMute ? { unmuteFromBadge() } : nil
+        return PlayerStageHUD(
+            top: noticeTopPadding, muteTop: muteBadgeTopPadding, leading: chromeInsets.horizontal + 12,
+            preview: preview, command: nil, fastForward: vm.isHoldFastForwarding,
+            banner: isOwner ? vm.activeNoticeBanner : nil,
+            adjustment: adjustment, isVolume: session.verticalAdjustIsVolume, onUnmute: unmute,
+            onNotice: { banner in
+                guard isOwner, vm.activeNoticeBanner?.id == banner.id else { return }
+                vm.triggerNoticeBannerAction()
+            },
+            animation: microControlAnimation, controlAnimation: controlAnimation,
+            playback: .init(
+                gestures: gestureDisplay, owner: screenLease, ended: { vm.playbackEnded },
+                preview: updateSeekPreview, playbackEnded: updateEndedControls,
+                source: {
+                    .init(load: vm.loadGeneration, cid: vm.currentCid,
+                          loggedIn: AuthManager.shared.isLoggedIn, rendered: vm.hasRenderedFirstFrame, url: vm.currentURL)
+                },
+                sourceChanged: stageSourceChanged,
+                surface: { stageSurface }, surfaceChanged: stageSurfaceChanged,
+                orientationChanged: deviceOrientationChanged, verticalSizeChanged: verticalSizeChanged
+            ),
+            keyboardScope: scope,
+            keyboardDuration: {
+                guard let scope, isOwner, surfaceLease == scope.surface,
+                      scope.load == vm.loadGeneration, scope.fullscreen == vm.isFullscreen else { return nil }
+                return vm.duration
             }
-            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin in
-                if origin.x.isFinite, origin.y.isFinite, !verticalPagingActive, !portraitDismissDragActive {
-                    surfaceGlobalOrigin = origin
-                }
-            }
-    }
-
-    private func applyHUDOverlays<Content: View>(to content: Content) -> some View {
-        let showsVerticalHUD = verticalAdjustActive || keyboardVolumeHUDVisible
-        return content
-            .overlay(alignment: .top) {
-                topHUDOverlay
-            }
-            .overlay(alignment: .topLeading) {
-                userMuteCornerOverlay
-            }
-            .overlay(alignment: .center) {
-                ZStack {
-                    if showsVerticalHUD {
-                        PlayerVerticalAdjustHUD(
-                            gestureDisplay: gestureDisplay, verticalAdjustIsVolume: verticalAdjustIsVolume
-                        )
-                        .transition(.opacity)
-                    }
-                }
-                .animation(microControlAnimation, value: showsVerticalHUD)
-                .ignoresSafeArea(.keyboard, edges: .all)
-            }
-            .ignoresSafeArea(.keyboard, edges: .all)
-            .allowsHitTesting(isOwner && surfaceLease != nil)
+        )
     }
 
     private var muteBadgeTopPadding: CGFloat {
@@ -1394,29 +1456,10 @@ struct PlayerView: View {
         return chromeInsets.top + (isFullscreenPresentation ? 10 : 4)
     }
 
-    private var userMuteCornerOverlay: some View {
-        ZStack(alignment: .topLeading) {
-            if isOwner,
-               surfaceLease != nil,
-               !isPlaybackUnavailable,
-               !isPlaybackEnded,
-               !isActiveCastingForOwner,
-               vm.muteAuthority.holds(.userMute) {
-                PlayerUserMuteBadge {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    vm.setMute(.userMute, false)
-                    keyboardVolumeHUDVisible = false
-                    keyboardBannerHUD = .mute(isMuted: false)
-                    scheduleKeyboardHUDDismiss()
-                }
-                .padding(.top, muteBadgeTopPadding)
-                .padding(.leading, chromeInsets.horizontal + 12)
-                .transition(.opacity)
-            }
-        }
-        .animation(microControlAnimation, value: vm.muteAuthority.holds(.userMute))
-        .animation(controlAnimation, value: vm.showControls)
-        .ignoresSafeArea(.keyboard, edges: .all)
+    private func unmuteFromBadge() {
+        guard isOwner, surfaceLease != nil, vm.muteAuthority.holds(.userMute) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        vm.setMute(.userMute, false)
     }
 
     private var noticeTopPadding: CGFloat {
@@ -1429,806 +1472,364 @@ struct PlayerView: View {
         return chromeInsets.top + (isFullscreenPresentation ? 14 : 12)
     }
 
-    private var topHUDOverlay: some View {
-        VStack(spacing: 6) {
-            if swipeSeekActive, (!isPortraitImmersiveFullscreen || vm.portraitPureViewEnabled) {
-                PlayerSwipeSeekHUD(
-                    player: vm, gestureDisplay: gestureDisplay, swipeSeekBase: swipeSeekBase
-                )
-                .allowsHitTesting(false)
-            }
-            if isOwner, let hud = keyboardBannerHUD {
-                switch hud {
-                case .seek(let delta, let target):
-                    PlayerKeyboardSeekHUD(delta: delta, target: target, duration: vm.duration)
-                case .mute(let isMuted):
-                    PlayerKeyboardMuteHUD(isMuted: isMuted)
-                }
-            }
-            if vm.isHoldFastForwarding {
-                HStack(spacing: 5) {
-                    Image(systemName: "forward.fill")
-                    Text("2x")
-                }
-                .playerChromeCapsule()
-                .allowsHitTesting(false)
-                .transition(.opacity)
-            }
-            if isOwner, let banner = vm.activeNoticeBanner {
-                PlayerNoticeBannerView(banner: banner) {
-                    vm.triggerNoticeBannerAction()
-                }
-                .allowsHitTesting(banner.isInteractive)
-                .transition(.opacity)
-            }
-        }
-        .padding(.top, noticeTopPadding)
-        .animation(microControlAnimation, value: vm.isHoldFastForwarding)
-        .animation(microControlAnimation, value: vm.activeNoticeBanner)
-        .animation(microControlAnimation, value: vm.showControls)
-        .animation(microControlAnimation, value: swipeSeekActive)
-        .animation(microControlAnimation, value: keyboardBannerHUD)
-        .ignoresSafeArea(.keyboard, edges: .all)
-    }
 
-    private func applyLifecycleAndSeekObservers<Content: View>(to content: Content) -> some View {
-        content
-            .onAppear {
-                claimScreenSurfaceIfCurrent()
-            syncInlineEndedRecommendationsIfNeeded()
+    private func updateSeekPreview(_ target: TimeInterval?, began: Bool) {
+        guard surfaceLease != nil else { return }
+        guard let target else {
+            PlayerStoryboardPreviewLoader.shared.clearActivePreview()
             scheduleHideControls()
+            return
         }
-        .onDisappear {
-            if let claimedSurfaceLease { vm.releaseSurfaceSlot(lease: claimedSurfaceLease) }
-            claimedSurfaceLease = nil
-            DanmakuTapCoordinator.shared.dismiss(allowPlaybackResume: false)
-            clearKeyboardHUD()
-            resetSurfaceTouch(reason: "view disappeared")
-            danmakuPanelPresented = false
-            portraitVerticalDragOffset = 0
-            pinchTransitionLatched = false
-            isDraggingHairlineBar = false
-            if vm.ownerKey == owner {
-                vm.setDanmakuSettingsHold(false)
-                PlayerStoryboardPreviewLoader.shared.clearActivePreview()
-            }
-            if vm.ownerKey == owner || vm.ownerKey.isEmpty {
-                if vm.activeSurfaceLease == nil || !vm.isPlaying {
-                    PlayerHapticsManager.shared.stopAllVideoHaptics()
-                }
-            }
-            surfaceHoldTask?.cancel()
-            surfaceHoldTask = nil
-            pendingTapTask?.cancel()
-            pendingTapTask = nil
-            doubleTapPulseClearTask?.cancel()
-            doubleTapPulseClearTask = nil
-            doubleTapLikePulse = nil
-        }
-        .onChange(of: isSurfacePressing) { _, pressing in
-            if !pressing, surfaceTouchInFlight {
-                resetSurfaceTouch(reason: "system-cancelled")
-            }
-        }
-        .onChange(of: gestureDisplay.isSeeking) { _, seeking in
-            guard isOwner else { return }
-            if seeking {
-                vm.dismissNoticeBanner(onlyIfResume: true)
-                vm.cancelEndedAutoAdvance()
-                vm.hideControlsTask?.cancel()
-                vm.hideControlsTask = nil
-                PlayerStoryboardPreviewLoader.shared.updatePreview(
-                    aid: vm.currentAid,
-                    cid: vm.currentCid,
-                    time: gestureDisplay.seekValue,
-                    isSeekableOnlineVOD: vm.mode.usesOnlineVODServices && vm.currentURL != nil
-                )
-            } else {
-                PlayerStoryboardPreviewLoader.shared.clearActivePreview()
-                scheduleHideControls()
-            }
-        }
-        .onChange(of: gestureDisplay.seekValue) { _, targetTime in
-            guard isOwner, gestureDisplay.isSeeking else { return }
-            PlayerStoryboardPreviewLoader.shared.updatePreview(
-                aid: vm.currentAid,
-                cid: vm.currentCid,
-                time: targetTime,
-                isSeekableOnlineVOD: vm.mode.usesOnlineVODServices && vm.currentURL != nil
-            )
-        }
-        .onChange(of: vm.playbackEnded) { _, ended in
-            guard isOwner else { return }
-            if ended {
-                vm.hideControlsTask?.cancel()
-                vm.hideControlsTask = nil
-            } else {
-                scheduleHideControls()
-            }
-        }
-        .onChange(of: isPortraitImmersiveFullscreen, initial: true) { _, immersive in
-            if immersive {
-                if isOwner {
-                    vm.hideControlsTask?.cancel()
-                    vm.hideControlsTask = nil
-                    if !vm.showControls { vm.showControls = true }
-                }
-            } else {
-                portraitVerticalDragOffset = 0
-                portraitDismissDragActive = false
-                isDraggingHairlineBar = false
-            }
-        }
-        .onChange(of: vm.showControls) { _, shown in
-            guard isOwner, isPortraitImmersiveFullscreen, !shown else { return }
+        if began {
+            vm.dismissNoticeBanner(onlyIfResume: true)
+            vm.cancelEndedAutoAdvance()
             vm.hideControlsTask?.cancel()
             vm.hideControlsTask = nil
-            vm.showControls = true
         }
-    }
-
-    private func applyOwnershipObservers<Content: View>(to content: Content) -> some View {
-        content
-            .onChange(of: vm.ownerKey) { _, _ in
-                claimScreenSurfaceIfCurrent()
-                syncInlineEndedRecommendationsIfNeeded()
-            }
-            .onChange(of: vm.activeSurfaceLease) { _, _ in
-                claimScreenSurfaceIfCurrent()
-                syncInlineEndedRecommendationsIfNeeded()
-            }
-            .onChange(of: screenLease) { _, _ in
-                claimScreenSurfaceIfCurrent()
-                syncInlineEndedRecommendationsIfNeeded()
-            }
-            .onChange(of: endedRecommendations) { _, _ in
-                syncInlineEndedRecommendationsIfNeeded()
-            }
-    }
-
-    private func applyInteractiveAndDanmakuObservers<Content: View>(to content: Content) -> some View {
-        content
-            .onChange(of: vm.loadGeneration) { _, _ in
-                DanmakuTapCoordinator.shared.dismiss(allowPlaybackResume: false)
-                clearKeyboardHUD()
-            }
-            .onChange(of: vm.currentCid) { _, _ in
-                DanmakuTapCoordinator.shared.dismiss(allowPlaybackResume: false)
-            }
-            .onChange(of: AuthManager.shared.isLoggedIn) { _, _ in
-                DanmakuTapCoordinator.shared.syncLikedSession()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: Self.keyboardHUDNotification)) { notification in
-                handleKeyboardHUDNotification(notification)
-            }
-            .onChange(of: vm.hasRenderedFirstFrame) { _, rendered in
-                guard rendered,
-                      isOwner,
-                      vm.backendKind != .demandPaced,
-                      vm.freezeFrame != nil,
-                      vm.cdnFrameCover == nil,
-                      vm.recoveryCover == nil,
-                      !InteractiveVideoController.shared.isHoldingEndFrame(
-                          for: screenLease,
-                          aid: vm.currentAid
-                      ) else { return }
-                vm.clearFreezeFrame()
-            }
-    }
-
-    private struct HapticsSyncState: Equatable {
-        let active: Bool
-        let isPlaying: Bool
-        let isMuted: Bool
-        let mode: PlayerMode
-        let loadGeneration: Int
-        let playbackEnded: Bool
-        let isActiveCasting: Bool
-    }
-
-    private var hapticsSyncState: HapticsSyncState {
-        HapticsSyncState(
-            active: isOwner && surfaceLease != nil,
-            isPlaying: vm.isPlaying,
-            isMuted: vm.muteAuthority.isMuted,
-            mode: vm.mode,
-            loadGeneration: vm.loadGeneration,
-            playbackEnded: isPlaybackEnded,
-            isActiveCasting: isActiveCastingForOwner
+        PlayerStoryboardPreviewLoader.shared.updatePreview(
+            aid: vm.currentAid, cid: vm.currentCid, time: target,
+            isSeekableOnlineVOD: vm.mode.usesOnlineVODServices && vm.currentURL != nil
         )
     }
 
-    private func applyHapticsObservers<Content: View>(to content: Content) -> some View {
-        content
-            .task(id: hapticsSyncState) {
-                if hapticsSyncState.active {
-                    PlayerHapticsManager.shared.syncPlaybackState(player: vm)
-                } else if !vm.isPlaying || vm.ownerKey.isEmpty {
-                    PlayerHapticsManager.shared.stopAllVideoHaptics()
-                }
-            }
-            .onChange(of: isOwner) { wasOwner, nowOwner in
-                if wasOwner && !nowOwner && (!vm.isPlaying || vm.ownerKey.isEmpty) {
-                    PlayerHapticsManager.shared.stopAllVideoHaptics()
-                }
-            }
-    }
-
-    private func handleKeyboardHUDNotification(_ notification: Notification) {
-        guard isOwner, surfaceLease != nil,
-              let info = notification.userInfo,
-              let kind = info["kind"] as? String else {
-            return
-        }
-        switch kind {
-        case "volume":
-            let value = (info["value"] as? Double) ?? (info["value"] as? NSNumber)?.doubleValue
-            guard let value, value.isFinite else { return }
-            verticalAdjustIsVolume = true
-            gestureDisplay.verticalAdjustValue = min(max(value, 0), 1)
-            keyboardBannerHUD = nil
-            keyboardVolumeHUDVisible = true
-            scheduleKeyboardHUDDismiss()
-        case "seek":
-            let delta = (info["delta"] as? Double) ?? (info["delta"] as? NSNumber)?.doubleValue
-            let target = (info["target"] as? Double) ?? (info["target"] as? NSNumber)?.doubleValue
-            guard let delta, delta.isFinite, let target, target.isFinite else { return }
-            keyboardVolumeHUDVisible = false
-            keyboardBannerHUD = .seek(delta: delta, target: target)
-            scheduleKeyboardHUDDismiss()
-        case "mute":
-            let isMuted = (info["isMuted"] as? Bool) ?? (info["isMuted"] as? NSNumber)?.boolValue
-            guard let isMuted else { return }
-            keyboardVolumeHUDVisible = false
-            keyboardBannerHUD = .mute(isMuted: isMuted)
-            scheduleKeyboardHUDDismiss()
-        default:
-            break
+    private func updateEndedControls(_ ended: Bool) {
+        guard surfaceLease != nil else { return }
+        if ended {
+            vm.hideControlsTask?.cancel()
+            vm.hideControlsTask = nil
+        } else {
+            scheduleHideControls()
         }
     }
 
-    private func scheduleKeyboardHUDDismiss() {
-        keyboardHUDDismissTask?.cancel()
-        keyboardHUDDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1100))
-            guard !Task.isCancelled else { return }
-            keyboardVolumeHUDVisible = false
-            keyboardBannerHUD = nil
-            keyboardHUDDismissTask = nil
-        }
-    }
-
-    private func clearKeyboardHUD() {
-        keyboardHUDDismissTask?.cancel()
-        keyboardHUDDismissTask = nil
-        keyboardVolumeHUDVisible = false
-        keyboardBannerHUD = nil
-    }
-
-    private func applyOrientationAndCollapseObservers<Content: View>(to content: Content) -> some View {
-        content
-            .onChange(of: vm.currentURL) { _, newURL in
-                guard newURL != nil,
-                      isOwner,
-                      surfaceRole == .inline,
-                      DeviceCapability.supportsOrientationLock,
-                      !vm.isFullscreen,
-                      !vm.isPortraitContent else { return }
-                let orientation = UIDevice.current.orientation
-                guard orientation.isLandscape,
-                      !FullscreenOrientationLatch.shared.shouldIgnoreDeviceOrientation(
-                          orientation,
-                          currentFullscreen: false
-                      ) else { return }
-                vm.requestFullscreenTransition(target: true, source: .deviceOrientation)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
-                guard isOwner, DeviceCapability.supportsOrientationLock else { return }
-                let orientation = UIDevice.current.orientation
-                if vm.isPortraitContent, !AppOrientation.shared.mask.contains(.landscape) {
-                    return
-                }
-                guard !FullscreenOrientationLatch.shared.shouldIgnoreDeviceOrientation(
-                    orientation,
-                    currentFullscreen: vm.isFullscreen
-                ) else { return }
-                if orientation.isLandscape, vm.currentURL != nil, !vm.isFullscreen {
-                    vm.requestFullscreenTransition(target: true, source: .deviceOrientation)
-                } else if orientation == .portrait, vm.isFullscreen {
-                    vm.requestFullscreenTransition(target: false, source: .deviceOrientation)
-                }
-            }
-            .onChange(of: verticalSizeClass) { _, newValue in
-                guard isOwner, DeviceCapability.supportsOrientationLock else { return }
-                if newValue == .regular, vm.isFullscreen, AppOrientation.shared.mask.contains(.landscape) {
-                    PlayerLog.log("[Player] window rotated to portrait behind isFullscreen — reconciling")
-                    vm.requestFullscreenTransition(target: false, source: .verticalSizeClass)
-                } else if newValue == .compact, !vm.isFullscreen, vm.currentURL != nil,
-                          !PlayerFullscreenTransitionState.shared.isHostActive {
-                    PlayerLog.log("[Player] window rotated to landscape behind inline state — reconciling")
-                    vm.requestFullscreenTransition(target: true, source: .verticalSizeClass)
-                }
-            }
-            .onChange(of: vm.isFullscreen) { _, _ in
-                DanmakuTapCoordinator.shared.dismiss(allowPlaybackResume: false)
-                clearKeyboardHUD()
-                resetSurfaceTouch(reason: "fullscreen changed")
+    private var stageLifecycle: PlayerStageLifecycle.Input {
+        .init(
+            state: .init(mountID: mountID, owner: isOwner ? screenLease : nil, role: surfaceRole,
+                         recommendations: endedRecommendations,
+                         paging: verticalPagingGestureSink.map(ObjectIdentifier.init),
+                         enabled: surfaceInputEnabled, fullscreen: vm.isFullscreen,
+                         inlineImmersive: isInlinePortraitImmersive, portrait: isPortraitImmersiveFullscreen,
+                         controls: vm.showControls),
+            mount: mountScreenSurface, unmount: unmountStage,
+            syncRecommendations: syncInlineEndedRecommendationsIfNeeded,
+            resetInput: { resetSurfaceTouch(reason: "stage input changed") },
+            resetPresentation: {
+                if surfaceLease != nil { DanmakuTapCoordinator.shared.dismiss(allowPlaybackResume: false) }
+                resetSurfaceTouch(reason: "stage presentation changed")
                 dismissAllSidePanels()
-                portraitVerticalDragOffset = 0
-                portraitDismissDragActive = false
-                pinchTransitionLatched = false
-                isDraggingHairlineBar = false
+                session.portraitVerticalDragOffset = 0
+                session.isDraggingHairlineBar = false
                 gestureDisplay.cancelSeek()
+            },
+            resetPortrait: {
+                session.portraitVerticalDragOffset = 0
+                if portraitDismissDragActive { resetSurfaceTouch(reason: "portrait ended") }
+                session.isDraggingHairlineBar = false
+            },
+            scheduleControls: scheduleHideControls
+        )
+    }
+
+    private func unmountStage() {
+        let wasActive = surfaceLease != nil
+        resetSurfaceTouch(reason: "view disappeared")
+        releaseScreenSurface()
+        session.clearTransientState()
+        if wasActive {
+            DanmakuTapCoordinator.shared.dismiss(allowPlaybackResume: false)
+            vm.setDanmakuSettingsHold(false)
+            PlayerStoryboardPreviewLoader.shared.clearActivePreview()
+        }
+        if wasActive || vm.ownerKey.isEmpty {
+            if vm.activeSurfaceLease == nil || !vm.isPlaying {
+                PlayerHapticsManager.shared.stopAllVideoHaptics()
             }
-            .onChange(of: isInlinePortraitImmersive) { _, _ in
-                DanmakuTapCoordinator.shared.dismiss(allowPlaybackResume: false)
-                resetSurfaceTouch(reason: "inline portrait immersive changed")
-                dismissAllSidePanels()
-                portraitVerticalDragOffset = 0
-                portraitDismissDragActive = false
-                isDraggingHairlineBar = false
-                gestureDisplay.cancelSeek()
-            }
-            .opacity(isInlineViewportCollapsed ? 0 : 1)
-            .allowsHitTesting(!isInlineViewportCollapsed)
-            .accessibilityHidden(isInlineViewportCollapsed)
+        }
+    }
+
+    private func stageSourceChanged(_ old: PlayerStagePlaybackObserver.Source,
+                                    _ next: PlayerStagePlaybackObserver.Source) {
+        if old.url != next.url, next.url != nil, surfaceRole == .inline, !vm.isFullscreen,
+           !vm.isPortraitContent, UIDevice.current.orientation.isLandscape {
+            deviceOrientationChanged()
+        }
+        if old.load != next.load || old.cid != next.cid {
+            DanmakuTapCoordinator.shared.dismiss(allowPlaybackResume: false)
+        }
+        if old.loggedIn != next.loggedIn { DanmakuTapCoordinator.shared.syncLikedSession() }
+        guard !old.rendered, next.rendered, isOwner,
+              vm.backendKind != .demandPaced, vm.freezeFrame != nil,
+              vm.cdnFrameCover == nil, vm.recoveryCover == nil,
+              !InteractiveVideoController.shared.isHoldingEndFrame(for: screenLease, aid: vm.currentAid)
+        else { return }
+        vm.clearFreezeFrame()
+    }
+
+    private var stageSurface: PlayerStagePlaybackObserver.Surface {
+        .init(ownerKey: vm.ownerKey, lease: vm.activeSurfaceLease,
+              active: isOwner && surfaceLease != nil, isPlaying: vm.isPlaying,
+              isMuted: vm.muteAuthority.isMuted, mode: vm.mode, loadGeneration: vm.loadGeneration,
+              playbackEnded: isPlaybackEnded, isActiveCasting: isActiveCastingForOwner)
+    }
+
+    private func stageSurfaceChanged(_ previous: PlayerStagePlaybackObserver.Surface?,
+                                     _ next: PlayerStagePlaybackObserver.Surface) {
+        if let previous, previous.ownerKey != next.ownerKey || previous.lease != next.lease
+            || previous.active != next.active {
+            if previous.lease != next.lease || !next.active { resetSurfaceTouch(reason: "surface lease changed") }
+            claimScreenSurfaceIfCurrent()
+            syncInlineEndedRecommendationsIfNeeded()
+            if !previous.active, surfaceLease != nil { syncSettingsHoldIfOwner() }
+        }
+        // A claim can synchronously hand the surface to another role.
+        if isOwner, surfaceLease != nil {
+            PlayerHapticsManager.shared.syncPlaybackState(player: vm)
+        } else if !vm.isPlaying || vm.ownerKey.isEmpty {
+            PlayerHapticsManager.shared.stopAllVideoHaptics()
+        }
+    }
+
+
+    private func deviceOrientationChanged() {
+        guard isOwner, DeviceCapability.supportsOrientationLock else { return }
+        let orientation = UIDevice.current.orientation
+        if vm.isPortraitContent, !AppOrientation.shared.mask.contains(.landscape) { return }
+        guard !FullscreenOrientationLatch.shared.shouldIgnoreDeviceOrientation(
+            orientation, currentFullscreen: vm.isFullscreen
+        ) else { return }
+        if orientation.isLandscape, vm.currentURL != nil, !vm.isFullscreen {
+            vm.requestFullscreenTransition(target: true, source: .deviceOrientation)
+        } else if orientation == .portrait, vm.isFullscreen {
+            vm.requestFullscreenTransition(target: false, source: .deviceOrientation)
+        }
+    }
+
+    private func verticalSizeChanged(_ size: UIUserInterfaceSizeClass) {
+        guard isOwner, DeviceCapability.supportsOrientationLock else { return }
+        if size == .regular, vm.isFullscreen, AppOrientation.shared.mask.contains(.landscape) {
+            vm.requestFullscreenTransition(target: false, source: .verticalSizeClass)
+        } else if size == .compact, !vm.isFullscreen, vm.currentURL != nil,
+                  !PlayerFullscreenTransitionState.shared.isHostActive {
+            vm.requestFullscreenTransition(target: true, source: .verticalSizeClass)
+        }
     }
 
     // MARK: - Unified Surface Gesture (tap / hold-2x / swipe-seek)
 
-    private static let surfaceCoordinateSpace = "playerSurface"
-    private static let swipeEngageDistance: CGFloat = 24
-    private static let scrollRejectDistance: CGFloat = 36
-    private static let portraitDismissEngageDistance: CGFloat = 28
-    private static let holdMaxDrift: CGFloat = 30
-    private static let tapMaxDistance: CGFloat = 24
-    private static let surfaceHoldDelay: Duration = .milliseconds(200)
     private static let systemBackEdgeReserve: CGFloat = 24
-    private static let portraitBackEdgeRejectLimit: CGFloat = 28
-    private static let verticalAdjustHardwareStep: Double = 1.0 / 256
+
+    private var surfaceInputEnabled: Bool {
+        surfaceLease != nil && !isPlaybackUnavailable && !isPlaybackEnded && !isActiveCastingForOwner
+            && !vm.fullscreenDanmakuComposerPresented
+    }
 
     private func resetSurfaceTouch(reason: String) {
-        guard surfaceTouchInFlight || surfaceHoldEngaged || swipeSeekActive || swipeSeekRejected
-                || verticalAdjustActive || verticalPagingActive || portraitDismissDragActive else { return }
+        let cancelled = surfaceGestures.cancel()
+        guard cancelled != .idle else { return }
         PlayerLog.log("[PlayerGesture] reset (\(reason))")
-        surfaceHoldTask?.cancel()
-        surfaceHoldTask = nil
-        pendingTapTask?.cancel()
-        pendingTapTask = nil
-        if surfaceHoldEngaged {
-            surfaceHoldEngaged = false
-            PlayerHapticsManager.shared.playSpeedHoldEnd()
-            if isOwner { vm.endHoldFastForward() }
-        }
-        if swipeSeekActive {
-            swipeSeekActive = false
+        switch cancelled {
+        case .hold:
+            if vm.endHoldFastForward(mount: mountID) { PlayerHapticsManager.shared.playSpeedHoldEnd() }
+        case .seek:
             gestureDisplay.cancelSeek()
+        case .dismiss:
+            restorePortraitOffset()
+        default: break
         }
-        if verticalPagingActive {
-            verticalPagingActive = false
-            verticalPagingGestureSink?.cancel()
-        }
-        if portraitDismissDragActive {
-            portraitDismissDragActive = false
-            if portraitVerticalDragOffset != 0 {
-                withAnimation(reduceMotion ? nil : .spring(duration: 0.25)) {
-                    portraitVerticalDragOffset = 0
-                }
-            }
-        }
-        verticalAdjustActive = false
-        swipeSeekRejected = false
-        surfaceTouchInFlight = false
-        surfaceDrag.reset()
     }
 
-    private var pinchGesture: some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                guard isOwner, surfaceLease != nil, vm.mode != .live,
-                      (isPortraitImmersiveFullscreen || vm.isPortraitContent) else { return }
-                let scale = value.magnification
-                if abs(scale - 1.0) > 0.04 {
-                    surfaceHoldTask?.cancel()
-                    swipeSeekRejected = true
-                }
-                guard !pinchTransitionLatched else { return }
-                if !isPortraitImmersiveFullscreen {
-                    if scale > 1.18 {
-                        pinchTransitionLatched = true
-                        resetSurfaceTouch(reason: "pinch-out to immersive")
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        PlayerLog.log("[PlayerGesture] portrait pinch-out → immersive")
-                        vm.requestFullscreenTransition(target: true, source: .button)
-                    }
-                } else if scale > 1.18 {
-                    if !vm.portraitPureViewEnabled {
-                        pinchTransitionLatched = true
-                        resetSurfaceTouch(reason: "pinch-out to pure view")
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        PlayerLog.log("[PlayerGesture] portrait pinch-out → pure view")
-                        vm.portraitPureViewEnabled = true
-                    }
-                } else if scale < 0.84 {
-                    pinchTransitionLatched = true
-                    resetSurfaceTouch(reason: "pinch-in from immersive")
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    if vm.portraitPureViewEnabled {
-                        PlayerLog.log("[PlayerGesture] portrait pinch-in → exit pure view")
-                        vm.portraitPureViewEnabled = false
-                    } else {
-                        PlayerLog.log("[PlayerGesture] portrait pinch-in → collapse to detail")
-                        if let collapse = activePortraitFullscreenContext?.onCollapseToDetail {
-                            collapse()
-                        } else {
-                            vm.requestFullscreenTransition(target: false, source: .button)
-                        }
-                    }
-                }
-            }
-            .onEnded { _ in
-                pinchTransitionLatched = false
-            }
-    }
-
-    private var portraitOverlayPagingGesture: some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .updating($isSurfacePressing) { _, pressing, _ in
-                pressing = true
-            }
-            .onChanged { gesture in
-                guard isOwner,
-                      surfaceLease != nil,
-                      isPortraitImmersiveFullscreen,
-                      let verticalPagingGestureSink,
-                      !pinchTransitionLatched else { return }
-                if surfaceTouchInFlight, gesture.startLocation != surfaceGlobalStartLocation {
-                    resetSurfaceTouch(reason: "stale overlay touch")
-                }
-                let dx = gesture.translation.width
-                let dy = gesture.translation.height
-                if !surfaceTouchInFlight {
-                    surfaceTouchInFlight = true
-                    surfaceGlobalStartLocation = gesture.startLocation
-                    surfaceStartLocation = CGPoint(
-                        x: gesture.startLocation.x - surfaceGlobalOrigin.x,
-                        y: gesture.startLocation.y - surfaceGlobalOrigin.y
-                    )
-                    surfaceDrag.reset()
-                    swipeSeekRejected = false
-                }
-                if swipeSeekRejected { return }
-                if verticalPagingActive {
-                    verticalPagingGestureSink.change(dy)
-                    return
-                }
-                if surfaceStartLocation.x <= Self.portraitBackEdgeRejectLimit,
-                   dx > 0, dx >= abs(dy) {
-                    swipeSeekRejected = true
-                    return
-                }
-                if abs(dy) > Self.portraitDismissEngageDistance,
-                   abs(dy) > abs(dx) * 1.15 {
-                    guard verticalPagingGestureSink.begin() else {
-                        swipeSeekRejected = true
-                        return
-                    }
-                    verticalPagingActive = true
-                    verticalPagingGestureSink.change(dy)
-                    PlayerLog.log("[PlayerGesture] portrait overlay vertical paging engaged")
-                } else if abs(dx) > Self.swipeEngageDistance,
-                          abs(dx) > abs(dy) * 1.2 {
-                    swipeSeekRejected = true
-                }
-            }
-            .onEnded { gesture in
-                defer {
-                    surfaceTouchInFlight = false
-                    swipeSeekRejected = false
-                    surfaceDrag.reset()
-                }
-                if verticalPagingActive {
-                    verticalPagingActive = false
-                    verticalPagingGestureSink?.end(
-                        gesture.translation.height,
-                        gesture.predictedEndTranslation.height
-                    )
-                }
-            }
-    }
-
-    private var surfaceGesture: some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .global)
-            .updating($isSurfacePressing) { _, pressing, _ in
-                pressing = true
-            }
-            .onChanged { gesture in
-                guard isOwner, surfaceLease != nil, !pinchTransitionLatched else { return }
-                if surfaceTouchInFlight, gesture.startLocation != surfaceGlobalStartLocation {
-                    resetSurfaceTouch(reason: "stale touch — previous one was system-cancelled")
-                }
-
-                let dx = gesture.translation.width
-                let dy = gesture.translation.height
-
-                if !surfaceTouchInFlight {
-                    surfaceTouchInFlight = true
-                    surfaceGlobalStartLocation = gesture.startLocation
-                    surfaceStartLocation = CGPoint(
-                        x: gesture.startLocation.x - surfaceGlobalOrigin.x,
-                        y: gesture.startLocation.y - surfaceGlobalOrigin.y
-                    )
-                    surfaceDrag.reset()
-                    surfaceHoldEngaged = false
-                    swipeSeekRejected = false
-                    surfaceHoldTask?.cancel()
-                    surfaceHoldTask = Task { @MainActor in
-                        try? await Task.sleep(for: Self.surfaceHoldDelay)
-                        guard !Task.isCancelled, isOwner, surfaceLease != nil, surfaceTouchInFlight,
-                              !swipeSeekActive, !swipeSeekRejected, !verticalAdjustActive,
-                              !verticalPagingActive, !portraitDismissDragActive, !pinchTransitionLatched,
-                              hypot(surfaceDrag.translation.width, surfaceDrag.translation.height) < Self.holdMaxDrift,
-                              vm.supportsHoldFastForward, vm.isPlaying else { return }
-                        surfaceHoldEngaged = true
-                        PlayerHapticsManager.shared.playSpeedHoldStart()
-                        let wall = CFAbsoluteTimeGetCurrent()
-                        PlayerLog.log(String(format: "[PlayerGesture] hold → 2x ON wall=%.3f", wall))
-                        vm.beginHoldFastForward()
-                    }
-                }
-
-                if surfaceHoldEngaged || swipeSeekRejected { return }
-                surfaceDrag.translation = gesture.translation
-
-                if !swipeSeekActive, !verticalAdjustActive, !verticalPagingActive, !portraitDismissDragActive {
-                    if isPortraitImmersiveFullscreen,
-                       surfaceStartLocation.x <= Self.portraitBackEdgeRejectLimit,
-                       dx > 0, dx >= abs(dy) {
-                        surfaceHoldTask?.cancel()
-                        swipeSeekRejected = true
-                        return
-                    }
-                    if !isPortraitImmersiveFullscreen,
-                       abs(dx) > Self.swipeEngageDistance,
-                       abs(dx) > abs(dy) * 1.2 {
-                        surfaceHoldTask?.cancel()
-                        guard vm.mode.isSeekable, vm.currentURL != nil, vm.duration > 0 else {
-                            swipeSeekRejected = true
-                            return
-                        }
-                        swipeSeekActive = true
-                        swipeSeekBase = vm.displayTime
-                        gestureDisplay.seekValue = swipeSeekBase
-                        isSeeking = true
-                        PlayerLog.log("[PlayerGesture] swipe-seek engaged at \(Int(swipeSeekBase))s")
-                    } else if isPortraitImmersiveFullscreen,
-                              abs(dy) > Self.portraitDismissEngageDistance,
-                              abs(dy) > abs(dx) * 1.15 {
-                        surfaceHoldTask?.cancel()
-                        if let verticalPagingGestureSink {
-                            guard verticalPagingGestureSink.begin() else {
-                                swipeSeekRejected = true
-                                return
-                            }
-                            verticalPagingActive = true
-                            verticalPagingGestureSink.change(dy)
-                            PlayerLog.log("[PlayerGesture] portrait immersive vertical paging engaged")
-                            return
-                        }
-                        portraitDismissDragActive = true
-                        portraitVerticalDragOffset = dy
-                        return
-                    } else if isPortraitImmersiveFullscreen,
-                              abs(dx) > Self.swipeEngageDistance,
-                              abs(dx) > abs(dy) * 1.2 {
-                        surfaceHoldTask?.cancel()
-                        swipeSeekRejected = true
-                        return
-                    } else if !isPortraitImmersiveFullscreen,
-                              abs(dy) > Self.scrollRejectDistance,
-                              abs(dy) >= abs(dx) {
-                        if let verticalPagingGestureSink {
-                            surfaceHoldTask?.cancel()
-                            guard verticalPagingGestureSink.begin() else {
-                                swipeSeekRejected = true
-                                return
-                            }
-                            verticalPagingActive = true
-                            verticalPagingGestureSink.change(dy)
-                            return
-                        }
-                        surfaceHoldTask?.cancel()
-                        let fallbackSize = WindowMetricsFallback.currentSize
-                        let width = surfaceSize.width > 0 ? surfaceSize.width : fallbackSize.width
-                        verticalAdjustIsVolume = surfaceStartLocation.x > width / 2
-                        verticalAdjustBase = verticalAdjustIsVolume
-                            ? Double(SystemVolumeController.shared.volume)
-                            : Double(AppWindowMetrics.current?.windowScene?.screen.brightness ?? 0.5)
-                        gestureDisplay.verticalAdjustValue = verticalAdjustBase
-                        verticalAdjustActive = true
-                        PlayerLog.log("[PlayerGesture] vertical \(verticalAdjustIsVolume ? "volume" : "brightness") engaged at \(Int(verticalAdjustBase * 100))%")
-                    } else {
-                        return
-                    }
-                }
-
-                if portraitDismissDragActive {
-                    portraitVerticalDragOffset = dy
-                    return
-                }
-
-                if verticalPagingActive {
-                    verticalPagingGestureSink?.change(dy)
-                    return
-                }
-
-                if verticalAdjustActive {
-                    let fallbackHeight = WindowMetricsFallback.currentSize.height
-                    let height = Double(surfaceSize.height > 0 ? surfaceSize.height : fallbackHeight)
-                    let value = min(max(verticalAdjustBase - Double(dy) / height, 0), 1)
-                    gestureDisplay.verticalAdjustValue = value
-                    let applied = surfaceDrag.appliedAdjust
-                    guard applied == nil
-                        || abs(value - (applied ?? 0)) >= Self.verticalAdjustHardwareStep
-                        || value == 0 || value == 1
-                    else { return }
-                    surfaceDrag.appliedAdjust = value
-                    if verticalAdjustIsVolume {
-                        SystemVolumeController.shared.setVolume(Float(value))
-                    } else {
-                        AppWindowMetrics.current?.windowScene?.screen.brightness = CGFloat(value)
-                    }
-                    return
-                }
-
-                let width = max(surfaceSize.width > 0 ? surfaceSize.width : WindowMetricsFallback.currentWidth, 1)
-                let span = min(max(vm.duration * 0.25, 60), 300)
-                let target = swipeSeekBase + Double(dx / width) * span
-                gestureDisplay.seekValue = min(max(target, 0), vm.duration)
-            }
-            .onEnded { gesture in
-                guard isOwner, surfaceLease != nil else {
-                    resetSurfaceTouch(reason: "surface retired")
-                    return
-                }
-                surfaceHoldTask?.cancel()
-                surfaceHoldTask = nil
-                surfaceTouchInFlight = false
-                defer { swipeSeekRejected = false }
-
-                if pinchTransitionLatched {
-                    return
-                }
-
-                if surfaceHoldEngaged {
-                    surfaceHoldEngaged = false
-                    PlayerHapticsManager.shared.playSpeedHoldEnd()
-                    let wall = CFAbsoluteTimeGetCurrent()
-                    PlayerLog.log(String(format: "[PlayerGesture] hold → 2x OFF wall=%.3f", wall))
-                    vm.endHoldFastForward()
-                    return
-                }
-                if swipeSeekActive {
-                    swipeSeekActive = false
-                    isSeeking = false
-                    PlayerLog.log("[PlayerGesture] swipe-seek commit → \(Int(gestureDisplay.seekValue))s")
-                    vm.seek(to: gestureDisplay.seekValue)
-                    return
-                }
-                if portraitDismissDragActive {
-                    portraitDismissDragActive = false
-                    withAnimation(reduceMotion ? nil : .spring(duration: 0.25)) {
-                        portraitVerticalDragOffset = 0
-                    }
-                    return
-                }
-                if verticalPagingActive {
-                    verticalPagingActive = false
-                    verticalPagingGestureSink?.end(
-                        gesture.translation.height,
-                        gesture.predictedEndTranslation.height
-                    )
-                    return
-                }
-                if verticalAdjustActive {
-                    verticalAdjustActive = false
-                    PlayerLog.log(
-                        "[PlayerGesture] vertical adjust commit → \(Int(gestureDisplay.verticalAdjustValue * 100))%"
-                    )
-                    return
-                }
-                let moved = hypot(gesture.translation.width, gesture.translation.height)
-                if !swipeSeekRejected, moved <= Self.tapMaxDistance {
-                    let localTapLocation = CGPoint(
-                        x: gesture.location.x - surfaceGlobalOrigin.x,
-                        y: gesture.location.y - surfaceGlobalOrigin.y
-                    )
-                    var hitBullet: HitDanmakuBullet?
-                    if pendingTapTask == nil,
-                       isOwner,
-                       DanmakuFeatureGate.isEnabled(),
-                       vm.danmakuCanDoVisibleWork,
-                       !isPlaybackUnavailable,
-                       !isPlaybackEnded {
-                        hitBullet = DanmakuTapCoordinator.shared.hitTestCandidate(
-                            at: CGPoint(
-                                x: localTapLocation.x,
-                                y: localTapLocation.y - (isPortraitImmersiveFullscreen ? chromeInsets.top : 0)
-                            )
-                        )
-                    }
-                    let capturedHitBullet = hitBullet
-                    if isPortraitImmersiveFullscreen {
-                        if pendingTapTask != nil {
-                            pendingTapTask?.cancel()
-                            pendingTapTask = nil
-                            if let onDoubleTapLike = activePortraitFullscreenContext?.onDoubleTapLike {
-                                PlayerHapticsManager.shared.playDoubleTapLikeHeartbeat()
-                                triggerDoubleTapLikePulse(at: localTapLocation)
-                                PlayerLog.log("[PlayerGesture] portrait double-tap → like")
-                                Task { await onDoubleTapLike() }
-                            } else {
-                                PlayerLog.log("[PlayerGesture] portrait double-tap → fallback togglePlayPause")
-                                vm.togglePlayPause()
-                            }
-                        } else {
-                            pendingTapTask = Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(220))
-                                guard !Task.isCancelled, isOwner, surfaceLease != nil else { return }
-                                pendingTapTask = nil
-                                if let capturedHitBullet {
-                                    DanmakuTapCoordinator.shared.presentCandidate(
-                                        capturedHitBullet,
-                                        cid: vm.currentCid,
-                                        mode: vm.mode,
-                                        player: vm
-                                    )
-                                    return
-                                }
-                                PlayerLog.log("[PlayerGesture] portrait single-tap → \(vm.isPlaying ? "pause" : "play")")
-                                vm.togglePlayPause()
-                            }
-                        }
-                    } else {
-                        if pendingTapTask != nil {
-                            pendingTapTask?.cancel()
-                            pendingTapTask = nil
-                            PlayerLog.log("[PlayerGesture] double-tap → \(vm.isPlaying ? "pause" : "play")")
-                            vm.togglePlayPause()
-                        } else {
-                            pendingTapTask = Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(280))
-                                guard !Task.isCancelled, isOwner, surfaceLease != nil else { return }
-                                pendingTapTask = nil
-                                if let capturedHitBullet {
-                                    DanmakuTapCoordinator.shared.presentCandidate(
-                                        capturedHitBullet,
-                                        cid: vm.currentCid,
-                                        mode: vm.mode,
-                                        player: vm
-                                    )
-                                    return
-                                }
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    vm.showControls.toggle()
-                                }
-                                scheduleHideControls()
-                            }
-                        }
-                    }
-                }
-            }
-    }
-
-    private func triggerDoubleTapLikePulse(at location: CGPoint) {
-        let pulse = PortraitDoubleTapPulse(location: location)
-        doubleTapLikePulse = pulse
-        doubleTapPulseClearTask?.cancel()
-        doubleTapPulseClearTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(650))
-            guard !Task.isCancelled, doubleTapLikePulse?.id == pulse.id else { return }
-            doubleTapLikePulse = nil
+    private func restorePortraitOffset() {
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.25)) {
+            session.portraitVerticalDragOffset = 0
         }
+    }
+
+    private func handleSurfaceEvent(_ event: PlayerSurfaceGestureView.Event) {
+        switch event {
+        case .began(let location): beginSurfaceTouch(at: location)
+        case .moved(let delta): moveSurfaceTouch(delta)
+        case .ended(let location, let delta): endSurfaceTouch(at: location, delta: delta)
+        case .cancelled: resetSurfaceTouch(reason: "system-cancelled")
+        case .pinch(let scale): handleSurfacePinch(scale)
+        case .pinchEnded: surfaceGestures.endPinch()
+        }
+    }
+
+    private func handleSurfacePinch(_ scale: CGFloat) {
+        guard isOwner, surfaceLease != nil, surfaceInputEnabled, vm.mode != .live,
+              isPortraitImmersiveFullscreen || vm.isPortraitContent,
+              let action = surfaceGestures.pinch(scale: scale, immersive: isPortraitImmersiveFullscreen,
+                                                 pureView: vm.portraitPureViewEnabled) else { return }
+        resetSurfaceTouch(reason: "pinch \(action)")
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        switch action {
+        case .enterImmersive:
+            PlayerLog.log("[PlayerGesture] portrait pinch-out → immersive")
+            vm.requestFullscreenTransition(target: true, source: .button)
+        case .enterPureView:
+            PlayerLog.log("[PlayerGesture] portrait pinch-out → pure view")
+            vm.portraitPureViewEnabled = true
+        case .exitPureView:
+            PlayerLog.log("[PlayerGesture] portrait pinch-in → exit pure view")
+            vm.portraitPureViewEnabled = false
+        case .collapse:
+            PlayerLog.log("[PlayerGesture] portrait pinch-in → collapse to detail")
+            if let collapse = activePortraitFullscreenContext?.onCollapseToDetail {
+                collapse()
+            } else {
+                vm.requestFullscreenTransition(target: false, source: .button)
+            }
+        }
+    }
+
+    private func pagingBinding(leadingReserve: CGFloat) -> PlayerStagePagingInput.Binding? {
+        guard let sink = verticalPagingGestureSink, let lease = surfaceLease,
+              !isActiveCastingForOwner else { return nil }
+        let status = isPlaybackUnavailable || isPlaybackEnded
+        guard status ? isPortraitImmersiveFullscreen : surfaceInputEnabled else { return nil }
+        let generation = vm.loadGeneration
+        return .init(id: ObjectIdentifier(sink), lease: lease, generation: generation,
+                     overlay: status, reserve: status ? 0 : leadingReserve) { event in
+            guard surfaceLease == lease, vm.loadGeneration == generation else {
+                resetSurfaceTouch(reason: "paging surface retired")
+                return
+            }
+            switch event {
+            case .began(let location, let overlay):
+                if surfaceGestures.phase != .idle { resetSurfaceTouch(reason: "stale paging touch") }
+                if overlay { surfaceGestures.beginOverlay(at: location) }
+                else { beginSurfaceTouch(at: location) }
+            case .moved(let delta, let overlay):
+                if overlay {
+                    surfaceGestures.move(delta, portrait: true, paging: sink, canSeek: false)
+                } else {
+                    moveSurfaceTouch(delta)
+                }
+            case .ended(let location, let delta, let predicted, let overlay):
+                if surfaceGestures.phase == .tracking {
+                    if overlay {
+                        surfaceGestures.move(delta, portrait: true, paging: sink, canSeek: false)
+                    } else {
+                        moveSurfaceTouch(delta)
+                    }
+                }
+                endSurfaceTouch(at: location, delta: delta, predictedHeight: predicted, overlay: overlay)
+            case .cancelled:
+                resetSurfaceTouch(reason: "paging cancelled")
+            }
+        }
+    }
+
+    private func beginSurfaceTouch(at location: CGPoint) {
+        guard surfaceInputEnabled, let lease = surfaceLease else { return }
+        if surfaceGestures.phase != .idle { resetSurfaceTouch(reason: "stale touch") }
+        surfaceGestures.begin(at: location, canHold: {
+            surfaceLease == lease && surfaceInputEnabled && vm.supportsHoldFastForward && vm.isPlaying
+        }, onHold: {
+            PlayerHapticsManager.shared.playSpeedHoldStart()
+            PlayerLog.log(String(format: "[PlayerGesture] hold → 2x ON wall=%.3f", CFAbsoluteTimeGetCurrent()))
+            vm.beginHoldFastForward(mount: mountID)
+        })
+    }
+
+    private func moveSurfaceTouch(_ delta: CGSize) {
+        guard surfaceInputEnabled, surfaceLease != nil else { return }
+        let previous = surfaceGestures.phase
+        guard let update = surfaceGestures.move(
+            delta, portrait: isPortraitImmersiveFullscreen, paging: verticalPagingGestureSink,
+            canSeek: vm.mode.isSeekable && vm.currentURL != nil && vm.duration > 0
+        ) else { return }
+        switch update {
+        case .dismiss:
+            session.portraitVerticalDragOffset = delta.height
+        case .adjust:
+            if previous != .adjust {
+                let width = session.surfaceSize.width > 0 ? session.surfaceSize.width : WindowMetricsFallback.currentSize.width
+                session.verticalAdjustIsVolume = surfaceGestures.start.x > width / 2
+                session.verticalAdjustBase = session.verticalAdjustIsVolume
+                    ? Double(SystemVolumeController.shared.volume)
+                    : Double(AppWindowMetrics.current?.windowScene?.screen.brightness ?? 0.5)
+                gestureDisplay.verticalAdjustValue = session.verticalAdjustBase
+                PlayerLog.log("[PlayerGesture] vertical \(session.verticalAdjustIsVolume ? "volume" : "brightness") engaged at \(Int(session.verticalAdjustBase * 100))%")
+            }
+            let height = session.surfaceSize.height > 0 ? session.surfaceSize.height : WindowMetricsFallback.currentSize.height
+            let value = min(max(session.verticalAdjustBase - Double(delta.height) / Double(height), 0), 1)
+            gestureDisplay.verticalAdjustValue = value
+            guard surfaceGestures.shouldApplyAdjustment(value) else { return }
+            if session.verticalAdjustIsVolume {
+                SystemVolumeController.shared.setVolume(Float(value))
+            } else {
+                AppWindowMetrics.current?.windowScene?.screen.brightness = CGFloat(value)
+            }
+        case .seek:
+            if previous != .seek {
+                session.swipeSeekBase = vm.displayTime
+                gestureDisplay.seekValue = session.swipeSeekBase
+                isSeeking = true
+                PlayerLog.log("[PlayerGesture] swipe-seek engaged at \(Int(session.swipeSeekBase))s")
+            }
+            let width = max(session.surfaceSize.width > 0 ? session.surfaceSize.width : WindowMetricsFallback.currentWidth, 1)
+            let span = min(max(vm.duration * 0.25, 60), 300)
+            let target = session.swipeSeekBase + Double(delta.width / width) * span
+            gestureDisplay.seekValue = min(max(target, 0), vm.duration)
+        default: break
+        }
+    }
+
+    private func endSurfaceTouch(at location: CGPoint, delta: CGSize, predictedHeight: CGFloat? = nil,
+                                 overlay: Bool = false) {
+        guard let lease = surfaceLease, overlay || surfaceInputEnabled else {
+            resetSurfaceTouch(reason: "surface retired")
+            return
+        }
+        switch surfaceGestures.end(delta, predictedHeight: predictedHeight) {
+        case .hold:
+            guard vm.endHoldFastForward(mount: mountID) else { return }
+            PlayerHapticsManager.shared.playSpeedHoldEnd()
+            PlayerLog.log(String(format: "[PlayerGesture] hold → 2x OFF wall=%.3f", CFAbsoluteTimeGetCurrent()))
+        case .seek:
+            isSeeking = false
+            PlayerLog.log("[PlayerGesture] swipe-seek commit → \(Int(gestureDisplay.seekValue))s")
+            vm.seek(to: gestureDisplay.seekValue)
+        case .dismiss:
+            restorePortraitOffset()
+        case .adjust:
+            PlayerLog.log("[PlayerGesture] vertical adjust commit → \(Int(gestureDisplay.verticalAdjustValue * 100))%")
+        case .tracking where !overlay:
+            handleSurfaceTap(at: location, lease: lease)
+        default: break
+        }
+    }
+
+    private func handleSurfaceTap(at location: CGPoint, lease: PlayerSurfaceLease) {
+        let portrait = isPortraitImmersiveFullscreen
+        surfaceGestures.tap(portrait: portrait, candidate: {
+            guard DanmakuFeatureGate.isEnabled(), vm.danmakuCanDoVisibleWork else { return nil }
+            return DanmakuTapCoordinator.shared.hitTestCandidate(
+                at: CGPoint(x: location.x, y: location.y - (portrait ? chromeInsets.top : 0))
+            )
+        }, single: { bullet in
+            guard surfaceLease == lease, surfaceInputEnabled else { return }
+            if let bullet {
+                DanmakuTapCoordinator.shared.presentCandidate(bullet, cid: vm.currentCid, mode: vm.mode, player: vm)
+            } else if portrait {
+                PlayerLog.log("[PlayerGesture] portrait single-tap → \(vm.isPlaying ? "pause" : "play")")
+                vm.togglePlayPause()
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) { vm.showControls.toggle() }
+                scheduleHideControls()
+            }
+        }, double: {
+            if portrait, let onDoubleTapLike = activePortraitFullscreenContext?.onDoubleTapLike {
+                PlayerHapticsManager.shared.playDoubleTapLikeHeartbeat()
+                session.pulse(at: location)
+                PlayerLog.log("[PlayerGesture] portrait double-tap → like")
+                Task { await onDoubleTapLike() }
+            } else {
+                PlayerLog.log("[PlayerGesture] double-tap → \(vm.isPlaying ? "pause" : "play")")
+                vm.togglePlayPause()
+            }
+        })
     }
 
     // MARK: - Helpers
@@ -2259,19 +1860,12 @@ struct PlayerView: View {
         )
     }
 
-    private func publishSurfaceSizeIfAllowed(_ candidateSize: CGSize) {
-        let decision = PlayerSurfaceGeometryPublicationPolicy.decision(
-            for: candidateSize,
-            context: surfaceGeometryPublicationContext,
-            currentPublishedSize: surfaceSize
-        )
-        if case let .publish(publishedSize) = decision {
-            surfaceSize = publishedSize
-        }
+    private func publishSurfaceSizeIfAllowed(_ candidateSize: CGSize) -> Bool {
+        session.publishSize(candidateSize, context: surfaceGeometryPublicationContext)
     }
 
     private func scheduleHideControls() {
-        guard isOwner else { return }
+        guard surfaceLease != nil else { return }
         if isPortraitImmersiveFullscreen {
             vm.hideControlsTask?.cancel()
             vm.hideControlsTask = nil
@@ -2279,850 +1873,5 @@ struct PlayerView: View {
             return
         }
         vm.scheduleHideControls(isSeeking: gestureDisplay.isSeeking)
-    }
-}
-
-private struct PlayerFirstFrameCoverOverlay: View {
-    let coverURL: String?
-    let viewportSize: CGSize?
-    let showsProgress: Bool
-    var isPortraitImmersive: Bool = false
-    var reportsCenterVisibility: Bool = true
-
-    private static func quantizedBudget(for size: CGSize) -> CGSize {
-        let quantum = PortraitPagingReducer.coverBoxQuantum
-        return CGSize(
-            width: (size.width / quantum).rounded(.up) * quantum,
-            height: (size.height / quantum).rounded(.up) * quantum
-        )
-    }
-
-    private var usesAmbientPortraitLayers: Bool {
-        if isPortraitImmersive { return true }
-        guard let size = viewportSize, size.width > 1, size.height > 1 else { return false }
-        return size.height > size.width * 1.05
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black
-            if let coverURL, !coverURL.isEmpty {
-                if usesAmbientPortraitLayers,
-                   let pageSize = viewportSize,
-                   pageSize.width > 1,
-                   pageSize.height > 1 {
-                    PortraitPagerCoverLayers(
-                        coverURL: coverURL,
-                        pageSize: pageSize,
-                        resolutionBudget: Self.quantizedBudget(for: pageSize)
-                    )
-                    if !isPortraitImmersive {
-                        Color.black.opacity(0.12)
-                    }
-                } else {
-                    CoverImage(
-                        urlString: coverURL,
-                        displaySize: viewportSize,
-                        contentMode: .fit,
-                        groundColor: .black,
-                        isDecorative: true,
-                        fillsOfferedBox: viewportSize != nil
-                    )
-                    Color.black.opacity(0.18)
-                }
-            }
-            PlayerDebouncedBufferingOverlay(
-                isBuffering: showsProgress,
-                networkSpeedBytesPerSecond: PlayerViewModel.shared.stats.networkSpeed,
-                mode: PlayerViewModel.shared.mode,
-                reportsCenterVisibility: reportsCenterVisibility
-            )
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
-    }
-}
-
-private struct PlayerViewportFrameModifier: ViewModifier {
-    let surfaceRole: PlayerSurfaceRole
-    let containerAspect: CGFloat
-    let allocatedInlineViewport: CGSize?
-    let fillsAllocatedViewport: Bool
-
-    func body(content: Content) -> some View {
-        if surfaceRole == .fullscreen {
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if fillsAllocatedViewport {
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .frame(width: allocatedInlineViewport?.width, height: allocatedInlineViewport?.height)
-        } else {
-            content
-                .frame(maxWidth: .infinity)
-                .aspectRatio(containerAspect, contentMode: .fit)
-                .frame(width: allocatedInlineViewport?.width, height: allocatedInlineViewport?.height)
-        }
-    }
-}
-
-private struct PlayerPlaybackErrorOverlay: View {
-    let message: String
-    let unavailability: PlaybackUnavailability?
-    let isFullscreen: Bool
-    let chromeInsets: PlayerChromeInsets
-    let onRetry: () -> Void
-
-    private var title: LocalizedStringKey {
-        unavailability == nil ? "Playback Failed" : "Playback Unavailable"
-    }
-
-    private var symbolName: String {
-        unavailability?.symbolName ?? "exclamationmark.triangle.fill"
-    }
-
-    private var canRetry: Bool {
-        unavailability?.isRetryable ?? true
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.82)
-
-            VStack(spacing: isFullscreen ? 10 : 6) {
-                if isFullscreen {
-                    Image(systemName: symbolName)
-                        .font(.title2)
-                        .foregroundStyle(unavailability == nil ? .yellow : .white.opacity(0.85))
-                    Text(title)
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                } else {
-                    HStack(spacing: 6) {
-                        Image(systemName: symbolName)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(unavailability == nil ? .yellow : .white.opacity(0.85))
-                        Text(title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                    }
-                }
-
-                Text(message)
-                    .font(isFullscreen ? .footnote : .caption)
-                    .foregroundStyle(.white.opacity(0.84))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(isFullscreen ? 3 : 2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: isFullscreen ? 380 : 300)
-
-                if canRetry {
-                    Button(action: onRetry) {
-                        Label("Retry", systemImage: "arrow.clockwise")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(isFullscreen ? .regular : .small)
-                    .tint(Color.biliAccent)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("player.retryButton")
-                }
-            }
-            .padding(.top, isFullscreen ? (chromeInsets.top + 56) : (chromeInsets.top + 38))
-            .padding(.bottom, isFullscreen ? (chromeInsets.bottom + 16) : 12)
-            .padding(.horizontal, isFullscreen ? (chromeInsets.horizontal + 24) : 20)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea(.keyboard, edges: .all)
-        .environment(\.colorScheme, .dark)
-    }
-}
-
-private struct PlayerPlaybackEndedOverlay: View {
-    let isFullscreen: Bool
-    var isPortraitFullscreen = false
-    let chromeInsets: PlayerChromeInsets
-    let transportPlacement: PlayerTransportPlacement
-    let autoAdvance: PlayerEndedAutoAdvanceState?
-    let recommendations: [PlayerEndedRecommendation]
-    let onReplay: () -> Void
-    let onNextEpisode: (() -> Void)?
-    let onPlayAutoAdvanceNow: () -> Void
-    let onCancelAutoAdvance: () -> Void
-    let onSelectRecommendation: ((PlayerEndedRecommendation) -> Void)?
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    private var topClearance: CGFloat {
-        isFullscreen ? (chromeInsets.top + 60) : (chromeInsets.top + 52)
-    }
-
-    private var bottomClearance: CGFloat {
-        guard transportPlacement == .playerBottomEdge else {
-            return chromeInsets.bottom + 16
-        }
-        return isFullscreen ? (chromeInsets.bottom + 104) : (chromeInsets.bottom + 86)
-    }
-
-    private var horizontalInset: CGFloat {
-        if isPortraitFullscreen {
-            return max(16, chromeInsets.horizontal)
-        }
-        return isFullscreen ? (chromeInsets.horizontal + 24) : (chromeInsets.horizontal + 14)
-    }
-
-    private var progressAnimation: Animation? {
-        reduceMotion ? nil : .easeInOut(duration: 0.25)
-    }
-
-    private var selectableRecommendations: [PlayerEndedRecommendation] {
-        guard onSelectRecommendation != nil else { return [] }
-        return Array(recommendations.prefix(3))
-    }
-
-    var body: some View {
-        ZStack {
-            endedBackdrop
-
-            GeometryReader { proxy in
-                let availableWidth = max(0, proxy.size.width - horizontalInset * 2)
-                let availableHeight = max(0, proxy.size.height - topClearance - bottomClearance)
-                if availableWidth > 1, availableHeight > 1 {
-                    Group {
-                        if availableHeight < 136 {
-                            compactContent(
-                                totalHeight: proxy.size.height,
-                                availableWidth: availableWidth,
-                                availableHeight: availableHeight
-                            )
-                        } else if availableHeight < 252 {
-                            mediumContent(
-                                availableWidth: availableWidth,
-                                availableHeight: availableHeight
-                            )
-                        } else {
-                            spaciousContent(
-                                availableWidth: availableWidth,
-                                availableHeight: availableHeight
-                            )
-                        }
-                    }
-                    .frame(width: availableWidth, height: availableHeight, alignment: .center)
-                    .padding(.top, topClearance)
-                    .padding(.bottom, bottomClearance)
-                    .padding(.horizontal, horizontalInset)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea(.keyboard, edges: .all)
-        .environment(\.colorScheme, .dark)
-    }
-
-    private var endedBackdrop: some View {
-        ZStack {
-            if reduceTransparency {
-                Color.black.opacity(0.86)
-            } else {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .opacity(0.55)
-                Color.black.opacity(0.62)
-                LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(0.32), location: 0),
-                        .init(color: .clear, location: 0.28),
-                        .init(color: .clear, location: 0.72),
-                        .init(color: .black.opacity(0.38), location: 1),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-        }
-    }
-
-    // MARK: - Adaptive Tiers
-
-    @ViewBuilder
-    private func compactContent(
-        totalHeight: CGFloat,
-        availableWidth: CGFloat,
-        availableHeight: CGFloat
-    ) -> some View {
-        if let countdown = autoAdvance {
-            compactCountdownBanner(countdown, maxWidth: min(availableWidth, 390))
-        } else {
-            let showMiniRecommendation = !selectableRecommendations.isEmpty
-                && totalHeight >= 205
-                && availableHeight >= 74
-            VStack(spacing: showMiniRecommendation ? 7 : 6) {
-                if !showMiniRecommendation, availableHeight >= 56 {
-                    Text("Playback Ended")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.84))
-                        .lineLimit(1)
-                }
-                actionButtonsRow(compact: true)
-                if showMiniRecommendation, let first = selectableRecommendations.first {
-                    compactRecommendationMiniCard(first, maxWidth: min(availableWidth, 352))
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func mediumContent(
-        availableWidth: CGFloat,
-        availableHeight: CGFloat
-    ) -> some View {
-        let recs = visibleRecommendations(for: availableWidth)
-        let showsRecommendations = !recs.isEmpty && availableHeight >= 156
-        VStack(spacing: showsRecommendations ? 12 : 14) {
-            if let countdown = autoAdvance {
-                countdownBanner(
-                    countdown,
-                    maxWidth: min(availableWidth, 560),
-                    showsReplayAction: !showsRecommendations
-                )
-            } else if showsRecommendations {
-                HStack(spacing: 12) {
-                    Text("Playback Ended")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.88))
-                        .lineLimit(1)
-                    actionButtonsRow(compact: true)
-                }
-            } else {
-                VStack(spacing: 10) {
-                    Text("Playback Ended")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.88))
-                    actionButtonsRow(compact: false)
-                }
-            }
-
-            if showsRecommendations {
-                let headerReserve: CGFloat = autoAdvance != nil ? 86 : 44
-                let cardAreaHeight = max(84, availableHeight - headerReserve)
-                recommendationCardsRow(
-                    recs,
-                    availableWidth: min(availableWidth, 660),
-                    maxCardHeight: cardAreaHeight,
-                    showsSectionLabel: false
-                )
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func spaciousContent(
-        availableWidth: CGFloat,
-        availableHeight: CGFloat
-    ) -> some View {
-        let recs = visibleRecommendations(for: availableWidth)
-        VStack(spacing: 18) {
-            if let countdown = autoAdvance {
-                VStack(spacing: 12) {
-                    countdownBanner(
-                        countdown,
-                        maxWidth: min(availableWidth, 540),
-                        showsReplayAction: false
-                    )
-                    Button(action: onReplay) {
-                        Label("Replay", systemImage: "arrow.counterclockwise")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
-                    .tint(.white)
-                    .accessibilityIdentifier("player.replayButton")
-                }
-            } else {
-                VStack(spacing: 12) {
-                    Text("Playback Ended")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.92))
-                    actionButtonsRow(compact: false)
-                }
-            }
-
-            if !recs.isEmpty {
-                let headerReserve: CGFloat = autoAdvance != nil ? 136 : 92
-                let cardAreaHeight = max(120, min(availableHeight - headerReserve, 220))
-                recommendationCardsRow(
-                    recs,
-                    availableWidth: min(availableWidth, 700),
-                    maxCardHeight: cardAreaHeight,
-                    showsSectionLabel: true
-                )
-            }
-        }
-    }
-
-    // MARK: - Actions & Countdown
-
-    private func actionButtonsRow(compact: Bool) -> some View {
-        HStack(spacing: compact ? 8 : 12) {
-            Button(action: onReplay) {
-                Label("Replay", systemImage: "arrow.counterclockwise")
-                    .font((compact ? Font.footnote : Font.subheadline).weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-            }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .controlSize(compact ? .small : .regular)
-            .tint(Color.biliAccent)
-            .accessibilityIdentifier("player.replayButton")
-
-            if let onNextEpisode {
-                Button(action: onNextEpisode) {
-                    Label("Next Episode", systemImage: "forward.end.fill")
-                        .font((compact ? Font.footnote : Font.subheadline).weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(compact ? .small : .regular)
-                .tint(.white)
-                .accessibilityIdentifier("player.endedNextEpisodeButton")
-            }
-        }
-    }
-
-    private func compactCountdownBanner(
-        _ countdown: PlayerEndedAutoAdvanceState,
-        maxWidth: CGFloat
-    ) -> some View {
-        HStack(spacing: 10) {
-            countdownRing(countdown, size: 30, lineWidth: 2.5)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Up next in \(countdown.remainingSeconds)s")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.biliAccent)
-                    .monospacedDigit()
-                    .lineLimit(1)
-
-                countdownTitleText(countdown)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                countdownProgressBar(countdown, height: 2.5)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: 6) {
-                Button(action: onPlayAutoAdvanceNow) {
-                    Label("Play Now", systemImage: "play.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.mini)
-                .tint(Color.biliAccent)
-                .accessibilityIdentifier("player.endedAutoAdvancePlayNow")
-
-                Button(action: onCancelAutoAdvance) {
-                    Text("Cancel")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.mini)
-                .tint(.white)
-                .accessibilityIdentifier("player.endedAutoAdvanceCancel")
-            }
-            .fixedSize(horizontal: true, vertical: false)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(maxWidth: maxWidth)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.white.opacity(0.11))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
-                )
-        )
-    }
-
-    private func countdownBanner(
-        _ countdown: PlayerEndedAutoAdvanceState,
-        maxWidth: CGFloat,
-        showsReplayAction: Bool
-    ) -> some View {
-        HStack(spacing: 12) {
-            if let coverURL = countdown.coverURL, !coverURL.isEmpty {
-                ZStack {
-                    CoverImage(
-                        urlString: coverURL,
-                        displaySize: CGSize(width: 80, height: 45),
-                        contentMode: .fill,
-                        requestsServerCrop: true,
-                        groundColor: Color.white.opacity(0.08),
-                        fillsOfferedBox: true
-                    )
-                    .frame(width: 80, height: 45)
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-                    Color.black.opacity(0.32)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-                    countdownRing(countdown, size: 28, lineWidth: 2.5)
-                }
-                .frame(width: 80, height: 45)
-            } else {
-                countdownRing(countdown, size: 38, lineWidth: 3)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Up next in \(countdown.remainingSeconds)s")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.biliAccent)
-                    .monospacedDigit()
-                    .lineLimit(1)
-
-                countdownTitleText(countdown)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                if let author = countdown.authorName, !author.isEmpty {
-                    Text(verbatim: author)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.68))
-                        .lineLimit(1)
-                }
-
-                countdownProgressBar(countdown, height: 3)
-                    .padding(.top, 2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: 8) {
-                if showsReplayAction {
-                    Button(action: onReplay) {
-                        Image(systemName: "arrow.counterclockwise")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.circle)
-                    .controlSize(.small)
-                    .tint(.white)
-                    .accessibilityIdentifier("player.replayButton")
-                    .accessibilityLabel(Text("Replay"))
-                }
-
-                Button(action: onPlayAutoAdvanceNow) {
-                    Label("Play Now", systemImage: "play.fill")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-                .tint(Color.biliAccent)
-                .accessibilityIdentifier("player.endedAutoAdvancePlayNow")
-
-                Button(action: onCancelAutoAdvance) {
-                    Text("Cancel")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-                .tint(.white)
-                .accessibilityIdentifier("player.endedAutoAdvanceCancel")
-            }
-            .fixedSize(horizontal: true, vertical: false)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(maxWidth: maxWidth)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.11))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
-                )
-        )
-    }
-
-    private func countdownTitleText(_ countdown: PlayerEndedAutoAdvanceState) -> Text {
-        if let title = countdown.title, !title.isEmpty {
-            return Text(verbatim: title)
-        }
-        return Text("Next Episode")
-    }
-
-    private func countdownRing(
-        _ countdown: PlayerEndedAutoAdvanceState,
-        size: CGFloat,
-        lineWidth: CGFloat
-    ) -> some View {
-        ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.24), lineWidth: lineWidth)
-            Circle()
-                .trim(from: 0, to: CGFloat(max(0.08, countdown.progress)))
-                .stroke(
-                    Color.biliAccent,
-                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                )
-                .rotationEffect(.degrees(-90))
-                .animation(progressAnimation, value: countdown.remainingSeconds)
-            Text(verbatim: "\(max(0, countdown.remainingSeconds))")
-                .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-
-    private func countdownProgressBar(
-        _ countdown: PlayerEndedAutoAdvanceState,
-        height: CGFloat
-    ) -> some View {
-        GeometryReader { barProxy in
-            let filledWidth = max(0, barProxy.size.width * CGFloat(min(max(countdown.progress, 0.08), 1)))
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.white.opacity(0.2))
-                Capsule()
-                    .fill(Color.biliAccent)
-                    .frame(width: filledWidth)
-                    .animation(progressAnimation, value: countdown.remainingSeconds)
-            }
-        }
-        .frame(height: height)
-        .accessibilityHidden(true)
-    }
-
-    // MARK: - Recommendations
-
-    private func visibleRecommendations(for availableWidth: CGFloat) -> [PlayerEndedRecommendation] {
-        let maxCount: Int
-        if availableWidth >= 460 {
-            maxCount = 3
-        } else if availableWidth >= 300 {
-            maxCount = 2
-        } else {
-            maxCount = 1
-        }
-        return Array(selectableRecommendations.prefix(maxCount))
-    }
-
-    private func compactRecommendationMiniCard(
-        _ recommendation: PlayerEndedRecommendation,
-        maxWidth: CGFloat
-    ) -> some View {
-        Button {
-            onSelectRecommendation?(recommendation)
-        } label: {
-            HStack(spacing: 8) {
-                recommendationThumbnail(
-                    coverURL: recommendation.coverURL,
-                    durationSeconds: recommendation.durationSeconds,
-                    size: CGSize(width: 64, height: 36),
-                    cornerRadius: 6,
-                    compactBadge: true
-                )
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: recommendation.title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    if !recommendation.authorName.isEmpty {
-                        Text(verbatim: recommendation.authorName)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.7))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.55))
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .frame(maxWidth: maxWidth)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color.white.opacity(0.11))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("player.endedRecommendation.\(recommendation.id)")
-    }
-
-    private func recommendationCardsRow(
-        _ items: [PlayerEndedRecommendation],
-        availableWidth: CGFloat,
-        maxCardHeight: CGFloat,
-        showsSectionLabel: Bool
-    ) -> some View {
-        let spacing: CGFloat = 12
-        let count = CGFloat(max(items.count, 1))
-        let labelReserve: CGFloat = showsSectionLabel ? 20 : 0
-        let textReserve: CGFloat = maxCardHeight >= 155 ? 52 : 42
-        let maxThumbHeight = max(56, maxCardHeight - labelReserve - textReserve)
-        let widthLimitedCard = (availableWidth - spacing * (count - 1)) / count
-        let heightLimitedCard = maxThumbHeight * 16.0 / 9.0
-        let cardWidth = max(min(availableWidth, 120), min(widthLimitedCard, heightLimitedCard, 216))
-        let thumbHeight = max(1, (cardWidth * 9.0 / 16.0).rounded())
-        let titleLines = maxCardHeight >= 155 ? 2 : 1
-        let totalRowWidth = cardWidth * count + spacing * (count - 1)
-
-        return VStack(alignment: .leading, spacing: 8) {
-            if showsSectionLabel {
-                Text("Recommended")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.72))
-            }
-
-            HStack(alignment: .top, spacing: spacing) {
-                ForEach(items) { recommendation in
-                    Button {
-                        onSelectRecommendation?(recommendation)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            recommendationThumbnail(
-                                coverURL: recommendation.coverURL,
-                                durationSeconds: recommendation.durationSeconds,
-                                size: CGSize(width: cardWidth, height: thumbHeight),
-                                cornerRadius: 8,
-                                compactBadge: false
-                            )
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: recommendation.title)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(titleLines)
-                                    .truncationMode(.tail)
-                                    .multilineTextAlignment(.leading)
-
-                                if !recommendation.authorName.isEmpty {
-                                    Text(verbatim: recommendation.authorName)
-                                        .font(.caption2)
-                                        .foregroundStyle(.white.opacity(0.68))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                }
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.bottom, 6)
-                        }
-                        .frame(width: cardWidth, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.white.opacity(0.09))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
-                                )
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("player.endedRecommendation.\(recommendation.id)")
-                }
-            }
-        }
-        .frame(maxWidth: totalRowWidth)
-    }
-
-    private func recommendationThumbnail(
-        coverURL: String?,
-        durationSeconds: Int?,
-        size: CGSize,
-        cornerRadius: CGFloat,
-        compactBadge: Bool
-    ) -> some View {
-        ZStack(alignment: .bottomTrailing) {
-            if let coverURL, !coverURL.isEmpty {
-                CoverImage(
-                    urlString: coverURL,
-                    displaySize: size,
-                    contentMode: .fill,
-                    requestsServerCrop: true,
-                    groundColor: Color.white.opacity(0.08),
-                    fillsOfferedBox: true
-                )
-                .frame(width: size.width, height: size.height)
-                .clipped()
-            } else {
-                Rectangle()
-                    .fill(Color.white.opacity(0.08))
-                    .overlay {
-                        Image(systemName: "play.rectangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.35))
-                    }
-                    .frame(width: size.width, height: size.height)
-            }
-
-            if let durationSeconds, let formatted = Self.formattedDuration(durationSeconds) {
-                Text(verbatim: formatted)
-                    .font(.system(size: compactBadge ? 9 : 10, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, compactBadge ? 4 : 5)
-                    .padding(.vertical, compactBadge ? 1 : 2)
-                    .background(
-                        Color.black.opacity(0.72),
-                        in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    )
-                    .padding(compactBadge ? 3 : 5)
-            }
-        }
-        .frame(width: size.width, height: size.height)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-    }
-
-    private static func formattedDuration(_ totalSeconds: Int) -> String? {
-        guard totalSeconds > 0 else { return nil }
-        let hours = totalSeconds / 3600
-        let minutes = (totalSeconds % 3600) / 60
-        let seconds = totalSeconds % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        }
-        return String(format: "%02d:%02d", minutes, seconds)
     }
 }

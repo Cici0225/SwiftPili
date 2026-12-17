@@ -1,8 +1,8 @@
 import CoreGraphics
+import CoreMedia
 import CoreVideo
 import Foundation
 import os
-import SwiftUI
 import Testing
 import UIKit
 @testable import SwiftPili
@@ -418,7 +418,7 @@ struct Stage3MiniPlayerLayoutAndRouteTests {
     func fourEdgeContinuousAnchorClamping() {
         let container = CGSize(width: 393, height: 852)
         let cardSize = InAppMiniPlayerLayoutPolicy.phoneHorizontalSize
-        let safeArea = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
+        let safeArea = NSDirectionalEdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
         let topBar: CGFloat = 52
         let bottomBar: CGFloat = 68
         let margin: CGFloat = 12
@@ -567,7 +567,7 @@ struct Stage3MiniPlayerLayoutAndRouteTests {
         #expect(loweredTop.y == expectedMinY + (92 - topBar))
 
         // Landscape horizontal safe areas inset leading and trailing edges away from the Dynamic Island.
-        let landscapeSafeArea = EdgeInsets(top: 0, leading: 59, bottom: 21, trailing: 59)
+        let landscapeSafeArea = NSDirectionalEdgeInsets(top: 0, leading: 59, bottom: 21, trailing: 59)
         let landscapeLeading = InAppMiniPlayerLayoutPolicy.anchorCenter(
             for: MiniPlayerDockPosition(edge: .leading, progress: 0.5),
             cardSize: cardSize,
@@ -594,7 +594,7 @@ struct Stage3MiniPlayerLayoutAndRouteTests {
     func nearestEdgeContinuousSnapping() {
         let container = CGSize(width: 393, height: 852)
         let cardSize = InAppMiniPlayerLayoutPolicy.phoneHorizontalSize
-        let safeArea = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
+        let safeArea = NSDirectionalEdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
         let topBar: CGFloat = 52
         let bottomBar: CGFloat = 68
         let margin: CGFloat = 12
@@ -804,7 +804,7 @@ struct Stage3MiniPlayerLayoutAndRouteTests {
     func highThresholdSwipeToDismissAndProgress() {
         let container = CGSize(width: 393, height: 852)
         let cardSize = InAppMiniPlayerLayoutPolicy.phoneHorizontalSize
-        let safeArea = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
+        let safeArea = NSDirectionalEdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
         let topBar: CGFloat = 52
         let bottomBar: CGFloat = 68
         let margin: CGFloat = 12
@@ -1228,6 +1228,83 @@ struct Stage3MiniPlayerNavigationAndStateTests {
         #expect(state.returnHandoff == nil)
     }
 
+    @Test("Native mini-player observes only the visible owning scene and retires stale controls")
+    func nativeMiniPlayerStageLifecycle() async throws {
+        let vm = PlayerViewModel.shared
+        let scene = UUID()
+        let originalDock = vm.miniPlayer.dockPosition
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let stage = MiniPlayerStageView(frame: window.bounds)
+        vm.miniPlayer.clearAll()
+        vm.stop(reason: .ownerExit)
+        let lease = vm.claimOwnerLease(owner: "vod-detail-mini-stage", sceneID: scene)
+        defer {
+            stage.reset()
+            vm.miniPlayer.clearAll()
+            vm.miniPlayer.dockPosition = originalDock
+            _ = vm.endOwnerPlayback(lease: lease)
+            vm.activeSceneID = nil
+        }
+        let session = InAppMiniPlayerSession(
+            originRoute: .videoDetail(.aid(77)), originScreenRoute: .video(.aid(77)),
+            originPosition: nil, ownerLease: lease, title: "First", coverURL: nil, mode: .vod, isPortrait: false
+        )
+        let inline = try #require(vm.claimSurfaceSlot(ownerLease: lease, role: .inline))
+        vm.miniPlayer.dockPosition = .bottomTrailing
+        vm.miniPlayer.activate(session)
+        var config = MiniPlayerStageView.Configuration(
+            top: 52, bottom: 68, margin: 12, covered: false, sceneID: UUID(), enabled: true,
+            accent: .orange, glassBorder: .white, cardBorder: .black,
+            reduceMotion: true, reducesGeometry: true, reduceTransparency: true
+        )
+        var restored: [String] = []
+        func configure() { stage.configure(config) { restored.append($0.title) } }
+        configure()
+        window.addSubview(stage)
+        #expect(stage.subviews.isEmpty && vm.activeSurfaceLease == inline)
+        config.sceneID = scene
+        configure()
+        let card = try #require(stage.subviews.first as? MiniPlayerCardView)
+        #expect(vm.activeSurfaceLease?.role == .miniPlayer)
+        #expect(card.gestureRecognizers?.contains(where: { $0 is UIPanGestureRecognizer }) == true)
+        #expect(stage.hitTest(.zero, with: nil) == nil)
+        config.bottom = 120
+        configure()
+        #expect(card.frame.maxY == stage.bounds.height - stage.safeAreaInsets.bottom - 120)
+        stage.bounds.size = CGSize(width: 280, height: 480)
+        stage.layoutIfNeeded()
+        #expect(card.frame.maxX == stage.bounds.width - stage.safeAreaInsets.right - 12)
+        #expect(card.frame.maxY == stage.bounds.height - stage.safeAreaInsets.bottom - 120)
+        let button = try #require(stage.hitTest(card.center, with: nil) as? UIButton)
+        let activation = vm.miniPlayer.activationID
+        vm.miniPlayer.updateActiveSession(matching: lease, title: "Updated", coverURL: nil,
+                                          originRoute: session.originRoute, originScreenRoute: session.originScreenRoute)
+        for _ in 0..<20 where button.accessibilityLabel != "Updated" { await Task.yield() }
+        #expect(button.accessibilityLabel == "Updated" && vm.miniPlayer.activationID == activation)
+        button.sendActions(for: .touchUpInside)
+        vm.miniPlayer.activate(session)
+        button.sendActions(for: .touchUpInside)
+        #expect(restored == ["Updated"] && vm.miniPlayer.activationID != activation)
+        config.covered = true
+        configure()
+        await Task.yield()
+        #expect(stage.subviews.isEmpty && card.accessibilityElementsHidden && vm.isMiniPlayerActive)
+        config.covered = false
+        configure()
+        #expect(stage.subviews.count == 1)
+        stage.removeFromSuperview()
+        #expect(stage.subviews.isEmpty && vm.isMiniPlayerActive)
+        window.addSubview(stage)
+        #expect(stage.subviews.count == 1)
+        vm.activeSceneID = UUID()
+        for _ in 0..<20 where !stage.subviews.isEmpty { await Task.yield() }
+        #expect(stage.subviews.isEmpty && vm.isMiniPlayerActive)
+        stage.reset()
+        vm.activeSceneID = scene
+        await Task.yield()
+        #expect(stage.subviews.isEmpty)
+    }
+
     @Test("AppCoordinator.restoreFromMiniPlayer restores popped routes without zoom, pops stacked routes, and switches tabs/sidebar")
     func coordinatorRestoreFromMiniPlayerAllPaths() {
         let hook = RecordingMiniPlayerNavigationHook()
@@ -1539,6 +1616,9 @@ struct Stage3MiniPlayerNavigationAndStateTests {
 
 @MainActor
 private final class MockTransitionStillBackend: PlayerBackend {
+    var holdSeeks = false
+    var seekTargets: [TimeInterval] = []
+    var heldSeek: (@MainActor @Sendable (Bool) -> Void)?
     var captureSourceHandler: (@MainActor () -> DisplayedFrameCaptureSource?)?
     var fallbackFrameHandler: (@MainActor () -> UIImage?)?
     var captureSourceCallCount = 0
@@ -1582,9 +1662,20 @@ private final class MockTransitionStillBackend: PlayerBackend {
     func stop() {}
     func parkForReuse() -> Bool { false }
     func setStartupTraceToken(_: StartupTrace.Token?) {}
-    func play() {}
-    func pause() {}
-    func seek(to _: TimeInterval, completion: (@MainActor @Sendable (Bool) -> Void)?) { completion?(true) }
+    func play() { isPlaying = true }
+    func pause() {
+        isPlaying = false
+        pendingSeekTarget = nil
+    }
+    func seek(to target: TimeInterval, completion: (@MainActor @Sendable (Bool) -> Void)?) {
+        seekTargets.append(target)
+        if holdSeeks {
+            pendingSeekTarget = target
+            heldSeek = completion
+        } else {
+            completion?(true)
+        }
+    }
     func confirmRetainedLiveness(within _: TimeInterval) async -> Bool { true }
     func setScaleMode(_: VideoScaleMode) {}
     func startPiP() {}
@@ -1655,6 +1746,114 @@ struct DetailToDetailTransitionOptimizationTests {
             try? await Task.sleep(for: .milliseconds(10))
         }
         return condition()
+    }
+
+    @Test func pausedSeekDisplaysFutureFrameWithoutConsumingIt() throws {
+        let engine = DemandMediaEngineAssembly.makeDemandBringUp()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = engine.videoRender.hostViewController
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            engine.stop()
+        }
+        window.layoutIfNeeded()
+        let pixels = try Self.makeSyntheticPixelBuffer(width: 120, height: 68)
+        let frame = MediaVideoFrame(pts: 12.025, duration: 1.0 / 30, pixelBuffer: pixels)
+        engine.clock.seek(to: 12)
+        engine.applyDisplayPlayback(rate: 0)
+        engine.pendingVideoFrames = [frame]
+        engine.outputMediaFloor = 13
+        #expect(!engine.presentPausedSeekPreview())
+        engine.outputMediaFloor = 12
+        #expect(engine.presentPausedSeekPreview())
+        #expect(engine.pendingVideoFrames.count == 1)
+        let retained = try #require(engine.pendingVideoFrames.first)
+        #expect(retained.pixelBuffer === pixels)
+        #expect(retained.pts == frame.pts)
+        #expect(engine.clock.mediaTime == 12 && !engine.isPlaying)
+        #if targetEnvironment(simulator)
+        let renderer = try #require(engine.videoRender as? SimulatorVisibleVideoRenderer)
+        #expect(renderer.surfaceView.image != nil)
+        #expect(renderer.lastPresentedPTS == frame.pts)
+        #expect(renderer.presentedFrameCount == 1)
+        #expect(renderer.lastDisplayPlaybackRate == 0)
+        #else
+        #expect(engine.currentAmbientSampleImage(targetSize: CGSize(width: 32, height: 18)) != nil)
+        #endif
+
+        let sample = try SampleBufferVideoRenderer.makeImmediateImageSampleBuffer(pixelBuffer: pixels)
+        let attachments = try #require(CMSampleBufferGetSampleAttachmentsArray(
+            sample, createIfNecessary: false
+        ) as? [NSDictionary])
+        #expect(attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] as? Bool == true)
+    }
+
+    @Test func reverseSeeksPauseAndReturnToForwardPlayback() async throws {
+        let vm = PlayerViewModel.shared
+        let originalBackend = vm.activeBackend
+        let originalKind = vm.activeBackendKind
+        let originalRate = vm.playbackRate
+        let originalMode = vm.mode
+        let originalClock = (vm.mediaTime, vm.duration, vm.nearEndDisplayTime, vm.settledSeekDisplaySample)
+        let originalTransport = (vm.playbackIntent, vm.isPlaying, vm.isBuffering, vm.pendingSeekTarget)
+        let originalAdmission = (vm.playbackTerminalState, vm.terminalOpenFailure, vm.error, vm.unavailability)
+        let key = PlaybackRateOptions.reverseEnabledKey
+        let originalSetting = UserDefaults.standard.object(forKey: key)
+        let mock = MockTransitionStillBackend()
+        mock.holdSeeks = true
+        vm.activeBackend = mock
+        vm.activeBackendKind = .demandPaced
+        defer {
+            vm.suspendPlayback()
+            vm.activeBackend = originalBackend
+            vm.activeBackendKind = originalKind
+            vm.playbackRate = originalRate
+            vm.mode = originalMode
+            (vm.mediaTime, vm.duration, vm.nearEndDisplayTime, vm.settledSeekDisplaySample) = originalClock
+            (vm.playbackIntent, vm.isPlaying, vm.isBuffering, vm.pendingSeekTarget) = originalTransport
+            (vm.playbackTerminalState, vm.terminalOpenFailure, vm.error, vm.unavailability) = originalAdmission
+            UserDefaults.standard.set(originalSetting, forKey: key)
+        }
+        UserDefaults.standard.set(true, forKey: key)
+        vm.mode = .offline
+        vm.duration = mock.duration
+        vm.mediaTime = mock.currentTime
+        vm.nearEndDisplayTime = nil
+        vm.pendingSeekTarget = nil
+        vm.playbackRate = 1
+        vm.playbackTerminalState = .active
+        vm.terminalOpenFailure = false
+        vm.error = nil
+        vm.unavailability = nil
+        vm.setRate(-1)
+        try #require(vm.playbackRate == -1 && vm.isPlaying)
+        #expect(!mock.isPlaying && mock.playbackRate == 1)
+        let started = await Self.waitUntil { mock.heldSeek != nil }
+        try #require(started)
+        let first = try #require(mock.seekTargets.first)
+        #expect(first > 0 && first < mock.currentTime)
+        let arrive = try #require(mock.heldSeek)
+        mock.heldSeek = nil
+        mock.pendingSeekTarget = nil
+        arrive(true)
+        #expect(vm.mediaTime == first)
+        let continued = await Self.waitUntil { mock.heldSeek != nil }
+        try #require(continued)
+        #expect(mock.seekTargets.count == 2)
+        let next = try #require(mock.seekTargets.last)
+        #expect(next < first)
+        let lateArrival = try #require(mock.heldSeek)
+        vm.pause()
+        lateArrival(true)
+        #expect(vm.mediaTime == first)
+        #expect(!vm.isPlaying && !mock.isPlaying && vm.reversePlayback == nil)
+        vm.setRate(-1)
+        try #require(vm.playbackRate == -1)
+        vm.setRate(1)
+        #expect(vm.reversePlayback == nil)
+        #expect(vm.isPlaying && mock.isPlaying && mock.playbackRate == 1)
     }
 
     @Test("Off-main parkOutgoingRouteStill returns owner synchronously and populates downscaled still asynchronously")

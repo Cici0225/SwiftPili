@@ -1,15 +1,15 @@
-import SwiftUI
 import UIKit
 
 struct MomentDetailSnapshotInput: Equatable {
     let dynamicID: String
+    let commentContext: CommentContext
     let section: MomentDetailView.InteractionSection
     let stateFingerprint: StateFingerprint
     let cardFingerprint: CardFingerprint?
     let headerFingerprint: HeaderFingerprint
     let commentFingerprints: [UIKitCommentItemFingerprint]
-    let forwardIDs: [String]
-    let reactionIDs: [String]
+    let forwardRows: [MomentForwardRow]
+    let reactionRows: [MomentReactionRow]
     let footerFingerprint: FooterFingerprint?
     let showsReactionBanner: Bool
     let skeletonCount: Int
@@ -18,16 +18,91 @@ struct MomentDetailSnapshotInput: Equatable {
     struct StateFingerprint: Equatable, Hashable, Sendable {
         let isLoading: Bool
         let error: String?
+
+        enum Feedback {
+            case loading
+            case failure(String)
+        }
+
+        var feedback: Feedback? {
+            if isLoading { return .loading }
+            return error.map(Feedback.failure)
+        }
     }
 
-    struct CardFingerprint: Equatable, Hashable, Sendable {
+    struct CommentContext: Hashable, Sendable {
+        let author: Int?
+        let lineage: UUID?
+        let source: CommentComposerUploadOwner.SourceIdentity
+        let isReady: Bool
+    }
+
+    struct CardFingerprint: Equatable, Sendable {
         let id: String
+        let content: CardContent
         let liked: Bool
         let likeCount: Int
         let commentCount: Int?
         let forwardCount: Int?
         let isFollowingAuthor: Bool?
         let isTogglingFollow: Bool
+        let polls: [UIKitVoteCardView.Configuration]
+    }
+
+    // The seed and fetched detail can have identical IDs and counts but different render content.
+    struct CardContent: Equatable, Sendable {
+        private struct Source: Equatable, Sendable {
+            let author: MomentParticipant
+            let timestamp: Int?
+            let articleCvid: Int?
+            let text: [String?]
+            let nodes: [DynamicRichTextNode]?
+            let summaryNodes: [DynamicRichTextNode]?
+            let images: [Image]
+        }
+
+        private struct Image: Equatable, Sendable {
+            let url: String?
+            let width: Int?
+            let height: Int?
+        }
+
+        private var sources: [Source] = []
+
+        init(_ item: DynamicFeedResult.DynamicItem) {
+            var current: DynamicFeedResult.DynamicItem? = item
+            while let post = current {
+                let author = post.modules?.moduleAuthor
+                let body = post.modules?.moduleDynamic
+                let major = body?.major
+                let archive = major?.archive
+                let season = major?.ugcSeason
+                let article = major?.article
+                let pgc = major?.pgc
+                let common = major?.common
+                let text: [String?] = [
+                    post.id, post.type, author?.pubTime, author?.pubAction, author?.pubLocationText,
+                    body?.desc?.text, body?.additional?.type, major?.type, major?.opus?.title,
+                    major?.opus?.summary?.text, major?.liveRcmd?.content,
+                    archive?.aid, archive?.bvid, archive?.title, archive?.cover, archive?.desc,
+                    archive?.durationText, archive?.stat?.play, archive?.stat?.danmaku,
+                    season?.aid.map { String($0) }, season?.title, season?.cover, season?.desc,
+                    season?.durationText, season?.badge?.text,
+                    article?.title, article?.desc, article?.covers?.first, article?.label, article?.jumpUrl,
+                    pgc?.title, pgc?.cover, pgc?.resolvedURL?.absoluteString,
+                    common?.title, common?.cover, common?.desc, common?.label, common?.jumpUrl,
+                ]
+                var images = (major?.draw?.items ?? []).map { Image(url: $0.src, width: $0.width, height: $0.height) }
+                images += (major?.opus?.pics ?? []).map { Image(url: $0.url, width: $0.width, height: $0.height) }
+                sources.append(Source(
+                    author: .init(mid: author?.mid, name: author?.name, face: author?.face),
+                    timestamp: author?.pubTs, articleCvid: post.articleCvid,
+                    text: text, nodes: body?.desc?.richTextNodes,
+                    summaryNodes: major?.opus?.summary?.richTextNodes, images: images
+                ))
+                current = post.orig?.item
+            }
+        }
     }
 
     struct HeaderFingerprint: Equatable, Hashable, Sendable {
@@ -56,6 +131,7 @@ struct MomentDetailSnapshotInput: Equatable {
         let empty: Bool
         let failure: MomentDetailViewModel.InteractionLoadFailure?
         let count: Int
+        let hasKnownCount: Bool
         let reported: Int?
     }
 
@@ -69,6 +145,7 @@ struct MomentDetailSnapshotInput: Equatable {
         let empty: Bool
         let failure: MomentDetailViewModel.InteractionLoadFailure?
         let count: Int
+        let hasKnownCount: Bool
         let reported: Int?
     }
 
@@ -94,85 +171,22 @@ struct MomentDetailCollectionActions {
     let onScrolledPastAuthorChanged: (Bool) -> Void
     let onSelectSection: (MomentDetailView.InteractionSection) -> Void
     let onSelectCommentSort: (CommentSort) -> Void
-    let makeStateView: () -> AnyView
-    let makeHeaderView: () -> AnyView
+    let onRetryMoment: () -> Void
+    let onOpenParticipant: (Int, MomentParticipant) -> Void
     let makeCommentRow: (CommentResult.CommentItem) -> CommentRowView
-    let makeForwardRow: (DynamicForwardItem) -> AnyView
-    let makeReactionRow: (MomentDetailViewModel.ReactionEntry) -> AnyView
-    let makeReactionBanner: () -> AnyView
-    let makeFooterView: () -> AnyView
-    let makeCommentFooter: @MainActor () -> UIView
+    let makeFooterView: @MainActor (MomentDetailSnapshotInput.FooterFingerprint) -> UIView
 }
 
 @MainActor
-struct MomentDetailCollectionView: View {
+struct MomentDetailCollectionView {
     let input: MomentDetailSnapshotInput
     let item: DynamicFeedResult.DynamicItem?
     let comments: [CommentResult.CommentItem]
-    let forwards: [DynamicForwardItem]
-    let reactions: [MomentDetailViewModel.ReactionEntry]
     let liked: Bool
     let likeCount: Int
     let followState: UIKitDynamicAuthorRowView.FollowState?
     let actions: MomentDetailCollectionActions
-
-    @Environment(\.self) private var hostEnvironment
-    @State private var bottomSafeAreaInset: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateBottomSafeArea(proxy.safeAreaInsets.bottom) }
-                    .onChange(of: proxy.safeAreaInsets.bottom) { _, inset in
-                        updateBottomSafeArea(inset)
-                    }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            MomentDetailCollectionRepresentable(
-                view: self,
-                hostEnvironment: hostEnvironment,
-                externalBottomSafeAreaInset: bottomSafeAreaInset
-            )
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
-        }
-    }
-
-    private func updateBottomSafeArea(_ inset: CGFloat) {
-        let clamped = max(0, inset)
-        guard abs(bottomSafeAreaInset - clamped) > 0.5 else { return }
-        bottomSafeAreaInset = clamped
-    }
-}
-
-private struct MomentDetailCollectionRepresentable: UIViewControllerRepresentable {
-    let view: MomentDetailCollectionView
-    let hostEnvironment: EnvironmentValues
-    let externalBottomSafeAreaInset: CGFloat
-
-    func makeUIViewController(context: Context) -> MomentDetailCollectionViewController {
-        let controller = MomentDetailCollectionViewController()
-        controller.apply(
-            view: view,
-            hostEnvironment: hostEnvironment,
-            externalBottomSafeAreaInset: externalBottomSafeAreaInset
-        )
-        return controller
-    }
-
-    func updateUIViewController(_ uiViewController: MomentDetailCollectionViewController, context: Context) {
-        uiViewController.apply(
-            view: view,
-            hostEnvironment: hostEnvironment,
-            externalBottomSafeAreaInset: externalBottomSafeAreaInset
-        )
-    }
-
-    static func dismantleUIViewController(_ uiViewController: MomentDetailCollectionViewController, coordinator: ()) {
-        uiViewController.tearDown()
-    }
+    var dock: MomentDockConfiguration? = nil
 }
 
 enum MomentDetailSectionKey: Hashable, Sendable {
@@ -226,6 +240,13 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+        func allowCompactTitle() {
+            titleLabel.adjustsFontSizeToFitWidth = true
+            titleLabel.minimumScaleFactor = 0.8
+            countLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            titleLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
+        }
+
         func configure(title: String, total: Int, isSelected: Bool, traits: UITraitCollection) {
             let titleFont = UIKitFeedFont.systemFont(
                 textStyle: .subheadline,
@@ -267,19 +288,38 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
     private let tabButtons: [TabButton] = MomentDetailView.InteractionSection.allCases.map { TabButton(section: $0) }
     private let indicatorView = UIView()
     private let sortControl = CommentSortControl()
+    private let sectionMenu = UIButton(type: .system)
     private let selectionHaptic = UISelectionFeedbackGenerator()
 
     private var leadingConstraint: NSLayoutConstraint!
     private var trailingConstraint: NSLayoutConstraint!
+    private var tabsToSort: NSLayoutConstraint!
+    private var tabsToEdge: NSLayoutConstraint!
+    private var menuToSort: NSLayoutConstraint!
+    private var menuToEdge: NSLayoutConstraint!
+    private let isCompanion: Bool
     private var lastAppliedInset: CGFloat = -1
     private var lastFingerprint: MomentDetailSnapshotInput.HeaderFingerprint?
     private var onSelectSection: ((MomentDetailView.InteractionSection) -> Void)?
     private var onSelectCommentSort: ((CommentSort) -> Void)?
 
     override init(frame: CGRect) {
+        isCompanion = false
         super.init(frame: frame)
+        setup()
+    }
+
+    init(companionWidth: CGFloat) {
+        isCompanion = true
+        super.init(frame: CGRect(x: 0, y: 0, width: companionWidth, height: 49))
+        setup()
+    }
+
+    private func setup() {
         backgroundColor = .clear
 
+        solidBackdrop.isHidden = isCompanion
+        topHairline.isHidden = isCompanion
         solidBackdrop.translatesAutoresizingMaskIntoConstraints = false
         solidBackdrop.backgroundColor = .systemBackground
         addSubview(solidBackdrop)
@@ -300,6 +340,7 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
         contentContainer.addSubview(tabsStack)
 
         for button in tabButtons {
+            if isCompanion { button.allowCompactTitle() }
             button.addTarget(self, action: #selector(handleTabTap(_:)), for: .touchUpInside)
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -316,9 +357,19 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
         sortControl.setContentCompressionResistancePriority(.required, for: .horizontal)
         contentContainer.addSubview(sortControl)
 
+        sectionMenu.isHidden = true
+        sectionMenu.showsMenuAsPrimaryAction = true
+        sectionMenu.contentHorizontalAlignment = .leading
+        sectionMenu.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.addSubview(sectionMenu)
+
         let hairline = UIKitFeedLayoutMetrics.hairlineWidth
         leadingConstraint = contentContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: AppSpacing.l)
         trailingConstraint = contentContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -AppSpacing.l)
+        tabsToSort = tabsStack.trailingAnchor.constraint(lessThanOrEqualTo: sortControl.leadingAnchor, constant: -8)
+        tabsToEdge = tabsStack.trailingAnchor.constraint(lessThanOrEqualTo: contentContainer.trailingAnchor)
+        menuToSort = sectionMenu.trailingAnchor.constraint(lessThanOrEqualTo: sortControl.leadingAnchor, constant: -8)
+        menuToEdge = sectionMenu.trailingAnchor.constraint(lessThanOrEqualTo: contentContainer.trailingAnchor)
 
         NSLayoutConstraint.activate([
             solidBackdrop.topAnchor.constraint(equalTo: topAnchor),
@@ -336,16 +387,19 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
 
             leadingConstraint,
             trailingConstraint,
-            contentContainer.topAnchor.constraint(equalTo: topAnchor, constant: 9),
-            contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            contentContainer.topAnchor.constraint(equalTo: topAnchor, constant: isCompanion ? AppSpacing.m : 9),
+            contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: isCompanion ? -AppSpacing.xs : -6),
 
             tabsStack.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
             tabsStack.topAnchor.constraint(equalTo: contentContainer.topAnchor),
             tabsStack.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
-            tabsStack.trailingAnchor.constraint(lessThanOrEqualTo: sortControl.leadingAnchor, constant: -8),
+
+            sectionMenu.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+            sectionMenu.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            sectionMenu.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
 
             sortControl.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
-            sortControl.centerYAnchor.constraint(equalTo: contentContainer.centerYAnchor, constant: -2),
+            sortControl.centerYAnchor.constraint(equalTo: contentContainer.centerYAnchor, constant: isCompanion ? 0 : -2),
         ])
 
         applyBackdropStyle()
@@ -362,9 +416,18 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    var companionHeight: CGFloat {
+        let isMenu = !sectionMenu.isHidden
+        let selectorHeight = isMenu ? max(44, sectionMenu.intrinsicContentSize.height)
+            : tabsStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height
+        let sortHeight = sortControl.isHidden ? 0 : sortControl.intrinsicContentSize.height
+        return AppSpacing.m + ceil(max(selectorHeight, sortHeight)) + AppSpacing.xs + UIKitFeedLayoutMetrics.hairlineWidth
+    }
+
     func configure(
         fingerprint: MomentDetailSnapshotInput.HeaderFingerprint,
         horizontalInset: CGFloat,
+        cinematic: Bool = false,
         onSelectSection: @escaping (MomentDetailView.InteractionSection) -> Void,
         onSelectCommentSort: @escaping (CommentSort) -> Void
     ) {
@@ -379,17 +442,16 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
         let needsRender = lastFingerprint != fingerprint
         lastFingerprint = fingerprint
 
-        applyBackdropStyle()
-        if needsRender {
-            renderTabs(fingerprint: fingerprint, animated: sectionChanged)
-        }
-
         let showsSort = fingerprint.section == .comments && fingerprint.hasCommentSource
         sortControl.isHidden = !showsSort
         if showsSort {
-            sortControl.update(fingerprint.commentSort, cinematic: false) { [weak self] sort in
+            sortControl.update(fingerprint.commentSort, cinematic: cinematic) { [weak self] sort in
                 self?.onSelectCommentSort?(sort)
             }
+        }
+        applyBackdropStyle()
+        if needsRender {
+            renderTabs(fingerprint: fingerprint, animated: sectionChanged)
         }
     }
 
@@ -413,7 +475,37 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
                 traits: traits
             )
         }
-        indicatorView.backgroundColor = UIColor(AccentStore.shared.semanticAccent)
+        if isCompanion {
+            let menu = fingerprint.isAccessibilitySize || traits.preferredContentSizeCategory.isAccessibilityCategory
+            tabsStack.isHidden = menu
+            tabsStack.spacing = sortControl.isHidden ? 18 : AppSpacing.s
+            indicatorView.isHidden = menu
+            sectionMenu.isHidden = !menu
+            if menu {
+                var config = UIButton.Configuration.plain()
+                config.title = tabButtons.first { $0.section == fingerprint.section }?.accessibilityLabel
+                config.image = UIImage(systemName: "chevron.down")
+                config.imagePlacement = .trailing
+                config.imagePadding = AppSpacing.s
+                config.contentInsets = .zero
+                config.titleLineBreakMode = .byTruncatingTail
+                sectionMenu.configuration = config
+                sectionMenu.accessibilityLabel = String(localized: "Moment Interactions")
+                sectionMenu.accessibilityValue = config.title
+                sectionMenu.menu = UIMenu(children: tabButtons.map { button in
+                    let section = button.section
+                    return UIAction(title: button.accessibilityLabel ?? "",
+                                    state: section == fingerprint.section ? .on : .off) { [weak self] _ in
+                        self?.select(section)
+                    }
+                })
+            }
+        }
+        tabsToSort.isActive = !tabsStack.isHidden && !sortControl.isHidden
+        tabsToEdge.isActive = !tabsStack.isHidden && sortControl.isHidden
+        menuToSort.isActive = !sectionMenu.isHidden && !sortControl.isHidden
+        menuToEdge.isActive = !sectionMenu.isHidden && sortControl.isHidden
+        indicatorView.backgroundColor = .biliAccent
         contentContainer.layoutIfNeeded()
         positionIndicator(animated: animated && !UIAccessibility.isReduceMotionEnabled)
     }
@@ -446,16 +538,20 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
     }
 
     @objc private func handleTabTap(_ sender: TabButton) {
-        guard lastFingerprint?.section != sender.section else { return }
+        select(sender.section)
+    }
+
+    private func select(_ section: MomentDetailView.InteractionSection) {
+        guard lastFingerprint?.section != section else { return }
         selectionHaptic.selectionChanged()
-        onSelectSection?(sender.section)
+        onSelectSection?(section)
     }
 
     private func applyBackdropStyle() {
         solidBackdrop.backgroundColor = .systemBackground
         let sep = UIColor.separator.resolvedColor(with: traitCollection)
         topHairline.backgroundColor = sep.withAlphaComponent(0.18)
-        bottomHairline.backgroundColor = sep.withAlphaComponent(0.28)
-        indicatorView.backgroundColor = UIColor(AccentStore.shared.semanticAccent)
+        bottomHairline.backgroundColor = isCompanion ? UIColor.separator.withAlphaComponent(0.35) : sep.withAlphaComponent(0.28)
+        indicatorView.backgroundColor = .biliAccent
     }
 }

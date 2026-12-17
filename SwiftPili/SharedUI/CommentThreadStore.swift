@@ -29,6 +29,7 @@ final class CommentThreadStore {
         fileprivate let token: FeedLoadToken
         fileprivate let replacing: Bool
         fileprivate let list: ListReceipt?
+        fileprivate let isPostAcceptRefresh: Bool
     }
 
     struct ReplyRequest: Sendable {
@@ -155,7 +156,12 @@ final class CommentThreadStore {
     }
 
     func removeReply(rpid: Int) {
+        let before = replies.count
         replies.removeAll { $0.rpid == rpid }
+        let removed = before - replies.count
+        if removed > 0, let total = totalReplies {
+            totalReplies = max(replies.count, total - removed)
+        }
     }
 
     enum PageLoad: Equatable {
@@ -176,7 +182,6 @@ final class CommentThreadStore {
     }
 
     private static func pageSignature(
-        requestedPage: Int,
         returned: [CommentResult.CommentItem],
         loaded: Int,
         total: Int?
@@ -186,7 +191,7 @@ final class CommentThreadStore {
             fold = fold &* 31 &+ UInt64(bitPattern: Int64(item.rpid))
         }
         let totalText = total.map(String.init) ?? "?"
-        return "pn=\(requestedPage) got=\(returned.count) "
+        return "got=\(returned.count) "
             + "ids=\(String(fold, radix: 16)) loaded=\(loaded)/\(totalText)"
     }
 
@@ -206,11 +211,14 @@ final class CommentThreadStore {
         return prepare(context, page: page, token: token, replacing: false, list: list)
     }
 
-    func prepareRefresh(in context: Context) -> PreparedPage? {
+    func prepareRefresh(in context: Context, isPostAcceptRefresh: Bool = false) -> PreparedPage? {
         guard !Task.isCancelled, bindOpenedSource(context) else { return nil }
         hasMore = true
         let token = admission.supersedeAndAdmit(kind: .refresh, cursor: "page:1")
-        return prepare(context, page: 1, token: token, replacing: true, list: nil)
+        return prepare(
+            context, page: 1, token: token, replacing: true, list: nil,
+            isPostAcceptRefresh: isPostAcceptRefresh
+        )
     }
 
     func prepareRetry(in context: Context) -> PreparedPage? {
@@ -226,13 +234,19 @@ final class CommentThreadStore {
 
     private func prepare(
         _ context: Context, page: Int, token: FeedLoadToken,
-        replacing: Bool, list: ListReceipt?
+        replacing: Bool, list: ListReceipt?,
+        isPostAcceptRefresh: Bool = false
     ) -> PreparedPage {
         loadingToken = token
         loadingKind = token.kind
         failedRequest = nil
-        loadFeedback.started()
-        return PreparedPage(context: context, page: page, token: token, replacing: replacing, list: list)
+        if !isPostAcceptRefresh {
+            loadFeedback.started()
+        }
+        return PreparedPage(
+            context: context, page: page, token: token, replacing: replacing, list: list,
+            isPostAcceptRefresh: isPostAcceptRefresh
+        )
     }
 
     private func isCurrent(_ request: PreparedPage) -> Bool {
@@ -266,6 +280,16 @@ final class CommentThreadStore {
                 commentsClosed = true
                 return .closed
             }
+            if request.isPostAcceptRefresh {
+                // Reply was already accepted by the server; avoid showing a bottom list-refresh
+                // failure banner that makes users think their reply failed to send.
+                PlayerLog.log("[CommentThread] post-accept refresh failed: \(error)")
+                AppNoticeCenter.shared.show(
+                    String(localized: "Reply posted, couldn't refresh list"),
+                    style: .warning
+                )
+                return .failed
+            }
             failedRequest = request
             loadFeedback.failed(page: request.page)
             PlayerLog.log("[CommentThread] load failed: \(error)")
@@ -293,8 +317,9 @@ final class CommentThreadStore {
         loadFeedback.succeeded()
         commentsClosed = false
         let signature = Self.pageSignature(
-            requestedPage: request.page, returned: returned, loaded: replies.count, total: totalReplies
+            returned: returned, loaded: replies.count, total: totalReplies
         )
+        if fresh.isEmpty { PlayerLog.log("[CommentThread] stalled pn=\(request.page) \(signature)") }
         return fresh.isEmpty ? .stalled(signature: signature) : .advanced(signature: signature)
     }
 }
@@ -348,6 +373,7 @@ extension CommentThreadStore {
               !draft.upload.isUploading, draft.hasContent, bindOpenedSource(context),
               let attempt = draft.beginSubmission(cooldown: drafts.sendCooldown) else { return }
         let draftID = draft.id
+        let verification = ExperimentalSettingsStore.shared.captureAutoVerification()
         let request = ReplyRequest(
             context: context,
             message: draft.text.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -364,6 +390,13 @@ extension CommentThreadStore {
                     if !Task.isCancelled, draft.id == draftID { draft.recordFailure(.unconfirmed, for: attempt) }
                     return
                 }
+                CommentVisibilityChecker.verifyAfterPosting(
+                    oid: context.oid,
+                    type: context.type,
+                    rpid: rpid,
+                    root: context.root.rpid,
+                    verification: verification
+                )
                 if !Task.isCancelled, draft.id == draftID, draft.submission.canApply(attempt) {
                     let wasSelected = composerIsCurrent(in: context, expected: expectedComposer)
                     draft.clearContent()
@@ -379,7 +412,7 @@ extension CommentThreadStore {
                     draft.finishSubmission(attempt)
                 }
                 postedCount += 1
-                if let refresh = prepareRefresh(in: context) {
+                if let refresh = prepareRefresh(in: context, isPostAcceptRefresh: true) {
                     await perform(refresh)
                 }
             } catch {

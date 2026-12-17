@@ -1,103 +1,146 @@
-import SwiftUI
+import Observation
+import UIKit
 
-struct ExperimentalSettingsView: View {
+@MainActor
+final class ExperimentalSettingsPageController: UITableViewController {
     private let experiments = ExperimentalSettingsStore.shared
-
-    var body: some View {
-        List {
-            Group {
-                Section {
-                    Toggle(isOn: Binding(
-                        get: { experiments.snapshot.masterEnabled },
-                        set: { _ = experiments.setMasterEnabled($0) }
-                    )) {
-                        settingsLabel("Experimental Features", symbol: "flask")
-                    }
-                    .disabled(experiments.storageError != nil)
-                    if let error = experiments.storageError {
-                        Text(error).foregroundStyle(.red)
-                    }
-                }
-
-                networkExperimentsSection
-
-                #if DEBUG
-                playbackEngineExperimentsSection
-                #endif
-            }
-            .listRowBackground(AppFill.card)
-        }
-        .readableFormWidth()
-        .accentContentBoundary()
-        .navigationTitle("Experimental Features")
-        .navigationBarTitleDisplayMode(.inline)
+    private var retired = false
+    private var state: SettingsHubExperimentState {
+        SettingsHubExperimentState(snapshot: experiments.snapshot, storageError: experiments.storageError)
     }
 
-    private var networkExperimentsSection: some View {
-        Section("Network Experiments") {
-            grantToggle(.http2Probe, title: "HTTP/2 Probe", symbol: "bolt.horizontal")
+    private enum Section: Int, CaseIterable {
+        case general, network
+        #if DEBUG
+        case engine
+        #endif
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.backgroundColor = .clear
+        tableView.allowsSelection = false
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "toggle")
+        #if DEBUG
+        SettingsHubMenuCell.register(in: tableView)
+        #endif
+        observeSettings()
+    }
+
+    func tearDown() { retired = true }
+
+    private func observeSettings() {
+        guard !retired else { return }
+        withObservationTracking {
+            _ = state
+            tableView.tintColor = .biliAccent
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeSettings() }
         }
+        tableView.reloadData()
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { Section.allCases.count }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        switch Section.allCases[section] {
+        case .general: nil
+        case .network: String(localized: "Network Experiments")
+        #if DEBUG
+        case .engine: String(localized: "Playback Engine Experiments")
+        #endif
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch Section.allCases[section] {
+        case .general: state.storageError == nil ? 1 : 2
+        case .network: 1
+        #if DEBUG
+        case .engine: 2
+        #endif
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let current = state
+        switch Section.allCases[indexPath.section] {
+        case .general:
+            if indexPath.row == 1 {
+                let cell = UITableViewCell()
+                var content = UIListContentConfiguration.cell()
+                content.text = current.storageError
+                content.textProperties.color = .systemRed
+                content.textProperties.numberOfLines = 0
+                cell.contentConfiguration = content
+                return cell
+            }
+            return toggle(at: indexPath, title: String(localized: "Experimental Features"), symbol: "flask",
+                          isOn: current.snapshot.masterEnabled, enabled: current.canEdit) { [weak self] value in
+                guard let self, !self.retired, self.state.canEdit else { return false }
+                return self.experiments.setMasterEnabled(value)
+            }
+        case .network:
+            return toggle(at: indexPath, title: String(localized: "HTTP/2 Probe"), symbol: "bolt.horizontal",
+                          isOn: current.probeGranted, enabled: current.canEditProbe) { [weak self] value in
+                guard let self, !self.retired, self.state.canEditProbe else { return false }
+                return self.experiments.setGranted(value, for: .http2Probe)
+            }
+        #if DEBUG
+        case .engine:
+            let overrides = current.snapshot.diagnosticOverrides
+            if indexPath.row == 0 {
+                let cell = SettingsHubMenuCell.dequeue(from: tableView, at: indexPath)
+                let actions = PlayerEngineKind.userSelectableCases.map { kind in
+                    let selected = kind == overrides.vodEngine
+                    return UIAction(title: kind.displayName, state: selected ? .on : .off) { [weak self] _ in
+                        _ = self?.updateOverrides { $0.vodEngine = kind }
+                    }
+                }
+                cell.configure(title: String(localized: "VOD Engine"), symbol: "gearshape.2", tint: .biliAccent,
+                               value: overrides.vodEngine.displayName, actions: actions, enabled: current.canEditEngine)
+                return cell
+            }
+            return toggle(at: indexPath, title: String(localized: "Pin Live Engine"), symbol: "pin",
+                          isOn: overrides.livePin, enabled: current.canEditEngine) { [weak self] value in
+                self?.updateOverrides { $0.livePin = value } ?? false
+            }
+        #endif
+        }
+    }
+
+    private func toggle(
+        at indexPath: IndexPath, title: String, symbol: String, isOn: Bool, enabled: Bool,
+        change: @escaping (Bool) -> Bool
+    ) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "toggle", for: indexPath)
+        var content = UIListContentConfiguration.cell()
+        content.text = title
+        content.textProperties.numberOfLines = 0
+        content.textProperties.color = enabled ? .label : .secondaryLabel
+        content.image = UIImage(systemName: symbol)
+        content.imageProperties.tintColor = enabled ? .biliAccent : .secondaryLabel
+        content.imageProperties.reservedLayoutSize = CGSize(width: 26, height: 0)
+        cell.contentConfiguration = content
+        let control = UISwitch()
+        control.isOn = isOn
+        control.isEnabled = enabled
+        control.onTintColor = .biliAccent
+        control.accessibilityLabel = title
+        control.addAction(UIAction { [weak control] _ in
+            guard let control else { return }
+            if !change(control.isOn) { control.setOn(isOn, animated: true) }
+        }, for: .valueChanged)
+        cell.accessoryView = control
+        return cell
     }
 
     #if DEBUG
-    private var playbackEngineExperimentsSection: some View {
-        let canEdit = experiments.storageError == nil && experiments.isAllowed(.diagnostics)
-        return Section("Playback Engine Experiments") {
-            Picker(selection: Binding(
-                get: { experiments.snapshot.diagnosticOverrides.vodEngine },
-                set: { value in updateOverrides { $0.vodEngine = value } }
-            )) {
-                ForEach(PlayerEngineKind.userSelectableCases, id: \.rawValue) { kind in
-                    Text(kind.displayName).tag(kind)
-                }
-            } label: {
-                settingsLabel("VOD Engine", symbol: "gearshape.2")
-            }
-            overrideToggle("Pin Live Engine", symbol: "pin", keyPath: \.livePin)
-        }
-        .disabled(!canEdit)
-    }
-
-    private func overrideToggle(
-        _ title: LocalizedStringKey, symbol: String,
-        keyPath: WritableKeyPath<ExperimentalDiagnosticOverrides, Bool>
-    ) -> some View {
-        Toggle(isOn: Binding(
-            get: { experiments.snapshot.diagnosticOverrides[keyPath: keyPath] },
-            set: { value in updateOverrides { $0[keyPath: keyPath] = value } }
-        )) {
-            settingsLabel(title, symbol: symbol)
-        }
-    }
-
-    private func updateOverrides(_ edit: (inout ExperimentalDiagnosticOverrides) -> Void) {
-        guard experiments.storageError == nil, experiments.isAllowed(.diagnostics) else { return }
+    private func updateOverrides(_ edit: (inout ExperimentalDiagnosticOverrides) -> Void) -> Bool {
+        guard !retired, state.canEditEngine else { return false }
         var overrides = experiments.snapshot.diagnosticOverrides
         edit(&overrides)
-        _ = experiments.updateDiagnosticOverrides(overrides)
+        return experiments.updateDiagnosticOverrides(overrides)
     }
     #endif
-
-    private func grantToggle(
-        _ feature: ExperimentalFeature, title: LocalizedStringKey, symbol: String
-    ) -> some View {
-        Toggle(isOn: Binding(
-            get: { experiments.snapshot.grants[feature] ?? false },
-            set: {
-                guard experiments.snapshot.masterEnabled, experiments.storageError == nil else { return }
-                _ = experiments.setGranted($0, for: feature)
-            }
-        )) {
-            settingsLabel(title, symbol: symbol)
-        }
-        .disabled(!experiments.snapshot.masterEnabled || experiments.storageError != nil)
-    }
-
-    private func settingsLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
-        Label {
-            Text(title)
-        } icon: {
-            SettingsIcon(symbol: symbol)
-        }
-    }
 }

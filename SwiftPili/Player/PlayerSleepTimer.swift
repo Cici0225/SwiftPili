@@ -1,7 +1,6 @@
 import Foundation
 import MediaPlayer
 import Observation
-import SwiftUI
 import UIKit
 
 enum PlayerSleepTimerOption: Equatable, Hashable, Identifiable, Sendable {
@@ -272,37 +271,5 @@ extension PlayerViewModel {
                 settleTerminalPlaybackEndPresentation()
             }
         }
-    }
-}
-
-struct PlayerSleepTimerSubmenu: View {
-    let player: PlayerViewModel
-
-    var body: some View {
-        Menu {
-            ForEach(PlayerSleepTimerOption.options(allowsEndOfVideo: player.mode != .live)) { option in
-                Button {
-                    player.setSleepTimer(option)
-                } label: {
-                    HStack {
-                        Text(option.label)
-                        if option == player.sleepTimerOption {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-        } label: {
-            Label {
-                if let badge = player.sleepTimerMenuBadge {
-                    Text("Sleep Timer") + Text(verbatim: " (\(badge))")
-                } else {
-                    Text("Sleep Timer")
-                }
-            } icon: {
-                Image(systemName: player.sleepTimerOption == .off ? "moon.zzz" : "moon.zzz.fill")
-            }
-        }
-        .accessibilityIdentifier("player.sleepTimer")
     }
 }

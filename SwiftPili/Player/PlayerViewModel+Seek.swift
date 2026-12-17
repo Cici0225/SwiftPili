@@ -95,6 +95,10 @@ extension PlayerViewModel {
             settlement?(.failed)
             return
         }
+        if reversePlayback != nil {
+            stopReversePlayback()
+            playbackIntent = .playing
+        }
         let replacesStreamRecovery = !isRestore && streamRecoveryOwnsWork
         if !isRestore {
             pendingHistoryResumeNotice = nil

@@ -207,6 +207,9 @@ private extension ImagePreviewPageCell {
         _ value: RetrieveImageResult, options: KingfisherParsedOptionsInfo, url: URL, generation: UInt64
     ) {
         let wasEmpty = imageView.image == nil
+        let oldFrame = imageView.frame
+        let canAnimate = !wasEmpty && window != nil && !UIAccessibility.isReduceMotionEnabled
+            && scrollView.zoomScale <= 1.01
         hasFullImage = true
         spinner.stopAnimating()
         errorButton.isHidden = true
@@ -217,13 +220,37 @@ private extension ImagePreviewPageCell {
         if let newAspect = Self.validAspect(from: value.image) ?? targetMetadataAspect {
             applyAspect(newAspect, authoritative: false)
         }
+        updateZoomBoundsForCurrentMetrics()
+        let newFrame = imageView.frame
+
         if wasEmpty {
             installInitialImage(value.image)
         } else {
-            imageView.image = value.image
             imageView.alpha = 1
+            if canAnimate {
+                UIView.transition(
+                    with: imageView,
+                    duration: 0.14,
+                    options: [.transitionCrossDissolve, .allowUserInteraction]
+                ) {
+                    self.imageView.image = value.image
+                }
+                let frameChanged = abs(oldFrame.width - newFrame.width) > 1
+                    || abs(oldFrame.height - newFrame.height) > 1
+                if frameChanged {
+                    imageView.frame = oldFrame
+                    UIView.animate(
+                        withDuration: 0.18,
+                        delay: 0,
+                        options: [.curveEaseOut, .allowUserInteraction]
+                    ) {
+                        self.imageView.frame = newFrame
+                    }
+                }
+            } else {
+                imageView.image = value.image
+            }
         }
-        updateZoomBoundsForCurrentMetrics()
         resolveOriginalMetadata(result: value, options: options, url: url, generation: generation)
     }
 

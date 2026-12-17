@@ -700,6 +700,9 @@ struct Track1LifecycleAndQueueTests {
         )
 
         // Simulate a deallocated page ViewModel whose weak-self live handler returns false.
+        let savedSeason = vm.pgcSeasonContext
+        defer { vm.pgcSeasonContext = savedSeason }
+        vm.pgcSeasonContext = (sid: 4300, type: 2)
         let queue = PlaybackQueueContext(
             kind: .bangumiSeason(seasonId: 4400),
             items: [ep1, ep2],
@@ -710,8 +713,14 @@ struct Track1LifecycleAndQueueTests {
         #expect(!vm.isMiniPlayerActive)
         #expect(vm.playNextInQueue())
         #expect(vm.playbackQueue?.currentIndex == 1)
+        // The cursor advances before the asynchronous VOD load flushes the outgoing history.
+        #expect(vm.pgcSeasonContext?.sid == 4300)
+        #expect(vm.pgcSeasonContext?.type == 2)
+        vm.installVODSeasonContext(aid: ep2.aid, cid: ep2.cid, source: ep2.source, sameContent: false)
         #expect(vm.pgcSeasonContext?.sid == 4400)
         #expect(vm.pgcSeasonContext?.type == 1)
+        vm.installVODSeasonContext(aid: ep2.aid, cid: ep1.cid, source: ep2.source, sameContent: false)
+        #expect(vm.pgcSeasonContext == nil)
         #expect(vm.nowPlayingMeta?.artist == "第2话")
         #expect(vm.skipSegments.first?.label == "OP")
         #expect(vm.skipSegments.first?.start == 12)

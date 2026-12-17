@@ -1,6 +1,30 @@
 import Foundation
+import os
 
 enum CommentAPI {
+    private struct WbiFallbackKey: Hashable, Sendable {
+        let oid: Int
+        let type: Int
+        let sort: Int
+    }
+
+    private struct WbiFallbackState: Sendable {
+        let nextPage: Int
+        let nextOffset: String?
+        let isEnd: Bool
+        let totalCount: Int?
+    }
+
+    private static let wbiFallbackCache = OSAllocatedUnfairLock<[WbiFallbackKey: WbiFallbackState]>(initialState: [:])
+
+    private static func encodePaginationStr(offset: String?) -> String? {
+        guard let offset, !offset.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: ["offset": offset]),
+              let json = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return json
+    }
     enum ListAuthentication: Sendable {
         case shared
         case anonymous
@@ -25,21 +49,94 @@ enum CommentAPI {
         ps: Int = 20,
         authentication: ListAuthentication = .shared
     ) async throws(BiliError) -> CommentResult {
-        try await BiliAPIClient.shared.request(
+        let fallbackKey = WbiFallbackKey(oid: oid, type: type, sort: sort)
+        if pn >= 2, let state = wbiFallbackCache.withLock({ $0[fallbackKey] }), state.nextPage == pn {
+            if state.isEnd || state.nextOffset == nil || state.nextOffset?.isEmpty == true {
+                return CommentResult(
+                    replies: [],
+                    page: state.totalCount.map { CommentResult.CommentPage(count: $0, num: pn, size: ps) },
+                    cursorNextOffset: nil,
+                    cursorIsEnd: true
+                )
+            }
+            return try await fetchWbiMainComments(
+                oid: oid, type: type, sort: sort, pn: pn, ps: ps,
+                offset: state.nextOffset, authentication: authentication, fallbackKey: fallbackKey
+            )
+        }
+
+        do {
+            let result = try await BiliAPIClient.shared.request(
+                BiliEndpoint(
+                    path: "/x/v2/reply",
+                    params: [
+                        "oid": String(oid),
+                        "type": String(type),
+                        "sort": String(sort),
+                        "pn": String(pn),
+                        "ps": String(ps),
+                    ],
+                    headers: authentication.headers
+                ),
+                type: CommentResult.self,
+                cookiePolicy: authentication.cookiePolicy
+            )
+            if pn == 1 {
+                wbiFallbackCache.withLock { _ = $0.removeValue(forKey: fallbackKey) }
+            }
+            return result
+        } catch {
+            guard pn == 1, !error.isCancellation, !Task.isCancelled else { throw error }
+            if case .apiError(let code, _) = error, code == 12002 || code == 12061 {
+                throw error
+            }
+            PlayerLog.log("[CommentAPI] /x/v2/reply failed (\(error)), falling back to /x/v2/reply/wbi/main")
+            return try await fetchWbiMainComments(
+                oid: oid, type: type, sort: sort, pn: 1, ps: ps,
+                offset: nil, authentication: authentication, fallbackKey: fallbackKey
+            )
+        }
+    }
+
+    private static func fetchWbiMainComments(
+        oid: Int,
+        type: Int,
+        sort: Int,
+        pn: Int,
+        ps: Int,
+        offset: String?,
+        authentication: ListAuthentication,
+        fallbackKey: WbiFallbackKey
+    ) async throws(BiliError) -> CommentResult {
+        var params: [String: String] = [
+            "oid": String(oid),
+            "type": String(type),
+            "mode": sort == 0 ? "2" : "3",
+            "ps": String(ps),
+        ]
+        if let paginationStr = encodePaginationStr(offset: offset) {
+            params["pagination_str"] = paginationStr
+        }
+        let result = try await BiliAPIClient.shared.request(
             BiliEndpoint(
-                path: "/x/v2/reply",
-                params: [
-                    "oid": String(oid),
-                    "type": String(type),
-                    "sort": String(sort),
-                    "pn": String(pn),
-                    "ps": String(ps),
-                ],
+                path: "/x/v2/reply/wbi/main",
+                params: params,
                 headers: authentication.headers
             ),
             type: CommentResult.self,
             cookiePolicy: authentication.cookiePolicy
         )
+        let nextState = WbiFallbackState(
+            nextPage: pn + 1,
+            nextOffset: result.cursorNextOffset,
+            isEnd: result.cursorIsEnd ?? ((result.replies ?? []).isEmpty),
+            totalCount: result.page?.count
+        )
+        wbiFallbackCache.withLock { cache in
+            if cache.count >= 64 { cache.removeAll(keepingCapacity: true) }
+            cache[fallbackKey] = nextState
+        }
+        return result
     }
 
     static func getReplies(
@@ -85,10 +182,11 @@ enum CommentAPI {
         }
         if let root { params["root"] = String(root) }
         if let parent { params["parent"] = String(parent) }
-        if !pictures.isEmpty,
-           let data = try? JSONSerialization.data(withJSONObject: pictures.map(\.asJSONObject)),
-           let json = String(data: data, encoding: .utf8)
-        {
+        if !pictures.isEmpty {
+            guard let data = try? JSONSerialization.data(withJSONObject: pictures.map(\.asJSONObject)),
+                  let json = String(data: data, encoding: .utf8) else {
+                throw .apiError(code: -1, message: "Failed to encode comment pictures")
+            }
             params["pictures"] = json
         }
 
@@ -187,6 +285,7 @@ enum CommentAPI {
             "oid": String(oid), "type": String(type),
             "rpid": String(rpid), "reason": String(reason),
             "csrf": csrf,
+            // Bilibili's /x/v2/reply/report endpoint expects these client metadata fields.
             "gaia_source": "main_h5",
             "scene": "main",
             "platform": "android",
@@ -223,6 +322,7 @@ enum CommentAPI {
         oid: Int,
         rpid: Int,
         root: Int? = nil,
+        type: Int = 1,
         access: ExperimentalAccessReceipt,
         operation: ExperimentalAccessPermit? = nil
     ) async -> CommentVisibility {
@@ -231,29 +331,73 @@ enum CommentAPI {
         let ps = 49
         if let root {
             guard let first = await fetchListAnonymously(
-                oid: oid, root: root, pn: 1, ps: ps, permission: permission
+                oid: oid, type: type, root: root, pn: 1, ps: ps, offset: nil, permission: permission
             ) else {
                 return .unknown
             }
             if contains(first, rpid: rpid) { return .visible }
-            let total = first.page?.count ?? 0
-            if total > ps {
-                let lastPage = (total + ps - 1) / ps
+            let firstReplies = first.replies ?? []
+            let total = first.page?.count ?? firstReplies.count
+            // Use the server's effective page size (may be clamped below 49) to avoid landing on the wrong page.
+            let effectivePageSize = max(1, first.page?.size ?? (firstReplies.isEmpty ? ps : firstReplies.count))
+            if total > effectivePageSize {
+                let lastPage = max(2, (total + effectivePageSize - 1) / effectivePageSize)
                 guard let last = await fetchListAnonymously(
-                    oid: oid, root: root, pn: lastPage, ps: ps, permission: permission
+                    oid: oid, type: type, root: root, pn: lastPage, ps: effectivePageSize, offset: nil, permission: permission
                 ) else {
                     return .unknown
                 }
                 if contains(last, rpid: rpid) { return .visible }
+
+                var earliestCheckedTailRpid = (last.replies ?? []).map(\.rpid).min()
+                if lastPage > 2 {
+                    guard let prev = await fetchListAnonymously(
+                        oid: oid, type: type, root: root, pn: lastPage - 1, ps: effectivePageSize, offset: nil, permission: permission
+                    ) else {
+                        return .unknown
+                    }
+                    if contains(prev, rpid: rpid) { return .visible }
+                    if let prevMin = (prev.replies ?? []).map(\.rpid).min() {
+                        earliestCheckedTailRpid = earliestCheckedTailRpid.map { min($0, prevMin) } ?? prevMin
+                    }
+                }
+
+                // If unscanned middle pages exist and target sits chronologically between page 1 and the checked tail,
+                // report inconclusive (.unknown) instead of a false shadow-ban warning.
+                let page1Max = firstReplies.map(\.rpid).max() ?? 0
+                if lastPage > 3, let tailMin = earliestCheckedTailRpid, rpid > page1Max, rpid < tailMin {
+                    return .unknown
+                }
             }
             return .hidden
         }
-        guard let main = await fetchListAnonymously(
-            oid: oid, root: nil, pn: 1, ps: ps, permission: permission
-        ) else {
-            return .unknown
+
+        // Top-level comments: scan up to 3 latest-first pages (mode=2) using cursor pagination.
+        var nextOffset: String?
+        let maxPages = 3
+        for pageIndex in 0 ..< maxPages {
+            guard let page = await fetchListAnonymously(
+                oid: oid, type: type, root: nil, pn: pageIndex + 1, ps: 30, offset: nextOffset, permission: permission
+            ) else {
+                return .unknown
+            }
+            if contains(page, rpid: rpid) { return .visible }
+            let pageReplies = page.replies ?? []
+            if pageReplies.isEmpty || page.cursorIsEnd == true {
+                return .hidden
+            }
+            // In latest-first (mode=2) ordering, seeing any regular reply older than target rpid
+            // confirms we already scanned past its chronological slot.
+            if pageReplies.contains(where: { $0.rpid < rpid }) {
+                return .hidden
+            }
+            guard let offset = page.cursorNextOffset, !offset.isEmpty else {
+                return .unknown
+            }
+            nextOffset = offset
         }
-        return contains(main, rpid: rpid) ? .visible : .hidden
+        // Reached the scan limit without passing target's chronological position (e.g. older comment or busy thread).
+        return .unknown
     }
 
     private struct VerificationPermission: Sendable {
@@ -266,16 +410,18 @@ enum CommentAPI {
     }
 
     private static func contains(_ result: CommentResult, rpid: Int) -> Bool {
-        let items = result.replies ?? []
+        let items = (result.topReplies ?? []) + (result.replies ?? [])
         return items.contains { $0.rpid == rpid }
             || items.contains { ($0.replies ?? []).contains { $0.rpid == rpid } }
     }
 
     private static func fetchListAnonymously(
         oid: Int,
+        type: Int,
         root: Int?,
         pn: Int,
         ps: Int,
+        offset: String?,
         permission: VerificationPermission
     ) async -> CommentResult? {
         guard permission.isValid else { return nil }
@@ -284,15 +430,22 @@ enum CommentAPI {
             comps = URLComponents(string: "https://api.bilibili.com/x/v2/reply/reply")!
             comps.queryItems = [
                 URLQueryItem(name: "oid", value: String(oid)),
-                URLQueryItem(name: "type", value: "1"),
+                URLQueryItem(name: "type", value: String(type)),
                 URLQueryItem(name: "pn", value: String(pn)),
                 URLQueryItem(name: "ps", value: String(ps)),
                 URLQueryItem(name: "root", value: String(root)),
             ]
         } else {
-            guard let signed = try? await WBISigner.shared.sign(params: [
-                "oid": String(oid), "type": "1", "mode": "2",
-            ]) else { return nil }
+            var rawParams: [String: String] = [
+                "oid": String(oid),
+                "type": String(type),
+                "mode": "2",
+                "ps": String(ps),
+            ]
+            if let paginationStr = encodePaginationStr(offset: offset) {
+                rawParams["pagination_str"] = paginationStr
+            }
+            guard let signed = try? await WBISigner.shared.sign(params: rawParams) else { return nil }
             guard permission.isValid else { return nil }
             comps = URLComponents(string: "https://api.bilibili.com/x/v2/reply/wbi/main")!
             comps.queryItems = signed

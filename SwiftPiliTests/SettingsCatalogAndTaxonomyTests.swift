@@ -82,7 +82,11 @@ struct SettingsCatalogAndTaxonomyTests {
             ("超分", .avHaptics, "av.videoEnhancement"),
             ("补帧", .avHaptics, "av.videoEnhancement"),
             ("CDN", .networkStorage, "network.cdn"),
-            ("倍速", .playbackBehavior, nil),
+            ("倍速", .playbackBehavior, "playback.minimumSpeed"),
+            ("倍速上限", .playbackBehavior, "playback.maximumSpeed"),
+            ("倍速范围", .playbackBehavior, "playback.minimumSpeed"),
+            ("倒放", .playbackBehavior, "playback.reverse"),
+            ("reverse playback", .playbackBehavior, "playback.reverse"),
             ("HTTP/2", .diagnosticsAbout, "diagnostics.experiments"),
             ("http2", .diagnosticsAbout, "diagnostics.experiments"),
             ("硬解", .networkStorage, "network.hardwareDecode"),
@@ -149,8 +153,9 @@ struct SettingsCatalogAndTaxonomyTests {
             "SettingsDiagnosticsAboutView.swift",
         ]
 
+        let hubURL = mineViewsDir.appendingPathComponent("SettingsHubPageController.swift")
         var filesToInspect: [URL] = [
-            mineViewsDir.appendingPathComponent("SettingsView.swift"),
+            hubURL,
             Self.repoRoot.appendingPathComponent("SwiftPili/Player/PlayerTransportTimeRow.swift"),
             Self.repoRoot.appendingPathComponent("SwiftPili/Features/Live/Views/LiveRoomPortraitImmersionView.swift"),
         ]
@@ -169,8 +174,9 @@ struct SettingsCatalogAndTaxonomyTests {
             )
         }
 
-        let hubSource = try String(contentsOf: mineViewsDir.appendingPathComponent("SettingsView.swift"), encoding: .utf8)
-        #expect(hubSource.contains(".searchable("))
+        let hubSource = try String(contentsOf: hubURL, encoding: .utf8)
+        let mineSource = try String(contentsOf: mineViewsDir.appendingPathComponent("MinePageController.swift"), encoding: .utf8)
+        #expect(mineSource.contains(#".searchable(placeholder: String(localized: "Search settings"))"#))
         #expect(!hubSource.contains("AdvancedSettingsView"))
         #expect(!hubSource.contains("DiagnosticsSettingsView"))
 
@@ -192,7 +198,10 @@ struct SettingsCatalogAndTaxonomyTests {
             contentsOf: categoriesDir.appendingPathComponent("SettingsDiagnosticsAboutView.swift"),
             encoding: .utf8
         )
-        #expect(diagnosticsSource.contains("ExperimentalSettingsView()"))
+        #expect(diagnosticsSource.contains(".link(.experiments)"))
+        let experimentsRoute = try #require(hubSource.components(separatedBy: "case .experiments:").dropFirst().first)
+        let destination = try #require(experimentsRoute.components(separatedBy: "case .").first)
+        #expect(destination.contains("ExperimentalSettingsPageController(style: .insetGrouped)"))
         #expect(diagnosticsSource.contains("captureAccess(.diagnostics)"))
 
         let transportSource = try String(
@@ -207,17 +216,22 @@ struct SettingsCatalogAndTaxonomyTests {
             contentsOf: Self.repoRoot.appendingPathComponent("SwiftPili/Features/Live/Views/LiveRoomPortraitImmersionView.swift"),
             encoding: .utf8
         )
-        #expect(liveImmersionSource.contains("PlayerPlaybackPreferences.loadingDisplayMode == .seekBarCapsule"))
-        #expect(liveImmersionSource.contains("PlayerPlaybackPreferences.loadingDisplayModeKey"))
-        #expect(liveImmersionSource.contains("\"show_network_speed\""))
-    }
-
-    @Test("AboutView and AppBuildInfo render vector app icon without calling UIImage(named:) on layered .icon assets")
-    func aboutAppIconAvoidsLayeredCatalogCrash() throws {
-        let aboutSource = try String(
-            contentsOf: Self.repoRoot.appendingPathComponent("SwiftPili/Features/Mine/Views/AboutView.swift"),
+        #expect(liveImmersionSource.contains("showNetworkSpeed: PlayerStagePreferences.shared.controls.resolvedShowNetworkSpeed"))
+        let preferencesSource = try String(
+            contentsOf: Self.repoRoot.appendingPathComponent("SwiftPili/Player/PlayerView.swift"),
             encoding: .utf8
         )
+        #expect(preferencesSource.contains("PlayerPlaybackPreferences.loadingDisplayModeKey"))
+        #expect(preferencesSource.contains("\"show_network_speed\""))
+        #expect(preferencesSource.contains("UserDefaults.didChangeNotification"))
+    }
+
+    @Test("About page and AppBuildInfo render vector app icon without calling UIImage(named:) on layered .icon assets")
+    func aboutAppIconAvoidsLayeredCatalogCrash() throws {
+        let views = Self.repoRoot.appendingPathComponent("SwiftPili/Features/Mine/Views")
+        let aboutSource = try ["AboutPageController.swift", "AboutPageCells.swift"].map {
+            try String(contentsOf: views.appendingPathComponent($0), encoding: .utf8)
+        }.joined(separator: "\n")
         #expect(!aboutSource.contains("UIImage(named:"))
         #expect(aboutSource.contains("AppBuildInfo.safeAppIconImage"))
 

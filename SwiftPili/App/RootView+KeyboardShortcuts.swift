@@ -1,6 +1,6 @@
-import SwiftUI
+import Foundation
 
-/// Routes global navigation keyboard shortcuts against `AppCoordinator`.
+/// Routes navigation after the originating window's session has checked focus.
 @MainActor
 enum AppKeyboardNavigationRouter {
     @discardableResult
@@ -14,17 +14,13 @@ enum AppKeyboardNavigationRouter {
         exitFullscreen: () -> Void = {
             PlayerViewModel.existingShared?.exitFullscreen()
         },
-        postFocusSearch: () -> Void = {
-            NotificationCenter.default.post(name: .appKeyboardFocusSearchRequested, object: nil)
-        },
-        postRefresh: (AppTab) -> Void = { tab in
-            NotificationCenter.default.post(
-                name: .appKeyboardRefreshRequested,
-                object: nil,
-                userInfo: ["tab": tab.sidebarCustomizationID]
-            )
-        }
+        postFocusSearch: (() -> Void)? = nil,
+        postRefresh: ((AppTab) -> Void)? = nil
     ) -> Bool {
+        func focusSearch() {
+            if let postFocusSearch { postFocusSearch() }
+            else { coordinator.requestSearchFocus() }
+        }
         switch action {
         case .selectTab(let index):
             guard let targetTab = AppKeyboardAction.tab(forShortcutIndex: index) else {
@@ -33,14 +29,9 @@ enum AppKeyboardNavigationRouter {
             if isFullscreenActive() {
                 exitFullscreen()
             }
-            if coordinator.selectedSidebarRow != nil {
-                coordinator.selectedSidebarRow = nil
-            } else if coordinator.selectedTab == targetTab {
-                coordinator.handleTabReselect(targetTab)
-            }
-            coordinator.selectedTab = targetTab
+            coordinator.select(.tab(targetTab))
             if targetTab == .search {
-                postFocusSearch()
+                focusSearch()
             }
             return true
 
@@ -56,11 +47,17 @@ enum AppKeyboardNavigationRouter {
             } else if !coordinator.stack(for: .search).isEmpty {
                 coordinator.handleTabReselect(.search)
             }
-            postFocusSearch()
+            focusSearch()
             return true
 
         case .refreshCurrent:
-            postRefresh(coordinator.selectedTab)
+            if let postRefresh { postRefresh(coordinator.selectedTab) }
+            else {
+                NotificationCenter.default.post(
+                    name: .appKeyboardRefreshRequested, object: coordinator,
+                    userInfo: ["tab": coordinator.selectedTab.sidebarCustomizationID]
+                )
+            }
             return true
 
         case .navigateBack:
@@ -78,46 +75,17 @@ enum AppKeyboardNavigationRouter {
     }
 }
 
-/// Root-level modifier that subscribes to `AppKeyboardCommandBus` navigation commands.
-struct AppGlobalKeyboardShortcutHandler: ViewModifier {
-    @Environment(AppCoordinator.self) private var coordinator
-
-    private let bus: AppKeyboardCommandBus
-    private let onRefresh: (@MainActor () -> Void)?
-
-    init(
-        bus: AppKeyboardCommandBus = .shared,
-        onRefresh: (@MainActor () -> Void)? = nil
-    ) {
-        self.bus = bus
-        self.onRefresh = onRefresh
+extension AppCoordinator {
+    func requestSearchFocus() {
+        guard shellSelection == .tab(.search) else { return }
+        searchFocusRevision = contentLinkNavigationRevision
+        NotificationCenter.default.post(name: .appKeyboardFocusSearchRequested, object: self)
     }
 
-    func body(content: Content) -> some View {
-        content
-            .onReceive(bus.actions) { action in
-                guard action.isNavigationAction else { return }
-                AppKeyboardNavigationRouter.handle(
-                    action,
-                    coordinator: coordinator,
-                    postRefresh: { tab in
-                        onRefresh?()
-                        NotificationCenter.default.post(
-                            name: .appKeyboardRefreshRequested,
-                            object: nil,
-                            userInfo: ["tab": tab.sidebarCustomizationID]
-                        )
-                    }
-                )
-            }
-    }
-}
-
-extension View {
-    func appGlobalKeyboardShortcuts(
-        bus: AppKeyboardCommandBus = .shared,
-        onRefresh: (@MainActor () -> Void)? = nil
-    ) -> some View {
-        modifier(AppGlobalKeyboardShortcutHandler(bus: bus, onRefresh: onRefresh))
+    // The destination may still be mounting when the command changes tabs.
+    func consumeSearchFocus() -> Bool {
+        guard shellSelection == .tab(.search), searchFocusRevision == contentLinkNavigationRevision else { return false }
+        searchFocusRevision = nil
+        return true
     }
 }

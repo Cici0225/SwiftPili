@@ -22,85 +22,11 @@ extension UIKitCollectionControllable {
     func didFinishHostUpdate() {}
 }
 
-@MainActor
-struct UIKitCollectionHost<Controller: UIKitCollectionControllable>: View {
-    var isActive: Bool = true
-    var isTabSelected: Bool = true
-    var scrollToTopTick: Int = 0
-    var keyboardDismissMode: UIScrollView.KeyboardDismissMode = .onDrag
-    var onRefresh: (@MainActor () async -> Bool)?
-    let makeController: @MainActor () -> Controller
-    let updateController: @MainActor (Controller) -> Void
-
-    @State private var bottomSafeAreaInset: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateBottomSafeArea(proxy.safeAreaInsets.bottom) }
-                    .onChange(of: proxy.safeAreaInsets.bottom) { _, inset in
-                        updateBottomSafeArea(inset)
-                    }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            UIKitCollectionRepresentable(
-                environment: UIKitHostEnvironment(
-                    isActive: isActive,
-                    isTabSelected: isTabSelected,
-                    scrollToTopTick: scrollToTopTick,
-                    bottomSafeAreaInset: bottomSafeAreaInset,
-                    keyboardDismissMode: keyboardDismissMode,
-                    onRefresh: onRefresh
-                ),
-                makeController: makeController,
-                updateController: updateController
-            )
-            .ignoresSafeArea(.container, edges: .bottom)
-        }
-    }
-
-    private func updateBottomSafeArea(_ inset: CGFloat) {
-        let clamped = max(0, inset)
-        guard abs(bottomSafeAreaInset - clamped) > 0.5 else { return }
-        bottomSafeAreaInset = clamped
-    }
-}
-
-private struct UIKitCollectionRepresentable<Controller: UIKitCollectionControllable>:
-    UIViewControllerRepresentable {
-    final class Coordinator {
-        var hasAppliedInitialUpdate = false
-    }
-
-    let environment: UIKitHostEnvironment
-    let makeController: @MainActor () -> Controller
-    let updateController: @MainActor (Controller) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    func makeUIViewController(context: Context) -> Controller {
-        let controller = makeController()
-        context.coordinator.hasAppliedInitialUpdate = true
-        controller.applyHostEnvironment(environment)
-        updateController(controller)
-        return controller
-    }
-
-    func updateUIViewController(_ uiViewController: Controller, context: Context) {
-        uiViewController.applyHostEnvironment(environment)
-        guard environment.isActive || !context.coordinator.hasAppliedInitialUpdate else { return }
-        context.coordinator.hasAppliedInitialUpdate = true
-        updateController(uiViewController)
-        uiViewController.didFinishHostUpdate()
-    }
-
-    static func dismantleUIViewController(_ uiViewController: Controller, coordinator: Coordinator) {
-        uiViewController.tearDown()
+enum CollectionBottomInset {
+    static func additional(required: CGFloat, safeArea: CGFloat, applied: CGFloat) -> CGFloat {
+        guard required.isFinite, safeArea.isFinite, applied.isFinite else { return 0 }
+        let natural = max(0, safeArea - applied)
+        return max(0, required - natural)
     }
 }
 
@@ -123,6 +49,18 @@ class UIKitBaseCollectionViewController: UIViewController,
     let prefetchCoordinator = UIKitPrefetchCoordinator()
 
     var currentContentWidth: CGFloat = FeedWidth.seed
+    private(set) var divisionSpan: CGRect?
+    private var hasVerticalDivision: Bool { divisionSpan != nil }
+
+    func adaptiveColumns(_ surface: FeedColumnPolicy.Surface, width: CGFloat) -> Int {
+        FeedColumnPolicy.homeColumns(surface, width: width, divided: hasVerticalDivision,
+                                     accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
+    }
+
+    func adaptivePosters(width: CGFloat) -> Int {
+        FeedColumnPolicy.posterColumns(width: width, divided: hasVerticalDivision,
+                                       accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
+    }
     var lastReconfiguredWidth: CGFloat = 0
 
     private(set) var isHostActive = true
@@ -161,6 +99,7 @@ class UIKitBaseCollectionViewController: UIViewController,
         refreshControl.addTarget(self, action: #selector(handleRefreshControl), for: .valueChanged)
         syncRefreshControlAttachment()
         registerTraitObservers()
+        view.trackDivisionLayout()
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -174,6 +113,17 @@ class UIKitBaseCollectionViewController: UIViewController,
         let insetWidth = collectionView.bounds.width
             - collectionView.safeAreaInsets.left
             - collectionView.safeAreaInsets.right
+        // Normalize to content coordinates. Scrolling vertically must not trigger a relayout.
+        let span = collectionView.activeVerticalDivision.map {
+            CGRect(x: $0.minX - collectionView.bounds.minX - collectionView.safeAreaInsets.left,
+                   y: 0, width: $0.width, height: collectionView.bounds.height)
+        }
+        if span != divisionSpan {
+            divisionSpan = span
+            prefetchCoordinator.cancelAll()
+            collectionView.collectionViewLayout.invalidateLayout()
+            traitsDidChange()
+        }
         let measured = max(0, insetWidth - layoutHorizontalInset * 2)
         guard measured > 1, abs(measured - currentContentWidth) > 0.5 else { return }
 
@@ -228,7 +178,7 @@ class UIKitBaseCollectionViewController: UIViewController,
 
     @objc dynamic func scrollToTop(animated: Bool) {
         cancelPendingRefreshScrollToTop()
-        let topOffset = CGPoint(x: 0, y: restingTopContentOffsetY)
+        let topOffset = CGPoint(x: -collectionView.adjustedContentInset.left, y: restingTopContentOffsetY)
         collectionView.setContentOffset(topOffset, animated: animated)
     }
 
@@ -414,12 +364,13 @@ class UIKitBaseCollectionViewController: UIViewController,
         let targetY = restingTopContentOffsetY
         guard abs(collectionView.contentOffset.y - targetY) > 0.5 else { return }
         let animated = !UIAccessibility.isReduceMotionEnabled
-        collectionView.setContentOffset(CGPoint(x: 0, y: targetY), animated: animated)
+        collectionView.setContentOffset(CGPoint(x: -collectionView.adjustedContentInset.left, y: targetY), animated: animated)
     }
 
     private func syncBottomSafeAreaIfNeeded() {
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, externalBottomSafeAreaInset - naturalBottom)
+        let desiredAdditional = CollectionBottomInset.additional(
+            required: externalBottomSafeAreaInset, safeArea: view.safeAreaInsets.bottom, applied: additionalSafeAreaInsets.bottom
+        )
         guard abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 else {
             pendingBottomSafeAreaSync = false
             return
@@ -447,5 +398,29 @@ class UIKitBaseCollectionViewController: UIViewController,
             self.collectionView.collectionViewLayout.invalidateLayout()
             self.traitsDidChange()
         }
+    }
+}
+
+extension CommentFeedContext {
+    func environment(_ values: AppServiceEnvironment, coordinator: AppCoordinator?) -> CommentFeedEnvironment {
+        CommentFeedEnvironment(
+            snapshot: CommentFeedEnvironmentSnapshot(
+                colorScheme: values.colorScheme == .dark ? .dark : .light,
+                dynamicTypeSize: UIContentSizeCategory(values.dynamicTypeSize),
+                horizontalSizeClass: values.horizontalSizeClass == .regular ? .regular : (values.horizontalSizeClass == .compact ? .compact : .unspecified),
+                appSurface: values.appSurface,
+                layoutDirection: values.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight,
+                displayScale: values.displayScale,
+                locale: values.locale,
+                accessibilityReduceMotion: values.effectiveReduceMotion,
+                accessibilityReduceTransparency: values.effectiveReduceTransparency,
+                contentFilterRevision: filterRevision,
+                collapseFilteredComments: collapseFiltered,
+                cloudBlocklistEnabled: blocklistEnabled,
+                cloudBlocklistCount: blocklistCount
+            ),
+            coordinator: coordinator,
+            openURL: { url in values.openURL(url) }
+        )
     }
 }

@@ -1,5 +1,4 @@
 import Observation
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -7,7 +6,9 @@ import UIKit
 final class PortraitCommentsDrawerController {
     private(set) var isPresented: Bool = false
     private(set) var isExpanded: Bool = false
-    @ObservationIgnored var allowsInteractiveDismissal: Bool = true
+    @ObservationIgnored var allowsInteractiveDismissal: Bool = true {
+        didSet { host?.updateScrimAccessibility() }
+    }
     @ObservationIgnored fileprivate weak var host: PortraitCommentsDrawerViewController?
 
     func setExpanded(_ expanded: Bool, animated: Bool = true) {
@@ -32,111 +33,22 @@ final class PortraitCommentsDrawerController {
     }
 }
 
-private struct PortraitCommentsDrawerKey: EnvironmentKey {
-    static let defaultValue: PortraitCommentsDrawerController? = nil
-}
-
-extension EnvironmentValues {
-    var portraitCommentsDrawer: PortraitCommentsDrawerController? {
-        get { self[PortraitCommentsDrawerKey.self] }
-        set { self[PortraitCommentsDrawerKey.self] = newValue }
-    }
-}
-
-/// Pure UIKit persistent bottom drawer for Portrait Immersive / Portrait Fullscreen comments.
-/// Avoids SwiftUI `.sheet` modal cold-start teardown/recreation overhead, locks keyboard safe area
-/// on its `UIHostingController`, and runs open/close/drag animations purely on GPU transforms at 120fps.
-struct PortraitCommentsDrawerOverlay: View {
-    @Binding var isPresented: Bool
-    let contentKey: Int
-    let contentBuilder: @MainActor () -> AnyView
-    var onDismissed: @MainActor () -> Void = {}
-
-    @AppStorage(AppearanceMode.storageKey) private var appearanceRaw = AppearanceMode.system.rawValue
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var drawerController = PortraitCommentsDrawerController()
-
-    private var resolvedInterfaceStyle: UIUserInterfaceStyle {
-        let mode = AppearanceMode(rawValue: appearanceRaw) ?? .system
-        switch mode {
-        case .light: return .light
-        case .dark: return .dark
-        case .system: return .unspecified
-        }
-    }
-
-    var body: some View {
-        PortraitCommentsDrawerPresenter(
-            isPresented: isPresented,
-            contentKey: contentKey,
-            interfaceStyle: resolvedInterfaceStyle,
-            reducesMotion: reduceMotion,
-            drawerController: drawerController,
-            contentBuilder: {
-                let controller = drawerController
-                return AnyView(
-                    contentBuilder()
-                        .environment(\.portraitCommentsDrawer, controller)
-                )
-            },
-            onRequestBindingDismiss: {
-                if isPresented {
-                    isPresented = false
-                }
-            },
-            onDismissed: onDismissed
-        )
-        .ignoresSafeArea(.all, edges: .all)
-    }
-}
-
-private struct PortraitCommentsDrawerPresenter: UIViewControllerRepresentable {
-    let isPresented: Bool
-    let contentKey: Int
-    let interfaceStyle: UIUserInterfaceStyle
-    let reducesMotion: Bool
-    let drawerController: PortraitCommentsDrawerController
-    let contentBuilder: @MainActor () -> AnyView
-    let onRequestBindingDismiss: @MainActor () -> Void
-    let onDismissed: @MainActor () -> Void
-
-    func makeUIViewController(context: Context) -> PortraitCommentsDrawerViewController {
-        PortraitCommentsDrawerViewController()
-    }
-
-    func updateUIViewController(_ controller: PortraitCommentsDrawerViewController, context: Context) {
-        controller.update(self)
-    }
-
-    static func dismantleUIViewController(
-        _ controller: PortraitCommentsDrawerViewController,
-        coordinator: ()
-    ) {
-        controller.teardown()
-    }
-}
-
-private final class PortraitDrawerPassthroughView: UIView {
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let hit = super.hitTest(point, with: event)
-        return hit === self ? nil : hit
-    }
-}
-
 @MainActor
-fileprivate final class PortraitCommentsDrawerViewController: UIViewController, UIGestureRecognizerDelegate {
-    private static let compactHeightFraction: CGFloat = 0.70
+final class PortraitCommentsDrawerViewController: UIViewController, UIGestureRecognizerDelegate {
+    static let compactHeightFraction: CGFloat = 0.70
     private static let expandedHeightFraction: CGFloat = 0.92
     private static let cornerRadius: CGFloat = 24
     private static let maxScrimAlpha: CGFloat = 0.36
     private static let headerDragZoneHeight: CGFloat = 68
 
-    private var props: PortraitCommentsDrawerPresenter?
-    private var host: UIHostingController<AnyView>?
+    private var props: PortraitCommentsDrawerConfiguration?
+    private var stack: CommentReplyStack?
+    private var host: CommentReplyNavigationController?
     private var mountedContentKey: Int?
+    private var needsContentUpdate = false
 
-    private let scrimView: UIView = {
-        let view = UIView()
+    private let scrimView: UIButton = {
+        let view = UIButton(type: .custom)
         view.backgroundColor = .black
         view.alpha = 0
         view.isHidden = true
@@ -206,15 +118,14 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
     }
 
     override func loadView() {
-        view = PortraitDrawerPassthroughView()
+        view = CommentDrawerPassthroughView()
         view.backgroundColor = .clear
 
         view.addSubview(scrimView)
         view.addSubview(drawerContainer)
         drawerContainer.addSubview(grabberView)
 
-        let tap = UITapGestureRecognizer(target: self, action: #selector(handleScrimTap))
-        scrimView.addGestureRecognizer(tap)
+        scrimView.addTarget(self, action: #selector(handleScrimTap), for: .touchUpInside)
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.delegate = self
@@ -257,17 +168,21 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
         }
     }
 
-    func update(_ new: PortraitCommentsDrawerPresenter) {
+    func update(_ new: PortraitCommentsDrawerConfiguration, stack: CommentReplyStack?) {
+        loadViewIfNeeded()
+        self.stack = stack
+        if let old = props?.drawerController, old !== new.drawerController, old.host === self {
+            old.host = nil
+        }
         props = new
         new.drawerController.host = self
+        new.drawerController.allowsInteractiveDismissal = new.allowsInteractiveDismissal
         applyInterfaceStyle(new.interfaceStyle)
 
         // If the underlying video changed (e.g. vertical swipe or episode switch),
         // evict the stale hosted view so the new video gets a fresh comment drawer.
-        var evictedForContentChange = false
         if let mountedKey = mountedContentKey, mountedKey != new.contentKey {
             evictHost()
-            evictedForContentChange = true
         }
 
         let wasPresented = lastPresented
@@ -278,18 +193,39 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
         } else if !new.isPresented && wasPresented {
             dismissDrawer(notifyBinding: false)
         } else if new.isPresented {
-            if evictedForContentChange || host == nil {
-                mountHostIfNeeded(new)
+            if mountHostIfNeeded(new) {
                 view.layoutIfNeeded()
-            } else if isShown, !isAnimating, !isDragging, let host {
-                host.rootView = new.contentBuilder()
+            } else {
+                needsContentUpdate = true
+                flushContentIfReady()
             }
         }
     }
 
+    private func flushContentIfReady() {
+        guard needsContentUpdate, isShown, !isAnimating, !isDragging,
+              let props, let host, let stack, mountedContentKey == props.contentKey else { return }
+        needsContentUpdate = false
+        host.apply(stack)
+    }
+
+    private func finishSettling() {
+        isAnimating = false
+        flushContentIfReady()
+    }
+
     func teardown() {
         transitionToken &+= 1
-        props?.drawerController.host = nil
+        if props?.drawerController.host === self { props?.drawerController.host = nil }
+        props = nil
+        stack = nil
+        trackedScrollView = nil
+        isShown = false
+        lastPresented = false
+        isAnimating = false
+        isDragging = false
+        drawerContainer.isHidden = true
+        scrimView.isHidden = true
         evictHost()
     }
 
@@ -307,8 +243,16 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
         isExpanded = expanded
         props?.drawerController.syncExpandedFromHost(expanded)
 
-        let targetTop = topInset(expanded: expanded)
-        drawerTopConstraint.constant = targetTop
+        transitionToken &+= 1
+        let token = transitionToken
+        isAnimating = true
+        drawerTopConstraint.constant = topInset(expanded: expanded)
+        let changes = {
+            self.drawerContainer.transform = .identity
+            self.drawerContainer.alpha = 1
+            self.scrimView.alpha = Self.maxScrimAlpha
+            self.view.layoutIfNeeded()
+        }
         let reduces = props?.reducesMotion ?? UIAccessibility.isReduceMotionEnabled
         if animated && !reduces {
             UIView.animate(
@@ -316,14 +260,15 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
                 bounce: 0.04,
                 initialSpringVelocity: 0,
                 delay: 0,
-                options: [.beginFromCurrentState, .allowUserInteraction]
-            ) {
-                self.drawerContainer.transform = .identity
-                self.view.layoutIfNeeded()
+                options: [.beginFromCurrentState, .allowUserInteraction],
+                animations: changes
+            ) { [weak self] _ in
+                guard let self, self.transitionToken == token else { return }
+                self.finishSettling()
             }
         } else {
-            drawerContainer.transform = .identity
-            view.layoutIfNeeded()
+            changes()
+            finishSettling()
         }
     }
 
@@ -339,23 +284,13 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
     }
 
     @discardableResult
-    private func mountHostIfNeeded(_ props: PortraitCommentsDrawerPresenter) -> Bool {
-        guard host == nil else { return false }
-        let controller = UIHostingController(rootView: props.contentBuilder())
-        controller.safeAreaRegions.remove(.keyboard)
+    private func mountHostIfNeeded(_ props: PortraitCommentsDrawerConfiguration) -> Bool {
+        guard host == nil, let stack else { return false }
+        let controller = CommentReplyNavigationController()
+        controller.apply(stack)
         controller.view.backgroundColor = .systemBackground
-        controller.view.translatesAutoresizingMaskIntoConstraints = false
         controller.overrideUserInterfaceStyle = props.interfaceStyle
-
-        addChild(controller)
-        drawerContainer.insertSubview(controller.view, belowSubview: grabberView)
-        NSLayoutConstraint.activate([
-            controller.view.leadingAnchor.constraint(equalTo: drawerContainer.leadingAnchor),
-            controller.view.trailingAnchor.constraint(equalTo: drawerContainer.trailingAnchor),
-            controller.view.topAnchor.constraint(equalTo: drawerContainer.topAnchor),
-            controller.view.bottomAnchor.constraint(equalTo: drawerContainer.bottomAnchor),
-        ])
-        controller.didMove(toParent: self)
+        controller.mount(in: self, container: drawerContainer, below: grabberView)
         host = controller
         mountedContentKey = props.contentKey
         applyInterfaceStyle(props.interfaceStyle)
@@ -363,11 +298,9 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
     }
 
     private func evictHost() {
-        guard let host else { return }
-        host.willMove(toParent: nil)
-        host.view.removeFromSuperview()
-        host.removeFromParent()
-        self.host = nil
+        needsContentUpdate = false
+        host?.evictFromDrawer()
+        host = nil
         mountedContentKey = nil
     }
 
@@ -375,6 +308,7 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
 
     private func present() {
         guard let props else { return }
+        needsContentUpdate = false
         transitionToken &+= 1
         let token = transitionToken
         let reduces = props.reducesMotion
@@ -385,9 +319,10 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
         drawerWidthConstraint.constant = targetDrawerWidth(for: max(view.bounds.width, WindowMetricsFallback.currentBounds.width))
         drawerTopConstraint.constant = topInset(expanded: false)
 
+        if host?.needsReplacement == true { evictHost() }
         let mountedNow = mountHostIfNeeded(props)
-        if !mountedNow, let host {
-            host.rootView = props.contentBuilder()
+        if !mountedNow, let stack {
+            host?.apply(stack)
         }
 
         isDragging = false
@@ -398,16 +333,10 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
         drawerContainer.isHidden = false
         drawerContainer.isUserInteractionEnabled = true
 
-        if mountedNow {
-            drawerContainer.transform = reduces ? .identity : CGAffineTransform(translationX: 0, y: hiddenOffset)
-            drawerContainer.alpha = reduces ? 0 : 1
-            scrimView.alpha = 0
-            view.layoutIfNeeded()
-        } else {
-            drawerContainer.transform = reduces ? .identity : CGAffineTransform(translationX: 0, y: hiddenOffset)
-            drawerContainer.alpha = reduces ? 0 : 1
-            scrimView.alpha = 0
-        }
+        drawerContainer.transform = reduces ? .identity : CGAffineTransform(translationX: 0, y: hiddenOffset)
+        drawerContainer.alpha = reduces ? 0 : 1
+        scrimView.alpha = 0
+        if mountedNow { view.layoutIfNeeded() }
 
         let startAnimation: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self, self.transitionToken == token, self.isShown else { return }
@@ -419,8 +348,7 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
                 initialVelocity: 0,
                 token: token
             ) { [weak self] in
-                guard let self else { return }
-                self.isAnimating = false
+                self?.finishSettling()
             }
         }
 
@@ -434,11 +362,10 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
     }
 
     private func dismissDrawer(notifyBinding: Bool, initialVelocity: CGFloat = 0) {
-        guard isShown || !drawerContainer.isHidden else {
-            if notifyBinding { props?.onRequestBindingDismiss() }
-            return
-        }
-        AppWindowMetrics.endEditingAllWindows()
+        guard isShown else { return }
+        needsContentUpdate = false
+        trackedScrollView = nil
+        drawerContainer.window?.endEditing(true)
         transitionToken &+= 1
         let token = transitionToken
         let reduces = props?.reducesMotion ?? UIAccessibility.isReduceMotionEnabled
@@ -446,6 +373,7 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
         isDragging = false
         isShown = false
         isAnimating = true
+        host?.drawerWillClose()
         props?.drawerController.syncPresentedFromHost(false)
         scrimView.isUserInteractionEnabled = false
         drawerContainer.isUserInteractionEnabled = false
@@ -474,6 +402,11 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
             self.drawerContainer.alpha = 1
             self.drawerContainer.transform = CGAffineTransform(translationX: 0, y: self.hiddenOffset)
             self.drawerTopConstraint.constant = self.topInset(expanded: false)
+            if self.host?.needsReplacement == true {
+                self.evictHost()
+            } else if let page = self.host?.topViewController as? CommentFeedPageController {
+                page.applyComposer(nil, style: .unspecified)
+            }
             self.props?.onDismissed()
         }
     }
@@ -525,7 +458,12 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
 
     // MARK: - Gestures
 
+    fileprivate func updateScrimAccessibility() {
+        scrimView.isAccessibilityElement = props?.drawerController.allowsInteractiveDismissal == true
+    }
+
     @objc private func handleScrimTap() {
+        guard props?.drawerController.allowsInteractiveDismissal == true else { return }
         dismissDrawer(notifyBinding: true)
     }
 
@@ -670,7 +608,7 @@ fileprivate final class PortraitCommentsDrawerViewController: UIViewController, 
                 initialVelocity: 0,
                 token: token
             ) { [weak self] in
-                self?.isAnimating = false
+                self?.finishSettling()
             }
 
         default:

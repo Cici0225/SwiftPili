@@ -32,9 +32,7 @@ struct CoverImage: View {
         isDecorative: Bool = false,
         sourceRelation: CoverSourceFrameRelation? = nil,
         fillsOfferedBox: Bool = false,
-        onLoadedImage: ((UIImage) -> Void)? = nil,
-        file: String = #fileID,
-        line: Int = #line
+        onLoadedImage: ((UIImage) -> Void)? = nil
     ) {
         self.urlString = urlString
         self.displaySize = displaySize
@@ -48,14 +46,17 @@ struct CoverImage: View {
         self.sourceRelation = sourceRelation
         self.fillsOfferedBox = fillsOfferedBox
         self.onLoadedImage = onLoadedImage
-        _ = (file, line)
     }
 
     var body: some View {
         let drawn = displayBox
-        let box = requestBox(drawnBox: drawn)
+        let request = UIKitCoverPipeline.coverRequest(
+            urlString: urlString, drawnBox: drawn, requestSize: requestSize,
+            displayMode: contentMode == .fill ? .fill : .entire,
+            requestsServerCrop: requestsServerCrop, headroom: requestHeadroom, scale: displayScale
+        )
         inOfferedBox(
-            image(box: box, drawn: drawn)
+            image(request: request, drawn: drawn)
                 .background(groundColor)
         )
         .frame(width: fixedSide(drawn.width), height: fixedSide(drawn.height))
@@ -66,55 +67,19 @@ struct CoverImage: View {
         return CGSize(width: pt.width.rounded(), height: pt.height.rounded())
     }
 
-    private func requestBox(drawnBox drawn: CGSize) -> CGSize {
-        let usable = requestSize.flatMap { $0.width > 1 && $0.height > 1 ? $0 : nil }
-        let pt = usable ?? displaySize ?? measuredBox
-        let whole = CGSize(width: pt.width.rounded(), height: pt.height.rounded())
-        let quantized = ImagePipelinePolicy.quantizedRequestBox(whole)
-        guard cropsOnServer(drawnBox: drawn) else {
-            return headroomBox(quantized, drawnBox: drawn)
-        }
-        return Self.serverCropBox(quantized, drawnBox: drawn)
-    }
-
-    private func headroomBox(_ requested: CGSize, drawnBox drawn: CGSize) -> CGSize {
-        guard contentMode == .fill else { return requested }
-        return requestHeadroom.box(requested, drawnBox: drawn)
-    }
-
-    private func cropsOnServer(drawnBox drawn: CGSize) -> Bool {
-        requestsServerCrop && drawn.width > 1 && drawn.height > 1
-    }
-
-    static func serverCropBox(_ requested: CGSize, drawnBox drawn: CGSize) -> CGSize {
-        guard drawn.width > 1, drawn.height > 1,
-              requested.width > 1, requested.height > 1,
-              drawn.width.isFinite, drawn.height.isFinite,
-              requested.width.isFinite, requested.height.isFinite
-        else { return requested }
-        let scale = max(1, requested.width / drawn.width, requested.height / drawn.height)
-        return CGSize(
-            width: (drawn.width * scale).rounded(),
-            height: (drawn.height * scale).rounded()
-        )
-    }
-
     @ViewBuilder
-    private func image(box: CGSize, drawn: CGSize) -> some View {
+    private func image(request: UIKitCoverPipeline.CoverRequest, drawn: CGSize) -> some View {
+        let box = request.requestBox
         if box.width > 1, box.height > 1 {
-            let serverCrops = cropsOnServer(drawnBox: drawn)
-            let scale = displayScale > 0 ? displayScale : 1
             let chromeSide = min(drawn.width, drawn.height) > 1
                 ? min(drawn.width, drawn.height)
                 : min(box.width, box.height)
             let kf = RequestedCoverImage(
-                sourceURL: urlString,
-                requestBox: box,
-                scale: scale,
-                serverCrops: serverCrops,
+                request: request,
                 reduceMotion: reduceMotion,
                 isDecorative: isDecorative,
                 chromeSide: chromeSide,
+                hasLoadedCallback: onLoadedImage != nil,
                 onLoadedImage: onLoadedImage
             )
             .equatable()
@@ -127,10 +92,8 @@ struct CoverImage: View {
                 kf.scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        } else if isDecorative {
-            Color.clear
         } else {
-            LoadingCover(shape: .rect, ground: .clear, showsIndicator: false)
+            Color.clear
         }
     }
 
@@ -167,42 +130,15 @@ struct CoverImage: View {
 }
 
 private struct RequestedCoverImage: View, Equatable {
-    let requestedURL: String
-    let requestBox: CGSize
-    let scale: CGFloat
+    let request: UIKitCoverPipeline.CoverRequest
     let reduceMotion: Bool
     let isDecorative: Bool
     let chromeSide: CGFloat
     let hasLoadedCallback: Bool
     let onLoadedImage: ((UIImage) -> Void)?
 
-    init(
-        sourceURL: String,
-        requestBox: CGSize,
-        scale: CGFloat,
-        serverCrops: Bool,
-        reduceMotion: Bool,
-        isDecorative: Bool,
-        chromeSide: CGFloat,
-        onLoadedImage: ((UIImage) -> Void)?
-    ) {
-        self.requestBox = requestBox
-        self.scale = scale
-        self.reduceMotion = reduceMotion
-        self.isDecorative = isDecorative
-        self.chromeSide = chromeSide
-        self.hasLoadedCallback = onLoadedImage != nil
-        self.onLoadedImage = onLoadedImage
-        requestedURL = sourceURL.biliResized(
-            toPixel: CGSize(width: requestBox.width * scale, height: requestBox.height * scale),
-            crop: serverCrops
-        )
-    }
-
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.requestedURL == rhs.requestedURL
-            && lhs.requestBox == rhs.requestBox
-            && lhs.scale == rhs.scale
+        lhs.request == rhs.request
             && lhs.reduceMotion == rhs.reduceMotion
             && lhs.isDecorative == rhs.isDecorative
             && lhs.chromeSide == rhs.chromeSide
@@ -210,10 +146,10 @@ private struct RequestedCoverImage: View, Equatable {
     }
 
     var body: some View {
-        var kf = KFImage(URL(string: requestedURL))
-            .setProcessor(DownsamplingImageProcessor(size: requestBox))
+        var kf = KFImage(request.url)
+            .setProcessor(DownsamplingImageProcessor(size: request.requestBox))
             .backgroundDecode()
-            .scaleFactor(scale)
+            .scaleFactor(request.scale)
             .cancelOnDisappear(true)
             .imageFadePolicy(reduceMotion: reduceMotion)
         if let onLoadedImage {

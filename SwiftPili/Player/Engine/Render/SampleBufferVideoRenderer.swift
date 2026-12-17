@@ -665,6 +665,22 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         }
     }
 
+    var canPreviewPausedFrame: Bool {
+        displayView.sampleBufferLayer.sampleBufferRenderer.isReadyForMoreMediaData
+    }
+
+    func previewPausedFrame(_ frame: MediaVideoFrame) throws {
+        try validatePresentationFrame(frame)
+        attachSynchronizerIfNeeded()
+        let renderer = displayView.sampleBufferLayer.sampleBufferRenderer
+        _ = recoverFaultedRenderer(renderer)
+        guard renderer.isReadyForMoreMediaData else {
+            throw MediaEngineError.renderFailed("Paused preview renderer is busy")
+        }
+        renderer.enqueue(try Self.makeImmediateImageSampleBuffer(pixelBuffer: frame.pixelBuffer))
+        latestAmbientPixelBuffer = frame.pixelBuffer
+    }
+
     func updateDemandPresentationFloor(_ floor: TimeInterval) {
         guard floor.isFinite, floor != demandOutputFloor else { return }
         demandOutputFloor = floor

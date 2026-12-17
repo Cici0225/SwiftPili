@@ -1,4 +1,4 @@
-import SwiftUI
+import UIKit
 
 // MARK: - Server and source
 
@@ -91,19 +91,21 @@ enum SponsorCategory: String, CaseIterable, Codable, Identifiable, Sendable {
 
     /// Bar color, taken verbatim from the extension's default `barTypes`.
     /// This is the "Color required by the API" the segment is drawn with.
-    var color: Color {
-        switch self {
-        case .sponsor: Color(sponsorHex: "#00d400")
-        case .selfpromo: Color(sponsorHex: "#ffff00")
-        case .interaction: Color(sponsorHex: "#cc00ff")
-        case .intro: Color(sponsorHex: "#00ffff")
-        case .outro: Color(sponsorHex: "#0202ed")
-        case .preview: Color(sponsorHex: "#008fd6")
-        case .musicOfftopic: Color(sponsorHex: "#ff9900")
-        case .filler: Color(sponsorHex: "#7300ff")
-        case .poiHighlight: Color(sponsorHex: "#ff1684")
-        case .exclusiveAccess: Color(sponsorHex: "#008a5c")
+    var color: UIColor {
+        let rgb: UInt32 = switch self {
+        case .sponsor: 0x00d400
+        case .selfpromo: 0xffff00
+        case .interaction: 0xcc00ff
+        case .intro: 0x00ffff
+        case .outro: 0x0202ed
+        case .preview: 0x008fd6
+        case .musicOfftopic: 0xff9900
+        case .filler: 0x7300ff
+        case .poiHighlight: 0xff1684
+        case .exclusiveAccess: 0x008a5c
         }
+        return UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                       blue: CGFloat(rgb & 255) / 255, alpha: 1)
     }
 
     /// Localized name shown in settings, the segment list, and skip toasts.
@@ -264,21 +266,5 @@ enum SponsorBlockError: LocalizedError {
         case .rateLimited:
             String(localized: "Too many submissions — please slow down.")
         }
-    }
-}
-
-// MARK: - Color(hex:)
-
-extension Color {
-    /// Minimal `#rrggbb` parser for the extension's fixed bar palette.
-    /// Named distinctly to avoid clashing with any future general helper.
-    init(sponsorHex hex: String) {
-        let raw = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-        var value: UInt64 = 0
-        Scanner(string: raw).scanHexInt64(&value)
-        let red = Double((value >> 16) & 0xFF) / 255
-        let green = Double((value >> 8) & 0xFF) / 255
-        let blue = Double(value & 0xFF) / 255
-        self.init(.sRGB, red: red, green: green, blue: blue, opacity: 1)
     }
 }

@@ -419,16 +419,16 @@ enum UserAPI {
         )
     }
 
+    static func favoritesEndpoint(mid: Int) throws(BiliError) -> BiliEndpoint {
+        guard mid > 0 else { throw .authRequired }
+        // Resource membership queries pass a paired rid and type in VideoAPI.
+        return BiliEndpoint(path: "/x/v3/fav/folder/created/list-all", params: ["up_mid": String(mid)])
+    }
+
     static func getFavorites(
         mid: Int
     ) async throws(BiliError) -> FavoriteFolderResult {
-        try await BiliAPIClient.shared.request(
-            BiliEndpoint(
-                path: "/x/v3/fav/folder/created/list-all",
-                params: ["up_mid": String(mid), "type": "2"]
-            ),
-            type: FavoriteFolderResult.self
-        )
+        try await BiliAPIClient.shared.request(favoritesEndpoint(mid: mid), type: FavoriteFolderResult.self)
     }
 
     static func getCollectedFavoriteFolders(
@@ -436,7 +436,8 @@ enum UserAPI {
         pn: Int = 1,
         ps: Int = 20
     ) async throws(BiliError) -> FavoriteFolderResult {
-        try await BiliAPIClient.shared.request(
+        guard upMid > 0 else { throw .authRequired }
+        return try await BiliAPIClient.shared.request(
             BiliEndpoint(
                 path: "/x/v3/fav/folder/collected/list",
                 params: [

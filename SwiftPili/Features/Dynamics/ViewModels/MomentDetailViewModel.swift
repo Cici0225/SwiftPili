@@ -668,6 +668,7 @@ extension MomentDetailViewModel {
               let generation = readyCommentGeneration,
               isCurrentCommentSource(source, generation: generation) else { return false }
         commentSendError = nil
+        let verification = ExperimentalSettingsStore.shared.captureAutoVerification()
         do {
             let result = try await CommentAPI.postComment(
                 oid: oid,
@@ -688,6 +689,11 @@ extension MomentDetailViewModel {
                let created = result.acceptedTopLevelReply(matching: result.rpid, root: root, parent: parent),
                comments.insertAcceptedTopLevelCommentIfNeeded(created) {
                 commentTotal += 1
+            }
+            if let rpid = result.rpid, rpid > 0 {
+                CommentVisibilityChecker.verifyAfterPosting(
+                    oid: oid, type: source.type, rpid: rpid, root: root, verification: verification
+                )
             }
             return true
         } catch {

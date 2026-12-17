@@ -1,27 +1,93 @@
-import SwiftUI
+import Observation
 import UIKit
 
-struct DanmakuOverlayView: UIViewRepresentable {
-    var scaleMode: VideoScaleMode = .fit
-    var picture: CGRect?
+final class DanmakuViewportView: UIView {
+    let host = DanmakuHostView()
+    private weak var player: PlayerViewModel?
+    private var revision: UInt64 = 0
+    private var bound = false
 
-    func makeUIView(context _: Context) -> DanmakuHostView {
-        let view = DanmakuHostView()
-        view.isUserInteractionEnabled = false
-        PlayerViewModel.shared.attachDanmakuSink(view.controller)
-        return view
+    func bind(player next: PlayerViewModel, topSafeInset: CGFloat = 0) {
+        let inset = topSafeInset.isFinite ? topSafeInset : 0
+        if player === next {
+            guard self.topSafeInset != inset else { return }
+            self.topSafeInset = inset
+            setNeedsLayout()
+            return
+        }
+        detach()
+        player = next
+        bound = true
+        self.topSafeInset = inset
+        next.attachDanmakuSink(host.controller)
+        observeViewport()
     }
 
-    func updateUIView(_ uiView: DanmakuHostView, context _: Context) {
-        uiView.scaleMode = scaleMode
-        uiView.picture = picture
-        uiView.syncBounds()
+    private func observeViewport() {
+        guard let player else { return }
+        revision &+= 1
+        let token = revision
+        let (mode, resolution, portrait, hint) = withObservationTracking {
+            (player.scaleMode, player.videoResolution, player.isPortraitContent, player.danmakuPortraitHint)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.revision == token else { return }
+                self.observeViewport()
+            }
+        }
+        configure(scaleMode: mode, resolution: resolution, isPortraitContent: portrait,
+                  portraitHint: hint, topSafeInset: topSafeInset)
     }
 
-    static func dismantleUIView(_ uiView: DanmakuHostView, coordinator _: ()) {
-        DanmakuTapCoordinator.shared.detachRenderer(uiView.controller)
-        PlayerViewModel.shared.detachDanmakuSink(uiView.controller)
-        uiView.controller.teardown()
+    func detach() {
+        guard bound else { return }
+        bound = false
+        revision &+= 1
+        let renderer = host.controller
+        DanmakuTapCoordinator.shared.detachRenderer(renderer)
+        player?.detachDanmakuSink(renderer)
+        player = nil
+        renderer.teardown()
+    }
+
+    private var resolution = ""
+    private var isPortraitContent = false
+    private var portraitHint: Bool?
+    private var topSafeInset: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        addSubview(host)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(scaleMode: VideoScaleMode, resolution: String, isPortraitContent: Bool,
+                   portraitHint: Bool?, topSafeInset: CGFloat) {
+        host.scaleMode = scaleMode
+        self.resolution = resolution
+        self.isPortraitContent = isPortraitContent
+        self.portraitHint = portraitHint
+        self.topSafeInset = topSafeInset.isFinite ? topSafeInset : 0
+        setNeedsLayout()
+    }
+
+    static func topInsetViewportHeight(totalHeight: CGFloat, topSafeInset: CGFloat) -> CGFloat {
+        let clampedTop = min(max(0, topSafeInset), max(0, totalHeight - 1))
+        return max(0, totalHeight - clampedTop)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let height = Self.topInsetViewportHeight(totalHeight: bounds.height, topSafeInset: topSafeInset)
+        let top = bounds.height - height
+        host.picture = PlayerDanmakuPicture.rect(
+            in: bounds.size, scaleMode: host.scaleMode, resolution: resolution,
+            isPortraitContent: isPortraitContent, portraitHint: portraitHint
+        ).offsetBy(dx: 0, dy: -top)
+        host.frame = CGRect(x: 0, y: top, width: bounds.width, height: height)
+        host.syncBounds()
     }
 }
 

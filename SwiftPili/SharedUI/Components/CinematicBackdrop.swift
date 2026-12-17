@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 
 struct CinematicBackdropMaskStop: Equatable, Sendable {
     let location: CGFloat
@@ -180,119 +179,12 @@ struct CinematicBackdropEnvelope: Equatable, Sendable {
     }
 }
 
-struct CinematicBackdrop: View {
+@MainActor
+struct CinematicBackdrop {
     let coverURL: String?
     var player: PlayerViewModel?
     var ownerLease: PlayerOwnerLease?
     var isRouteActive = false
-    var inlinePlayerHeight: CGFloat? = nil
-
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    private static let crossFadeDuration = 1.05
-    private static let horizontalOverscan: CGFloat = 1.38
-    private static let blurBleedMargin: CGFloat = 48
-
-    var body: some View {
-        GeometryReader { outerProxy in
-            let safeTop = max(outerProxy.safeAreaInsets.top, 48)
-            ZStack(alignment: .top) {
-                PlayerAmbientPolicy.groundColor
-                GeometryReader { proxy in
-                    let envelope = CinematicBackdropEnvelope.make(
-                        for: proxy.size,
-                        safeTop: safeTop,
-                        inlinePlayerHeight: inlinePlayerHeight
-                    )
-                    ZStack(alignment: .top) {
-                        if !reduceTransparency, let source = sourceForDisplay {
-                            let expandedWidth = proxy.size.width * Self.horizontalOverscan + Self.blurBleedMargin * 2
-                            let expandedHeight = envelope.height + Self.blurBleedMargin * 2
-                            ZStack {
-                                PlayerAmbientArtworkView(
-                                    source: source,
-                                    crossFadeDuration: Self.crossFadeDuration
-                                )
-                                    .scaleEffect(
-                                        x: scale(
-                                            expandedWidth,
-                                            source: PlayerAmbientPolicy.analysisBox.width
-                                        ),
-                                        y: scale(
-                                            expandedHeight,
-                                            source: PlayerAmbientPolicy.analysisBox.height
-                                        )
-                                    )
-                                    .frame(width: expandedWidth, height: expandedHeight)
-                                AmbientLiveLayerView()
-                                    .frame(width: expandedWidth, height: expandedHeight)
-                            }
-                            .saturation(PlayerAmbientPolicy.saturation)
-                            .blur(radius: CinematicBackdropEnvelope.unifiedBlurRadius, opaque: false)
-                            .frame(width: proxy.size.width, height: envelope.height)
-                            .clipped()
-                            .mask {
-                                Canvas { context, size in
-                                    let rect = CGRect(origin: .zero, size: size)
-                                    let path = Path(rect)
-                                    context.fill(
-                                        path,
-                                        with: .linearGradient(
-                                            Gradient(stops: envelope.verticalStops.map {
-                                                .init(color: .white.opacity($0.opacity), location: $0.location)
-                                            }),
-                                            startPoint: CGPoint(x: size.width * 0.5, y: 0),
-                                            endPoint: CGPoint(x: size.width * 0.5, y: size.height)
-                                        )
-                                    )
-                                    context.blendMode = .destinationIn
-                                    let centerX = size.width * 0.5
-                                    let centerY = size.height * envelope.playerCenterFraction
-                                    let radiusX = max(1, envelope.radialRadiusX)
-                                    let radiusY = max(1, envelope.radialRadiusY)
-                                    let scaleY = radiusY / radiusX
-                                    context.translateBy(x: centerX, y: centerY)
-                                    context.scaleBy(x: 1, y: scaleY)
-                                    context.translateBy(x: -centerX, y: -centerY)
-                                    let inverseRect = CGRect(
-                                        x: 0,
-                                        y: centerY - centerY / scaleY,
-                                        width: size.width,
-                                        height: size.height / scaleY
-                                    )
-                                    context.fill(
-                                        Path(inverseRect),
-                                        with: .radialGradient(
-                                            Gradient(stops: envelope.radialStops.map {
-                                                .init(color: .white.opacity($0.opacity), location: $0.location)
-                                            }),
-                                            center: CGPoint(x: centerX, y: centerY),
-                                            startRadius: 12,
-                                            endRadius: radiusX
-                                        )
-                                    )
-                                }
-                            }
-                            .opacity(PlayerAmbientPolicy.unifiedOpacity(isIncreasedContrast: contrast == .increased))
-                            .transition(.opacity)
-                        }
-                    }
-                    .animation(
-                        (reduceMotion || !isRouteActive) ? nil : .easeInOut(duration: 0.45),
-                        value: sourceForDisplay != nil
-                    )
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
-                    .clipped()
-                }
-            }
-            .ignoresSafeArea()
-        }
-        .environment(\.colorScheme, .dark)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
 
     private var isLiveAmbientEligible: Bool {
         guard isRouteActive, let player, let ownerLease else { return false }
@@ -301,7 +193,7 @@ struct CinematicBackdrop: View {
             && ExperimentalSettingsPolicy.isAllowed(.ambient)
     }
 
-    private var sourceForDisplay: PlayerAmbientSource? {
+    var sourceForDisplay: PlayerAmbientSource? {
         guard isLiveAmbientEligible, let player else { return nil }
         if let source = player.ambientSource {
             return source
@@ -309,10 +201,5 @@ struct CinematicBackdrop: View {
         guard let cover = coverURL.flatMap(PlayerAmbientStoryboardFrame.normalizedURL)
             ?? player.ambientCoverURL else { return nil }
         return PlayerAmbientSource(artwork: PlayerAmbientArtwork(url: cover), fallbackCover: cover)
-    }
-
-    private func scale(_ dimension: CGFloat, source: CGFloat) -> CGFloat {
-        guard dimension.isFinite, dimension > 0 else { return 1 }
-        return dimension / source
     }
 }

@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
     case appearanceLayout
@@ -10,10 +10,6 @@ enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
     case diagnosticsAbout
 
     var id: String { rawValue }
-
-    var titleKey: LocalizedStringKey {
-        LocalizedStringKey(englishTitle)
-    }
 
     var englishTitle: String {
         switch self {
@@ -52,18 +48,6 @@ enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .communityPrivacy: "shield.lefthalf.filled"
         case .networkStorage: "network"
         case .diagnosticsAbout: "wrench.and.screwdriver.fill"
-        }
-    }
-
-    var iconTint: Color {
-        switch self {
-        case .appearanceLayout: .indigo
-        case .playbackBehavior: .blue
-        case .overlaysHub: .teal
-        case .avHaptics: .purple
-        case .communityPrivacy: .orange
-        case .networkStorage: .green
-        case .diagnosticsAbout: .gray
         }
     }
 }
@@ -267,6 +251,16 @@ private extension SettingsSearchCatalog {
             keywords: ["home", "layout", "grid", "list", "feed", "column", "首页", "排布", "布局", "网格", "列表", "双列", "单列"]
         ),
         SettingsSearchEntry(
+            id: "appearance.homeHero",
+            category: .appearanceLayout,
+            titleKey: "Show Large First Video Card",
+            chineseTitle: "首页首条视频显示大卡片",
+            sectionTitleKey: "Feed & Layout",
+            sectionChineseTitle: "首页与封面布局",
+            symbol: "rectangle.topthird.inset.filled",
+            keywords: ["hero", "featured", "推荐", "首张", "大卡片", "大图"]
+        ),
+        SettingsSearchEntry(
             id: "appearance.homeChannels",
             category: .appearanceLayout,
             titleKey: "Customize Home Channels",
@@ -377,7 +371,37 @@ private extension SettingsSearchCatalog {
             sectionTitleKey: "Playback Behavior",
             sectionChineseTitle: "播放行为",
             symbol: "repeat",
-            keywords: ["order", "loop", "repeat", "next", "pause", "speed", "rate", "倍速", "播完", "循环", "连播", "自动播放", "暂停"]
+            keywords: ["order", "loop", "repeat", "next", "pause", "播完", "循环", "连播", "自动播放", "暂停"]
+        ),
+        SettingsSearchEntry(
+            id: "playback.minimumSpeed",
+            category: .playbackBehavior,
+            titleKey: "Minimum Speed",
+            chineseTitle: "最低倍速",
+            sectionTitleKey: "Playback Speed Options",
+            sectionChineseTitle: "倍速选项",
+            symbol: "tortoise",
+            keywords: ["rate", "range", "slow", "0.5", "慢放", "倍速范围", "最小倍速", "倍速下限", "播放速度"]
+        ),
+        SettingsSearchEntry(
+            id: "playback.maximumSpeed",
+            category: .playbackBehavior,
+            titleKey: "Maximum Speed",
+            chineseTitle: "最高倍速",
+            sectionTitleKey: "Playback Speed Options",
+            sectionChineseTitle: "倍速选项",
+            symbol: "hare",
+            keywords: ["rate", "range", "fast", "3x", "快放", "倍速范围", "最大倍速", "倍速上限", "播放速度"]
+        ),
+        SettingsSearchEntry(
+            id: "playback.reverse",
+            category: .playbackBehavior,
+            titleKey: "Show Reverse Playback",
+            chineseTitle: "显示倒放选项",
+            sectionTitleKey: "Playback Speed Options",
+            sectionChineseTitle: "倍速选项",
+            symbol: "backward",
+            keywords: ["backwards", "negative", "倒播", "倒放", "反向播放", "负倍速"]
         ),
         SettingsSearchEntry(
             id: "playback.portraitMode",
@@ -427,7 +451,7 @@ private extension SettingsSearchCatalog {
             sectionTitleKey: "Playback Behavior",
             sectionChineseTitle: "播放行为",
             symbol: "clock.arrow.circlepath",
-            keywords: ["resume", "position", "history", "progress", "continue", "speed", "续播", "上次进度", "继续播放", "记忆进度", "倍速"]
+            keywords: ["resume", "position", "history", "progress", "continue", "续播", "上次进度", "继续播放", "记忆进度"]
         ),
         SettingsSearchEntry(
             id: "playback.skipIntro",

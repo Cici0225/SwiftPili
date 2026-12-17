@@ -20,6 +20,7 @@ extension PlayerViewModel {
     }
 
     func handleDidEnterBackground() {
+        if reversePlayback != nil { pause() }
         protectPendingBackgroundPlayback()
         reconcileAmbientStoryboard(allowWork: false)
         deferStreamRecoveryForBackground()

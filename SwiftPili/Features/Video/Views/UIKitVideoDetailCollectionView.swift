@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 // MARK: - Pure Value Models for Zero-Hosting Video Detail Collection View
@@ -19,6 +18,8 @@ enum UIKitVideoRelatedState: Equatable {
             return zip(a, b).allSatisfy { l, r in
                 l.bvid == r.bvid && l.aid == r.aid && l.title == r.title
                     && l.pic == r.pic && l.stat.view == r.stat.view && l.duration == r.duration
+                    && l.mobileCoverURL == r.mobileCoverURL && l.owner.mid == r.owner.mid
+                    && l.owner.name == r.owner.name && l.owner.face == r.owner.face
             }
         default:
             return false
@@ -27,6 +28,18 @@ enum UIKitVideoRelatedState: Equatable {
 }
 
 enum UIKitVideoDetailHeaderRow: Equatable {
+    struct TagSignature: Equatable {
+        let id: String
+        let name: String
+        let jump: String?
+
+        init(_ tag: VideoTag) {
+            id = tag.id
+            name = tag.tagName
+            jump = tag.jumpUrl
+        }
+    }
+
     struct MusicTagSignature: Equatable {
         let tagID: String
         let tagName: String
@@ -37,12 +50,12 @@ enum UIKitVideoDetailHeaderRow: Equatable {
     case skeleton(previewTitle: String, previewOwnerName: String)
     case titleStats(UIKitVideoTitleStatsCell.Model)
     case creatorActions(UIKitVideoCreatorActionsCell.Model)
-    case jointCreators(staffSignature: [Int], count: Int, horizontalInset: CGFloat)
+    case jointCreators(staffSignature: [VideoInfo.StaffMember], horizontalInset: CGFloat)
     case description(
         descSignature: String,
         descLinks: [String: URL],
         musicTags: [MusicTagSignature],
-        tagIDs: [String],
+        tags: [TagSignature],
         horizontalInset: CGFloat
     )
     case partsBar(UIKitVideoDockedEpisodeBarCell.Model)
@@ -63,51 +76,7 @@ struct UIKitVideoDetailHeaderPayload {
 
 // MARK: - Pure UIKit Video Detail Collection View (0 UIHostingController)
 
-/// 100% pure UIKit `UICollectionView` backing `VideoDetailView`'s compact detail page.
-/// Contains ZERO `UIHostingController` and ZERO `UIHostingConfiguration` nesting:
-/// - Section 0: Pure UIKit metadata cells (title/stats/AI summary, creator/actions + triple combo,
-///   joint creators, expandable description + tags, parts bar, UGC collection bar, hot comments card)
-/// - Section 1: Pure UIKit 2/3-column related videos grid (`UIKitGridVideoCell` / `UIKitGridSkeletonCell`)
-///   with native `UIContextMenuConfiguration`.
-struct UIKitVideoDetailCollectionView: UIViewControllerRepresentable {
-    let topInset: CGFloat
-    let fadeTopInset: CGFloat
-    let bottomSpacer: CGFloat
-    let horizontalInset: CGFloat
-    let scrollToTopTrigger: Int
-    let headerRows: [UIKitVideoDetailHeaderRow]
-    let headerPayload: UIKitVideoDetailHeaderPayload
-    let relatedState: UIKitVideoRelatedState
-    let coverPresentation: CoverPresentation
-    let onScrollOffset: (CGFloat) -> Void
-    let onSelectVideo: (VideoRouteTarget) -> Void
-    let actions: UIKitVideoDetailActions
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeUIViewController(context: Context) -> VideoDetailCollectionViewController {
-        VideoDetailCollectionViewController()
-    }
-
-    func updateUIViewController(_ controller: VideoDetailCollectionViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            topInset: topInset,
-            fadeTopInset: fadeTopInset,
-            bottomSpacer: bottomSpacer,
-            horizontalInset: horizontalInset,
-            scrollToTopTrigger: scrollToTopTrigger,
-            headerRows: headerRows,
-            headerPayload: headerPayload,
-            relatedState: relatedState,
-            coverPresentation: coverPresentation,
-            onScrollOffset: onScrollOffset,
-            onSelectVideo: onSelectVideo,
-            actions: actions
-        )
-    }
-}
-
+/// Section 0 contains metadata. Section 1 is a grid on phones and a shelf on wide stages.
 @MainActor
 final class VideoDetailCollectionViewController: UIViewController,
     UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching
@@ -124,6 +93,10 @@ final class VideoDetailCollectionViewController: UIViewController,
     private var collectionViewTopConstraint: NSLayoutConstraint!
     private var appliedClipTop: CGFloat = 0
     private let prefetchCoordinator = UIKitPrefetchCoordinator()
+    private var presentation: DetailStagePresentation?
+    private var onHeroHeight: ((CGFloat) -> Void)?
+    private var reportedHeight: CGFloat = 0
+    private let fade = CAGradientLayer()
 
     private var topInset: CGFloat = 0
     private var fadeTopInset: CGFloat = 0
@@ -230,11 +203,31 @@ final class VideoDetailCollectionViewController: UIViewController,
         prefetchCoordinator.cancelAll()
     }
 
+    func detach() {
+        prefetchCoordinator.cancelAll()
+        onScrollOffset = nil
+        onHeroHeight = nil
+        onSelectVideo = nil
+        actions = nil
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
 
         let width = collectionView.bounds.width
         guard width > 1 else { return }
+        if let presentation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            fade.frame = view.bounds
+            fade.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
+            fade.startPoint = CGPoint(x: 0.5, y: appliedClipTop / max(1, view.bounds.height))
+            fade.endPoint = CGPoint(x: 0.5, y: (appliedClipTop + DetailStageLayout.contentGap(for: presentation)) / max(1, view.bounds.height))
+            view.layer.mask = fade
+            CATransaction.commit()
+        } else {
+            view.layer.mask = nil
+        }
         let hadInitialWidth = lastLayoutWidth > 1
         let widthChanged = abs(width - lastLayoutWidth) > 1
         let newColumns = Self.columnCount(for: width)
@@ -288,6 +281,8 @@ final class VideoDetailCollectionViewController: UIViewController,
     }
 
     func update(
+        presentation: DetailStagePresentation?,
+        onHeroHeight: @escaping (CGFloat) -> Void,
         topInset: CGFloat,
         fadeTopInset: CGFloat,
         bottomSpacer: CGFloat,
@@ -302,6 +297,15 @@ final class VideoDetailCollectionViewController: UIViewController,
         actions: UIKitVideoDetailActions
     ) {
         loadViewIfNeeded()
+        let presentationChanged = self.presentation != presentation
+        self.presentation = presentation
+        self.onHeroHeight = onHeroHeight
+        if presentationChanged {
+            reportedHeight = 0
+            lastReportedOffset = .nan
+            collectionView.showsVerticalScrollIndicator = presentation == nil
+            view.setNeedsLayout()
+        }
         self.onScrollOffset = onScrollOffset
         self.onSelectVideo = onSelectVideo
         self.actions = actions
@@ -322,7 +326,7 @@ final class VideoDetailCollectionViewController: UIViewController,
             self.horizontalInset = horizontalInset
             horizontalInsetChanged = true
         }
-        let layoutChanged = horizontalInsetChanged
+        let layoutChanged = horizontalInsetChanged || presentationChanged
         if abs(self.bottomSpacer - bottomSpacer) > 0.5 {
             self.bottomSpacer = bottomSpacer
             if abs(collectionView.contentInset.bottom - bottomSpacer) > 0.5 {
@@ -332,10 +336,9 @@ final class VideoDetailCollectionViewController: UIViewController,
         }
 
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        if topInsetChanged || fadeChanged || !hasAppliedInitialTopInset {
-            // Hardware GPU scissor clip at the bottom edge of the inline player (0.00ms, zero offscreen FBO,
-            // and leaves CinematicBackdrop 100% undisturbed in the contentTopGap strip).
-            let nextClipTop = max(0, self.fadeTopInset - DetailPlayerGeometry.contentTopGap)
+        if topInsetChanged || fadeChanged || presentationChanged || !hasAppliedInitialTopInset {
+            let gap = presentation.map { DetailStageLayout.contentGap(for: $0) } ?? DetailPlayerGeometry.contentTopGap
+            let nextClipTop = max(0, self.fadeTopInset - gap)
             let previousClipTop = appliedClipTop
             let nextContentTopInset = max(0, self.topInset - nextClipTop)
             let previousContentTopInset = collectionView.contentInset.top
@@ -361,9 +364,9 @@ final class VideoDetailCollectionViewController: UIViewController,
                     self.collectionView.contentInset.top = nextContentTopInset
                     self.collectionView.verticalScrollIndicatorInsets.top = nextContentTopInset
                 }
-                if wasAtRestingTop {
+                if wasAtRestingTop || presentationChanged {
                     self.collectionView.contentOffset = CGPoint(x: 0, y: -nextContentTopInset)
-                } else if abs(deltaClip) > 0.5 {
+                } else if presentation == nil && abs(deltaClip) > 0.5 {
                     // Preserve exact visual position and scroll offset invariant while player condenses/expands.
                     self.collectionView.contentOffset.y += deltaClip
                 }
@@ -410,7 +413,7 @@ final class VideoDetailCollectionViewController: UIViewController,
             return false
         }()
 
-        if headerChanged && relatedChanged {
+        if presentationChanged || (headerChanged && relatedChanged) {
             prefetchCoordinator.cancelAll()
             let shouldCrossfade = !reduceMotion && ((wasHeaderSkeleton && isHeaderLoaded) || (wasRelatedPlaceholder && isRelatedLoaded))
             if shouldCrossfade {
@@ -492,7 +495,10 @@ final class VideoDetailCollectionViewController: UIViewController,
         to new: UIKitVideoDetailHeaderRow
     ) -> Bool {
         switch (old, new) {
-        case (.creatorActions, .creatorActions), (.jointCreators, .jointCreators):
+        case (.creatorActions(let a), .creatorActions(let b)):
+            return a.presentation != b.presentation || a.singleRow != b.singleRow || a.heroTitle?.title != b.heroTitle?.title
+                || a.heroEpisode != b.heroEpisode
+        case (.jointCreators, .jointCreators):
             return false
         case (.titleStats(let a), .titleStats(let b)):
             return a.title != b.title
@@ -651,6 +657,22 @@ final class VideoDetailCollectionViewController: UIViewController,
                 }
             )
         case (let c as UIKitVideoCreatorActionsCell, .creatorActions(let model)):
+            c.onToggleTitle = { [weak self] in self?.actions?.onToggleDescription() }
+            c.onOpenEpisodes = { [weak self] in
+                guard let episode = model.heroEpisode else { return }
+                if episode.isCollection { self?.actions?.onOpenSeasonSheet() }
+                else { self?.actions?.onOpenPartsSheet() }
+            }
+            c.onComments = { [weak self] in self?.actions?.onOpenComments() }
+            c.onHeroHeight = { [weak self, weak c] height in
+                Task { @MainActor in
+                    guard let self, self.presentation == .hero, let c,
+                          self.collectionView.indexPath(for: c)?.item == 0,
+                          abs(c.bounds.height - height) < 1, abs(self.reportedHeight - height) >= 1 else { return }
+                    self.reportedHeight = height
+                    self.onHeroHeight?(height)
+                }
+            }
             c.configure(
                 model: model,
                 animated: animated,
@@ -735,6 +757,10 @@ final class VideoDetailCollectionViewController: UIViewController,
     }
 
     private func cardColumnWidth(for containerWidth: CGFloat) -> CGFloat {
+        if presentation != nil {
+            return containerWidth >= VideoDetailLayoutMetrics.compactCapsuleMinimumWidth
+                ? VideoDetailLayoutMetrics.shelfCardWidth : VideoDetailLayoutMetrics.phoneShelfCardWidth
+        }
         let count = Self.columnCount(for: containerWidth)
         return FeedColumnPolicy.columnWidth(
             availableWidth: max(0, containerWidth - horizontalInset * 2),
@@ -770,7 +796,8 @@ final class VideoDetailCollectionViewController: UIViewController,
                 return layoutSection
 
             case .related:
-                let count = Self.columnCount(for: containerWidth)
+                let shelf = self.presentation != nil
+                let count = shelf ? 1 : Self.columnCount(for: containerWidth)
                 let spacing: CGFloat = UIKitFeedLayoutMetrics.gridColumnSpacing
                 let colWidth = self.cardColumnWidth(for: containerWidth)
                 let coverHeight = self.coverPresentation.height(forWidth: max(1, colWidth))
@@ -785,7 +812,7 @@ final class VideoDetailCollectionViewController: UIViewController,
                 )
                 let item = NSCollectionLayoutItem(layoutSize: itemSize)
                 let groupSize = NSCollectionLayoutSize(
-                    widthDimension: .fractionalWidth(1.0),
+                    widthDimension: shelf ? .absolute(colWidth) : .fractionalWidth(1.0),
                     heightDimension: .absolute(exactCardHeight)
                 )
                 let group = NSCollectionLayoutGroup.horizontal(
@@ -796,7 +823,8 @@ final class VideoDetailCollectionViewController: UIViewController,
                 group.interItemSpacing = .fixed(spacing)
 
                 let layoutSection = NSCollectionLayoutSection(group: group)
-                layoutSection.interGroupSpacing = UIKitFeedLayoutMetrics.gridRowSpacing
+                layoutSection.interGroupSpacing = shelf ? 16 : UIKitFeedLayoutMetrics.gridRowSpacing
+                if shelf { layoutSection.orthogonalScrollingBehavior = .continuous }
                 let hasItems = self.relatedItemCount > 0
                 layoutSection.contentInsets = NSDirectionalEdgeInsets(
                     top: hasItems ? 10 : 0,
@@ -830,7 +858,8 @@ final class VideoDetailCollectionViewController: UIViewController,
     }
 
     private func reportScrollOffsetIfNeeded() {
-        let offset = -(collectionView.contentOffset.y + collectionView.contentInset.top)
+        let distance = collectionView.contentOffset.y + collectionView.contentInset.top
+        let offset = presentation == nil ? -distance : distance
         if lastReportedOffset.isNaN || abs(offset - lastReportedOffset) >= 0.5 || (offset == 0 && lastReportedOffset != 0) {
             lastReportedOffset = offset
             onScrollOffset?(offset)
@@ -874,118 +903,20 @@ final class VideoDetailCollectionViewController: UIViewController,
     }
 
     private func headerCell(for indexPath: IndexPath) -> UICollectionViewCell {
-        guard indexPath.item < headerRows.count else { return UICollectionViewCell() }
         let row = headerRows[indexPath.item]
-
-        switch row {
-        case .unavailable(let symbol, let title, let message, let isRetryable):
-            guard let cell = collectionView.dequeueReusableCell(
-                withReuseIdentifier: UIKitVideoUnavailableCell.reuseIdentifier,
-                for: indexPath
-            ) as? UIKitVideoUnavailableCell else { return UICollectionViewCell() }
-            cell.configure(symbolName: symbol, title: title, message: message, isRetryable: isRetryable) { [weak self] in
-                self?.actions?.onRetry()
-            }
-            return cell
-
-        case .skeleton(let previewTitle, let previewOwnerName):
-            guard let cell = collectionView.dequeueReusableCell(
-                withReuseIdentifier: UIKitVideoHeaderSkeletonCell.reuseIdentifier,
-                for: indexPath
-            ) as? UIKitVideoHeaderSkeletonCell else { return UICollectionViewCell() }
-            cell.configure(previewTitle: previewTitle, previewOwnerName: previewOwnerName)
-            return cell
-
-        case .titleStats(let model):
-            guard let cell = collectionView.dequeueReusableCell(
-                withReuseIdentifier: UIKitVideoTitleStatsCell.reuseIdentifier,
-                for: indexPath
-            ) as? UIKitVideoTitleStatsCell else { return UICollectionViewCell() }
-            cell.configure(
-                model: model,
-                onToggleDescription: { [weak self] in self?.actions?.onToggleDescription() },
-                onOpenAISummary: { [weak self] in
-                    guard let self, let info = self.headerPayload.info else { return }
-                    self.actions?.onOpenAISummary(info, self.headerPayload.cid)
-                }
-            )
-            return cell
-
-        case .creatorActions(let model):
-            guard let cell = collectionView.dequeueReusableCell(
-                withReuseIdentifier: UIKitVideoCreatorActionsCell.reuseIdentifier,
-                for: indexPath
-            ) as? UIKitVideoCreatorActionsCell else { return UICollectionViewCell() }
-            cell.configure(
-                model: model,
-                onOpenUser: { [weak self] in self?.actions?.onOpenUser(model.ownerMid) },
-                onToggleFollow: { [weak self] in self?.actions?.onToggleFollow() },
-                onToggleLike: { [weak self] in self?.actions?.onToggleLike() },
-                onTripleCombo: { [weak self] in self?.actions?.onTripleCombo() },
-                onTapCoin: { [weak self, weak cell] in self?.handleCoinTap(sourceView: cell?.coinAnchorView) },
-                onTapFavorite: { [weak self] in self?.actions?.onPresentFavorite() },
-                onTapShare: { [weak self] in
-                    guard let self, let info = self.headerPayload.info else { return }
-                    self.actions?.onShare(info)
-                },
-                onToggleWatchLater: { [weak self] in self?.actions?.onToggleWatchLater() }
-            )
-            return cell
-
-        case .jointCreators:
-            guard let cell = collectionView.dequeueReusableCell(
-                withReuseIdentifier: UIKitVideoJointCreatorsCell.reuseIdentifier,
-                for: indexPath
-            ) as? UIKitVideoJointCreatorsCell else { return UICollectionViewCell() }
-            cell.configure(
-                staff: headerPayload.staff,
-                horizontalInset: horizontalInset,
-                onOpenUser: { [weak self] mid in self?.actions?.onOpenUser(mid) }
-            )
-            return cell
-
-        case .description:
-            guard let cell = collectionView.dequeueReusableCell(
-                withReuseIdentifier: UIKitVideoDescriptionCell.reuseIdentifier,
-                for: indexPath
-            ) as? UIKitVideoDescriptionCell else { return UICollectionViewCell() }
-            cell.configure(
-                desc: headerPayload.desc,
-                descLinks: headerPayload.descLinks,
-                musicTags: headerPayload.musicTags,
-                normalTags: headerPayload.normalTags,
-                horizontalInset: horizontalInset,
-                onToggleCollapse: { [weak self] in self?.actions?.onToggleDescription() },
-                onOpenURL: { [weak self] url in self?.actions?.onOpenURL(url) },
-                onSelectMusic: { [weak self] dest in self?.actions?.onSelectMusic(dest) },
-                onSelectTag: { [weak self] tag in self?.actions?.onSelectTag(tag) }
-            )
-            return cell
-
-        case .partsBar(let model):
-            guard let cell = collectionView.dequeueReusableCell(
-                withReuseIdentifier: UIKitVideoDockedEpisodeBarCell.reuseIdentifier,
-                for: indexPath
-            ) as? UIKitVideoDockedEpisodeBarCell else { return UICollectionViewCell() }
-            cell.configure(model: model) { [weak self] in self?.actions?.onOpenPartsSheet() }
-            return cell
-
-        case .seasonBar(let model):
-            guard let cell = collectionView.dequeueReusableCell(
-                withReuseIdentifier: UIKitVideoDockedEpisodeBarCell.reuseIdentifier,
-                for: indexPath
-            ) as? UIKitVideoDockedEpisodeBarCell else { return UICollectionViewCell() }
-            cell.configure(model: model) { [weak self] in self?.actions?.onOpenSeasonSheet() }
-            return cell
-
-        case .hotComments(let model):
-            guard let cell = collectionView.dequeueReusableCell(
-                withReuseIdentifier: UIKitVideoHotCommentsCardCell.reuseIdentifier,
-                for: indexPath
-            ) as? UIKitVideoHotCommentsCardCell else { return UICollectionViewCell() }
-            cell.configure(model: model) { [weak self] in self?.actions?.onOpenComments() }
-            return cell
+        let identifier: String = switch row {
+        case .unavailable: UIKitVideoUnavailableCell.reuseIdentifier
+        case .skeleton: UIKitVideoHeaderSkeletonCell.reuseIdentifier
+        case .titleStats: UIKitVideoTitleStatsCell.reuseIdentifier
+        case .creatorActions: UIKitVideoCreatorActionsCell.reuseIdentifier
+        case .jointCreators: UIKitVideoJointCreatorsCell.reuseIdentifier
+        case .description: UIKitVideoDescriptionCell.reuseIdentifier
+        case .partsBar, .seasonBar: UIKitVideoDockedEpisodeBarCell.reuseIdentifier
+        case .hotComments: UIKitVideoHotCommentsCardCell.reuseIdentifier
         }
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: identifier, for: indexPath)
+        reconfigureHeaderCell(cell, with: row, animated: false)
+        return cell
     }
 
     private func relatedCell(for indexPath: IndexPath) -> UICollectionViewCell {
@@ -1238,290 +1169,23 @@ final class VideoDetailCollectionViewController: UIViewController,
     }
 }
 
-// MARK: - Horizontal Related Shelf (Wide / iPad Layout)
-
-struct UIKitVideoRelatedShelfView: UIViewControllerRepresentable {
-    let relatedState: UIKitVideoRelatedState
-    let cardWidth: CGFloat
-    let horizontalInset: CGFloat
-    let coverPresentation: CoverPresentation
-    let onSelectVideo: (VideoRouteTarget) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeUIViewController(context: Context) -> VideoRelatedShelfViewController {
-        VideoRelatedShelfViewController()
-    }
-
-    func updateUIViewController(_ controller: VideoRelatedShelfViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            relatedState: relatedState,
-            cardWidth: cardWidth,
-            horizontalInset: horizontalInset,
-            coverPresentation: coverPresentation,
-            onSelectVideo: onSelectVideo
-        )
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: VideoRelatedShelfViewController, context: Context) -> CGSize? {
-        let width = proposal.width ?? uiViewController.view.bounds.width
-        let height = uiViewController.estimatedShelfHeight(cardWidth: cardWidth, coverPresentation: coverPresentation)
-        return CGSize(width: width.isFinite && width > 0 ? width : 320, height: height)
-    }
-}
-
-@MainActor
-final class VideoRelatedShelfViewController: UIViewController,
-    UICollectionViewDataSource, UICollectionViewDelegate
-{
-    private static let videoCellID = "ShelfGridVideoCell"
-    private static let skeletonCellID = "ShelfGridSkeletonCell"
-
-    private var collectionView: UICollectionView!
-    private var relatedState: UIKitVideoRelatedState = .empty
-    private var cardWidth: CGFloat = VideoDetailLayoutMetrics.shelfCardWidth
-    private var horizontalInset: CGFloat = 16
-    private var coverPresentation: CoverPresentation = CoverPresentationStore.shared.presentation
-    private var lastContentSignature: [String] = []
-    private var onSelectVideo: ((VideoRouteTarget) -> Void)?
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .clear
-
-        let layout = UICollectionViewFlowLayout()
-        layout.scrollDirection = .horizontal
-        layout.minimumLineSpacing = 16
-        layout.minimumInteritemSpacing = 16
-
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        collectionView.backgroundColor = .clear
-        collectionView.scrollsToTop = false
-        collectionView.showsHorizontalScrollIndicator = false
-        collectionView.showsVerticalScrollIndicator = false
-        collectionView.contentInsetAdjustmentBehavior = .never
-        collectionView.dataSource = self
-        collectionView.delegate = self
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
-
-        collectionView.register(UIKitGridVideoCell.self, forCellWithReuseIdentifier: Self.videoCellID)
-        collectionView.register(UIKitGridSkeletonCell.self, forCellWithReuseIdentifier: Self.skeletonCellID)
-
-        view.addSubview(collectionView)
-        NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-    }
-
-    func estimatedShelfHeight(cardWidth: CGFloat, coverPresentation: CoverPresentation) -> CGFloat {
-        let coverHeight = coverPresentation.size(width: max(1, cardWidth)).height
-        let titleFont = UIKitFeedFont.font(for: .cardTitle, weight: .medium, traitCollection: traitCollection)
-        let metaFont = UIKitFeedFont.font(for: .cardMeta, traitCollection: traitCollection)
-        return ceil(coverHeight + 6 + titleFont.lineHeight * 2 + 4 + metaFont.lineHeight + 6)
-    }
-
-    func update(
-        relatedState: UIKitVideoRelatedState,
-        cardWidth: CGFloat,
-        horizontalInset: CGFloat,
-        coverPresentation: CoverPresentation,
-        onSelectVideo: @escaping (VideoRouteTarget) -> Void
-    ) {
-        loadViewIfNeeded()
-        self.onSelectVideo = onSelectVideo
-
-        let changed = self.relatedState != relatedState
-            || abs(self.cardWidth - cardWidth) > 0.5
-            || abs(self.horizontalInset - horizontalInset) > 0.5
-            || self.coverPresentation != coverPresentation
-
-        let nextContentSignature: [String] = switch relatedState {
-        case .content(let videos): videos.prefix(4).map(\.bvid)
-        case .empty, .placeholder: []
-        }
-        let datasetSwitched = !nextContentSignature.isEmpty && nextContentSignature != lastContentSignature
-        if !nextContentSignature.isEmpty {
-            lastContentSignature = nextContentSignature
-        }
-
-        self.relatedState = relatedState
-        self.cardWidth = cardWidth
-        self.horizontalInset = horizontalInset
-        self.coverPresentation = coverPresentation
-
-        if let flow = collectionView.collectionViewLayout as? UICollectionViewFlowLayout {
-            let contentHeight = estimatedShelfHeight(cardWidth: cardWidth, coverPresentation: coverPresentation)
-            if case .placeholder = relatedState {
-                let coverHeight = coverPresentation.size(width: max(1, cardWidth)).height
-                let skeletonHeight = ceil(coverHeight + 42)
-                flow.itemSize = CGSize(width: max(80, cardWidth), height: max(60, skeletonHeight))
-                flow.sectionInset = UIEdgeInsets(
-                    top: 0,
-                    left: horizontalInset,
-                    bottom: max(0, contentHeight - skeletonHeight),
-                    right: horizontalInset
-                )
-            } else {
-                flow.itemSize = CGSize(width: max(80, cardWidth), height: max(100, contentHeight))
-                flow.sectionInset = UIEdgeInsets(top: 0, left: horizontalInset, bottom: 0, right: horizontalInset)
-            }
-        }
-
-        if case .placeholder = relatedState {
-            collectionView.isScrollEnabled = false
-        } else {
-            collectionView.isScrollEnabled = true
-        }
-
-        guard changed else { return }
-        UIView.performWithoutAnimation {
-            collectionView.reloadData()
-            if datasetSwitched {
-                collectionView.setContentOffset(.zero, animated: false)
-            }
-        }
-    }
-
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        switch relatedState {
-        case .empty: 0
-        case .placeholder(let count): count
-        case .content(let videos): videos.count
-        }
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        cellForItemAt indexPath: IndexPath
-    ) -> UICollectionViewCell {
-        switch relatedState {
-        case .empty:
-            return UICollectionViewCell()
-        case .placeholder:
-            guard let cell = collectionView.dequeueReusableCell(
-                withReuseIdentifier: Self.skeletonCellID,
-                for: indexPath
-            ) as? UIKitGridSkeletonCell else {
-                return UICollectionViewCell()
-            }
-            cell.configure(
-                columnWidth: cardWidth,
-                coverPresentation: coverPresentation,
-                accessibilityLabel: nil
-            )
-            return cell
-        case .content(let videos):
-            guard indexPath.item < videos.count,
-                  let cell = collectionView.dequeueReusableCell(
-                      withReuseIdentifier: Self.videoCellID,
-                      for: indexPath
-                  ) as? UIKitGridVideoCell else {
-                return UICollectionViewCell()
-            }
-            let video = videos[indexPath.item]
-            cell.configure(
-                UIKitGridVideoCell.Model(
-                    title: video.title,
-                    sources: VideoCoverSources(
-                        widescreen: video.pic,
-                        fourByThree: video.mobileCoverURL
-                    ),
-                    duration: video.duration,
-                    ownerName: video.owner.name,
-                    viewCount: video.stat.view,
-                    columnWidth: cardWidth,
-                    coverPresentation: coverPresentation
-                )
-            )
-            return cell
-        }
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        willDisplay cell: UICollectionViewCell,
-        forItemAt indexPath: IndexPath
-    ) {
-        if cell is UIKitGridSkeletonCell {
-            VideoDetailCollectionViewController.applySkeletonPulse(to: cell.contentView)
-        }
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        didEndDisplaying cell: UICollectionViewCell,
-        forItemAt indexPath: IndexPath
-    ) {
-        if cell is UIKitGridSkeletonCell {
-            VideoDetailCollectionViewController.removeSkeletonPulse(from: cell.contentView)
-        }
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        guard case .content(let videos) = relatedState, indexPath.item < videos.count else { return }
-        let target = VideoDetailRouteTargetFactory.relatedTarget(for: videos[indexPath.item]).withoutZoom
-        onSelectVideo?(target)
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
-        point: CGPoint
-    ) -> UIContextMenuConfiguration? {
-        guard let indexPath = indexPaths.first,
-              case .content(let videos) = relatedState,
-              indexPath.item < videos.count else { return nil }
-        return VideoDetailCollectionViewController.contextMenuConfiguration(for: videos[indexPath.item])
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        contextMenuConfiguration configuration: UIContextMenuConfiguration,
-        highlightPreviewForItemAt indexPath: IndexPath
-    ) -> UITargetedPreview? {
-        VideoDetailCollectionViewController.makeGridContextMenuPreview(in: collectionView, at: indexPath)
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        contextMenuConfiguration configuration: UIContextMenuConfiguration,
-        dismissalPreviewForItemAt indexPath: IndexPath
-    ) -> UITargetedPreview? {
-        VideoDetailCollectionViewController.makeGridContextMenuPreview(in: collectionView, at: indexPath)
-    }
-}
-
-// MARK: - Related Section Header
-
 @MainActor
 private final class UIKitVideoRelatedHeaderView: UICollectionReusableView {
     static let reuseIdentifier = "UIKitVideoRelatedHeaderView"
-    private let divider = UIView()
     private let titleLabel = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
 
-        divider.backgroundColor = UIColor.separator.withAlphaComponent(0.24)
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(divider)
-
+        titleLabel.accessibilityTraits.insert(.header)
         titleLabel.textColor = .label
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(titleLabel)
 
         NSLayoutConstraint.activate([
-            divider.topAnchor.constraint(equalTo: topAnchor, constant: 22),
-            divider.leadingAnchor.constraint(equalTo: leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
-            divider.heightAnchor.constraint(equalToConstant: UIKitFeedLayoutMetrics.hairlineWidth),
-            titleLabel.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 16),
+            titleLabel.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 16),
             titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
             titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),

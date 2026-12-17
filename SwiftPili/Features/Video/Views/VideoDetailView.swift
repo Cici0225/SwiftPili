@@ -1,54 +1,1578 @@
 import Observation
+import SwiftData
 import SwiftUI
 import UIKit
 
-struct VideoDetailCommentPresentationReader<Content: View>: View {
+final class VideoDetailViewportView: UIView {
+    var report: ((CGSize) -> Void)?
+    private var delivered: CGSize?
+    private var pending: Task<Void, Never>?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        invalidate()
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard report != nil, window != nil, pending == nil, bounds.size != delivered else { return }
+        pending = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            pending = nil
+            guard let window, let report,
+                  let size = Self.acceptedSize(bounds.size, window: window.bounds.size),
+                  size != delivered else { return }
+            delivered = size
+            report(size)
+        }
+    }
+
+    static func acceptedSize(_ size: CGSize, window: CGSize) -> CGSize? {
+        guard size.width.isFinite, size.height.isFinite, size.width > 1, size.height > 1 else { return nil }
+        // The window and the detail column can rotate in different layout passes.
+        if window.width > 1, window.height > 1 {
+            let rotated = abs(size.width - window.height) < 1 && abs(size.height - window.width) < 1
+            let height = rotated ? window.width : window.height
+            guard size.height >= height * 0.78 else { return nil }
+        }
+        return CGSize(width: size.width.rounded(), height: size.height.rounded())
+    }
+
+    func invalidate() {
+        pending?.cancel()
+        pending = nil
+        delivered = nil
+    }
+}
+
+@MainActor
+struct VideoDetailStageConfiguration {
+    let slotWidth: CGFloat?
+    let slotHeight: CGFloat
+    let paging: PortraitDragOffsetBox?
+    let session: PortraitImmersiveFeedSession?
+    let stageSize: CGSize
+    let avatarURL: @MainActor (VideoID) -> String
+    let navigation: PlayerDetailInlineNavigationOverlay?
+    let target: PlayerViewportTarget
+    let configuration: PlayerViewportController.Configuration?
+    let mode: VideoDetailSurfaceView.Mode
+    let radius: CGFloat
+    let motion: AppMotionPreferences
+
+    static func make(
+        lifecycle: VideoRouteLifecycle,
+        player: PlayerViewModel,
+        isImmersiveStage: Bool,
+        stageSize: CGSize,
+        isWideLayout: Bool,
+        wideVideoSize: @autoclosure () -> CGSize,
+        containerWidth: @autoclosure () -> CGFloat,
+        playerVideoHeight: @autoclosure () -> CGFloat,
+        cornerRadius: CGFloat,
+        isActiveVideoRoute: Bool,
+        hostOwnsInlineSurface: @autoclosure () -> Bool,
+        placeholderCoverURL: @autoclosure () -> String?,
+        hasInlineExitChrome: @escaping @MainActor () -> Bool,
+        playerPageNavigation: @autoclosure () -> PlayerPageNavigationActions,
+        immersivePagingSink: @autoclosure () -> PlayerVerticalPagingCoordinator?,
+        immersivePagingNeighboursReachable: @autoclosure () -> Bool,
+        avatarURL: @escaping @MainActor (VideoID) -> String,
+        handleSelectEndedRecommendation: @escaping (PlayerEndedRecommendation) -> Void,
+        playbackSceneID: @autoclosure () -> UUID?,
+        playbackColorScheme: @autoclosure () -> ColorScheme,
+        playbackContrast: @autoclosure () -> ColorSchemeContrast,
+        playbackVerticalSizeClass: @autoclosure () -> UserInterfaceSizeClass?,
+        playbackReduceMotion: @autoclosure () -> Bool,
+        commentReduceTransparency: @autoclosure () -> Bool,
+        motion: AppMotionPreferences
+    ) -> Self {
+        let viewModel = lifecycle.viewModel
+        let screenOwner = lifecycle.screenOwner
+        let viewportTarget = lifecycle.viewportTarget
+        let slotWidth: CGFloat? = if isImmersiveStage {
+            stageSize.width
+        } else if isWideLayout {
+            wideVideoSize().width
+        } else {
+            nil
+        }
+        let slotHeight = isImmersiveStage ? stageSize.height : playerVideoHeight()
+        let viewportSize = isImmersiveStage
+            ? stageSize
+            : CGSize(
+                width: isWideLayout ? wideVideoSize().width : containerWidth(),
+                height: playerVideoHeight()
+            )
+        let effectiveCornerRadius: CGFloat = isImmersiveStage ? 0 : cornerRadius
+        let outgoingStill = !isActiveVideoRoute ? player.outgoingRouteStill(for: screenOwner) : nil
+        let surface: VideoDetailSurfaceView.Mode = isActiveVideoRoute
+            ? (hostOwnsInlineSurface() ? .hosted : .live)
+            : outgoingStill.map(VideoDetailSurfaceView.Mode.still) ?? .cover(placeholderCoverURL())
+        let navigation = isImmersiveStage ? nil : PlayerDetailInlineNavigationOverlay(
+            player: player,
+            isActiveRoute: isActiveVideoRoute,
+            hasInlineExitChrome: hasInlineExitChrome,
+            cornerRadius: effectiveCornerRadius,
+            actions: playerPageNavigation()
+        )
+        let configuration = surface == .live ? VideoDetailPlayerConfigurationInput(
+            owner: screenOwner, viewportTarget: viewportTarget,
+            verticalPagingGestureSink: immersivePagingSink(),
+            pageNavigationActions: playerPageNavigation(),
+            inlineViewportSize: viewportSize, inlineCornerRadius: effectiveCornerRadius,
+            isInlinePortraitImmersive: isImmersiveStage,
+            screenLease: viewModel.playerLease, placeholderCoverURL: placeholderCoverURL(),
+            showsLoadingIndicator: viewModel.error == nil && viewModel.unavailability == nil,
+            relatedVideos: viewModel.relatedVideos,
+            onSelectEndedRecommendation: handleSelectEndedRecommendation,
+            appSceneID: playbackSceneID(), playerColorScheme: playbackColorScheme(),
+            stageContrast: playbackContrast(), verticalSizeClass: playbackVerticalSizeClass(),
+            reduceMotion: playbackReduceMotion(), reduceTransparency: commentReduceTransparency(),
+            motion: motion, session: lifecycle.playbackSession
+        ).makeConfiguration() : nil
+        return Self(slotWidth: slotWidth, slotHeight: slotHeight,
+                    paging: isImmersiveStage ? lifecycle.immersiveDragOffsetBox : nil,
+                    session: isImmersiveStage && immersivePagingNeighboursReachable() ? lifecycle.immersiveFeedSession : nil,
+                    stageSize: stageSize, avatarURL: avatarURL,
+                    navigation: navigation, target: viewportTarget, configuration: configuration, mode: surface,
+                    radius: effectiveCornerRadius, motion: motion)
+    }
+}
+
+@MainActor
+private struct VideoStageUpdate {
+    let environment: AppServiceEnvironment
+    let disablesAnimations: Bool
+    let animated: Bool
+    let animate: (@escaping () -> Void) -> Void
+}
+
+@MainActor
+final class VideoRouteController: UIViewController, UIKitCollectionControllable {
+    private let target: VideoRouteTarget
+    private let position: PlayerRoutePosition?
+    private let lifecycle: VideoRouteLifecycle
+    private var binding: VideoDetailView?
+    private var layout: VideoDetailLayoutController?
+    private let chrome = PlayerDetailChromeController()
+    private let handoff = NativeShellHandoff()
+    private let dismissal = PresentationDismissGestureGate.ProbeView()
+    private var batch: VideoDetailBatchPresenter?
+    private var revision = 0
+    private var appeared = false
+    private var hostActive = true
+    private var hidesStatus = false
+    private var previous: Geometry?
+
+    convenience init(target: VideoRouteTarget, position: PlayerRoutePosition) {
+        self.init(target: target, position: position, lifecycle: VideoDetailView.makeLifecycle(target: target))
+    }
+
+    fileprivate init(target: VideoRouteTarget, position: PlayerRoutePosition?, lifecycle: VideoRouteLifecycle) {
+        self.target = target
+        self.position = position
+        self.lifecycle = lifecycle
+        super.init(nibName: nil, bundle: nil)
+        hidesBottomBarWhenPushed = true
+        navigationItem.largeTitleDisplayMode = .never
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override var prefersStatusBarHidden: Bool { hidesStatus }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.trackDivisionLayout()
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = .black
+        view.tintColor = .label
+        dismissal.isUserInteractionEnabled = false
+        view.addSubview(dismissal)
+        registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self,
+                                 UITraitDisplayScale.self, UITraitPreferredContentSizeCategory.self]) {
+            (owner: VideoRouteController, _: UITraitCollection) in owner.refresh()
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        appeared = true
+        refresh()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        appeared = false
+        handoff.detach()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
+            tearDown()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let layout else { return }
+        let region = view.activeDivision
+        let pane = VideoDetailLayoutMetrics.singlePane(in: view, division: region)
+        layout.view.frame = pane ?? view.bounds
+        layout.view.clipsToBounds = pane != nil
+        let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: pane == nil ? view.safeAreaInsets : layout.view.safeAreaInsets,
+                                                       rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+        if lifecycle.canvas != canvas { lifecycle.canvas = canvas }
+        let divided = VideoDetailLayoutMetrics.DividedViewport(view: view, division: region)
+        if lifecycle.dividedStage != divided { lifecycle.dividedStage = divided }
+        let hover = VideoDetailLayoutMetrics.HoverSplit(bounds: view.bounds, safeArea: view.safeAreaInsets, division: region)
+        if lifecycle.hoverSplit != hover {
+            lifecycle.hoverSplit = hover
+        }
+        if DeviceCapability.requiresPadTopSafeAreaGuard, let window = view.window {
+            let origin = view.convert(view.bounds, to: window).minY
+            let gap = max(0, window.safeAreaInsets.top - max(origin, view.safeAreaInsets.top))
+            if abs(layout.additionalSafeAreaInsets.top - gap) > 0.5 {
+                layout.additionalSafeAreaInsets.top = gap
+            }
+        }
+    }
+
+    func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
+        let active = environment.isActive && environment.isTabSelected
+        guard active != hostActive else { return }
+        hostActive = active
+        guard binding != nil else { return }
+        lifecycle.hostActive = active
+        refresh()
+    }
+
+    func bind(_ input: NativeRouteInput) {
+        bind(VideoDetailView(motion: input.motion, target: target, lifecycle: lifecycle,
+                             routePosition: position, coordinator: input.coordinator,
+                             environment: input.environment, nativeDismiss: input.nativeDismiss))
+    }
+
+    fileprivate func bind(_ detail: VideoDetailView) {
+        binding = detail
+        if lifecycle.hostActive != hostActive { lifecycle.hostActive = hostActive }
+        loadViewIfNeeded()
+        if layout == nil {
+            // Detachment retires the column, its slot probe and ambient artwork.
+            let child = VideoDetailLayoutController()
+            layout = child
+            addChild(child)
+            child.view.frame = view.bounds
+            view.addSubview(child.view)
+            child.didMove(toParent: self)
+        }
+        refresh()
+    }
+
+    private struct Geometry {
+        let size: CGSize
+        let presentation: DetailStagePresentation?
+        let immersive: Bool
+        let height: CGFloat
+        let active: Bool
+    }
+
+    private func stageUpdate(_ state: VideoDetailStageState, covered: Bool) -> VideoStageUpdate {
+        let detail = state.comments.detail
+        let next = Geometry(size: lifecycle.containerMetrics.containerSize,
+                            presentation: state.comments.wide ? detail.stagePresentation : nil,
+                            immersive: state.immersive, height: state.stage.slotHeight, active: state.comments.active)
+        let old = previous
+        previous = next
+        let enabled = appeared && !covered && !detail.motion.reducesGeometry && transitionCoordinator == nil
+        var duration: TimeInterval = 0
+        if enabled, let old, old.size == next.size {
+            if old.active != next.active { duration = 0.2 }
+            else if next.active && old.presentation != next.presentation { duration = 0.45 }
+            else if next.active && old.immersive != next.immersive { duration = 0.32 }
+            else if old.height != next.height && (next.presentation != nil ||
+                DetailDepartureHeightFreezePolicy.allowsInlineHeightAnimation(
+                    isActiveRoute: next.active, isWideLayout: false,
+                    isFullscreenPresentationActive: covered, isFullscreen: detail.player.isFullscreen)) {
+                duration = 0.32
+            }
+        }
+        return VideoStageUpdate(environment: detail.environment, disablesAnimations: !enabled,
+                                animated: duration > 0) { changes in
+            guard duration > 0 else { changes(); return }
+            UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: 0.93,
+                           initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: changes)
+        }
+    }
+
+    private func refresh() {
+        guard var detail = binding, let layout else { return }
+        // Player callbacks can outlive the environment that installed them.
+        detail.nativeDismiss = { [weak self, weak layout] in
+            guard let self, let layout, self.layout === layout,
+                  let current = self.binding, current.isActiveVideoRoute else { return }
+            current.dismissRoute()
+        }
+        revision &+= 1
+        let token = revision
+        detail.environment.colorScheme = .dark
+        detail.environment.appSurface = .cinematic
+        let traits = traitCollection
+        if traits.horizontalSizeClass != .unspecified {
+            detail.environment.horizontalSizeClass = traits.horizontalSizeClass == .regular ? .regular : .compact
+        }
+        if traits.verticalSizeClass != .unspecified {
+            detail.environment.verticalSizeClass = traits.verticalSizeClass == .compact ? .compact : .regular
+        }
+        if traits.displayScale > 0 { detail.environment.displayScale = traits.displayScale }
+        detail.environment.dynamicTypeSize = DynamicTypeSize(traits.preferredContentSizeCategory) ?? .large
+        let request = withObservationTracking {
+            lifecycle.prepareCommentTransfer(toWide: detail.isWideLayout, stageVisible: detail.stagePresentation == .stage)
+            let player = detail.player
+            let covered = player.isFullscreenPresentationActive
+            let radius = detail.showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
+            let state = VideoDetailStageState(detail, cornerRadius: radius)
+            let context = stageUpdate(state, covered: covered)
+            layout.update(state, context: context)
+            layout.view.isUserInteractionEnabled = !covered
+            layout.view.accessibilityElementsHidden = covered
+            isModalInPresentation = state.stage.configuration?.ownsTouch == true
+            dismissal.setHeld(state.comments.active, policy: .videoDetailBrowsing)
+            let hidden = player.isFullscreen || state.immersive
+            if hidesStatus != hidden {
+                hidesStatus = hidden
+                setNeedsStatusBarAppearanceUpdate()
+                navigationController?.setNeedsStatusBarAppearanceUpdate()
+            }
+            if let presentation = detail.presentationContext {
+                chrome.attach(to: self)
+                chrome.update(.init(presentation: presentation, navigation: detail.coordinator,
+                                    sceneID: detail.playbackSceneID, fullscreen: player.isFullscreen,
+                                    presentationActive: covered, actions: detail.playerPageNavigation))
+            } else { chrome.detach() }
+            handoff.update(appeared ? detail.handoffTarget : nil, on: self)
+            return lifecycle.batchDownload
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.revision == token else { return }
+                self.refresh()
+            }
+        }
+        if batch?.id != request?.presentation.id {
+            batch?.finish()
+            batch = request.map { VideoDetailBatchPresenter(id: $0.presentation.id) }
+        }
+        if let request { batch?.bind(detail: detail, request: request) }
+    }
+
+    func tearDown() {
+        guard let layout else { return }
+        self.layout = nil
+        binding = nil
+        revision &+= 1
+        appeared = false
+        lifecycle.hostActive = false
+        previous = nil
+        handoff.detach()
+        dismissal.setHeld(false, policy: .videoDetailBrowsing)
+        lifecycle.commentPresentation.cancelPendingAction()
+        lifecycle.replyPresentation.cancelPendingAction()
+        lifecycle.commentLinkLifetime.invalidate()
+        lifecycle.composer.cancelSend()
+        lifecycle.composer.collapse()
+        chrome.detach()
+        batch?.finish()
+        batch = nil
+        layout.willMove(toParent: nil)
+        layout.detach()
+        layout.view.removeFromSuperview()
+        layout.removeFromParent()
+        isModalInPresentation = false
+        if hidesStatus {
+            hidesStatus = false
+            setNeedsStatusBarAppearanceUpdate()
+        }
+    }
+}
+
+private final class VideoDetailLayoutController: UIViewController {
+    private final class Canvas: UIView {
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            let hit = super.hitTest(point, with: event)
+            return hit === self ? nil : hit
+        }
+    }
+
+    private let stage = VideoDetailStageController()
+    private let column = VideoDetailColumnController()
+    private let backdrop = PlayerAmbientArtworkView()
+    private let measurement = PlayerDetailMeasurement.Probe()
+    private var translation: SystemTranslationHostController?
+    private var wideComments: VideoWideCommentsController?
+    private var wide = false
+    private let playlist = VideoDetailPlaylistView(frame: .zero)
+    private let composerScrim = VideoDetailComposerDismissScrimView(frame: .zero)
+    private let drawerArea = Canvas()
+    private var drawer: CommentDrawerViewController?
+    private let feedback = ContentLinkFeedbackController()
+    private let threadLinks = ContentLinkLifetime()
+    private var drawerTop: CGFloat = 0
+    private let pageController = VideoDetailErrorController()
+    private let viewport = VideoDetailViewportView()
+    private var origin = CGPoint.zero
+    private var width: CGFloat?
+    private var height: CGFloat = 0
+
+    override func loadView() { view = Canvas() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        for layer in [backdrop, measurement] as [UIView] {
+            layer.isUserInteractionEnabled = false
+            layer.accessibilityElementsHidden = true
+            layer.frame = view.bounds
+            layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(layer)
+        }
+        viewport.isUserInteractionEnabled = false
+        viewport.accessibilityElementsHidden = true
+        viewport.frame = view.bounds
+        viewport.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(viewport)
+        addChild(column)
+        view.addSubview(column.view)
+        column.didMove(toParent: self)
+        drawerArea.clipsToBounds = true
+        view.addSubview(drawerArea)
+        addChild(stage)
+        view.addSubview(stage.view)
+        stage.didMove(toParent: self)
+        addChild(pageController)
+        let overlay = pageController.view!
+        overlay.isUserInteractionEnabled = false
+        overlay.frame = view.bounds
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(overlay)
+        pageController.didMove(toParent: self)
+        view.addSubview(playlist)
+        view.addSubview(composerScrim)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        layoutStage()
+    }
+
+    private func layoutStage() {
+        let top = wide ? view.safeAreaInsets.top : 0
+        column.view.frame = view.bounds.inset(by: UIEdgeInsets(top: top, left: 0, bottom: 0, right: 0))
+        composerScrim.frame = view.bounds
+        let safe = view.safeAreaLayoutGuide.layoutFrame
+        let size = playlist.sizeThatFits(CGSize(width: safe.width, height: safe.height))
+        playlist.frame = CGRect(x: safe.minX, y: safe.maxY - size.height, width: safe.width, height: size.height)
+        drawerArea.frame = CGRect(x: 0, y: drawerTop, width: view.bounds.width,
+                                  height: max(0, view.bounds.height - drawerTop))
+        let w = width ?? view.bounds.width
+        let rtl = wide && view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let x = rtl ? view.bounds.width - origin.x - w : origin.x
+        let frame = CGRect(x: x, y: top + origin.y, width: w, height: height)
+        if stage.view.frame != frame { stage.view.frame = frame }
+    }
+
+    func update(_ page: VideoDetailStageState, context: VideoStageUpdate) {
+        loadViewIfNeeded()
+        let detail = page.comments.detail
+        wide = page.comments.wide
+        let regular = detail.sizeClass == .regular
+        measurement.bind(PlayerDetailMeasurement(
+            fullscreen: detail.player.isFullscreenPresentationActive, active: page.comments.active,
+            publish: { [lifecycle = detail.lifecycle] size in
+                var metrics = lifecycle.containerMetrics
+                metrics.update(size: size, isRegularWidth: regular, divided: lifecycle.dividedStage != nil)
+                if lifecycle.containerMetrics != metrics { lifecycle.containerMetrics = metrics }
+            }, wide: wide, publishDocked: { [lifecycle = detail.lifecycle] docked in
+                if lifecycle.containerMetrics.isKeyboardDocked != docked {
+                    lifecycle.containerMetrics.updateKeyboardDocked(docked)
+                }
+            }
+        ))
+        updateBackdrop(page, context: context)
+        column.overrideUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
+        page.configureColumn(column)
+        if !wide { removeWideComments() }
+        updateDrawer(page, environment: context.environment)
+        if wide { updateWideComments(detail, context: context) }
+        composerScrim.update(composer: page.comments.detail.lifecycle.composer, isActive: page.dismissComposer)
+        page.playlist.apply(to: playlist, context: context)
+        viewport.report = page.report
+        if page.report == nil { viewport.invalidate() }
+        else { viewport.setNeedsLayout() }
+        origin = page.origin
+        width = page.stage.slotWidth
+        height = page.stage.slotHeight
+        if context.disablesAnimations || stage.view.window == nil {
+            UIView.performWithoutAnimation { self.layoutStage() }
+        } else {
+            context.animate { self.layoutStage() }
+        }
+        detail.lifecycle.pagingStage = stage
+        stage.update(page.stage, context: context)
+        updateTranslation(page)
+        pageController.bind(page.comments, context: context)
+    }
+
+    private func updateBackdrop(_ page: VideoDetailStageState, context: VideoStageUpdate) {
+        backdrop.isHidden = page.immersive
+        let detail = page.comments.detail
+        let height = detail.expandedInlineVideoHeight
+        let artwork = CinematicBackdrop(coverURL: detail.placeholderCoverURL, player: detail.player,
+            ownerLease: detail.viewModel.playerLease, isRouteActive: page.comments.active)
+        let env = context.environment
+        backdrop.showBackdrop(source: page.immersive ? nil : artwork.sourceForDisplay,
+            style: .cinematic(safeTop: view.safeAreaInsets.top, playerHeight: height),
+            animateChanges: page.comments.active && !context.disablesAnimations,
+            reduceTransparency: env.effectiveReduceTransparency,
+            increasedContrast: env.effectiveColorSchemeContrast == .increased, reduceMotion: env.effectiveReduceMotion)
+    }
+
+    private func updateTranslation(_ page: VideoDetailStageState) {
+        guard let configuration = page.stage.configuration,
+              let lease = page.comments.model.playerLease,
+              page.comments.detail.player.isCurrentOwner(lease) else {
+            removeTranslation()
+            return
+        }
+        let child: SystemTranslationHostController
+        if let translation {
+            child = translation
+        } else {
+            // Only the system translation task needs a SwiftUI environment.
+            let next = SystemTranslationHostController()
+            translation = next
+            addChild(next)
+            next.view.frame = .zero
+            view.addSubview(next.view)
+            next.didMove(toParent: self)
+            child = next
+        }
+        child.update(configuration: configuration, immersive: page.immersive,
+                     sceneID: page.comments.detail.playbackSceneID)
+    }
+
+    private func removeTranslation() {
+        guard let translation else { return }
+        translation.willMove(toParent: nil)
+        translation.view.removeFromSuperview()
+        translation.removeFromParent()
+        self.translation = nil
+    }
+
+    private func updateWideComments(_ detail: VideoDetailView, context: VideoStageUpdate) {
+        let panel: VideoWideCommentsController
+        if let wideComments {
+            panel = wideComments
+        } else {
+            panel = VideoWideCommentsController()
+            wideComments = panel
+            addChild(panel)
+            panel.mount(in: view)
+            panel.didMove(toParent: self)
+        }
+        panel.update(detail, animate: context.animate)
+    }
+
+    private func removeWideComments() {
+        guard let wideComments else { return }
+        wideComments.willMove(toParent: nil)
+        wideComments.detach()
+        wideComments.view.removeFromSuperview()
+        wideComments.removeFromParent()
+        self.wideComments = nil
+    }
+
+    private func updateDrawer(_ page: VideoDetailStageState, environment: AppServiceEnvironment) {
+        guard let config = page.drawer else { removeDrawer(); return }
+        drawerTop = page.drawerTop
+        drawerArea.isHidden = page.immersive
+        drawerArea.isUserInteractionEnabled = !page.immersive
+        drawerArea.accessibilityElementsHidden = page.immersive
+        let host: CommentDrawerViewController
+        if let drawer {
+            host = drawer
+        } else {
+            guard config.isPresented else { return }
+            drawerArea.frame = CGRect(x: 0, y: drawerTop, width: view.bounds.width,
+                                      height: max(0, view.bounds.height - drawerTop))
+            host = CommentDrawerViewController()
+            drawer = host
+            host.mountDrawer(in: self, container: drawerArea)
+            drawerArea.layoutIfNeeded()
+        }
+        let detail = page.comments.detail
+        let stack = page.drawerContent.map {
+            CommentReplyStack(content: $0, reducesMotion: detail.motion.reducesGeometry,
+                environment: CommentFeedContext().environment(environment, coordinator: detail.coordinator),
+                parentLink: environment.contentLinkContext, defersLinks: environment.contentLinkDefersToParent,
+                threadLinks: threadLinks, presentsThreadUndo: true)
+        }
+        host.update(config, stack: stack)
+        if config.isPresented && !page.immersive {
+            feedback.mount(on: host, notices: environment.appNoticeCenter ?? .shared,
+                           links: detail.coordinator.contentLinks, context: threadLinks.capture(), bottomPadding: 64)
+        } else { feedback.detach() }
+    }
+
+    private func removeDrawer() {
+        guard let drawer else { return }
+        self.drawer = nil
+        threadLinks.invalidate()
+        feedback.detach()
+        drawer.unmountDrawer()
+    }
+
+    func detach() {
+        measurement.detach()
+        removeTranslation()
+        removeWideComments()
+        backdrop.detach()
+        composerScrim.update(composer: nil, isActive: false)
+        playlist.reset()
+        removeDrawer()
+        column.detach()
+        viewport.report = nil
+        viewport.invalidate()
+        pageController.detachPage()
+        stage.detach()
+    }
+}
+
+final class VideoDetailStageController: UIViewController {
+    fileprivate func update(_ stage: VideoDetailStageConfiguration, context: VideoStageUpdate) {
+        updateNeighbours(session: stage.session, size: stage.stageSize, avatarURL: stage.avatarURL,
+                         scale: context.environment.displayScale)
+        updatePresentation(stage, context: context)
+    }
+
+    private func updatePresentation(_ stage: VideoDetailStageConfiguration, context: VideoStageUpdate) {
+        let motion = stage.motion
+        let duration = motion.reducesGeometry ? AppMotionPolicy.duration(
+            for: .control, reduceMotion: motion.reduceMotion, prefersCrossFade: motion.prefersCrossFade
+        ) : 0.2
+        let disabled = context.disablesAnimations
+        update(target: stage.target, mode: stage.mode, navigation: stage.navigation,
+               radius: stage.radius, duration: disabled ? 0 : duration)
+        if let configuration = stage.configuration, let viewport, stage.target.controller === viewport {
+            viewport.apply(configuration, environment: context.environment,
+                           animated: context.animated,
+                           disablesAnimations: disabled)
+        }
+
+        // During a drag the gesture moves this stage directly. Avoid observing
+        // every translation in the route and rebuilding its column and comments.
+        if stage.session?.reducer.phase == .dragging { return }
+        let offset = stage.session?.reducer.offset ?? 0
+        let immersive = stage.paging != nil
+        if !immersive { view.layer.removeAnimation(forKey: "bounds.origin") }
+        UIView.performWithoutAnimation { self.positionPages(offset: offset, immersive: immersive) }
+    }
+
+    struct Neighbour {
+        let offset: CGFloat
+        let size: CGSize
+        let budget: CGSize
+        let url: String
+        let metadata: PortraitPagerCoverView.Metadata
+    }
+
+    func updateNeighbours(session: PortraitImmersiveFeedSession?, size: CGSize,
+                          avatarURL: @MainActor (VideoID) -> String, scale: CGFloat) {
+        guard let session else { return updateNeighbours([], scale: scale) }
+        let reducer = session.reducer
+        let height = reducer.containerHeight > 0 ? reducer.containerHeight : size.height
+        guard height.isFinite, height > 0 else { return updateNeighbours([], scale: scale) }
+        let pages: [Neighbour] = [(reducer.previousIndex, -height), (reducer.nextIndex, height)].compactMap { index, offset in
+            guard let index, let entry = session.entry(at: index) else { return nil }
+            let preview = entry.target.preview
+            let portrait = preview.aspectRatioHint.map { $0 < 0.95 } ?? preview.isPortraitHint ?? true
+            return .init(offset: offset, size: size, budget: reducer.coverResolutionBudget,
+                         url: preview.coverSource.url(preferring: portrait ? .mobileVariant : .desktop),
+                         metadata: .init(title: preview.title, owner: preview.ownerName,
+                                         avatar: avatarURL(entry.target.videoID), showsDock: true))
+        }
+        updateNeighbours(pages, scale: scale)
+    }
+
+    private var covers: [Bool: PortraitPagerCoverView] = [:]
+
+    func positionPages(offset: CGFloat, immersive: Bool) {
+        view.clipsToBounds = immersive
+        let origin = immersive && offset.isFinite ? -offset : 0
+        guard view.bounds.origin.y != origin else { return }
+        view.bounds.origin.y = origin
+        probe.scheduleGeometryReport()
+    }
+
+    func updateNeighbours(_ pages: [Neighbour], scale: CGFloat) {
+        // The stage already follows the drag and its animated return.
+        for previous in [true, false] {
+            guard let page = pages.first(where: { ($0.offset < 0) == previous }) else {
+                let cover = covers.removeValue(forKey: previous)
+                cover?.detach()
+                cover?.removeFromSuperview()
+                continue
+            }
+            let cover = covers[previous] ?? PortraitPagerCoverView(frame: .zero)
+            if cover.superview == nil {
+                covers[previous] = cover
+                cover.accessibilityElementsHidden = true
+                view.insertSubview(cover, at: 0)
+            }
+            cover.frame = CGRect(origin: CGPoint(x: 0, y: page.offset), size: page.size)
+            cover.configure(url: page.url, pageSize: page.size, budget: page.budget,
+                            scale: scale, metadata: page.metadata)
+        }
+    }
+
+    private final class StageView: UIView {
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            let hit = super.hitTest(point, with: event)
+            return hit === self ? nil : hit
+        }
+    }
+
+    private let probe = InlineSlotProbeView(cornerRadius: 0)
+    private let inlineNavigation = PlayerDetailNavigationView(frame: .zero)
+    private let placeholder = VideoDetailSurfaceView(frame: .zero)
+    private var viewport: PlayerViewportController?
+    private weak var target: PlayerViewportTarget?
+
+    override func loadView() { view = StageView() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        for layer in [probe, placeholder] as [UIView] {
+            layer.frame = view.bounds
+            layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(layer)
+        }
+        probe.isUserInteractionEnabled = false
+        inlineNavigation.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(inlineNavigation)
+        NSLayoutConstraint.activate([
+            inlineNavigation.topAnchor.constraint(equalTo: view.topAnchor),
+            inlineNavigation.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            inlineNavigation.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+    }
+
+    func update(target: PlayerViewportTarget, mode: VideoDetailSurfaceView.Mode,
+                navigation: PlayerDetailInlineNavigationOverlay?,
+                radius: CGFloat, duration: TimeInterval) {
+        loadViewIfNeeded()
+        probe.cornerRadius = radius
+        probe.scheduleGeometryReport()
+        if let navigation, mode == .live || mode == .hosted {
+            inlineNavigation.bind(navigation)
+        } else {
+            inlineNavigation.detach()
+        }
+        let interactive = mode == .live || (mode == .hosted && navigation?.isActiveRoute == true)
+        view.isUserInteractionEnabled = interactive
+        view.accessibilityElementsHidden = !interactive
+        if self.target !== target || mode != .live { removeViewport() }
+        if mode == .live, viewport == nil {
+            let child = PlayerViewportController()
+            addChild(child)
+            child.view.frame = CGRect(origin: .zero, size: view.bounds.size)
+            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.insertSubview(child.view, belowSubview: placeholder)
+            child.didMove(toParent: self)
+            viewport = child
+            self.target = target
+            target.controller = child
+        }
+        placeholder.apply(mode, radius: radius, duration: duration)
+    }
+
+    private func removeViewport() {
+        guard let viewport else { return }
+        viewport.willMove(toParent: nil)
+        if target?.controller === viewport { target?.controller = nil }
+        viewport.viewIfLoaded?.removeFromSuperview()
+        viewport.removeFromParent()
+        self.viewport = nil
+        target = nil
+    }
+
+    func detach() {
+        updateNeighbours([], scale: 1)
+        inlineNavigation.detach()
+        removeViewport()
+        probe.removeFromSuperview()
+        placeholder.reset()
+    }
+}
+
+final class VideoDetailSurfaceView: UIView {
+    enum Mode: Equatable {
+        case live, hosted, cover(String?), still(UIImage)
+
+        private var fadeState: Int {
+            switch self {
+            case .live, .hosted: 0
+            case .cover: 1
+            case .still: 2
+            }
+        }
+
+        func fades(to next: Mode) -> Bool { fadeState != next.fadeState }
+    }
+
+    private let artwork = UIView()
+    private let cover = UIKitCoverBoxView(frame: .zero)
+    private let still = PlayerStageArtworkView(frame: .zero)
+    private(set) var mode: Mode?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        artwork.backgroundColor = .black
+        addSubview(artwork)
+        cover.configureStyle(cornerRadius: 0, scrim: .none, showsBorder: false)
+        cover.backgroundColor = .black
+        cover.imageView.backgroundColor = .black
+        artwork.addSubview(cover)
+        artwork.addSubview(still)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        artwork.frame = bounds
+        cover.frame = artwork.bounds
+        still.frame = artwork.bounds
+        updateCover()
+    }
+
+    private func updateCover() {
+        guard case .cover(let url?) = mode, !url.isEmpty, bounds.width > 1, bounds.height > 1 else { return }
+        cover.setCover(request: UIKitCoverPipeline.request(urlString: url, drawnBox: bounds.size,
+            displayMode: .entire, scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)))
+    }
+
+    func apply(_ next: Mode, radius: CGFloat, duration: TimeInterval) {
+        layer.cornerRadius = radius
+        let canFade = window != nil && duration > 0 && UIView.areAnimationsEnabled
+        if !canFade || mode != next { layer.removeAnimation(forKey: "surface") }
+        guard mode != next else { return }
+        if let mode, mode.fades(to: next), canFade {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = duration
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(fade, forKey: "surface")
+        }
+        mode = next
+        artwork.alpha = next == .live ? 0 : 1
+        cover.isHidden = true
+        still.isHidden = true
+        cover.resetCover()
+        still.detach()
+        switch next {
+        case .live, .hosted: break
+        case .still(let image):
+            still.isHidden = false
+            still.showStill(image, blackGround: true)
+        case .cover(let url):
+            cover.isHidden = url?.isEmpty != false
+            updateCover()
+        }
+    }
+
+    func reset() {
+        layer.removeAnimation(forKey: "surface")
+        mode = nil
+        artwork.alpha = 0
+        cover.resetCover()
+        still.detach()
+    }
+}
+
+
+@MainActor
+private struct VideoDetailStageState {
+    let playlist: VideoPlaylistConfiguration
+    let dismissComposer: Bool
+    let configureColumn: @MainActor (VideoDetailColumnController) -> Void
+    let drawer: CommentDrawerConfiguration?
+    let drawerContent: CommentReplyContent?
+    let drawerTop: CGFloat
+    let immersive: Bool
+    let stage: VideoDetailStageConfiguration
+    let origin: CGPoint
+    let report: ((CGSize) -> Void)?
+    let comments: VideoDetailPageState
+
+    init(_ detail: VideoDetailView, cornerRadius: CGFloat) {
+        comments = VideoDetailPageState(detail)
+        playlist = detail.playlistConfiguration
+        dismissComposer = detail.showsWideChrome && detail.stagePresentation == .stage
+            && detail.lifecycle.showThread == nil && detail.lifecycle.composer.isExpanded
+        let player = detail.player
+        let isImmersiveStage = detail.rendersFullBleedImmersiveStage
+        immersive = isImmersiveStage
+        configureColumn = detail.columnUpdate(immersive: isImmersiveStage)
+        let compact = detail.isWideLayout ? nil : detail.compactCommentsOverlayConfiguration
+        drawer = compact?.drawer(reducesMotion: detail.motion.reducesGeometry, interfaceStyle: .dark)
+        drawerTop = (compact?.topInset ?? 0) + detail.lifecycle.canvas.top
+        drawerContent = compact?.presentation.isPresented == true ? compact?.destination() : nil
+        let stageSize = detail.immersiveStageSize
+        stage = VideoDetailStageConfiguration.make(
+            lifecycle: detail.lifecycle,
+            player: player,
+            isImmersiveStage: isImmersiveStage,
+            stageSize: stageSize,
+            isWideLayout: detail.isWideLayout,
+            wideVideoSize: detail.wideVideoSize,
+            containerWidth: detail.containerWidth,
+            playerVideoHeight: detail.playerVideoHeight,
+            cornerRadius: cornerRadius,
+            isActiveVideoRoute: detail.isActiveVideoRoute,
+            hostOwnsInlineSurface: detail.hostOwnsInlineSurface,
+            placeholderCoverURL: detail.placeholderCoverURL,
+            hasInlineExitChrome: { detail.hasUsableInlinePlayerChrome },
+            playerPageNavigation: detail.playerPageNavigation,
+            immersivePagingSink: detail.immersivePagingSink,
+            immersivePagingNeighboursReachable: detail.immersivePagingNeighboursReachable,
+            avatarURL: detail.immersiveAvatarURL(for:),
+            handleSelectEndedRecommendation: detail.handleSelectEndedRecommendation,
+            playbackSceneID: detail.playbackSceneID,
+            playbackColorScheme: detail.playbackColorScheme,
+            playbackContrast: detail.playbackContrast,
+            playbackVerticalSizeClass: detail.playbackVerticalSizeClass,
+            playbackReduceMotion: detail.playbackReduceMotion,
+            commentReduceTransparency: detail.commentReduceTransparency,
+            motion: detail.motion
+        )
+        let suspended = detail.isWideLayout || detail.isKeyboardDocked || player.fullscreenDanmakuComposerPresented ||
+            (DeviceCapability.supportsOrientationLock && player.isFullscreenPresentationActive)
+        origin = CGPoint(
+            x: detail.showsWideChrome ? detail.stageGeometry.playerOriginX : 0,
+            y: detail.showsWideChrome ? DetailStageLayout.topMargin(for: detail.stagePresentation)
+                : (!detail.isWideLayout && !isImmersiveStage ? detail.lifecycle.canvas.top : 0)
+        )
+        if suspended { report = nil }
+        else { report = { size in detail.updateImmersiveViewportSize(size) } }
+    }
+}
+
+@MainActor
+private struct VideoDetailPageState {
+    let model: VideoDetailViewModel
     let presentation: CommentZoomPresentation
-    let content: (Bool) -> Content
+    let wide: Bool
+    let wideMounted: Bool
+    let threadPresented: Bool
+    let immersive: Bool
+    let target: Int?
+    let panelWidth: CGFloat?
+    let pagerInset: CGFloat
+    let motion: AppMotionPreferences
+    let active: Bool
+    let routeIsActive: @MainActor () -> Bool
+    let activate: @MainActor () async -> Void
+    let sceneActive: Bool
+    let detail: VideoDetailView
+    let videoID: VideoID
 
-    init(
-        presentation: CommentZoomPresentation,
-        @ViewBuilder content: @escaping (Bool) -> Content
-    ) {
-        self.presentation = presentation
-        self.content = content
+    init(_ detail: VideoDetailView) {
+        self.detail = detail
+        model = detail.viewModel
+        presentation = detail.lifecycle.commentPresentation
+        wide = detail.isWideLayout
+        wideMounted = detail.showsWideChrome
+        threadPresented = detail.lifecycle.showThread != nil
+        immersive = detail.showsInRoutePortraitImmersive
+        target = detail.lifecycle.commentTargetRpid
+        panelWidth = wideMounted ? detail.stageGeometry.panelWidth : nil
+        pagerInset = detail.pagerBottomInset
+        motion = detail.motion
+        active = detail.isActiveVideoRoute
+        routeIsActive = { detail.isActiveVideoRoute }
+        activate = { await detail.activateIfNeeded(settlesNavigationAdmission: true) }
+        sceneActive = detail.scenePhase == .active
+        videoID = detail.videoID
     }
-
-    var body: some View { content(presentation.isPresented) }
 }
 
-private struct CommentSourceChange: ViewModifier {
-    let model: VideoDetailViewModel
-    let action: (VideoDetailViewModel.CommentSource?) -> Void
+final class VideoDetailErrorController: UIViewController {
+    private let toastOverlay = VideoDetailToastOverlay(frame: .zero)
 
-    func body(content: Content) -> some View {
-        content.onChange(of: model.currentCommentSource) { _, source in action(source) }
+    override func loadView() { view = toastOverlay }
+
+    let highlight = CommentHighlight()
+    private var revision: UInt64 = 0
+    private var observedPage: VideoDetailPageState?
+
+    fileprivate func bind(_ page: VideoDetailPageState, context: VideoStageUpdate) {
+        let detail = page.detail
+        if page.active {
+            detail.lifecycle.partsPage.update(host: self, environment: context.environment,
+                                              summaryEnabled: detail.aiVideoSummaryEnabled)
+        } else {
+            detail.lifecycle.partsPage.detach(from: self)
+        }
+        let activityChanged = observedPage?.active != page.active
+        observePage(page, animated: !context.disablesAnimations)
+        bindPlayback()
+        bindRoute(active: page.active, activate: page.activate)
+        // A pending comment can predate activation without changing immersive state.
+        bindDetail(rearm: activityChanged)
     }
-}
+    private var observedCid: Int?
+    struct PlaybackState: Equatable {
+        var url: URL?
+        var rendered = false
+        var fullscreen = false
+        var aid: Int?
+        var cid: Int?
+        var detailCid: Int?
+        var queue: PlaybackQueueContext?
+        var failure: PlayerViewModel.FullscreenDanmakuFailure?
+        var related: [String] = []
+        var sceneActive = false
+        var videoID: VideoID?
+        var source: VideoDetailViewModel.CommentSource?
 
-private struct VideoDetailErrorAlertObserver: ViewModifier {
-    let model: VideoDetailViewModel
-    @State private var errorAlert: ToastMessage?
+        func needsLiveSync(from old: Self) -> Bool {
+            (old.fullscreen && !fullscreen) || (!old.sceneActive && sceneActive)
+                || aid != old.aid || cid != old.cid
+        }
+    }
 
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: model.toast) { _, toast in
-                guard let toast, toast.style == .error else { return }
-                errorAlert = toast
-                model.toast = nil
+    private weak var playbackModel: VideoDetailViewModel?
+    private var playbackState: PlaybackState?
+    private var playbackRevision: UInt64 = 0
+    private var detailState: VideoDetailView.ImmersiveState?
+    private var trackedDetail: VideoDetailView.ImmersiveState?
+    private weak var detailModel: VideoDetailViewModel?
+    private var detailRevision: UInt64 = 0
+    private var commentSequence: UInt64?
+    private(set) var navigationTask: Task<Void, Never>?
+
+    private func cancelNavigation() {
+        navigationTask?.cancel()
+        navigationTask = nil
+        commentSequence = nil
+    }
+
+    func updateNavigation(sequence: UInt64?, active: Bool, perform: @escaping @MainActor () async -> Void) {
+        guard active else {
+            cancelNavigation()
+            return
+        }
+        // Consuming the request clears it before the comment lookup finishes.
+        guard let sequence, sequence != commentSequence else { return }
+        commentSequence = sequence
+        navigationTask?.cancel()
+        navigationTask = Task {
+            guard !Task.isCancelled else { return }
+            await perform()
+        }
+    }
+
+    fileprivate func bindDetail(rearm: Bool = false) {
+        guard !hidden, let page = observedPage else { return }
+        page.detail.cacheCompactHeight()
+        if !rearm, detailModel === page.model, trackedDetail == page.detail.immersiveState { return }
+        detailModel = page.model
+        detailRevision &+= 1
+        let token = detailRevision
+        let (next, sequence) = withObservationTracking {
+            (page.detail.immersiveState, page.detail.coordinator.pendingCommentNavigation?.sequence)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.detailRevision == token else { return }
+                self.bindDetail(rearm: true)
             }
-            .alert(
-                "Operation Failed",
-                isPresented: Binding(
-                    get: { errorAlert != nil },
-                    set: { if !$0 { errorAlert = nil } }
-                ),
-                presenting: errorAlert
-            ) { _ in
-                Button("OK", role: .cancel) { errorAlert = nil }
-            } message: { alert in
-                Text(alert.text)
+        }
+        trackedDetail = next
+        updateNavigation(sequence: sequence, active: page.routeIsActive(),
+                         perform: page.detail.handlePendingCommentNavigationIfNeeded)
+        guard next != detailState else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.detailRevision == token, let current = self.observedPage else { return }
+            let previous = self.detailState
+            self.detailState = next
+            guard current.routeIsActive() else { return }
+            self.applyImmersiveChanges(current.detail, from: previous, to: next)
+        }
+    }
+
+    fileprivate func bindPlayback(rearm: Bool = false) {
+        guard !hidden, let page = observedPage else { return }
+        if playbackModel !== page.model {
+            playbackState = nil
+            playbackModel = page.model
+        } else if !rearm, let last = playbackState, last.sceneActive == page.sceneActive,
+                  last.videoID == page.videoID { return }
+        observePlayback()
+    }
+
+    private func observePlayback() {
+        guard !hidden, let page = observedPage else { return }
+        playbackRevision &+= 1
+        let token = playbackRevision
+        let player = PlayerViewModel.shared
+        let next = withObservationTracking {
+            PlaybackState(url: player.currentURL, rendered: player.hasRenderedFirstFrame,
+                          fullscreen: player.isFullscreen, aid: player.currentAid, cid: player.currentCid,
+                          detailCid: page.model.currentCid, queue: player.playbackQueue,
+                          failure: player.fullscreenVODDanmakuSendFailure,
+                          related: page.model.relatedVideos.map(\.bvid),
+                          sceneActive: page.sceneActive, videoID: page.videoID, source: page.model.currentCommentSource)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.playbackRevision == token else { return }
+                self.observePlayback()
             }
+        }
+        guard let old = playbackState else { playbackState = next; return }
+        guard old != next else { return }
+        // Keep the last delivered state until the current page update has finished.
+        Task { @MainActor [weak self] in
+            guard let self, self.playbackRevision == token, let current = self.observedPage else { return }
+            guard current.model === self.playbackModel, current.detail.lifecycle.viewModel === current.model,
+                  current.detail.videoID == next.videoID, current.model.currentCommentSource == next.source else { return }
+            self.playbackState = next
+            self.handlePlaybackChanges(current.detail, old, next)
+        }
+    }
+    private var hidden = false
+    private var requestedRoute: Bool?
+    private var appliedRoute: Bool?
+    private(set) var activationTask: Task<Void, Never>?
+    private(set) var transitionTask: Task<Void, Never>?
+
+    func updateRoute(active: Bool, changed: @escaping @MainActor (Bool, Bool) -> Void,
+                     activate: @escaping @MainActor () async -> Void,
+                     settle: @escaping @MainActor () async -> Void) {
+        guard !hidden, requestedRoute != active else { return }
+        cancelRouteTasks()
+        requestedRoute = active
+        // Defer state writes beyond the page update. Only applied edges count as departures.
+        activationTask = Task { [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            if let page = self.observedPage, page.routeIsActive() != active {
+                self.requestedRoute = nil
+                self.bindRoute(active: page.routeIsActive(), activate: page.activate)
+                return
+            }
+            let previous = self.appliedRoute
+            self.appliedRoute = active
+            if previous != active {
+                changed(previous ?? active, active)
+            }
+            guard active, !Task.isCancelled else { return }
+            let page = self.observedPage
+            self.transitionTask = Task {
+                guard !Task.isCancelled else { return }
+                await settle()
+            }
+            await (page?.activate ?? activate)()
+        }
+    }
+
+    private func cancelRouteTasks() {
+        activationTask?.cancel()
+        transitionTask?.cancel()
+        activationTask = nil
+        transitionTask = nil
+        requestedRoute = nil
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if let scene = view.window?.windowScene { owningScene = scene }
+        guard hidden else { return }
+        hidden = false
+        deferredRelease = false
+        bindPlayback(rearm: true)
+        bindDetail()
+        if let page = observedPage {
+            observePage(page, animated: false)
+            bindRoute(active: page.routeIsActive(), activate: page.activate)
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        leavePage()
+    }
+
+    private var deferredRelease = false
+
+    private func leavePage() {
+        guard !hidden else { return }
+        hidden = true
+        revision &+= 1
+        highlight.cancel()
+        toastOverlay.reset()
+        retire()
+        finishDrag()
+        if let lifecycle = observedPage?.detail.lifecycle,
+           case .settling(let settlement) = lifecycle.immersiveFeedSession.reducer.phase {
+            lifecycle.immersiveFeedSession.reducer.abandonSettlement(token: settlement.token)
+            lifecycle.immersiveDragOffsetBox.y = 0
+        }
+        detailRevision &+= 1
+        detailState = nil
+        trackedDetail = nil
+        detailModel = nil
+        cancelNavigation()
+        playbackRevision &+= 1
+        cancelRouteTasks()
+        if let page = observedPage {
+            if appliedRoute == true && !page.routeIsActive() {
+                handleRouteActivationChange(page.detail, oldActive: true, active: false)
+            }
+            handleRootDisappear(page.detail)
+        }
+        appliedRoute = nil
+    }
+
+    static func rootMessage(_ toast: ToastMessage?, panelOwnsToast: Bool,
+                            compactPresented: Bool) -> ToastMessage? {
+        guard !panelOwnsToast, !compactPresented, toast?.style != .error else { return nil }
+        return toast
+    }
+
+    fileprivate func bindRoute(active: Bool, activate: @escaping @MainActor () async -> Void) {
+        updateRoute(active: active, changed: { [weak self] old, next in
+            guard let self, let page = self.observedPage else { return }
+            self.handleRouteActivationChange(page.detail, oldActive: old, active: next)
+        }, activate: activate, settle: { [weak self] in
+            guard let page = self?.observedPage, page.routeIsActive(),
+                  !page.detail.lifecycle.isRouteTransitionSettled else { return }
+            if !page.detail.motion.reducesGeometry {
+                try? await Task.sleep(for: .milliseconds(280))
+            }
+            guard !Task.isCancelled, let current = self?.observedPage,
+                  current.detail.lifecycle.screenOwner == page.detail.lifecycle.screenOwner, current.routeIsActive() else { return }
+            current.detail.lifecycle.isRouteTransitionSettled = true
+        })
+    }
+
+    private func applyImmersiveChanges(_ detail: VideoDetailView, from old: VideoDetailView.ImmersiveState?, to next: VideoDetailView.ImmersiveState) {
+        guard let old else {
+            if next.portrait != nil { detail.syncPortraitFullscreenContext() }
+            return
+        }
+        let modeChanged = old.immersive != next.immersive
+        let leaseChanged = old.lease != next.lease
+        if modeChanged || leaseChanged { detail.syncInlinePortraitImmersiveBinding() }
+        if modeChanged || leaseChanged || (next.portrait != nil && old.portrait != next.portrait) {
+            detail.syncPortraitFullscreenContext()
+        }
+        if modeChanged {
+            if next.immersive {
+                detail.syncImmersiveFeedSessionForEntry()
+                detail.triggerImmersiveRefillIfNeeded(forceSmallPool: true)
+            } else {
+                detail.lifecycle.immersiveDragOffsetBox.y = 0
+            }
+        }
+        if old.aspect != next.aspect { detail.syncInlineScrollOffsetAfterAspectChange() }
+        if modeChanged || leaseChanged || old.index != next.index { detail.syncImmersiveEpisodeNavigationCallbacks() }
+        if leaseChanged || old.aspect != next.aspect { detail.applyModeDPortraitFullscreenIfNeeded() }
+    }
+
+    private func handlePlaybackChanges(_ detail: VideoDetailView, _ old: PlaybackState, _ next: PlaybackState) {
+        if old.source != next.source {
+            let source = next.source
+            detail.lifecycle.composer.collapseImmediatelyIfSourceCleared(source)
+            if let showThread = detail.lifecycle.showThread,
+               showThread.type != 1
+                || showThread.oid != source?.aid
+                || detail.lifecycle.composer.replyCommentSource != source {
+                detail.lifecycle.commentPresentation.cancelPendingAction()
+                detail.lifecycle.replyPresentation.cancelPendingAction()
+                detail.lifecycle.replyPresentation.isPresented = false
+                detail.lifecycle.showThread = nil
+                detail.lifecycle.composer.replyCommentSource = nil
+                detail.lifecycle.replyPresentation.anchors.sourceProvider = nil
+            }
+        }
+        if old.videoID != next.videoID {
+            detail.lifecycle.userCollapsedImmersiveVideoID = nil
+            detail.lifecycle.isDescriptionExpanded = false
+            detail.lifecycle.composer.cancelSend()
+            detail.lifecycle.composer.collapse()
+            detail.lifecycle.composer.clearDraft(in: detail.lifecycle.viewModel)
+        }
+        let changedPart = old.detailCid != nil && next.detailCid != nil && old.detailCid != next.detailCid
+        if detail.isActiveVideoRoute {
+            if old.related != next.related {
+                detail.ensureImmersiveFeedSessionInitialized()
+                detail.lifecycle.immersiveFeedSession.ingestRelatedVideos(detail.lifecycle.viewModel.relatedVideos)
+                detail.prewarmAdjacentImmersiveCovers()
+            }
+            if next.needsLiveSync(from: old) { detail.syncVideoDetailWithLivePlayerIfNeeded() }
+            if old.fullscreen != next.fullscreen || old.related != next.related {
+                detail.syncImmersiveEpisodeNavigationCallbacks()
+            }
+        }
+        if old.queue != next.queue { handlePlaybackQueueChange(detail) }
+        if changedPart {
+            detail.syncPortraitFullscreenContext()
+            detail.syncImmersiveEpisodeNavigationCallbacks()
+        }
+        if changedPart || (detail.isActiveVideoRoute && (old.url != next.url || old.rendered != next.rendered)) {
+            detail.applyModeDPortraitFullscreenIfNeeded()
+        }
+        if old.failure != next.failure, !detail.player.isFullscreen,
+           let message = detail.player.takeFullscreenDanmakuFailure(ownerLease: detail.lifecycle.viewModel.playerLease) {
+            detail.lifecycle.viewModel.showToast(message, style: .error)
+        }
+    }
+
+    private func handleRouteActivationChange(_ detail: VideoDetailView, oldActive: Bool, active: Bool) {
+        if active {
+            detail.lifecycle.frozenDepartureImmersiveActive = nil
+            if detail.lifecycle.lastActivePlayerVideoHeight != nil { detail.lifecycle.lastActivePlayerVideoHeight = nil }
+            if detail.lifecycle.lastActiveExpandedVideoHeight != nil { detail.lifecycle.lastActiveExpandedVideoHeight = nil }
+            _ = detail.claimPlayerLeaseIfNeeded()
+            detail.ensureImmersiveFeedSessionInitialized()
+            detail.installPlaylistSelectionHandlerIfNeeded()
+            detail.syncInlinePortraitImmersiveBinding()
+            detail.syncPortraitFullscreenContext()
+            detail.syncImmersiveEpisodeNavigationCallbacks()
+            detail.applyModeDPortraitFullscreenIfNeeded()
+            if detail.showsInRoutePortraitImmersive {
+                detail.triggerImmersiveRefillIfNeeded(forceSmallPool: true)
+            }
+        } else {
+            if oldActive {
+                detail.lifecycle.viewModel.cacheCompletedScreenData()
+            }
+            if oldActive, !detail.isWideLayout {
+                detail.lifecycle.frozenDepartureImmersiveActive = detail.lifecycle.isPortraitImmersiveStageActive
+                detail.lifecycle.lastActivePlayerVideoHeight = detail.lifecycle.pageOffsetStore.lastActivePlayerVideoHeight
+                    ?? detail.computedPlayerVideoHeight
+                detail.lifecycle.lastActiveExpandedVideoHeight = detail.lifecycle.pageOffsetStore.lastActiveExpandedVideoHeight
+                    ?? detail.computedExpandedInlineVideoHeight
+            }
+            detail.lifecycle.downloadRequestSerial &+= 1
+            detail.lifecycle.batchDownload = nil
+            detail.clearImmersiveEpisodeNavigationCallbacksIfOwned()
+            detail.clearPlaylistSelectionHandlerIfOwned()
+            detail.clearInlinePortraitImmersiveBindingIfOwned()
+            detail.clearPortraitFullscreenContextIfOwned()
+            if oldActive {
+                detail.lifecycle.depart()
+            }
+            detail.coordinator.cancelVideoNavigation(detail.routeVideoID)
+        }
+    }
+
+    private func handlePlaybackQueueChange(_ detail: VideoDetailView) {
+        if detail.hasOwnedVideoDetailQueue {
+            detail.installPlaylistSelectionHandlerIfNeeded()
+        }
+        if detail.player.activeDrawerQueue == nil && detail.player.activePlaylistQueue == nil {
+            detail.lifecycle.partsPage.dismissPlaylist()
+        }
+        guard detail.isActiveVideoRoute else { return }
+        detail.lifecycle.immersiveFeedSession.syncPlaybackQueue(detail.player.activePlaylistQueue)
+        detail.syncImmersiveViewportReducerMetrics()
+        detail.prewarmAdjacentImmersiveCovers()
+        detail.syncImmersiveEpisodeNavigationCallbacks()
+    }
+
+    private func handleRootDisappear(_ detail: VideoDetailView) {
+        detail.lifecycle.downloadRequestSerial &+= 1
+        detail.clearImmersiveEpisodeNavigationCallbacksIfOwned()
+        detail.clearPlaylistSelectionHandlerIfOwned()
+        detail.lifecycle.batchDownload = nil
+        detail.lifecycle.partsPage.dismissPlaylist()
+        detail.lifecycle.partsPage.dismissVideoActions()
+        let liveScene = view.window?.windowScene ?? owningScene
+        let sceneActive = liveScene.map { $0.activationState == .foregroundActive } ?? (detail.scenePhase == .active)
+        if sceneActive, !detail.isActiveVideoRoute {
+            detail.coordinator.cancelVideoNavigation(detail.routeVideoID)
+        }
+        guard sceneActive else {
+            deferredRelease = true
+            PlayerLog.log("[Detail] playback release deferred scenePhase=\(detail.scenePhase)")
+            return
+        }
+        releasePagePlayback(detail)
+    }
+
+    private func releasePagePlayback(_ detail: VideoDetailView) {
+        detail.clearInlinePortraitImmersiveBindingIfOwned()
+        detail.clearPortraitFullscreenContextIfOwned()
+        detail.lifecycle.viewModel.releasePlayback()
+    }
+
+    private weak var owningScene: UIWindowScene?
+    private weak var pagingSink: PlayerVerticalPagingCoordinator?
+    private var dragLease: PlayerOwnerLease?
+
+    private var pagingDetail: VideoDetailView? {
+        guard !hidden, let page = observedPage, isCurrent(page, cid: observedCid),
+              page.detail.immersivePagingNeighboursReachable,
+              let lease = page.model.playerLease, PlayerViewModel.shared.isCurrentOwner(lease) else { return nil }
+        return page.detail
+    }
+
+    private func bindPaging(_ sink: PlayerVerticalPagingCoordinator) {
+        guard pagingSink !== sink else { return }
+        pagingSink = sink
+        sink.install(.init(
+            canPagePrevious: { [weak self] in
+                self?.pagingDetail?.lifecycle.immersiveFeedSession.reducer.previousIndex != nil
+            },
+            begin: { [weak self] in
+                guard let self, let detail = pagingDetail, detail.beginImmersivePagingDrag() else { return false }
+                dragLease = detail.lifecycle.viewModel.playerLease
+                return true
+            },
+            change: { [weak self] translation in
+                guard let self, let lease = dragLease, let detail = pagingDetail,
+                      detail.lifecycle.viewModel.playerLease == lease else { return }
+                detail.updateImmersivePagingDrag(translation)
+            },
+            end: { [weak self] translation, predicted in
+                self?.finishDrag(translation: translation, predicted: predicted)
+            },
+            cancel: { [weak self] in self?.finishDrag() }
+        ))
+    }
+
+    private func finishDrag(translation: CGFloat? = nil, predicted: CGFloat = 0) {
+        guard let lease = dragLease else { return }
+        dragLease = nil
+        guard let detail = observedPage?.detail, detail.lifecycle.viewModel.playerLease == lease else { return }
+        if let translation, pagingDetail != nil {
+            detail.endImmersivePagingDrag(translation, predicted)
+        } else {
+            detail.cancelImmersivePagingDrag()
+        }
+    }
+
+    fileprivate func isCurrent(_ page: VideoDetailPageState, cid: Int?) -> Bool {
+        page.routeIsActive() && page.detail.lifecycle.viewModel === page.model
+            && page.detail.videoID == page.videoID && page.model.currentCid == cid
+    }
+
+    fileprivate func observePage(_ page: VideoDetailPageState, animated: Bool = true) {
+        observedPage = page
+        guard !hidden else { return }
+        bindPaging(page.detail.lifecycle.immersivePagingCoordinator)
+        revision &+= 1
+        let token = revision
+        let (toast, presented, cid, panelOwnsToast) = withObservationTracking {
+            (page.model.toast, page.presentation.isPresented, page.model.currentCid,
+             page.wideMounted && !page.threadPresented && page.detail.stagePresentation == .stage)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.revision == token, let page = self.observedPage else { return }
+                self.observePage(page)
+            }
+        }
+        observedCid = cid
+        update(model: page.model, toast: toast, active: page.active) { [weak self] in
+            self?.isCurrent(page, cid: cid) == true
+        }
+        let visible = page.active && (page.wide ? page.wideMounted : presented)
+        highlight.update(visible ? page.target : nil, wide: page.wide, reveal: { [weak self] target in
+            guard let detail = self?.observedPage?.detail else { return }
+            if target != nil && detail.isWideLayout {
+                detail.setStagePresentation(.stage)
+            }
+            detail.lifecycle.highlightedCommentRpid = target
+        }, expire: { [weak self] target in
+            guard let detail = self?.observedPage?.detail, detail.lifecycle.commentTargetRpid == target else { return }
+            detail.lifecycle.highlightedCommentRpid = nil
+            detail.lifecycle.commentTargetRpid = nil
+        })
+        let message = Self.rootMessage(page.active ? toast : nil, panelOwnsToast: panelOwnsToast,
+                                       compactPresented: !page.wide && !page.immersive && presented)
+        toastOverlay.update(message, panelWidth: page.panelWidth,
+                            immersiveInset: page.immersive ? page.pagerInset : nil,
+                            motion: page.motion, animated: animated)
+    }
+
+    func detachPage() {
+        observedPage?.detail.lifecycle.partsPage.detach(from: self)
+        leavePage()
+        if deferredRelease, let detail = observedPage?.detail {
+            deferredRelease = false
+            detail.coordinator.cancelVideoNavigation(detail.routeVideoID)
+            releasePagePlayback(detail)
+        }
+        observedPage?.detail.lifecycle.pagingStage = nil
+        playbackState = nil
+        playbackModel = nil
+        revision &+= 1
+        observedPage = nil
+        observedCid = nil
+    }
+
+    private weak var alert: UIAlertController?
+    private var current: (@MainActor () -> Bool)?
+    private var lastID: UUID?
+    private(set) var pending: Task<Void, Never>?
+
+    func update(model: VideoDetailViewModel, toast: ToastMessage?, active: Bool,
+                isCurrent: @escaping @MainActor () -> Bool) {
+        if !active || current?() == false { retire() }
+        guard let toast, toast.style == .error else {
+            pending?.cancel()
+            pending = nil
+            return
+        }
+        guard lastID != toast.id else { return }
+        lastID = toast.id
+        guard active else { return }
+        current = isCurrent
+        pending?.cancel()
+        pending = Task { [weak self, weak model] in
+            // Wait out a competing sheet without consuming a newer toast.
+            for _ in 0..<24 {
+                guard !Task.isCancelled, let self, let model, isCurrent(), model.toast?.id == toast.id else { return }
+                if self.viewIfLoaded?.window != nil, self.presentedViewController == nil,
+                   self.alert?.presentingViewController == nil, self.transitionCoordinator == nil {
+                    let alert = UIAlertController(title: String(localized: "Operation Failed"),
+                                                  message: toast.text, preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .cancel))
+                    self.present(alert, animated: true)
+                    if alert.presentingViewController != nil {
+                        self.alert = alert
+                        if isCurrent(), model.toast?.id == toast.id { model.toast = nil }
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+    }
+
+    func retire() {
+        pending?.cancel()
+        pending = nil
+        current = nil
+        alert?.dismiss(animated: false)
+        alert = nil
     }
 }
 
@@ -89,46 +1613,267 @@ enum DetailDepartureHeightFreezePolicy {
     }
 }
 
-struct VideoDetailView: View {
-    enum DetailSheet: Identifiable {
-        enum ID: Hashable {
-            case report(Int)
-            case favorite
-            case music(MusicDestination.ID)
-            case download(UUID)
-            case batchDownload(UUID)
-            case playlist
-            case share(UUID)
-            case parts
-            case ugcSeason
-            case aiSummary(String)
+@MainActor
+private final class VideoDetailBatchPresenter: NSObject, UIAdaptivePresentationControllerDelegate {
+    let id: UUID
+    private let session = BatchDownloadSession()
+    private var revision = 0
+    private var detail: VideoDetailView?
+
+    init(id: UUID) { self.id = id }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        guard presentationController.presentedViewController === session.navigation else { return }
+        finish()
+    }
+
+    func finish(animated: Bool = false) {
+        revision &+= 1
+        let lifecycle = detail?.lifecycle
+        detail = nil
+        let nav = session.navigation
+        nav.presentationController?.delegate = nil
+        session.tearDown()
+        if let presenter = nav.presentingViewController, presenter.presentedViewController === nav,
+           !nav.isBeingDismissed {
+            presenter.dismiss(animated: animated)
         }
+        if let lifecycle, lifecycle.batchDownload?.presentation.id == id {
+            lifecycle.batchDownload = nil
+        }
+    }
 
-        case report(aid: Int)
-        case favorite
-        case music(MusicDestination)
-        case download(DownloadQualityPresentation)
-        case batchDownload(BatchDownloadPresentation)
-        case playlist
-        case share(VideoSharePayload)
-        case parts
-        case ugcSeason
-        case aiSummary(info: VideoInfo, cid: Int)
+    func bind(detail: VideoDetailView, request: VideoDetailView.BatchRequest) {
+        guard !session.finished, request.presentation.id == id else { return }
+        self.detail = detail
+        observeDownload()
+    }
 
-        var id: ID {
-            switch self {
-            case .report(let aid): .report(aid)
-            case .favorite: .favorite
-            case .music(let destination): .music(destination.id)
-            case .download(let presentation): .download(presentation.id)
-            case .batchDownload(let presentation): .batchDownload(presentation.id)
-            case .playlist: .playlist
-            case .share(let payload): .share(payload.id)
-            case .parts: .parts
-            case .ugcSeason: .ugcSeason
-            case .aiSummary(let info, let cid): .aiSummary("\(info.bvid)-\(cid)")
+    // Keep progress observation scoped to the sheet.
+    private func observeDownload() {
+        guard let detail, let request = detail.lifecycle.batchDownload,
+              request.presentation.id == id, !session.finished else { return }
+        revision &+= 1
+        let token = revision
+        withObservationTracking {
+            update(detail: detail, request: request)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.revision == token else { return }
+                self.observeDownload()
             }
         }
+    }
+
+    private func update(detail: VideoDetailView, request: VideoDetailView.BatchRequest) {
+        let valid = detail.actionIsCurrent(for: request.aid)
+        let current = {
+            valid() && detail.lifecycle.batchDownload?.presentation.id == request.presentation.id &&
+                detail.lifecycle.partsPage.actionRevision == request.actionRevision &&
+                detail.lifecycle.downloadRequestSerial == request.serial &&
+                (detail.lifecycle.viewModel.currentCid ?? detail.lifecycle.viewModel.videoInfo?.cid) == request.cid &&
+                request.account == AccountManager.shared.identityRevision &&
+                request.generation == AuthManager.shared.sessionGeneration
+        }
+        guard current(), let host = detail.lifecycle.partsPage.host, let window = host.viewIfLoaded?.window else {
+            finish()
+            return
+        }
+        let nav = session.navigation
+        guard !nav.isBeingDismissed else { return }
+        nav.overrideUserInterfaceStyle = detail.lifecycle.partsPage.style
+        let ids = Set(request.presentation.items.map(\.id))
+        let catalog = DownloadCatalog.shared(for: detail.environment.modelContext)
+        let inputs = BatchDownloadSession.Inputs(
+            snapshots: catalog.items.compactMap { ids.contains($0.id) ? $0.fileSnapshot : nil },
+            active: DownloadManager.shared.active.map { ($0.id, $0.fraction) },
+            identity: AccountManager.shared.identityRevision
+        )
+        session.update(request.presentation, inputs: inputs, isCurrent: current, onEnqueued: { count in
+            guard current() else { return }
+            detail.lifecycle.viewModel.showToast(String(format: String(localized: "Added %lld downloads"), count),
+                                       style: .progress)
+        }, onCancel: { [weak self] in self?.finish(animated: true) })
+        guard nav.presentingViewController == nil else { return }
+        guard host.presentedViewController == nil, host.libraryNavigationOwner?.presentedViewController == nil,
+              detail.lifecycle.partsPage.sheet.root == nil else { finish(); return }
+        let regular = PageNavigationSheet.usesRegularSizing(width: window.traitCollection.horizontalSizeClass,
+            supportsPadForm: DeviceCapability.supportsPadFormSheetPresentation)
+        nav.modalPresentationStyle = regular ? .formSheet : .pageSheet
+        if !regular { nav.sheetPresentationController?.detents = [.medium(), .large()] }
+        nav.sheetPresentationController?.prefersGrabberVisible = true
+        nav.presentationController?.delegate = self
+        host.present(nav, animated: true)
+        if nav.presentingViewController == nil { finish() }
+    }
+}
+
+/// One instance per navigation occurrence, including repeated pushes of the same video.
+@MainActor
+@Observable
+final class VideoRouteLifecycle {
+    var hostActive = true
+    let screenOwner = "vod-detail-\(UUID().uuidString)"
+    var activePlaylistTarget: VideoRouteTarget?
+    let viewModel: VideoDetailViewModel
+    let viewportTarget = PlayerViewportTarget()
+    let playbackSession = PlayerStageSession(display: PlayerGestureDisplay())
+
+    var isRouteTransitionSettled: Bool
+    var isDescriptionExpanded = false
+    var installedImmersiveEpisodeCallbacks = false
+    var lastActivePlayerVideoHeight: CGFloat?
+    var lastActiveExpandedVideoHeight: CGFloat?
+
+    let commentPresentation = CommentZoomPresentation()
+    let commentReadingPosition = VideoCommentReadingPosition()
+    @ObservationIgnored private var previousWide: Bool?
+    @ObservationIgnored private var previousStageVisible = false
+
+    func prepareCommentTransfer(toWide wide: Bool, stageVisible: Bool) {
+        defer {
+            previousWide = wide
+            previousStageVisible = wide && stageVisible
+        }
+        guard let previousWide, previousWide != wide else { return }
+        if wide, dividedStage == nil, commentPresentation.isPresented {
+            stageController.transition(to: .stage, isWideLayout: true, motion: .current)
+        }
+        let lineage = viewModel.commentListReceipt?.lineage
+        commentReadingPosition.capture(lineage: lineage, wide: wide)
+        if !wide, previousStageVisible, showThread != nil || composer.isExpanded ||
+            commentReadingPosition.restoredID(lineage: lineage) != nil {
+            commentPresentation.isPresented = true
+        }
+    }
+    let replyPresentation = CommentZoomPresentation()
+    let composer = VideoCommentComposerState()
+    var batchDownload: VideoDetailView.BatchRequest?
+    let partsPage = VideoDetailPartsPage()
+    var showThread: CommentThreadTarget?
+    var commentTargetRpid: Int?
+    var highlightedCommentRpid: Int?
+    var downloadRequestSerial: UInt64 = 0
+    let pageOffsetStore = VideoDetailView.PageOffsetStore()
+    var lastCondenseFlipAt: CFTimeInterval = 0
+    var inlineScrollOffset: CGFloat = 0
+    var isPortraitImmersiveStageActive: Bool
+    var userCollapsedImmersiveVideoID: VideoID?
+    let immersiveFeedSession = PortraitImmersiveFeedSession()
+    let immersiveDragOffsetBox = PortraitDragOffsetBox()
+    @ObservationIgnored weak var pagingStage: VideoDetailStageController?
+    let immersivePagingCoordinator = PlayerVerticalPagingCoordinator()
+    var immersiveViewportSize: CGSize = WindowMetricsFallback.currentBounds.size
+    var hasInitializedImmersiveSession = false
+    var frozenDepartureImmersiveActive: Bool?
+    var containerMetrics = PlayerDetailContainerMetrics()
+    var canvas = VideoDetailLayoutMetrics.Canvas()
+    var dividedStage: VideoDetailLayoutMetrics.DividedViewport?
+    var hoverSplit: VideoDetailLayoutMetrics.HoverSplit?
+    let stageController = DetailStageController()
+    let commentLinkLifetime = ContentLinkLifetime()
+    let presentationScreenID = UUID()
+    var detailScrollToTopTick = 0
+    var suppressCompactScrollWritebackUntil: CFTimeInterval = 0
+
+    init(
+        viewModel: VideoDetailViewModel,
+        isRouteTransitionSettled: Bool = false,
+        isPortraitImmersiveStageActive: Bool = false
+    ) {
+        self.isPortraitImmersiveStageActive = isPortraitImmersiveStageActive
+        self.isRouteTransitionSettled = isRouteTransitionSettled
+        self.viewModel = viewModel
+    }
+
+    func claimPlayback() -> PlayerOwnerLease {
+        let player = PlayerViewModel.shared
+        if let existing = viewModel.playerLease, player.isCurrentOwner(existing) {
+            return existing
+        }
+        player.endForeignOwnerForRouteActivation(incomingOwner: screenOwner)
+        let lease = player.claimOwnerLease(owner: screenOwner)
+        viewModel.adoptPlayerLease(lease)
+        return lease
+    }
+
+    // A covered page can return with the same playback session.
+    func depart() {
+        viewModel.revokeLoadForRouteDeparture()
+        PlayerViewModel.shared.pauseForRouteDeparture(lease: viewModel.playerLease)
+    }
+
+}
+
+@MainActor
+private struct VideoDetailPlayerConfigurationInput {
+    let owner: String
+    let viewportTarget: PlayerViewportTarget
+    let verticalPagingGestureSink: PlayerVerticalPagingCoordinator?
+    let pageNavigationActions: PlayerPageNavigationActions
+    let inlineViewportSize: CGSize
+    let inlineCornerRadius: CGFloat
+    let isInlinePortraitImmersive: Bool
+    let screenLease: PlayerOwnerLease?
+    let placeholderCoverURL: String?
+    let showsLoadingIndicator: Bool
+    let relatedVideos: [VideoCard]
+    let onSelectEndedRecommendation: (PlayerEndedRecommendation) -> Void
+    let appSceneID: UUID?
+    let playerColorScheme: ColorScheme
+    let stageContrast: ColorSchemeContrast
+    let verticalSizeClass: UserInterfaceSizeClass?
+    let reduceMotion: Bool
+    let reduceTransparency: Bool
+    let motion: AppMotionPreferences
+    let session: PlayerStageSession
+
+    private var endedRecommendations: [PlayerEndedRecommendation] {
+        relatedVideos.prefix(3).compactMap { video in
+            guard !video.bvid.isEmpty else { return nil }
+            return PlayerEndedRecommendation(
+                id: video.bvid,
+                bvid: video.bvid,
+                title: video.title,
+                authorName: video.owner.name,
+                coverURL: video.pic.isEmpty ? nil : video.pic,
+                durationSeconds: video.duration > 0 ? video.duration : nil
+            )
+        }
+    }
+
+    func makeConfiguration() -> PlayerViewportController.Configuration {
+        PlayerStageInput(
+            owner: owner, surfaceRole: .inline, viewportTarget: viewportTarget,
+            verticalPagingGestureSink: verticalPagingGestureSink, liveQualityControl: nil,
+            container: .inlineSafeArea, pageNavigationActions: pageNavigationActions,
+            showsAnimeOptions: false, fullscreenViewportAspect: nil,
+            inlineViewportSize: inlineViewportSize, inlineCornerRadius: inlineCornerRadius,
+            isInlinePortraitImmersive: isInlinePortraitImmersive, fullscreenSafeAreaInsets: nil,
+            screenLease: screenLease, presentationReceipt: nil, fullscreenHostIdentity: nil,
+            placeholderCoverURL: placeholderCoverURL,
+            showsLoadingIndicator: showsLoadingIndicator,
+            endedRecommendations: endedRecommendations,
+            onSelectEndedRecommendation: onSelectEndedRecommendation,
+            appSceneID: appSceneID, playerColorScheme: playerColorScheme,
+            stageContrast: stageContrast, verticalSizeClass: verticalSizeClass,
+            reduceMotion: reduceMotion, reduceTransparency: reduceTransparency,
+            motion: motion, session: session
+        ).makeConfiguration()
+    }
+}
+
+@MainActor
+struct VideoDetailView {
+    @MainActor
+    struct BatchRequest {
+        let serial: UInt64
+        let actionRevision: Int
+        let aid: Int
+        let cid: Int
+        let presentation: BatchDownloadPresentation
+        let account = AccountManager.shared.identityRevision
+        let generation = AuthManager.shared.sessionGeneration
     }
 
     final class PageOffsetStore {
@@ -137,59 +1882,37 @@ struct VideoDetailView: View {
         var lastActiveExpandedVideoHeight: CGFloat?
     }
 
-    @AppMotion var motion
+    let motion: AppMotionPreferences
     let target: VideoRouteTarget
-    @State var screenOwner: String
-    @State var viewModel = VideoDetailViewModel()
+    let lifecycle: VideoRouteLifecycle
+    var screenOwner: String { lifecycle.screenOwner }
+    var viewModel: VideoDetailViewModel { lifecycle.viewModel }
 
-    @State var commentPresentation = CommentZoomPresentation()
-    @State var replyPresentation = CommentZoomPresentation()
-    @State var composer = VideoCommentComposerState()
-    @State var activeSheet: DetailSheet?
-    @State var showThread: CommentThreadTarget?
-    @State var commentTargetRpid: Int?
-    @State var highlightedCommentRpid: Int?
-    @State var previewImages: ImagePreviewItem?
-    @State var downloadRequestSerial: UInt64 = 0
-    @State var favoriteRequestInFlight = false
-    @State var followRequestInFlight = false
-    @State var actionInFlight: Set<String> = []
-    @State var isCompactDescriptionExpanded = false
-    @AppStorage("player.aiVideoSummaryEnabled") private var aiVideoSummaryEnabled = true
-    @State var pageOffsetStore = PageOffsetStore()
-    @State var lastCondenseFlipAt: CFTimeInterval = 0
-    @State var inlineScrollOffset: CGFloat = 0
-    @State var isPortraitImmersiveStageActive: Bool
-    @State var userCollapsedImmersiveVideoID: VideoID?
-    @State var immersiveFeedSession = PortraitImmersiveFeedSession()
-    @State var immersiveDragOffsetBox = PortraitDragOffsetBox()
-    @State var immersivePagingCoordinator = PlayerVerticalPagingCoordinator()
-    @State var immersiveViewportSize: CGSize = WindowMetricsFallback.currentBounds.size
-    @State var hasInitializedImmersiveSession = false
-    @State var frozenDepartureImmersiveActive: Bool?
-    @State var containerMetrics = PlayerDetailContainerMetrics()
-    @State var stageController = DetailStageController()
-    @State var commentLinkLifetime = ContentLinkLifetime()
-    @State var routePosition: PlayerRoutePosition?
-    @State var presentationScreenID = UUID()
-    @State var activePlaylistTarget: VideoRouteTarget?
-    @State var detailScrollToTopTick = 0
-    @State var suppressCompactScrollWritebackUntil: CFTimeInterval = 0
-    @State var lastActivePlayerVideoHeight: CGFloat?
-    @State var lastActiveExpandedVideoHeight: CGFloat?
-    @State var isRouteTransitionSettled = false
-    @State var installedImmersiveEpisodeCallbacks = false
+    fileprivate var playbackSceneID: UUID? { environment.appSceneID }
+    fileprivate var playbackColorScheme: ColorScheme { environment.colorScheme }
+    fileprivate var playbackContrast: ColorSchemeContrast { environment.effectiveColorSchemeContrast }
+    fileprivate var playbackVerticalSizeClass: UserInterfaceSizeClass? { environment.verticalSizeClass }
+    fileprivate var playbackReduceMotion: Bool { environment.effectiveReduceMotion }
+    fileprivate var aiVideoSummaryEnabled: Bool { PlayerStagePreferences.shared.snapshot.summaryEnabled }
+    let routePosition: PlayerRoutePosition?
 
-    @Environment(AppCoordinator.self) var coordinator
-    @Environment(\.horizontalSizeClass) var sizeClass
-    @Environment(\.scenePhase) var scenePhase
-    @Environment(\.openURL) private var openURL
-    @Environment(\.contentLinkContext) private var contentLinkContext
+    let coordinator: AppCoordinator
+    var environment: AppServiceEnvironment
+    var nativeDismiss: (@MainActor () -> Void)? = nil
 
-    init(target: VideoRouteTarget, routePosition: PlayerRoutePosition? = nil) {
-        self.target = target
-        _routePosition = State(initialValue: routePosition)
-        _screenOwner = State(initialValue: "vod-detail-\(UUID().uuidString)")
+    func dismissRoute() {
+        if let nativeDismiss { nativeDismiss() }
+        else { coordinator.goBack() }
+    }
+
+    var commentSurface: AppSurface { environment.appSurface }
+    var commentReduceTransparency: Bool { environment.effectiveReduceTransparency }
+    var sizeClass: UserInterfaceSizeClass? { environment.horizontalSizeClass }
+    var scenePhase: ScenePhase { environment.scenePhase }
+    private var openURL: OpenURLAction { environment.openURL }
+    private var contentLinkContext: ContentLinkContext? { environment.contentLinkContext }
+
+    static func makeLifecycle(target: VideoRouteTarget) -> VideoRouteLifecycle {
         let cachedSnapshot = VideoDetailReactivationPolicy.retainsScreenData
             ? VideoDetailScreenDataCache.snapshot(for: target.videoID)
             : nil
@@ -204,13 +1927,6 @@ struct VideoDetailView: View {
             ?? cachedSnapshot?.info.dimension?.isPortrait
             ?? target.preview.isPortraitHint
             ?? false
-        _viewModel = State(
-            initialValue: VideoDetailViewModel(
-                prehydratedSnapshot: cachedSnapshot,
-                initialAspectRatioHint: resolvedInitialAspect
-            )
-        )
-        _isRouteTransitionSettled = State(initialValue: cachedSnapshot != nil)
         let initialImmersive = PortraitImmersiveStagePolicy.shouldEnterOnInitialOpen(
             mode: PlayerPlaybackPreferences.portraitVideoMode,
             isWideLayout: false,
@@ -218,33 +1934,40 @@ struct VideoDetailView: View {
             aspectRatio: resolvedInitialAspect,
             isPortraitFallback: resolvedInitialPortrait
         )
-        _isPortraitImmersiveStageActive = State(initialValue: initialImmersive)
+        return VideoRouteLifecycle(
+            viewModel: VideoDetailViewModel(
+                prehydratedSnapshot: cachedSnapshot,
+                initialAspectRatioHint: resolvedInitialAspect
+            ),
+            isRouteTransitionSettled: cachedSnapshot != nil,
+            isPortraitImmersiveStageActive: initialImmersive
+        )
     }
 
     var player: PlayerViewModel { PlayerViewModel.shared }
     var routeVideoID: VideoID { target.videoID }
-    var activeTarget: VideoRouteTarget { activePlaylistTarget ?? target }
+    var activeTarget: VideoRouteTarget { lifecycle.activePlaylistTarget ?? target }
     var videoID: VideoID { activeTarget.videoID }
 
     var isActiveVideoRoute: Bool {
-        coordinator.isActivePlayerRoute(.video(routeVideoID), position: routePosition)
+        lifecycle.hostActive && coordinator.isActivePlayerRoute(.video(routeVideoID), position: routePosition)
     }
 
     var showsInRoutePortraitImmersive: Bool {
-        !isWideLayout && isActiveVideoRoute && isPortraitImmersiveStageActive
+        lifecycle.hoverSplit == nil && !isWideLayout && isActiveVideoRoute && lifecycle.isPortraitImmersiveStageActive
     }
 
     var rendersFullBleedImmersiveStage: Bool {
-        guard !isWideLayout else { return false }
+        guard !isWideLayout, lifecycle.hoverSplit == nil else { return false }
         if isActiveVideoRoute {
-            return isPortraitImmersiveStageActive
+            return lifecycle.isPortraitImmersiveStageActive
         }
-        return frozenDepartureImmersiveActive ?? isPortraitImmersiveStageActive
+        return lifecycle.frozenDepartureImmersiveActive ?? lifecycle.isPortraitImmersiveStageActive
     }
 
     var immersiveStageSize: CGSize {
-        if immersiveViewportSize.width > 1, immersiveViewportSize.height > 1 {
-            return immersiveViewportSize
+        if lifecycle.immersiveViewportSize.width > 1, lifecycle.immersiveViewportSize.height > 1 {
+            return lifecycle.immersiveViewportSize
         }
         return WindowMetricsFallback.currentBounds.size
     }
@@ -253,20 +1976,12 @@ struct VideoDetailView: View {
         PortraitPagingPolicy.allowsVerticalPaging(
             on: .onlineDetail,
             isImmersiveStage: showsInRoutePortraitImmersive,
-            itemCount: immersiveFeedSession.entries.count
+            itemCount: lifecycle.immersiveFeedSession.entries.count
         ) && !player.isFullscreenPresentationActive && !player.fullscreenDanmakuComposerPresented
     }
 
     var immersivePagingSink: PlayerVerticalPagingCoordinator? {
-        guard immersivePagingNeighboursReachable else { return nil }
-        immersivePagingCoordinator.install(.init(
-            canPagePrevious: { immersiveFeedSession.reducer.previousIndex != nil },
-            begin: beginImmersivePagingDrag,
-            change: updateImmersivePagingDrag,
-            end: endImmersivePagingDrag,
-            cancel: cancelImmersivePagingDrag
-        ))
-        return immersivePagingCoordinator
+        immersivePagingNeighboursReachable ? lifecycle.immersivePagingCoordinator : nil
     }
 
     var activeFloatingPlaylistQueue: PlaybackQueueContext? {
@@ -285,22 +2000,32 @@ struct VideoDetailView: View {
         return player.currentOwnerLease == nil ? queue : nil
     }
 
-    var containerWidth: CGFloat { containerMetrics.containerWidth }
-    var isWideLayout: Bool { containerMetrics.isWideLayout(isRegularWidth: sizeClass == .regular) }
-    var usesCompactPhoneActions: Bool { containerMetrics.usesCompactPhoneActions }
-    var wideContainerHeight: CGFloat { containerMetrics.wideContainerHeight }
-    var isKeyboardDocked: Bool { containerMetrics.isKeyboardDocked }
-    var stagePresentation: DetailStagePresentation { stageController.presentation }
+    var containerWidth: CGFloat { lifecycle.containerMetrics.containerWidth }
+    private var dividedStage: VideoDetailLayoutMetrics.DividedViewport? {
+        sizeClass == .regular ? lifecycle.dividedStage : nil
+    }
+    var isWideLayout: Bool {
+        lifecycle.hoverSplit == nil &&
+            (dividedStage != nil || lifecycle.containerMetrics.isWideLayout(isRegularWidth: sizeClass == .regular))
+    }
+    var usesCompactPhoneActions: Bool { lifecycle.containerMetrics.usesCompactPhoneActions }
+    var wideContainerHeight: CGFloat { lifecycle.containerMetrics.wideContainerHeight }
+    var isKeyboardDocked: Bool { lifecycle.containerMetrics.isKeyboardDocked }
+    var stagePresentation: DetailStagePresentation {
+        dividedStage == nil ? lifecycle.stageController.presentation : .stage
+    }
     var showsWideChrome: Bool { isWideLayout }
-    var pageWidth: CGFloat { containerMetrics.pageWidth }
-    var pagerBottomInset: CGFloat { AppWindowMetrics.safeAreaInsets.bottom }
+    var pageWidth: CGFloat { lifecycle.containerMetrics.pageWidth }
+    var pagerBottomInset: CGFloat { lifecycle.canvas.bottom }
 
     var stageGeometry: DetailStageLayout.Geometry {
-        stageController.geometry(containerWidth: pageWidth, containerHeight: wideContainerHeight)
+        if let dividedStage {
+            return dividedStage.geometry
+        }
+        return lifecycle.canvas.geometry(for: lifecycle.stageController, width: pageWidth, height: wideContainerHeight)
     }
 
-    private var showsHeroBar: Bool { stageController.showsHeroBar(isWideLayout: isWideLayout) }
-    private var wideVideoSize: CGSize { stageGeometry.playerSize }
+    fileprivate var wideVideoSize: CGSize { stageGeometry.playerSize }
 
     var compactBaseWidth: CGFloat {
         let fallbackBounds = WindowMetricsFallback.currentBounds
@@ -339,7 +2064,7 @@ struct VideoDetailView: View {
     }
 
     var currentDetailScrollOffset: CGFloat {
-        inlineScrollOffset
+        lifecycle.inlineScrollOffset
     }
 
     private struct CompactHeightSnapshot: Equatable {
@@ -347,29 +2072,31 @@ struct VideoDetailView: View {
         let expandedHeight: CGFloat
     }
 
-    private var computedExpandedInlineVideoHeight: CGFloat {
+    fileprivate var computedExpandedInlineVideoHeight: CGFloat {
         if isWideLayout { return wideVideoSize.height }
+        if let hover = lifecycle.hoverSplit { return hover.playerHeight }
         let base = compactBaseWidth
         return DetailPlayerGeometry.expandedVideoHeight(
             containerWidth: base,
             primaryColumnWidth: nil,
-            containerHeight: containerMetrics.restingHeight,
-            topSafeArea: AppWindowMetrics.safeAreaInsets.top,
+            containerHeight: lifecycle.containerMetrics.restingHeight,
+            topSafeArea: lifecycle.canvas.top,
             videoAspectRatio: effectiveInlineAspectRatio,
             isPortraitFallback: resolvedPortraitHint
         )
     }
 
-    private var computedPlayerVideoHeight: CGFloat {
+    fileprivate var computedPlayerVideoHeight: CGFloat {
         if isWideLayout { return wideVideoSize.height }
+        if let hover = lifecycle.hoverSplit { return hover.playerHeight }
         let base = compactBaseWidth
         let shapeIsCurrent = playerShapeIsCurrent
-        let isCommentsCondensed = commentPresentation.isPresented && shapeIsCurrent && player.inlineCondensed
+        let isCommentsCondensed = lifecycle.commentPresentation.isPresented && shapeIsCurrent && player.inlineCondensed
         return DetailPlayerGeometry.dynamicInlineVideoHeight(
             containerWidth: base,
             primaryColumnWidth: nil,
-            containerHeight: containerMetrics.restingHeight,
-            topSafeArea: AppWindowMetrics.safeAreaInsets.top,
+            containerHeight: lifecycle.containerMetrics.restingHeight,
+            topSafeArea: lifecycle.canvas.top,
             videoAspectRatio: effectiveInlineAspectRatio,
             isPortraitFallback: resolvedPortraitHint,
             scrollOffset: currentDetailScrollOffset,
@@ -391,8 +2118,8 @@ struct VideoDetailView: View {
             isWideLayout: isWideLayout,
             wideHeight: wideVideoSize.height,
             isActiveRoute: isActiveVideoRoute,
-            frozenStateHeight: lastActiveExpandedVideoHeight,
-            cachedActiveHeight: pageOffsetStore.lastActiveExpandedVideoHeight,
+            frozenStateHeight: lifecycle.lastActiveExpandedVideoHeight,
+            cachedActiveHeight: lifecycle.pageOffsetStore.lastActiveExpandedVideoHeight,
             computedHeight: computedExpandedInlineVideoHeight
         )
     }
@@ -402,8 +2129,8 @@ struct VideoDetailView: View {
             isWideLayout: isWideLayout,
             wideHeight: wideVideoSize.height,
             isActiveRoute: isActiveVideoRoute,
-            frozenStateHeight: lastActivePlayerVideoHeight,
-            cachedActiveHeight: pageOffsetStore.lastActivePlayerVideoHeight,
+            frozenStateHeight: lifecycle.lastActivePlayerVideoHeight,
+            cachedActiveHeight: lifecycle.pageOffsetStore.lastActivePlayerVideoHeight,
             computedHeight: computedPlayerVideoHeight
         )
     }
@@ -429,35 +2156,12 @@ struct VideoDetailView: View {
         return activeTarget.preview.isPortraitHint ?? false
     }
 
-    private var inlineManualCondenseKey: Int {
-        guard !isWideLayout, playerShapeIsCurrent else { return 0 }
-        return player.inlineCondensed ? 1 : 0
-    }
-
-    private var inlineAspectAnimation: Animation? {
-        guard !rendersFullBleedImmersiveStage,
-              DetailDepartureHeightFreezePolicy.allowsInlineHeightAnimation(
-                  isActiveRoute: isActiveVideoRoute,
-                  isWideLayout: isWideLayout,
-                  isFullscreenPresentationActive: player.isFullscreenPresentationActive,
-                  isFullscreen: player.isFullscreen
-              ) else { return nil }
-        return motion.animation(normal: .snappy(duration: 0.22))
-    }
-
-    private var inlinePlayerHeightAnimation: Animation? {
-        guard !rendersFullBleedImmersiveStage,
-              DetailDepartureHeightFreezePolicy.allowsInlineHeightAnimation(
-                  isActiveRoute: isActiveVideoRoute,
-                  isWideLayout: isWideLayout,
-                  isFullscreenPresentationActive: player.isFullscreenPresentationActive,
-                  isFullscreen: player.isFullscreen
-              ) else { return nil }
-        return motion.animation(normal: .spring(duration: 0.32, bounce: 0.06))
-    }
 
     private var playerAreaHeight: CGFloat {
-        DetailPlayerGeometry.pinnedHeaderHeight(videoHeight: playerVideoHeight, isFullscreen: false)
+        if !isWideLayout, let hover = lifecycle.hoverSplit {
+            return hover.contentStartOffset
+        }
+        return DetailPlayerGeometry.pinnedHeaderHeight(videoHeight: playerVideoHeight, isFullscreen: false)
     }
 
     private var detailContentTopInset: CGFloat {
@@ -465,13 +2169,16 @@ struct VideoDetailView: View {
     }
 
     private var expandedDetailContentTopInset: CGFloat {
-        DetailPlayerGeometry.pinnedHeaderHeight(
+        if !isWideLayout, let hover = lifecycle.hoverSplit {
+            return hover.contentStartOffset + DetailPlayerGeometry.contentTopGap
+        }
+        return DetailPlayerGeometry.pinnedHeaderHeight(
             videoHeight: expandedInlineVideoHeight,
             isFullscreen: false
         ) + DetailPlayerGeometry.contentTopGap
     }
 
-    private var hostOwnsInlineSurface: Bool {
+    fileprivate var hostOwnsInlineSurface: Bool {
         PlayerDetailSurfacePolicy.hostOwnsInlineSurface(player: player, lease: viewModel.playerLease)
     }
 
@@ -496,13 +2203,13 @@ struct VideoDetailView: View {
             nil
         }
         return player.presentationContext(
-            screenID: presentationScreenID, lease: viewModel.playerLease,
+            screenID: lifecycle.presentationScreenID, lease: viewModel.playerLease,
             route: .video(routeVideoID), position: routePosition,
             source: source
         )
     }
 
-    private struct PortraitContextSyncFingerprint: Equatable {
+    fileprivate struct PortraitContextSyncFingerprint: Equatable {
         let lease: PlayerOwnerLease?
         let isActiveRoute: Bool
         let isInRouteImmersiveStage: Bool
@@ -562,7 +2269,7 @@ struct VideoDetailView: View {
         )
     }
 
-    private var placeholderCoverURL: String? {
+    fileprivate var placeholderCoverURL: String? {
         let prefersPortraitVariant: Bool = if showsInRoutePortraitImmersive {
             if let aspect = effectiveInlineAspectRatio {
                 aspect < 0.95
@@ -589,18 +2296,18 @@ struct VideoDetailView: View {
         return nil
     }
 
-    private var playerPageNavigation: PlayerPageNavigationActions {
+    fileprivate var playerPageNavigation: PlayerPageNavigationActions {
         PlayerPageNavigationActions(
             onBack: {
                 guard isActiveVideoRoute else { return }
-                coordinator.goBack()
+                dismissRoute()
             },
             onHome: {
                 guard isActiveVideoRoute else { return }
                 coordinator.goHome()
             },
             onDownload: viewModel.videoInfo.map { info in { offerDownload(info) } },
-            onReport: viewModel.videoInfo.map { info in { activeSheet = .report(aid: info.aid) } },
+            onReport: viewModel.videoInfo.map { info in { presentReport(info) } },
             pageOwnsInlineNavigation: true,
             onHideVideo: viewModel.videoInfo.map { info in { hideCurrentVideoAndExit(info) } },
             onBlockOwner: viewModel.videoInfo.flatMap { info in
@@ -610,7 +2317,8 @@ struct VideoDetailView: View {
     }
 
     private func hideCurrentVideoAndExit(_ info: VideoInfo) {
-        guard isActiveVideoRoute else { return }
+        guard isActiveVideoRoute, viewModel.videoInfo?.aid == info.aid,
+              viewModel.matchesLoadedVideo(videoID) else { return }
         let store = LocalContentFilterStore.shared
         let added = store.blockVideo(
             aid: info.aid,
@@ -632,11 +2340,12 @@ struct VideoDetailView: View {
             }
         }
         viewModel.stopPlaybackForLocalFilterExit()
-        coordinator.goBack()
+        dismissRoute()
     }
 
     private func blockCurrentOwnerAndExit(_ info: VideoInfo) {
-        guard isActiveVideoRoute else { return }
+        guard isActiveVideoRoute, viewModel.videoInfo?.aid == info.aid,
+              viewModel.matchesLoadedVideo(videoID) else { return }
         let mid = info.owner.mid
         guard mid > 0 else { return }
         let trimmed = info.owner.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -651,15 +2360,17 @@ struct VideoDetailView: View {
             store.unblockUP(mid: mid)
         }
         viewModel.stopPlaybackForLocalFilterExit()
-        coordinator.goBack()
+        dismissRoute()
     }
 
     func setStagePresentation(_ next: DetailStagePresentation) {
-        stageController.transition(to: next, isWideLayout: isWideLayout, motion: motion)
+        guard dividedStage == nil else { return }
+        lifecycle.stageController.transition(to: next, isWideLayout: isWideLayout, motion: motion)
     }
 
     private func handleStageScroll(_ offset: CGFloat) {
-        stageController.handleScroll(
+        guard dividedStage == nil else { return }
+        lifecycle.stageController.handleScroll(
             offset: offset,
             isWideLayout: showsWideChrome,
             motion: motion,
@@ -667,7 +2378,7 @@ struct VideoDetailView: View {
         )
     }
 
-    private var handoffTarget: HandoffTarget? {
+    fileprivate var handoffTarget: HandoffTarget? {
         guard isActiveVideoRoute else { return nil }
         let info = viewModel.matchesLoadedVideo(videoID) ? viewModel.videoInfo : nil
         let bvid: String?
@@ -689,395 +2400,33 @@ struct VideoDetailView: View {
         return .video(bvid: bvid, aid: aid, title: title)
     }
 
-    var body: some View {
-        let base = applyRouteAndImmersiveObservers(to: rootStageStack)
-        let observed = applyPlaybackAndQueueObservers(to: base)
-        return applySheetsAndAlerts(to: observed)
-            .ignoresSafeArea(.keyboard, edges: rendersFullBleedImmersiveStage ? .all : [])
-            .biliHandoffActivity(handoffTarget)
+    fileprivate func cacheCompactHeight() {
+        guard let snapshot = activeCompactHeightSnapshot else { return }
+        lifecycle.pageOffsetStore.lastActivePlayerVideoHeight = snapshot.playerHeight
+        lifecycle.pageOffsetStore.lastActiveExpandedVideoHeight = snapshot.expandedHeight
     }
 
-    private var rootStageStack: some View {
-        let inlineCornerRadius = showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
-        let isImmersiveStage = rendersFullBleedImmersiveStage
-        return ZStack(alignment: isImmersiveStage ? .topLeading : .bottom) {
-            PlayerDetailGeometryProbes(
-                isWideLayout: isWideLayout,
-                restingHeight: containerMetrics.restingHeight,
-                isFullscreenPresentationActive: player.isFullscreenPresentationActive,
-                isActiveRoute: isActiveVideoRoute,
-                onSizeChange: { size in
-                    containerMetrics.update(size: size, isRegularWidth: sizeClass == .regular)
-                },
-                onKeyboardDockedChange: { docked in
-                    containerMetrics.updateKeyboardDocked(docked)
-                }
-            )
-
-            if !isWideLayout {
-                GeometryReader { proxy in
-                    Color.clear
-                        .onAppear { updateImmersiveViewportSize(proxy.size) }
-                        .onChange(of: proxy.size) { _, newSize in
-                            updateImmersiveViewportSize(newSize)
-                        }
-                }
-                .ignoresSafeArea(.all, edges: .all)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-
-            mainStageContentStack(
-                isImmersiveStage: isImmersiveStage,
-                inlineCornerRadius: inlineCornerRadius
-            )
-
-            if !isWideLayout {
-                floatingPlaylistCapsuleOverlay
-                    .opacity(isImmersiveStage ? 0 : 1)
-                    .allowsHitTesting(!isImmersiveStage)
-            }
-
-            VideoDetailComposerDismissScrim(
-                composer: composer,
-                isActive: showsWideChrome && stagePresentation == .stage && showThread == nil,
-                ignoresSafeArea: true
-            )
-
-            if showsWideChrome {
-                floatingPlaylistCapsuleOverlay
-                ObservedModel(viewModel) { model in
-                    wideCommentPanel(model: model, geometry: stageGeometry)
-                }
-            }
-
-            VideoDetailRootToastView(
-                model: viewModel,
-                commentPresentation: commentPresentation,
-                isWideLayout: isWideLayout,
-                showsWideChrome: showsWideChrome,
-                showsInRoutePortraitImmersive: showsInRoutePortraitImmersive,
-                pagerBottomInset: pagerBottomInset,
-                stagePresentation: stagePresentation,
-                stagePanelWidth: stageGeometry.panelWidth,
-                hasActiveThread: showThread != nil
-            )
-            .zIndex(10)
-        }
-        .frame(
-            maxWidth: .infinity,
-            maxHeight: .infinity,
-            alignment: isImmersiveStage ? .topLeading : .bottom
-        )
-        .ignoresSafeArea(.container, edges: isImmersiveStage ? .all : [])
-        .ignoresSafeArea(.keyboard, edges: isImmersiveStage ? .all : (!isWideLayout ? .bottom : []))
-        .locksHostingKeyboardSafeArea(isActive: isImmersiveStage)
-        .playerDetailChrome(
-            isFullscreenPresentationActive: player.isFullscreenPresentationActive,
-            isStatusBarHidden: player.isFullscreen || rendersFullBleedImmersiveStage,
-            guardsIPadTopSafeArea: !isImmersiveStage,
-            preventsContentDismissal: isActiveVideoRoute,
-            presentationContext: presentationContext,
-            coordinator: coordinator,
-            pageNavigationActions: playerPageNavigation
-        ) {
-            if isImmersiveStage {
-                Color.black.ignoresSafeArea()
-            } else {
-                CinematicBackdrop(
-                    coverURL: placeholderCoverURL,
-                    player: player,
-                    ownerLease: viewModel.playerLease,
-                    isRouteActive: isActiveVideoRoute,
-                    inlinePlayerHeight: expandedInlineVideoHeight
-                )
-            }
-        }
-        .ignoresSafeArea(.keyboard, edges: isImmersiveStage ? .all : [])
+    fileprivate struct ImmersiveState: Equatable {
+        let portrait: PortraitContextSyncFingerprint?
+        let immersive: Bool
+        let aspect: Int?
+        let lease: PlayerOwnerLease?
+        let index: Int
     }
 
-    private func mainStageContentStack(
-        isImmersiveStage: Bool,
-        inlineCornerRadius: CGFloat
-    ) -> some View {
-        ZStack(alignment: .topLeading) {
-            if isWideLayout {
-                wideContent(bottomInset: pagerBottomInset)
-            } else {
-                compactContent()
-                    .padding(.top, AppWindowMetrics.safeAreaInsets.top)
-                    .opacity(isImmersiveStage ? 0 : 1)
-                    .allowsHitTesting(!isImmersiveStage)
-                    .accessibilityHidden(isImmersiveStage)
-                    .zIndex(0)
-
-                compactCommentsOverlay
-                    .padding(.top, AppWindowMetrics.safeAreaInsets.top)
-                    .ignoresSafeArea(.container, edges: .bottom)
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
-                    .opacity(isImmersiveStage ? 0 : 1)
-                    .allowsHitTesting(!isImmersiveStage)
-                    .accessibilityHidden(isImmersiveStage)
-                    .zIndex(1)
-            }
-
-            if isImmersiveStage {
-                immersivePagingNeighbourPreviews
-                    .zIndex(2)
-            }
-
-            inlinePlayerSlot(cornerRadius: isImmersiveStage ? 0 : inlineCornerRadius)
-                .padding(
-                    .top,
-                    (!isWideLayout && !isImmersiveStage) ? AppWindowMetrics.safeAreaInsets.top : 0
-                )
-                .modifier(PortraitDragOffset(box: immersiveDragOffsetBox))
-                .zIndex(3)
-        }
-        .frame(
-            minWidth: 0,
-            maxWidth: .infinity,
-            maxHeight: isWideLayout ? nil : .infinity,
-            alignment: .topLeading
-        )
-        .animation(inlineAspectAnimation, value: effectiveInlineAspectRatioKey)
-        .animation(inlinePlayerHeightAnimation, value: inlineManualCondenseKey)
-        .ignoresSafeArea(.container, edges: isWideLayout ? [] : .all)
-        .ignoresSafeArea(.keyboard, edges: isImmersiveStage ? .all : .bottom)
+    fileprivate var immersiveState: ImmersiveState {
+        ImmersiveState(portrait: portraitContextSyncFingerprint, immersive: showsInRoutePortraitImmersive,
+                       aspect: effectiveInlineAspectRatioKey, lease: viewModel.playerLease,
+                       index: lifecycle.immersiveFeedSession.reducer.currentIndex)
     }
 
-    private func applyRouteAndImmersiveObservers<Content: View>(to content: Content) -> some View {
-        content
-            .onChange(of: activeCompactHeightSnapshot, initial: true) { _, snapshot in
-                guard let snapshot else { return }
-                pageOffsetStore.lastActivePlayerVideoHeight = snapshot.playerHeight
-                pageOffsetStore.lastActiveExpandedVideoHeight = snapshot.expandedHeight
-            }
-            .onChange(of: isActiveVideoRoute, initial: true) { oldActive, active in
-                handleRouteActivationChange(oldActive: oldActive, active: active)
-            }
-            .onChange(of: showsInRoutePortraitImmersive) { _, active in
-                guard isActiveVideoRoute else { return }
-                syncInlinePortraitImmersiveBinding()
-                syncPortraitFullscreenContext()
-                if active {
-                    syncImmersiveFeedSessionForEntry()
-                    triggerImmersiveRefillIfNeeded(forceSmallPool: true)
-                } else {
-                    immersiveDragOffsetBox.y = 0
-                }
-                syncImmersiveEpisodeNavigationCallbacks()
-            }
-            .onChange(of: portraitContextSyncFingerprint, initial: true) { _, fingerprint in
-                guard isActiveVideoRoute, fingerprint != nil else { return }
-                syncPortraitFullscreenContext()
-            }
-            .onChange(of: effectiveInlineAspectRatioKey) { _, _ in
-                guard isActiveVideoRoute else { return }
-                syncInlineScrollOffsetAfterAspectChange()
-                applyModeDPortraitFullscreenIfNeeded()
-            }
-            .onChange(of: viewModel.playerLease) { _, _ in
-                guard isActiveVideoRoute else { return }
-                syncInlinePortraitImmersiveBinding()
-                syncPortraitFullscreenContext()
-                syncImmersiveEpisodeNavigationCallbacks()
-                applyModeDPortraitFullscreenIfNeeded()
-            }
-            .onChange(of: immersiveFeedSession.reducer.currentIndex) { _, _ in
-                guard isActiveVideoRoute else { return }
-                syncImmersiveEpisodeNavigationCallbacks()
-            }
-    }
-
-    private func applyPlaybackAndQueueObservers<Content: View>(to content: Content) -> some View {
-        let firstGroup = content
-            .onChange(of: player.currentURL) { _, _ in
-                guard isActiveVideoRoute else { return }
-                applyModeDPortraitFullscreenIfNeeded()
-            }
-            .onChange(of: player.hasRenderedFirstFrame) { _, _ in
-                guard isActiveVideoRoute else { return }
-                applyModeDPortraitFullscreenIfNeeded()
-            }
-            .onChange(of: videoID) { _, _ in
-                userCollapsedImmersiveVideoID = nil
-                isCompactDescriptionExpanded = false
-                composer.cancelSend()
-                composer.collapse(motion: motion)
-                composer.clearDraft(in: viewModel)
-            }
-            .onChange(of: viewModel.relatedVideos.map(\.bvid)) { _, _ in
-                guard isActiveVideoRoute else { return }
-                ensureImmersiveFeedSessionInitialized()
-                immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
-                prewarmAdjacentImmersiveCovers()
-                syncImmersiveEpisodeNavigationCallbacks()
-            }
-            .tint(Color.primary)
-            .task(id: isActiveVideoRoute) { await activateIfNeeded(settlesNavigationAdmission: true) }
-            .task(id: isActiveVideoRoute) {
-                await settleRouteTransitionIfNeeded()
-            }
-
-        let secondGroup = firstGroup
-            .onChange(of: coordinator.pendingCommentNavigation?.sequence) { _, _ in
-                Task { await handlePendingCommentNavigationIfNeeded() }
-            }
-            .onChange(of: player.isFullscreen) { wasFullscreen, isFullscreen in
-                guard isActiveVideoRoute else { return }
-                if wasFullscreen, !isFullscreen {
-                    syncVideoDetailWithLivePlayerIfNeeded()
-                }
-                syncImmersiveEpisodeNavigationCallbacks()
-            }
-            .onChange(of: player.playbackQueue) { _, _ in
-                handlePlaybackQueueChange()
-            }
-            .onChange(of: viewModel.currentCid) { oldCid, newCid in
-                guard let oldCid, let newCid, oldCid != newCid else { return }
-                syncPortraitFullscreenContext()
-                syncImmersiveEpisodeNavigationCallbacks()
-                applyModeDPortraitFullscreenIfNeeded()
-            }
-            .onDisappear(perform: handleRootDisappear)
-            .onChange(of: player.fullscreenVODDanmakuSendFailure) { _, _ in
-                guard !player.isFullscreen,
-                      let message = player.takeFullscreenDanmakuFailure(ownerLease: viewModel.playerLease)
-                else { return }
-                viewModel.showToast(message, style: .error)
-            }
-
-        return secondGroup
-            .onChange(of: scenePhase) { _, newPhase in
-                guard newPhase == .active, isActiveVideoRoute else { return }
-                syncVideoDetailWithLivePlayerIfNeeded()
-            }
-            .onChange(of: player.currentAid) { _, _ in
-                guard isActiveVideoRoute else { return }
-                syncVideoDetailWithLivePlayerIfNeeded()
-            }
-            .onChange(of: player.currentCid) { _, _ in
-                guard isActiveVideoRoute else { return }
-                syncVideoDetailWithLivePlayerIfNeeded()
-            }
-    }
-
-    private func applySheetsAndAlerts<Content: View>(to content: Content) -> some View {
-        content
-            .modifier(VideoDetailErrorAlertObserver(model: viewModel))
-            .imagePreview(item: $previewImages)
-            .sheet(item: $activeSheet) { item in
-                detailSheetView(item)
-                    .appStandardSheetSurface()
-            }
-            .modifier(CommentSourceChange(model: viewModel) { source in
-                composer.collapseImmediatelyIfSourceCleared(source)
-                if let showThread,
-                   showThread.type != 1
-                    || showThread.oid != source?.aid
-                    || composer.replyCommentSource != source {
-                    commentPresentation.cancelPendingAction()
-                    replyPresentation.cancelPendingAction()
-                    replyPresentation.isPresented = false
-                    self.showThread = nil
-                    composer.replyCommentSource = nil
-                    replyPresentation.anchors.sourceProvider = nil
-                }
-            })
-    }
-
-    private func handleRouteActivationChange(oldActive: Bool, active: Bool) {
-        if active {
-            frozenDepartureImmersiveActive = nil
-            if lastActivePlayerVideoHeight != nil { lastActivePlayerVideoHeight = nil }
-            if lastActiveExpandedVideoHeight != nil { lastActiveExpandedVideoHeight = nil }
-            _ = claimPlayerLeaseIfNeeded()
-            ensureImmersiveFeedSessionInitialized()
-            installPlaylistSelectionHandlerIfNeeded()
-            syncInlinePortraitImmersiveBinding()
-            syncPortraitFullscreenContext()
-            syncImmersiveEpisodeNavigationCallbacks()
-            applyModeDPortraitFullscreenIfNeeded()
-            if showsInRoutePortraitImmersive {
-                triggerImmersiveRefillIfNeeded(forceSmallPool: true)
-            }
-        } else {
-            if oldActive {
-                viewModel.cacheCompletedScreenData()
-            }
-            if oldActive, !isWideLayout {
-                frozenDepartureImmersiveActive = isPortraitImmersiveStageActive
-                lastActivePlayerVideoHeight = pageOffsetStore.lastActivePlayerVideoHeight
-                    ?? computedPlayerVideoHeight
-                lastActiveExpandedVideoHeight = pageOffsetStore.lastActiveExpandedVideoHeight
-                    ?? computedExpandedInlineVideoHeight
-            }
-            downloadRequestSerial &+= 1
-            clearImmersiveEpisodeNavigationCallbacksIfOwned()
-            clearPlaylistSelectionHandlerIfOwned()
-            clearInlinePortraitImmersiveBindingIfOwned()
-            clearPortraitFullscreenContextIfOwned()
-            if oldActive {
-                viewModel.revokeLoadForRouteDeparture()
-                player.pauseForRouteDeparture(lease: viewModel.playerLease)
-            }
-            coordinator.cancelVideoNavigation(routeVideoID)
-        }
-    }
-
-    private func settleRouteTransitionIfNeeded() async {
-        guard isActiveVideoRoute, !isRouteTransitionSettled else { return }
-        if motion.reducesGeometry {
-            isRouteTransitionSettled = true
-            return
-        }
-        try? await Task.sleep(for: .milliseconds(280))
-        guard !Task.isCancelled, isActiveVideoRoute else { return }
-        isRouteTransitionSettled = true
-    }
-
-    private func handlePlaybackQueueChange() {
-        if hasOwnedVideoDetailQueue {
-            installPlaylistSelectionHandlerIfNeeded()
-        }
-        if player.activeDrawerQueue == nil && player.activePlaylistQueue == nil,
-           case .playlist = activeSheet {
-            activeSheet = nil
-        }
-        guard isActiveVideoRoute else { return }
-        immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
-        syncImmersiveViewportReducerMetrics()
-        prewarmAdjacentImmersiveCovers()
-        syncImmersiveEpisodeNavigationCallbacks()
-    }
-
-    private func handleRootDisappear() {
-        downloadRequestSerial &+= 1
-        clearImmersiveEpisodeNavigationCallbacksIfOwned()
-        clearPlaylistSelectionHandlerIfOwned()
-        if case .download = activeSheet { activeSheet = nil }
-        if case .batchDownload = activeSheet { activeSheet = nil }
-        if case .playlist = activeSheet { activeSheet = nil }
-        if case .share = activeSheet { activeSheet = nil }
-        if scenePhase == .active, !isActiveVideoRoute {
-            coordinator.cancelVideoNavigation(routeVideoID)
-        }
-        guard scenePhase == .active else {
-            PlayerLog.log("[Detail] playback release deferred scenePhase=\(scenePhase)")
-            return
-        }
-        clearInlinePortraitImmersiveBindingIfOwned()
-        clearPortraitFullscreenContextIfOwned()
-        viewModel.releasePlayback()
-    }
 
     private var supportsImmersiveFeedEpisodeFallback: Bool {
         guard isActiveVideoRoute,
               let lease = viewModel.playerLease,
               player.isCurrentOwner(lease),
               player.playbackQueue == nil,
-              !immersiveFeedSession.isBackedByPlaybackQueue else {
+              !lifecycle.immersiveFeedSession.isBackedByPlaybackQueue else {
             return false
         }
         return showsInRoutePortraitImmersive || (player.isFullscreen && player.isPortraitContent)
@@ -1088,16 +2437,16 @@ struct VideoDetailView: View {
             clearImmersiveEpisodeNavigationCallbacksIfOwned()
             return
         }
-        let hasPrevious = immersiveFeedSession.reducer.previousIndex != nil
-        let hasNext = immersiveFeedSession.reducer.nextIndex != nil
+        let hasPrevious = lifecycle.immersiveFeedSession.reducer.previousIndex != nil
+        let hasNext = lifecycle.immersiveFeedSession.reducer.nextIndex != nil
         player.onPreviousEpisode = hasPrevious ? { stepImmersiveFeed(by: -1) } : nil
         player.onNextEpisode = hasNext ? { stepImmersiveFeed(by: 1) } : nil
-        installedImmersiveEpisodeCallbacks = hasPrevious || hasNext
+        lifecycle.installedImmersiveEpisodeCallbacks = hasPrevious || hasNext
     }
 
-    private func clearImmersiveEpisodeNavigationCallbacksIfOwned() {
-        guard installedImmersiveEpisodeCallbacks else { return }
-        installedImmersiveEpisodeCallbacks = false
+    fileprivate func clearImmersiveEpisodeNavigationCallbacksIfOwned() {
+        guard lifecycle.installedImmersiveEpisodeCallbacks else { return }
+        lifecycle.installedImmersiveEpisodeCallbacks = false
         guard let lease = viewModel.playerLease,
               player.isCurrentOwner(lease),
               player.playbackQueue == nil else {
@@ -1109,112 +2458,18 @@ struct VideoDetailView: View {
 
     private func stepImmersiveFeed(by offset: Int) {
         guard supportsImmersiveFeedEpisodeFallback, offset != 0 else { return }
-        let targetIndex = immersiveFeedSession.reducer.currentIndex + offset
-        guard let entry = immersiveFeedSession.entry(at: targetIndex) else { return }
-        var next = immersiveFeedSession.reducer
-        next.syncItems(count: immersiveFeedSession.entries.count, currentIndex: targetIndex)
-        immersiveFeedSession.reducer = next
-        immersiveDragOffsetBox.y = 0
+        let targetIndex = lifecycle.immersiveFeedSession.reducer.currentIndex + offset
+        guard let entry = lifecycle.immersiveFeedSession.entry(at: targetIndex) else { return }
+        var next = lifecycle.immersiveFeedSession.reducer
+        next.syncItems(count: lifecycle.immersiveFeedSession.entries.count, currentIndex: targetIndex)
+        lifecycle.immersiveFeedSession.reducer = next
+        lifecycle.immersiveDragOffsetBox.y = 0
         player.portraitPureViewEnabled = false
         activateImmersivePagedEntry(entry)
         syncImmersiveEpisodeNavigationCallbacks()
     }
 
-    @ViewBuilder
-    private func detailSheetView(_ sheet: DetailSheet) -> some View {
-        switch sheet {
-        case .report(let aid):
-            VideoReportSheet(aid: aid)
-        case .favorite:
-            FavoriteFolderSheet(
-                folders: viewModel.favFolders,
-                selection: Set(viewModel.favFolders.filter(\.containsVideo).map(\.id))
-            ) { selected in
-                Task {
-                    favoriteRequestInFlight = true
-                    await viewModel.applyFavorite(selectedIds: selected)
-                    favoriteRequestInFlight = false
-                }
-            }
-        case .music(let destination):
-            MusicDetailSheet(destination: destination) { activeSheet = nil }
-        case .download(let presentation):
-            DownloadQualitySheet(qualities: presentation.qualities) { quality in
-                activeSheet = nil
-                startDownload(presentation.info, cid: presentation.cid, quality: quality)
-            }
-            .appAdaptiveSheet(compactDetents: [.medium], padSizing: .form)
-        case .batchDownload(let presentation):
-            BatchEpisodeDownloadSheet(
-                title: presentation.title,
-                items: presentation.items,
-                qualities: presentation.qualities,
-                initialSelectedID: presentation.initialSelectedID
-            ) { count in
-                viewModel.showToast(
-                    String(format: String(localized: "Added %lld downloads"), count),
-                    style: .progress
-                )
-            }
-        case .playlist:
-            PlayerPlaylistDrawerSheet(player: player)
-        case .share(let payload):
-            VideoShareStudioSheet(payload: payload) {
-                await viewModel.shareVideo()
-                syncPortraitFullscreenContext()
-            }
-        case .parts:
-            if let info = viewModel.videoInfo, let pages = info.pages, !pages.isEmpty {
-                VideoDetailPartsSheet(
-                    pages: pages,
-                    currentCid: viewModel.currentCid ?? pages[0].cid
-                ) { page in
-                    guard page.cid != viewModel.currentCid else { return }
-                    Task { await viewModel.switchPage(page) }
-                }
-            }
-        case .ugcSeason:
-            if let info = viewModel.videoInfo, let season = info.ugcSeason {
-                VideoDetailUGCSeasonSheet(
-                    season: season,
-                    currentAid: info.aid,
-                    currentCid: viewModel.currentCid,
-                    fallbackOwnerName: info.owner.name
-                ) { episode in
-                    switchToSeasonEpisodeInline(
-                        episode,
-                        season: season,
-                        fallbackOwnerName: info.owner.name
-                    )
-                }
-            }
-        case .aiSummary(let info, let cid):
-            VideoAISummarySheetView(
-                info: info,
-                initialCid: cid,
-                onAfterSeek: { activeSheet = nil }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            .appStandardSheetSurface()
-        }
-    }
-
-    private var endedPlayerRecommendations: [PlayerEndedRecommendation] {
-        viewModel.relatedVideos.prefix(3).compactMap { video in
-            guard !video.bvid.isEmpty else { return nil }
-            return PlayerEndedRecommendation(
-                id: video.bvid,
-                bvid: video.bvid,
-                title: video.title,
-                authorName: video.owner.name,
-                coverURL: video.pic.isEmpty ? nil : video.pic,
-                durationSeconds: video.duration > 0 ? video.duration : nil
-            )
-        }
-    }
-
-    private func handleSelectEndedRecommendation(_ recommendation: PlayerEndedRecommendation) {
+    fileprivate func handleSelectEndedRecommendation(_ recommendation: PlayerEndedRecommendation) {
         let nextTarget: VideoRouteTarget? = if let matched = viewModel.relatedVideos.first(where: { $0.bvid == recommendation.bvid }) {
             VideoDetailRouteTargetFactory.relatedTarget(for: matched).withoutZoom
         } else {
@@ -1229,227 +2484,49 @@ struct VideoDetailView: View {
         }
         guard let nextTarget else { return }
 
-        if isActiveVideoRoute, player.isFullscreen || isPortraitImmersiveStageActive {
+        if isActiveVideoRoute, player.isFullscreen || lifecycle.isPortraitImmersiveStageActive {
             switchToRecommendedVideoInline(nextTarget)
             return
         }
         coordinator.navigateToVideo(nextTarget)
     }
 
-    @ViewBuilder
-    private var immersivePagingNeighbourPreviews: some View {
-        let stageSize = immersiveStageSize
-        let containerHeight = immersiveFeedSession.reducer.containerHeight > 0
-            ? immersiveFeedSession.reducer.containerHeight
-            : stageSize.height
-        ZStack {
-            if immersivePagingNeighboursReachable {
-                if let previous = immersiveFeedSession.reducer.previousIndex {
-                    immersiveNeighbourPreview(index: previous, pageSize: stageSize)
-                        .modifier(PortraitDragOffset(
-                            box: immersiveDragOffsetBox,
-                            base: -containerHeight
-                        ))
-                }
-                if let next = immersiveFeedSession.reducer.nextIndex {
-                    immersiveNeighbourPreview(index: next, pageSize: stageSize)
-                        .modifier(PortraitDragOffset(
-                            box: immersiveDragOffsetBox,
-                            base: containerHeight
-                        ))
-                }
-            }
+
+
+    private var columnLayout: VideoDetailColumnController.Layout {
+        let hasPlaylist = activeFloatingPlaylistQueue != nil
+        if isWideLayout {
+            return .init(presentation: stagePresentation, geometry: stageGeometry,
+                         containerHeight: wideContainerHeight, bottomInset: pagerBottomInset,
+                         hasPlaylist: hasPlaylist)
         }
-        .frame(width: stageSize.width, height: stageSize.height)
-        .clipped()
-        .allowsHitTesting(false)
+        return .init(compactTop: lifecycle.canvas.top, expandedInset: expandedDetailContentTopInset,
+                     visibleInset: detailContentTopInset, bottomInset: pagerBottomInset, hasPlaylist: hasPlaylist)
     }
 
-    @ViewBuilder
-    private func immersiveNeighbourPreview(index: Int, pageSize: CGSize) -> some View {
-        if let entry = immersiveFeedSession.entry(at: index) {
-            let prefersPortraitVariant: Bool = if let aspect = entry.target.preview.aspectRatioHint {
-                aspect < 0.95
-            } else {
-                entry.target.preview.isPortraitHint ?? true
-            }
-            PortraitPagerCoverBackdrop(
-                coverSource: entry.target.preview.coverSource,
-                title: entry.target.preview.title,
-                ownerName: entry.target.preview.ownerName,
-                pageSize: pageSize,
-                resolutionBudget: immersiveFeedSession.reducer.coverResolutionBudget,
-                avatarURL: immersiveAvatarURL(for: entry.target.videoID),
-                prefersPortraitCoverVariant: prefersPortraitVariant
-            )
-        } else {
-            Color.clear
-        }
-    }
-
-    private func inlinePlayerSlot(cornerRadius: CGFloat) -> some View {
-        let isImmersiveStage = rendersFullBleedImmersiveStage
-        let stageSize = immersiveStageSize
-        let slotWidth: CGFloat? = if isImmersiveStage {
-            stageSize.width
-        } else if isWideLayout {
-            wideVideoSize.width
-        } else {
-            nil
-        }
-        let slotHeight = isImmersiveStage ? stageSize.height : playerVideoHeight
-        let viewportSize = isImmersiveStage
-            ? stageSize
-            : CGSize(
-                width: isWideLayout ? wideVideoSize.width : containerWidth,
-                height: playerVideoHeight
-            )
-        let effectiveCornerRadius: CGFloat = isImmersiveStage ? 0 : cornerRadius
-        let outgoingStill = !isActiveVideoRoute ? player.outgoingRouteStill(for: screenOwner) : nil
-        return ZStack {
-            if isActiveVideoRoute {
-                if hostOwnsInlineSurface {
-                    RoundedRectangle(cornerRadius: effectiveCornerRadius, style: .continuous)
-                        .fill(Color.black)
-                        .frame(
-                            width: slotWidth,
-                            height: slotHeight
-                        )
-                        .frame(maxWidth: (isWideLayout || isImmersiveStage) ? nil : .infinity)
-                } else {
-                    PlayerView(
-                        owner: screenOwner,
-                        surfaceRole: .inline,
-                        verticalPagingGestureSink: immersivePagingSink,
-                        pageNavigationActions: playerPageNavigation,
-                        inlineViewportSize: viewportSize,
-                        inlineCornerRadius: effectiveCornerRadius,
-                        isInlinePortraitImmersive: rendersFullBleedImmersiveStage,
-                        screenLease: viewModel.playerLease,
-                        placeholderCoverURL: placeholderCoverURL,
-                        showsLoadingIndicator: viewModel.error == nil && viewModel.unavailability == nil,
-                        endedRecommendations: endedPlayerRecommendations,
-                        onSelectEndedRecommendation: handleSelectEndedRecommendation
-                    )
-                    .transition(.opacity)
-                }
-            } else {
-                RouteActivationPlaceholderView(
-                    still: outgoingStill,
-                    coverURL: placeholderCoverURL,
-                    height: slotHeight,
-                    cornerRadius: effectiveCornerRadius
-                )
-                .frame(width: isImmersiveStage ? stageSize.width : nil, height: slotHeight)
-                .transition(.opacity)
-            }
-        }
-        .animation(
-            motion.feedbackAnimation(normal: .easeOut(duration: 0.2)),
-            value: isActiveVideoRoute
-        )
-        .animation(
-            motion.feedbackAnimation(normal: .easeOut(duration: 0.2)),
-            value: outgoingStill != nil
-        )
-        .background {
-            PlayerInlineSlotProbe(cornerRadius: effectiveCornerRadius)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .frame(width: isImmersiveStage ? stageSize.width : (showsWideChrome ? wideVideoSize.width : nil))
-        .overlay(alignment: .topLeading) {
-            if !isImmersiveStage {
-                PlayerDetailInlineNavigationOverlay(
-                    player: player,
-                    isActiveRoute: isActiveVideoRoute,
-                    hasInlineExitChrome: { hasUsableInlinePlayerChrome },
-                    cornerRadius: effectiveCornerRadius,
-                    actions: playerPageNavigation
-                )
-            }
-        }
-        .detailStagePlayerPlacement(
-            isActive: showsWideChrome, geometry: stageGeometry, presentation: stagePresentation
-        )
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .padding(.bottom, DetailPlayerGeometry.headerBottomInset(isFullscreen: isImmersiveStage))
-    }
-
-    private func wideContent(bottomInset: CGFloat) -> some View {
-        let geometry = stageGeometry
-        let topInset = DetailStageLayout.contentTopInset(
-            playerHeight: geometry.playerSize.height, presentation: stagePresentation
-        )
-        let isStage = stagePresentation == .stage
-        let playlistClearance: CGFloat = activeFloatingPlaylistQueue != nil ? 76 : 0
-        return CinematicStageColumn(
-            topInset: topInset,
-            fadeGap: DetailStageLayout.contentGap(for: stagePresentation),
-            bottomSpacer: bottomInset + VideoDetailLayoutMetrics.contentBottomPadding + playlistClearance
-                + (isStage ? 0 : wideContainerHeight * 0.35),
-            scrollToTopTrigger: detailScrollToTopTick,
-            onOffset: handleStageScroll
-        ) {
-            detailColumn(
-                columnWidth: geometry.columnWidth,
-                horizontalInset: stagePresentation == .hero
-                    ? geometry.playerOriginX : VideoDetailLayoutMetrics.cinematicTextInset,
-                showsCommentsCapsule: true,
-                isCompact: false
-            )
-            .frame(width: geometry.columnWidth, alignment: .leading)
-            .padding(.leading, geometry.columnOriginX)
-        }
-        .frame(maxHeight: .infinity)
-        .ignoresSafeArea(edges: .bottom)
-    }
-
-    private func compactContent() -> some View {
-        let details = detailsPage(
-            topInset: expandedDetailContentTopInset,
-            fadeTopInset: detailContentTopInset,
-            bottomInset: pagerBottomInset
-        )
-        return VideoDetailCommentPresentationReader(presentation: commentPresentation) { commentsPresented in
-            details
-                .allowsHitTesting(!commentsPresented)
-                .accessibilityHidden(commentsPresented)
-                .animation(nil, value: player.isFullscreen)
-        }
-    }
-
-    private var compactRelatedState: UIKitVideoRelatedState {
+    private var relatedState: UIKitVideoRelatedState {
         let infoMatches = viewModel.matchesLoadedVideo(videoID) && viewModel.videoInfo != nil
         if !infoMatches && !viewModel.isLoading && viewModel.error != nil {
             return .empty
         }
         let columnCount = pageWidth >= VideoDetailLayoutMetrics.compactCapsuleMinimumWidth ? 3 : 2
-        let placeholderCount = columnCount * 2
+        let placeholderCount = isWideLayout ? 4 : columnCount * 2
         let videos = infoMatches ? viewModel.relatedVideos : []
         if videos.isEmpty {
             return (viewModel.isLoading || !infoMatches) ? .placeholder(count: placeholderCount) : .empty
         }
         if DetailDepartureHeightFreezePolicy.shouldDeferRelatedGrid(
-            isCompact: true,
+            isCompact: !isWideLayout,
             hasVideos: true,
-            isTransitionSettled: isRouteTransitionSettled
+            isTransitionSettled: lifecycle.isRouteTransitionSettled
         ) {
             return .placeholder(count: placeholderCount)
         }
         return .content(videos)
     }
 
-    private var compactAISummaryTaskID: String {
-        guard !isWideLayout, aiVideoSummaryEnabled,
-              viewModel.matchesLoadedVideo(videoID),
-              let info = viewModel.videoInfo else { return "disabled" }
-        let cid = viewModel.currentCid ?? info.cid
-        return VideoAISummaryStore.cacheKey(bvid: info.bvid, cid: cid)
-    }
-
-    private func buildCompactHeaderSnapshot(
-        horizontalInset: CGFloat
+    private func buildHeaderSnapshot(
+        horizontalInset: CGFloat, presentation: DetailStagePresentation?
     ) -> (rows: [UIKitVideoDetailHeaderRow], payload: UIKitVideoDetailHeaderPayload) {
         let info: VideoInfo? = viewModel.matchesLoadedVideo(videoID) ? viewModel.videoInfo : nil
         guard let info else {
@@ -1486,25 +2563,26 @@ struct VideoDetailView: View {
 
         var rows: [UIKitVideoDetailHeaderRow] = []
 
-        rows.append(.titleStats(UIKitVideoTitleStatsCell.Model(
+        let hero = presentation == .hero
+        let title = UIKitVideoTitleStatsCell.Model(
             title: info.title,
             canExpand: canExpand,
-            isExpanded: isCompactDescriptionExpanded,
+            isExpanded: lifecycle.isDescriptionExpanded,
             playsText: String(localized: "\(FormatUtils.viewCount(info.stat.view)) plays"),
             danmakuText: String(localized: "\(FormatUtils.viewCount(info.stat.danmaku)) danmaku"),
             onlineText: viewModel.onlineCount.flatMap { $0.isEmpty ? nil : String(localized: "\($0) watching") },
             timeAgoText: FormatUtils.timeAgo(from: info.pubdate),
             aiSummarySectionCount: aiResult?.outline.count,
-            horizontalInset: horizontalInset
-        )))
+            horizontalInset: horizontalInset, showsTitle: !hero
+        )
 
-        rows.append(.creatorActions(UIKitVideoCreatorActionsCell.Model(
+        let creator = UIKitVideoCreatorActionsCell.Model(
             videoKey: "\(info.aid)-\(info.bvid)",
             ownerMid: info.owner.mid,
             ownerName: info.owner.name,
             ownerAvatarURL: info.owner.face,
             isFollowing: viewModel.isFollowingUp,
-            isFollowMutating: followRequestInFlight,
+            isFollowMutating: lifecycle.partsPage.requests.following,
             likeCount: info.stat.like,
             coinCount: info.stat.coin,
             favoriteCount: info.stat.favorite,
@@ -1515,14 +2593,19 @@ struct VideoDetailView: View {
             hasShared: viewModel.hasShared,
             isInWatchLater: viewModel.isInWatchLater,
             compactActions: usesCompactPhoneActions,
-            horizontalInset: horizontalInset
-        )))
+            horizontalInset: horizontalInset,
+            presentation: presentation,
+            singleRow: presentation != nil && UIKitVideoCreatorActionsCell.fitsSingleRow(
+                width: stageGeometry.columnWidth, inset: horizontalInset, hero: hero),
+            heroTitle: hero ? title : nil,
+            commentCount: hero && !viewModel.commentsClosed ? info.stat.reply : nil
+        )
+        rows = hero ? [.creatorActions(creator), .titleStats(title)] : [.titleStats(title), .creatorActions(creator)]
 
         let staff = info.staff ?? []
         if staff.count >= 2 {
             rows.append(.jointCreators(
-                staffSignature: staff.map(\.mid),
-                count: staff.count,
+                staffSignature: staff,
                 horizontalInset: horizontalInset
             ))
         }
@@ -1532,7 +2615,7 @@ struct VideoDetailView: View {
             (tag: tag, destination: viewModel.musicDestination(for: tag, source: tagSource))
         }
         let normalTags = viewModel.tags.filter { !$0.isMusic }
-        if isCompactDescriptionExpanded && (hasDesc || !viewModel.tags.isEmpty) {
+        if lifecycle.isDescriptionExpanded && (hasDesc || !viewModel.tags.isEmpty) {
             rows.append(.description(
                 descSignature: info.desc,
                 descLinks: info.descLinks,
@@ -1543,42 +2626,12 @@ struct VideoDetailView: View {
                         destination: $0.destination
                     )
                 },
-                tagIDs: viewModel.tags.map(\.id),
+                tags: normalTags.map(UIKitVideoDetailHeaderRow.TagSignature.init),
                 horizontalInset: horizontalInset
             ))
         }
 
-        if let pages = info.pages, pages.count > 1 {
-            let activePage = pages.first(where: { $0.cid == cid }) ?? pages[0]
-            let trimmed = activePage.part.trimmingCharacters(in: .whitespacesAndNewlines)
-            rows.append(.partsBar(UIKitVideoDockedEpisodeBarCell.Model(
-                iconName: "list.number",
-                sectionTitle: String(localized: "Parts"),
-                progressBadge: "P\(activePage.page)/\(pages.count)",
-                durationText: activePage.duration > 0 ? FormatUtils.duration(activePage.duration) : nil,
-                currentItemTitle: trimmed.isEmpty ? "P\(activePage.page)" : trimmed,
-                horizontalInset: horizontalInset
-            )))
-        }
-
-        if let season = info.ugcSeason, !season.allEpisodes.isEmpty {
-            let allEpisodes = season.allEpisodes
-            let activeIndex = allEpisodes.firstIndex(where: {
-                $0.aid == info.aid && ($0.cid == cid)
-            }) ?? allEpisodes.firstIndex(where: { $0.aid == info.aid }) ?? 0
-            let ep = allEpisodes[activeIndex]
-            let trimmedTitle = season.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            rows.append(.seasonBar(UIKitVideoDockedEpisodeBarCell.Model(
-                iconName: "rectangle.stack.fill",
-                sectionTitle: trimmedTitle.isEmpty ? String(localized: "Collection") : trimmedTitle,
-                progressBadge: "\(activeIndex + 1)/\(allEpisodes.count)",
-                durationText: ep.durationSeconds.flatMap { $0 > 0 ? FormatUtils.duration($0) : nil },
-                currentItemTitle: ep.displayTitle,
-                horizontalInset: horizontalInset
-            )))
-        }
-
-        if !viewModel.commentsClosed {
+        if presentation == nil, !viewModel.commentsClosed {
             let rawComments: [CommentResult.CommentItem] = if !viewModel.hotCommentPreviews.isEmpty {
                 viewModel.hotCommentPreviews
             } else {
@@ -1586,19 +2639,10 @@ struct VideoDetailView: View {
             }
             let showsLoadingSkeleton = rawComments.isEmpty
                 && (viewModel.isLoadingComments || viewModel.commentsAwaitingInitialResponse)
-            let previews = rawComments.map { comment in
-                UIKitVideoHotCommentsCardCell.CommentPreview(
-                    id: comment.rpid,
-                    authorName: comment.member.uname,
-                    avatarURL: comment.member.avatar,
-                    messageText: comment.content.displayMessage,
-                    emotes: comment.content.emoteURLs
-                )
-            }
-            rows.append(.hotComments(UIKitVideoHotCommentsCardCell.Model(
+            rows.append(.hotComments(.init(
+                comments: rawComments,
                 total: max(info.stat.reply, viewModel.commentTotal),
                 isLoading: showsLoadingSkeleton,
-                previews: previews,
                 horizontalInset: horizontalInset
             )))
         }
@@ -1616,21 +2660,23 @@ struct VideoDetailView: View {
         return (rows, payload)
     }
 
-    private func detailsPage(
-        topInset: CGFloat,
-        fadeTopInset: CGFloat,
-        bottomInset: CGFloat
-    ) -> some View {
-        let bottomSpacer = bottomInset
-            + VideoDetailLayoutMetrics.contentBottomPadding
-            + (activeFloatingPlaylistQueue != nil ? 76 : 0)
-        let snapshot = buildCompactHeaderSnapshot(horizontalInset: 16)
+    func columnUpdate(immersive: Bool) -> @MainActor (VideoDetailColumnController) -> Void {
+        let layout = columnLayout
+        let snapshot = buildHeaderSnapshot(horizontalInset: layout.horizontalInset, presentation: layout.presentation)
+        let summary = aiVideoSummaryEnabled ? snapshot.payload.info.map {
+            VideoDetailColumnController.Summary(bvid: $0.bvid, cid: snapshot.payload.cid, upMid: $0.owner.mid)
+        } : nil
+        let related = relatedState
+        let cover = CoverPresentationStore.shared.presentation
+        let commentsPresented = !isWideLayout && lifecycle.commentPresentation.isPresented
+        let scrollToTop = lifecycle.detailScrollToTopTick
         let actions = UIKitVideoDetailActions(
             onToggleDescription: {
-                isCompactDescriptionExpanded.toggle()
+                lifecycle.isDescriptionExpanded.toggle()
             },
             onOpenAISummary: { info, cid in
-                activeSheet = .aiSummary(info: info, cid: cid)
+                guard isActiveVideoRoute, aiVideoSummaryEnabled else { return }
+                lifecycle.partsPage.presentSummary(info: info, initialCid: cid, coordinator: coordinator)
             },
             onOpenUser: { mid in
                 guard mid > 0 else { return }
@@ -1642,70 +2688,48 @@ struct VideoDetailView: View {
                 coordinator.navigate(to: .userSpace(mid))
             },
             onToggleFollow: {
-                guard !followRequestInFlight else { return }
-                Task {
-                    followRequestInFlight = true
-                    defer { followRequestInFlight = false }
-                    await viewModel.toggleFollowUp()
+                guard let aid = snapshot.payload.info?.aid else { return }
+                lifecycle.partsPage.requests.start(.follow, current: actionIsCurrent(for: aid)) { [model = viewModel] in
+                    await model.toggleFollowUp()
                 }
             },
             onToggleLike: {
-                guard !actionInFlight.contains("like"), !actionInFlight.contains("triple") else { return }
-                Task {
-                    actionInFlight.insert("like")
-                    defer { actionInFlight.remove("like") }
-                    await viewModel.toggleLike()
+                guard let aid = snapshot.payload.info?.aid else { return }
+                lifecycle.partsPage.requests.start(.like, current: actionIsCurrent(for: aid)) { [model = viewModel] in
+                    await model.toggleLike()
                 }
             },
             onTripleCombo: {
-                guard !actionInFlight.contains("triple") else { return }
-                Task {
-                    actionInFlight.insert("triple")
-                    defer { actionInFlight.remove("triple") }
-                    _ = await viewModel.performTripleCombo()
+                guard let aid = snapshot.payload.info?.aid else { return }
+                lifecycle.partsPage.requests.start(.triple, current: actionIsCurrent(for: aid)) { [model = viewModel] in
+                    _ = await model.performTripleCombo()
                 }
             },
             onCoin: { count in
-                guard !actionInFlight.contains("coin"), !actionInFlight.contains("triple") else { return }
-                Task {
-                    actionInFlight.insert("coin")
-                    defer { actionInFlight.remove("coin") }
-                    await viewModel.addCoin(multiply: count)
+                guard let aid = snapshot.payload.info?.aid else { return }
+                lifecycle.partsPage.requests.start(.coin, current: actionIsCurrent(for: aid)) { [model = viewModel] in
+                    await model.addCoin(multiply: count)
                 }
             },
             onPresentFavorite: {
-                guard !favoriteRequestInFlight, !actionInFlight.contains("favorite"),
-                      !actionInFlight.contains("triple") else { return }
-                let requestedID = videoID
-                Task {
-                    actionInFlight.insert("favorite")
-                    defer { actionInFlight.remove("favorite") }
-                    await viewModel.loadFavFolders()
-                    guard !Task.isCancelled,
-                          isActiveVideoRoute,
-                          videoID == requestedID,
-                          viewModel.matchesLoadedVideo(requestedID) else { return }
-                    activeSheet = .favorite
-                }
+                guard let info = snapshot.payload.info else { return }
+                presentFavorites(info)
             },
             onShare: { info in
                 prepareShareCard(info)
             },
             onToggleWatchLater: {
-                guard !actionInFlight.contains("watchLater") else { return }
-                Task {
-                    actionInFlight.insert("watchLater")
-                    defer { actionInFlight.remove("watchLater") }
-                    await viewModel.toggleWatchLater()
+                guard let aid = snapshot.payload.info?.aid else { return }
+                lifecycle.partsPage.requests.start(.watchLater, current: actionIsCurrent(for: aid)) { [model = viewModel] in
+                    await model.toggleWatchLater()
                 }
             },
             onOpenURL: { url in
                 coordinator.handle(url: url, context: contentLinkContext)
             },
             onSelectMusic: { dest in
-                guard isActiveVideoRoute else { return }
-                coordinator.contentLinks.cancel()
-                activeSheet = .music(dest)
+                guard let info = snapshot.payload.info else { return }
+                presentMusic(dest, aid: info.aid)
             },
             onSelectTag: { tag in
                 if let jump = tag.jumpUrl, jump.hasPrefix("http"),
@@ -1716,118 +2740,208 @@ struct VideoDetailView: View {
                 }
             },
             onOpenPartsSheet: {
-                activeSheet = .parts
+                guard let aid = snapshot.payload.info?.aid else { return }
+                lifecycle.partsPage.presentParts(model: viewModel, current: actionIsCurrent(for: aid))
             },
             onOpenSeasonSheet: {
-                activeSheet = .ugcSeason
-            },
-            onOpenComments: openComments,
-            onRetry: {
-                Task { await activateIfNeeded(settlesNavigationAdmission: false) }
-            }
-        )
-        return UIKitVideoDetailCollectionView(
-            topInset: topInset,
-            fadeTopInset: fadeTopInset,
-            bottomSpacer: bottomSpacer,
-            horizontalInset: 16,
-            scrollToTopTrigger: detailScrollToTopTick,
-            headerRows: snapshot.rows,
-            headerPayload: snapshot.payload,
-            relatedState: compactRelatedState,
-            coverPresentation: CoverPresentationStore.shared.presentation,
-            onScrollOffset: handleCompactDetailScroll,
-            onSelectVideo: { target in
-                coordinator.navigateToVideo(target)
-            },
-            actions: actions
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .ignoresSafeArea(.container, edges: .bottom)
-        .task(id: compactAISummaryTaskID) {
-            guard !isWideLayout, aiVideoSummaryEnabled,
-                  viewModel.matchesLoadedVideo(videoID),
-                  let info = viewModel.videoInfo else { return }
-            let cid = viewModel.currentCid ?? info.cid
-            _ = await VideoAISummaryStore.shared.load(bvid: info.bvid, cid: cid, upMid: info.owner.mid)
-        }
-    }
-
-    private func detailColumn(
-        columnWidth: CGFloat,
-        horizontalInset: CGFloat,
-        showsCommentsCapsule: Bool,
-        isCompact: Bool,
-        showsRelatedSection: Bool = true
-    ) -> some View {
-        VideoDetailColumnView(
-            model: viewModel,
-            requestedVideoID: videoID,
-            previewTitle: activeTarget.preview.title,
-            previewOwnerName: activeTarget.preview.ownerName,
-            columnWidth: columnWidth,
-            horizontalInset: horizontalInset,
-            showsHeroBar: showsHeroBar,
-            showsCommentsCapsule: showsCommentsCapsule,
-            stagePresentation: stagePresentation,
-            isCompact: isCompact,
-            usesCompactPhoneActions: usesCompactPhoneActions,
-            isActiveVideoRoute: isActiveVideoRoute,
-            isTransitionSettled: isRouteTransitionSettled,
-            showsRelatedSection: showsRelatedSection,
-            favoriteRequestInFlight: favoriteRequestInFlight,
-            commentPresentation: commentPresentation,
-            onHeroBarHeightChange: { height in stageController.updateHeroBarHeight(height, motion: motion) },
-            onOpenComments: openComments,
-            onPresentFavorite: { activeSheet = .favorite },
-            onShareCard: prepareShareCard,
-            onSelectMusic: { activeSheet = .music($0) },
-            onSelectSeasonEpisode: { episode in
                 guard let info = viewModel.videoInfo, let season = info.ugcSeason else { return }
-                switchToSeasonEpisodeInline(
-                    episode,
-                    season: season,
-                    fallbackOwnerName: info.owner.name
-                )
-            },
-            onRetry: { Task { await activateIfNeeded(settlesNavigationAdmission: false) } }
-        )
-    }
-
-    @ViewBuilder
-    private var floatingPlaylistCapsuleOverlay: some View {
-        if let queue = activeFloatingPlaylistQueue, !isKeyboardDocked {
-            VideoDetailCommentPresentationReader(presentation: commentPresentation) { commentsPresented in
-                if isWideLayout {
-                    let geometry = stageGeometry
-                    VideoDetailFloatingPlaylistCapsule(
-                        queue: queue,
-                        isPlaying: player.isPlaying
-                    ) {
-                        activeSheet = .playlist
-                    }
-                    .frame(maxWidth: min(440, max(260, geometry.columnWidth)))
-                    .padding(.leading, geometry.columnOriginX)
-                    .padding(.trailing, 16)
-                    .padding(.bottom, DetailStageLayout.outerMargin)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(motion.transition(normal: .move(edge: .bottom).combined(with: .opacity)))
-                } else if !commentsPresented {
-                    VideoDetailFloatingPlaylistCapsule(
-                        queue: queue,
-                        isPlaying: player.isPlaying
-                    ) {
-                        activeSheet = .playlist
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
-                    .transition(motion.transition(normal: .move(edge: .bottom).combined(with: .opacity)))
+                lifecycle.partsPage.present(source: .season(season, currentAid: info.aid, currentCid: viewModel.currentCid,
+                                                  owner: info.owner.name)) { selection in
+                    guard case .episode(let episode) = selection else { return }
+                    switchToSeasonEpisodeInline(episode, season: season, fallbackOwnerName: info.owner.name)
                 }
-            }
-            .animation(
-                motion.feedbackAnimation(normal: .spring(duration: 0.3)),
-                value: queue.currentItem?.id
+            },
+            onOpenComments: openComments,
+            onRetry: retryDetail
+        )
+        return { controller in
+            controller.update(
+                layout: layout, commentsPresented: commentsPresented, immersive: immersive, summary: summary,
+                scrollToTop: scrollToTop, rows: snapshot.rows, payload: snapshot.payload,
+                related: related, cover: cover, actions: actions,
+                onScroll: layout.presentation == nil ? handleCompactDetailScroll : handleStageScroll,
+                onHeroHeight: { height in
+                    guard stagePresentation == .hero, isWideLayout else { return }
+                    lifecycle.stageController.updateHeroBarHeight(height, motion: motion)
+                },
+                onSelect: { coordinator.navigateToVideo($0) }
             )
         }
+    }
+
+
+    fileprivate var playlistConfiguration: VideoPlaylistConfiguration {
+        let wide = isWideLayout
+        // The playlist view already occupies the safe area, unlike the player.
+        var playlistColumn = wide ? stageGeometry : nil
+        if dividedStage != nil {
+            playlistColumn?.columnOriginX = stagePresentation == .stage ? DetailStageLayout.outerMargin : 0
+        }
+        let visible = !isKeyboardDocked && (wide || !rendersFullBleedImmersiveStage)
+        let queue = visible ? activeFloatingPlaylistQueue : nil
+        return VideoPlaylistConfiguration(queue: queue, isPlaying: { queue != nil && player.isPlaying },
+                                        column: playlistColumn,
+                                        motion: motion, comments: wide ? nil : lifecycle.commentPresentation) {
+            guard let queue, activeFloatingPlaylistQueue == queue, !isKeyboardDocked,
+                  isWideLayout || (!lifecycle.commentPresentation.isPresented && !rendersFullBleedImmersiveStage)
+            else { return }
+            lifecycle.partsPage.presentPlaylist(player: player)
+        }
+    }
+}
+
+@MainActor
+private struct VideoPlaylistConfiguration {
+    let queue: PlaybackQueueContext?
+    let isPlaying: () -> Bool
+    let column: DetailStageLayout.Geometry?
+    let motion: AppMotionPreferences
+    let comments: CommentZoomPresentation?
+    let tap: () -> Void
+
+    func apply(to view: VideoDetailPlaylistView, context: VideoStageUpdate) {
+        view.isUserInteractionEnabled = queue != nil
+        view.column = column
+        let env = context.environment
+        let accent = env.resolve(Color.biliAccent)
+        let opaque = env.effectiveReduceTransparency
+        let animated = !context.disablesAnimations
+        view.observeComments(queue == nil ? nil : comments, isPlaying: isPlaying) { view, presented, playing in
+            view.update(presented ? nil : queue, playing: playing, motion: motion,
+                        accent: accent, opaque: opaque, animated: animated, tap: tap)
+        }
+    }
+
+}
+
+final class VideoDetailPlaylistView: UIView {
+    let button = FloatingPlaylistButton(frame: .zero)
+    var column: DetailStageLayout.Geometry? { didSet { setNeedsLayout() } }
+
+    private func capsuleFrame(width: CGFloat) -> CGRect {
+        let leading = column?.columnOriginX ?? 16
+        let available = max(0, width - leading - 16)
+        let limit = column.map { min(440, max(260, $0.columnWidth)) } ?? available
+        let fitted = button.sizeThatFits(CGSize(width: min(available, limit), height: .greatestFiniteMagnitude))
+        let size = CGSize(width: min(available, limit, fitted.width), height: fitted.height)
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        return CGRect(origin: CGPoint(x: rtl ? width - leading - size.width : leading, y: 0), size: size)
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let bottom = column == nil ? 10 : DetailStageLayout.outerMargin
+        return CGSize(width: size.width, height: capsuleFrame(width: size.width).height + bottom)
+    }
+    private var queue: PlaybackQueueContext?
+    private var reduced = false
+    private var revision = 0
+    private var render: ((VideoDetailPlaylistView, Bool, Bool) -> Void)?
+    private var readPlaying: (() -> Bool)?
+
+    func observeComments(_ comments: CommentZoomPresentation?,
+                         isPlaying: @escaping () -> Bool,
+                         render: @escaping (VideoDetailPlaylistView, Bool, Bool) -> Void) {
+        readPlaying = isPlaying
+        self.render = render
+        track(comments)
+    }
+
+    private func track(_ comments: CommentZoomPresentation?) {
+        revision &+= 1
+        let token = revision
+        let state = withObservationTracking {
+            let presented = comments?.isPresented == true
+            return (presented: presented, playing: !presented && readPlaying?() == true)
+        } onChange: { [weak self, weak comments] in
+            Task { @MainActor in
+                guard let self, self.revision == token else { return }
+                self.track(comments)
+            }
+        }
+        render?(self, state.presented, state.playing)
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(button)
+        reset()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let frame = capsuleFrame(width: bounds.width)
+        button.bounds.size = frame.size
+        button.center = CGPoint(x: frame.midX, y: frame.midY)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+
+    func update(_ next: PlaybackQueueContext?, playing: Bool, motion: AppMotionPreferences,
+                accent: UIColor, opaque: Bool, animated: Bool, tap: @escaping () -> Void) {
+        let visible = next != nil
+        let changed = visible != (queue != nil)
+        let switched = visible && !changed && queue?.currentItem?.id != next?.currentItem?.id
+        let reduce = motion.reducesGeometry
+        let animate = animated && window != nil && UIView.areAnimationsEnabled
+        let duration = reduce ? AppMotionPolicy.duration(for: .control, reduceMotion: motion.reduceMotion,
+                                                         prefersCrossFade: motion.prefersCrossFade) : 0.3
+        if next != queue { button.cancelTracking(with: nil) }
+        queue = next
+        button.accessibilityElementsHidden = !visible
+        button.isUserInteractionEnabled = visible
+        if let next {
+            if switched && animate {
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = duration
+                button.layer.add(fade, forKey: "playlistItem")
+            }
+            button.configure(queue: next, isPlaying: playing, accent: accent,
+                             reduceMotion: motion.reduceMotion, reduceTransparency: opaque, onTap: tap)
+        } else {
+            button.layer.removeAnimation(forKey: "playlistItem")
+            button.reset()
+        }
+        guard changed || reduced != reduce || !animate else { return }
+        reduced = reduce
+        let offset = CGAffineTransform(translationX: 0, y: button.intrinsicContentSize.height)
+        if reduce || !animate {
+            button.layer.removeAnimation(forKey: "transform")
+            button.transform = .identity
+        } else if visible && button.alpha == 0 && button.layer.animation(forKey: "opacity") == nil {
+            button.transform = offset
+        }
+        let changes = { [button] in
+            button.alpha = visible ? 1 : 0
+            button.transform = visible || reduce ? .identity : offset
+        }
+        if !animate {
+            button.layer.removeAllAnimations()
+            UIView.performWithoutAnimation(changes)
+        } else if reduce {
+            UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: changes)
+        } else {
+            UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: changes)
+        }
+    }
+
+    func reset() {
+        revision &+= 1
+        readPlaying = nil
+        render = nil
+        queue = nil
+        button.layer.removeAllAnimations()
+        button.cancelTracking(with: nil)
+        button.reset()
+        button.alpha = 0
+        button.transform = .identity
+        button.isUserInteractionEnabled = false
     }
 }

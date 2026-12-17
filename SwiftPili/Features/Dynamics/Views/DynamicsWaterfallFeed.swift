@@ -1,5 +1,4 @@
 import Kingfisher
-import SwiftUI
 import UIKit
 
 // MARK: - Waterfall Summary Extraction
@@ -39,9 +38,7 @@ struct DynamicsWaterfallSummary: Sendable {
     static func clampAspectRatio(width: Int?, height: Int?, fallback: CGFloat = 1.0) -> CGFloat {
         guard let w = width, let h = height, w > 0, h > 0 else { return fallback }
         let ratio = CGFloat(h) / CGFloat(w)
-        let clamped = min(max(ratio, 0.65), 1.35)
-        // Quantize to 0.05 buckets so Kingfisher DownsamplingImageProcessor options cache stays hot
-        return (clamped * 20).rounded() / 20
+        return min(max(ratio, 0.65), 1.35)
     }
 
     static func extract(from item: DynamicFeedResult.DynamicItem) -> DynamicsWaterfallSummary {
@@ -982,7 +979,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
             platter.layer.borderColor = UIColor.black.withAlphaComponent(0.065).cgColor
         }
         avatarView.layer.borderColor = UIColor.separator.withAlphaComponent(0.30).cgColor
-        let accent = UIColor(accentStore.semanticAccent)
+        let accent = UIColor.biliAccent
         repostLabel.textColor = accent
         pollIcon.tintColor = accent
     }
@@ -1078,7 +1075,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
                 directPlayButton.isHidden = true
                 topBadgeView.isHidden = false
                 topBadgeView.backgroundColor = isAccent
-                    ? UIColor(AccentStore.shared.semanticAccent).withAlphaComponent(0.90)
+                    ? UIColor.biliAccent.withAlphaComponent(0.90)
                     : UIColor.black.withAlphaComponent(0.62)
                 topBadgeIcon.isHidden = true
                 topBadgeLabel.isHidden = false
@@ -1176,7 +1173,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         guard lastRenderedLikeState != renderKey else { return false }
         lastRenderedLikeState = renderKey
 
-        let accent = UIColor(accentStore.semanticAccent)
+        let accent = UIColor.biliAccent
         let color: UIColor = state.liked ? accent : .secondaryLabel
         likeButton.configure(liked: state.liked, count: state.count, color: color)
         likeButton.accessibilityLabel = String(localized: "Like")
@@ -1327,6 +1324,7 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
         let peopleHeaderHeight: () -> CGFloat
         let itemHeight: (IndexPath, CGFloat) -> CGFloat
         let skeletonHeight: (Int, CGFloat) -> CGFloat
+        let feedbackHeight: (CGFloat) -> CGFloat
     }
 
     var provider: MetricsProvider?
@@ -1345,17 +1343,52 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
 
     static func columnCount(for availableWidth: CGFloat, isAccessibilityCategory: Bool) -> Int {
         guard availableWidth.isFinite, availableWidth > 0 else { return 2 }
-        if isAccessibilityCategory && availableWidth < 620 {
-            return 1
-        }
+        if isAccessibilityCategory { return availableWidth < 620 ? 1 : 2 }
         return FeedColumnPolicy.columnCount(.videoGrid, availableWidth: availableWidth)
     }
 
+    struct Columns: Equatable {
+        let origins: [CGFloat]
+        let width: CGFloat
+    }
+
+    static func columns(width: CGFloat, division: CGRect?, accessibility: Bool) -> Columns {
+        let inset = horizontalInset
+        let gap = columnSpacing
+        if let division, division.midX > 0, division.midX < width {
+            let inset: CGFloat = 12
+            let left = division.minX - 6
+            let right = division.maxX + 6
+            let side = min(left, width - right) - inset
+            if side >= 140 {
+                let count = !accessibility && side >= 320 + gap ? 2 : 1
+                let card = floor((side - CGFloat(count - 1) * gap) / CGFloat(count))
+                let span = CGFloat(count) * card + CGFloat(count - 1) * gap
+                let offsets = (0..<count).map { CGFloat($0) * (card + gap) }
+                return Columns(origins: offsets.map { left - span + $0 } + offsets.map { right + $0 }, width: card)
+            }
+            // A partial window may leave only one usable pane. Keep every card in that pane.
+            let useLeft = left >= width - right
+            let origin = useLeft ? inset : right
+            let available = (useLeft ? left : width - right) - inset
+            if available > 0 {
+                let count = !accessibility && available >= 320 + gap ? 2 : 1
+                let card = floor((available - CGFloat(count - 1) * gap) / CGFloat(count))
+                return Columns(origins: (0..<count).map { origin + CGFloat($0) * (card + gap) }, width: max(1, card))
+            }
+        }
+        let count = columnCount(for: width, isAccessibilityCategory: accessibility)
+        let card = max(1, floor((width - inset * 2 - CGFloat(count - 1) * gap) / CGFloat(count)))
+        return Columns(origins: (0..<count).map { inset + CGFloat($0) * (card + gap) }, width: card)
+    }
+
     static func columnWidth(for containerWidth: CGFloat, isAccessibilityCategory: Bool) -> CGFloat {
-        let usable = max(1, containerWidth - horizontalInset * 2)
-        let cols = columnCount(for: containerWidth, isAccessibilityCategory: isAccessibilityCategory)
-        let totalSpacing = CGFloat(max(0, cols - 1)) * columnSpacing
-        return floor((usable - totalSpacing) / CGFloat(max(1, cols)))
+        columns(width: containerWidth, division: nil, accessibility: isAccessibilityCategory).width
+    }
+
+    static func columns(in view: UICollectionView) -> Columns {
+        columns(width: view.bounds.width, division: view.activeVerticalDivision?.offsetBy(dx: -view.bounds.minX, dy: 0),
+                accessibility: view.traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
     }
 
     private func indexAttribute(_ attr: UICollectionViewLayoutAttributes) {
@@ -1380,9 +1413,9 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
         guard containerWidth > 1 else { return }
         lastPreparedWidth = containerWidth
 
-        let isA11y = collectionView.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        let cols = Self.columnCount(for: containerWidth, isAccessibilityCategory: isA11y)
-        let colWidth = Self.columnWidth(for: containerWidth, isAccessibilityCategory: isA11y)
+        let columns = Self.columns(in: collectionView)
+        let cols = columns.origins.count
+        let colWidth = columns.width
         let fullWidth = max(1, containerWidth - Self.horizontalInset * 2)
 
         var currentY: CGFloat = 6
@@ -1407,7 +1440,7 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
                 for item in 0..<itemCount {
                     let indexPath = IndexPath(item: item, section: section)
                     let targetCol = colHeights.enumerated().min(by: { $0.element < $1.element })?.offset ?? 0
-                    let x = Self.horizontalInset + CGFloat(targetCol) * (colWidth + Self.columnSpacing)
+                    let x = columns.origins[targetCol]
                     let y = colHeights[targetCol]
                     let h = kind == "items"
                         ? provider.itemHeight(indexPath, colWidth)
@@ -1422,7 +1455,8 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
             case "feedback":
                 let indexPath = IndexPath(item: 0, section: section)
                 let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
-                attr.frame = CGRect(x: Self.horizontalInset, y: currentY + 12, width: fullWidth, height: 260)
+                attr.frame = CGRect(x: Self.horizontalInset, y: currentY + 12, width: fullWidth,
+                                    height: provider.feedbackHeight(fullWidth))
                 indexAttribute(attr)
                 currentY = attr.frame.maxY + 12
 

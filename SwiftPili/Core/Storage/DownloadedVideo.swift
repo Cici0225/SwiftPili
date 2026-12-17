@@ -1,6 +1,91 @@
 import CoreGraphics
 import Foundation
+import ObjectiveC
+import Observation
 import SwiftData
+
+/// Share one ordered query across the library, offline player and batch sheets.
+/// A context owns its own model instances even when another context saves.
+@MainActor @Observable
+final class DownloadCatalog: NSObject {
+    private static var associationKey: UInt8 = 0
+
+    static func shared(for context: ModelContext) -> DownloadCatalog {
+        // Keep the observer and its registered models scoped to this context's lifetime.
+        if let catalog = objc_getAssociatedObject(context, &associationKey) as? DownloadCatalog { return catalog }
+        let catalog = DownloadCatalog(context: context)
+        objc_setAssociatedObject(context, &associationKey, catalog, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return catalog
+    }
+
+    @ObservationIgnored private weak var context: ModelContext?
+    @ObservationIgnored private weak var container: ModelContainer?
+    private nonisolated let containerID: ObjectIdentifier
+    @ObservationIgnored private var pendingReload = false
+    private var records: [DownloadedVideo] = []
+
+    var items: [DownloadedVideo] {
+        guard context != nil, container != nil else { return [] }
+        // A reader may run immediately after save(), before the scheduled refresh.
+        // Never hand out the previous array of now-deleted models in that interval.
+        if pendingReload { reload() }
+        return records
+    }
+
+    private init(context: ModelContext) {
+        self.context = context
+        container = context.container
+        containerID = ObjectIdentifier(context.container)
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(saved(_:)),
+                                               name: ModelContext.didSave, object: nil)
+        reload()
+    }
+
+    @objc nonisolated private func saved(_ notification: Notification) {
+        guard let writer = notification.object as? ModelContext else { return }
+        let source = writer.container
+        guard ObjectIdentifier(source) == containerID else { return }
+        let keys: [ModelContext.NotificationKey] = [.insertedIdentifiers, .updatedIdentifiers, .deletedIdentifiers]
+        let ids = keys.flatMap { key -> [PersistentIdentifier] in
+            let value = notification.userInfo?[key.rawValue]
+            if let set = value as? Set<PersistentIdentifier> { return Array(set) }
+            return value as? [PersistentIdentifier] ?? []
+        }
+        // A bulk delete may not supply individual identifiers.
+        guard ids.isEmpty || ids.contains(where: { $0.entityName == String(describing: DownloadedVideo.self) }) else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { scheduleReload() }
+        } else {
+            Task { @MainActor [weak self] in self?.scheduleReload() }
+        }
+    }
+
+    private func scheduleReload() {
+        guard !pendingReload, context != nil, container != nil else { return }
+        pendingReload = true
+        // Save callbacks can run while SwiftData is still updating registered models.
+        Task { @MainActor [weak self] in
+            guard let self, pendingReload else { return }
+            self.reload()
+        }
+    }
+
+    private func reload() {
+        pendingReload = false
+        guard let context, let container else { return }
+        defer { withExtendedLifetime(container) {} }
+        let query = FetchDescriptor<DownloadedVideo>(sortBy: [
+            SortDescriptor(\.addedAt, order: .reverse), SortDescriptor(\.id)
+        ])
+        // SwiftData models already publish field changes. Only invalidate the
+        // membership observation when a row was added, removed, moved or replaced.
+        let current = (try? context.fetch(query)) ?? []
+        if !records.elementsEqual(current, by: { $0 === $1 }) {
+            records = current
+        }
+    }
+}
 
 enum DownloadStore {
     static var downloadsLocation: URL {

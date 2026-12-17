@@ -1,22 +1,94 @@
-import SwiftUI
 import UIKit
 
-struct CommentHeaderCircleButton: UIViewRepresentable {
-    let systemName: String
-    let accessibilityLabel: LocalizedStringResource
+@MainActor
+struct CommentSheetListHeader {
+    let total: Int
+    let sortSelection: CommentSort?
     let anchors: CommentZoomAnchors
-    let role: CommentZoomRegion.Role
-    let action: () -> Void
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let onSelectSort: ((CommentSort) -> Void)?
+    let onClose: () -> Void
+    var style: NativeCommentSheetHeader.Style = .sheet
 
-    func makeUIView(context: Context) -> NativeCommentHeaderButton { NativeCommentHeaderButton() }
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: NativeCommentHeaderButton, context: Context) -> CGSize? {
-        // SwiftUI must reserve the button's hit area independently of its layout proposal.
-        uiView.intrinsicContentSize
+    func apply(to view: NativeCommentSheetHeader, environment: CommentFeedEnvironmentSnapshot) {
+        view.update(total: total, sort: sortSelection, style: style, anchors: anchors,
+                    cinematic: environment.appSurface == .cinematic,
+                    reduceTransparency: environment.accessibilityReduceTransparency,
+                    onSelect: onSelectSort, onClose: onClose)
     }
-    func updateUIView(_ button: NativeCommentHeaderButton, context: Context) {
-        button.update(symbol: systemName, label: String(localized: accessibilityLabel), reduceTransparency: reduceTransparency, action: action)
-        anchors.setRegion(button, for: role)
+}
+
+final class NativeCommentSheetHeader: UIView {
+    enum Style: Equatable { case sheet, drawer, portrait(compact: Bool) }
+    private let heading = CommentSectionHeading.makeView(total: 0)
+    private let sortControl = CommentSortControl()
+    private let close = NativeCommentHeaderButton()
+    private let handle = UIView()
+    private let row = UIStackView()
+    private weak var anchors: CommentZoomAnchors?
+
+    init() {
+        super.init(frame: .zero)
+        handle.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.6)
+        handle.layer.cornerRadius = 2.5
+        handle.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(handle)
+        row.alignment = .center
+        row.spacing = AppSpacing.s
+        row.isLayoutMarginsRelativeArrangement = true
+        let spacer = UIView()
+        spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
+        [heading, spacer, sortControl, close].forEach(row.addArrangedSubview)
+        row.setCustomSpacing(0, after: heading)
+        sortControl.setContentHuggingPriority(.required, for: .horizontal)
+        sortControl.setContentCompressionResistancePriority(.init(999), for: .horizontal)
+        let separator = UIView()
+        separator.backgroundColor = .separator
+        separator.alpha = 0.35
+        let stack = UIStackView(arrangedSubviews: [row, separator])
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            handle.widthAnchor.constraint(equalToConstant: 36), handle.heightAnchor.constraint(equalToConstant: 5),
+            handle.topAnchor.constraint(equalTo: topAnchor, constant: 11), handle.centerXAnchor.constraint(equalTo: centerXAnchor),
+            separator.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth),
+            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func detach() {
+        if anchors?.header === self { anchors?.header = nil }
+        if anchors?.sortControl === sortControl { anchors?.sortControl = nil }
+        if anchors?.closeControl === close { anchors?.closeControl = nil }
+        anchors = nil
+    }
+
+    func update(total: Int, sort: CommentSort?, style: Style, anchors: CommentZoomAnchors,
+                cinematic: Bool, reduceTransparency: Bool,
+                onSelect: ((CommentSort) -> Void)?, onClose: @escaping () -> Void) {
+        detach()
+        self.anchors = anchors
+        let top: CGFloat = switch style {
+        case .sheet: AppSpacing.m
+        case .drawer: 20
+        case .portrait(let compact): compact ? 18 : 10
+        }
+        handle.isHidden = style != .drawer
+        row.directionalLayoutMargins = .init(top: top, leading: 16, bottom: style == .drawer ? 6 : 8, trailing: 16)
+        CommentSectionHeading.update(heading, total: total)
+        sortControl.isHidden = sort == nil || onSelect == nil
+        sortControl.update(sort ?? .top, cinematic: cinematic, onSelect: sort == nil ? { _ in } : onSelect ?? { _ in })
+        close.update(symbol: "xmark", label: String(localized: "Close comments"),
+                     reduceTransparency: reduceTransparency, action: onClose)
+        anchors.closeControl = close
+        if style == .drawer {
+            anchors.header = self
+            anchors.sortControl = sortControl.isHidden ? nil : sortControl
+        }
     }
 }
 
@@ -77,30 +149,21 @@ final class NativeCommentHeaderButton: UIButton {
             guard usesGlass != false else { return }
             usesGlass = false
             disc.effect = nil
-            disc.backgroundColor = UIColor(AppFill.inset)
+            disc.backgroundColor = .tertiarySystemFill
         }
     }
 }
 
-struct CommentThreadHeader: UIViewRepresentable {
+@MainActor
+struct CommentThreadHeader {
     let isWideLayout: Bool
     let anchors: CommentZoomAnchors
     let onBack: () -> Void
     let onClose: () -> Void
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func makeUIView(context: Context) -> NativeCommentThreadHeader { NativeCommentThreadHeader() }
-    func updateUIView(_ view: NativeCommentThreadHeader, context: Context) {
-        view.update(isWide: isWideLayout, anchors: anchors, reduceTransparency: reduceTransparency, onBack: onBack, onClose: onClose)
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: NativeCommentThreadHeader, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0 else { return nil }
-        return uiView.systemLayoutSizeFitting(CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
-                                              verticalFittingPriority: .fittingSizeLevel)
-    }
 }
 
 final class NativeCommentThreadHeader: UIView {
+    private weak var anchors: CommentZoomAnchors?
     private let back = NativeCommentHeaderButton()
     private let close = NativeCommentHeaderButton()
     private let title = UILabel()
@@ -148,6 +211,8 @@ final class NativeCommentThreadHeader: UIView {
 
     func update(isWide: Bool, anchors: CommentZoomAnchors, reduceTransparency: Bool,
                 onBack: @escaping () -> Void, onClose: @escaping () -> Void) {
+        detach()
+        self.anchors = anchors
         handleArea.isHidden = isWide
         close.isHidden = isWide
         row.directionalLayoutMargins = .init(top: isWide ? 10 : 0, leading: isWide ? 18 : 16, bottom: isWide ? 8 : 6, trailing: isWide ? 18 : 16)
@@ -157,10 +222,18 @@ final class NativeCommentThreadHeader: UIView {
         anchors.backControl = back
         anchors.closeControl = isWide ? nil : close
     }
+
+    func detach() {
+        if anchors?.header === self { anchors?.header = nil }
+        if anchors?.backControl === back { anchors?.backControl = nil }
+        if anchors?.closeControl === close { anchors?.closeControl = nil }
+        anchors = nil
+    }
 }
 
 @MainActor
 struct NativeCommentChromeConfiguration: UIContentConfiguration {
+    var updateView: (@MainActor (UIView) -> Bool)? = nil
     let makeView: () -> UIView
     func makeContentView() -> any UIView & UIContentView { NativeCommentChromeContent(configuration: self) }
     nonisolated func updated(for state: any UIConfigurationState) -> Self { self }
@@ -180,8 +253,9 @@ private final class NativeCommentChromeContent: UIView, UIContentView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func mount() {
-        subviews.forEach { $0.removeFromSuperview() }
         guard let config = configuration as? NativeCommentChromeConfiguration else { return }
+        if let current = subviews.first, config.updateView?(current) == true { return }
+        subviews.forEach { $0.removeFromSuperview() }
         let view = config.makeView()
         view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(view)

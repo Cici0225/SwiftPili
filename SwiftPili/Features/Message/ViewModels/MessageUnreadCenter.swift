@@ -1,6 +1,10 @@
 import Foundation
 import Observation
 
+extension SessionListResult.SessionItem {
+    var appearsInInbox: Bool { (systemMsgType ?? 0) == 0 && talkerId < (1 << 40) }
+}
+
 @MainActor
 @Observable
 final class MessageUnreadCenter {
@@ -10,7 +14,22 @@ final class MessageUnreadCenter {
     private(set) var atUnread = 0
     private(set) var likeUnread = 0
     private(set) var systemUnread = 0
-    private(set) var dmUnread = 0
+    private var inbox: [SessionListResult.SessionItem] = []
+    private var readThrough: [Int: Int] = [:]
+    var dmUnread: Int {
+        inbox.reduce(0) { $0 + unreadCount(for: $1) }
+    }
+
+    func unreadCount(for session: SessionListResult.SessionItem) -> Int {
+        if (session.sessionType ?? 1) == 1, let last = session.lastMsg?.msgSeqno,
+           let read = readThrough[session.talkerId], last <= read { return 0 }
+        return max(0, session.unreadCount ?? 0)
+    }
+
+    func acknowledge(talkerID: Int, through sequence: Int) {
+        synchronizeAccount()
+        readThrough[talkerID] = max(sequence, readThrough[talkerID] ?? 0)
+    }
 
     @ObservationIgnored private var lastRefreshedAt: Date?
     @ObservationIgnored private var isRefreshing = false
@@ -34,11 +53,14 @@ final class MessageUnreadCenter {
         atUnread = 0
         likeUnread = 0
         systemUnread = 0
-        dmUnread = 0
+        inbox = []
+        readThrough = [:]
         lastRefreshedAt = nil
     }
 
     func apply(feedUnread: MessageUnreadCount?, sessions: [SessionListResult.SessionItem]?) {
+        synchronizeAccount()
+        guard feedUnread != nil || sessions != nil else { return }
         if let feedUnread {
             replyUnread = max(0, feedUnread.reply ?? 0)
             atUnread = max(0, feedUnread.at ?? 0)
@@ -46,19 +68,22 @@ final class MessageUnreadCenter {
             systemUnread = max(0, feedUnread.sysMsg ?? 0)
         }
         if let sessions {
-            dmUnread = sessions.reduce(into: 0) { sum, session in
-                sum += max(0, session.unreadCount ?? 0)
-            }
+            inbox = sessions.filter(\.appearsInInbox)
         }
         lastRefreshedAt = .now
     }
 
-    func refreshIfNeeded(force: Bool = false) async {
+    private func synchronizeAccount() {
         let currentIdentity = AccountManager.shared.identityRevision
         if trackedAccountIdentity != currentIdentity {
             trackedAccountIdentity = currentIdentity
             reset()
         }
+    }
+
+    func refreshIfNeeded(force: Bool = false) async {
+        synchronizeAccount()
+        let currentIdentity = trackedAccountIdentity
         guard AuthManager.shared.isLoggedIn else {
             reset()
             return
@@ -74,11 +99,8 @@ final class MessageUnreadCenter {
         async let feedTask: MessageUnreadCount? = try? await MessageAPI.getUnreadCount()
         async let sessionsTask: [SessionListResult.SessionItem]? = try? await MessageAPI.getSessionList().sessionList
         let (feed, sessions) = await (feedTask, sessionsTask)
-        guard AccountManager.shared.identityRevision == currentIdentity,
-              AuthManager.shared.isLoggedIn else {
-            reset()
-            return
-        }
+        synchronizeAccount()
+        guard trackedAccountIdentity == currentIdentity, AuthManager.shared.isLoggedIn else { return }
         apply(feedUnread: feed, sessions: sessions)
     }
 }

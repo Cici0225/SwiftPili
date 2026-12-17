@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 extension SearchResultsCollectionViewController {
@@ -32,17 +31,17 @@ extension SearchResultsCollectionViewController {
         let live = makeLiveRegistration()
         let article = makeArticleRegistration()
         let loadingLabel = String(localized: "Loading search results")
-        let skRow = UICollectionView.CellRegistration<UIKitRowSkeletonCell, Int> { [weak self] cell, _, index in
+        let skRow = UICollectionView.CellRegistration<UIKitRowSkeletonCell, Int> { [weak self] cell, path, index in
             guard let self else { return }
             cell.configure(
-                style: .feed, columnWidth: videoColumnWidth, coverPresentation: coverPresentation,
+                style: .feed, columnWidth: videoColumnWidth(path), coverPresentation: coverPresentation,
                 accessibilityLabel: index == 0 ? loadingLabel : nil
             )
         }
-        let skLive = UICollectionView.CellRegistration<UIKitGridSkeletonCell, Int> { [weak self] cell, _, index in
+        let skLive = UICollectionView.CellRegistration<UIKitGridSkeletonCell, Int> { [weak self] cell, path, index in
             guard let self else { return }
             cell.configure(
-                columnWidth: liveColumnWidth, coverPresentation: coverPresentation,
+                columnWidth: liveColumnWidth(path), coverPresentation: coverPresentation,
                 accessibilityLabel: index == 0 ? loadingLabel : nil
             )
         }
@@ -60,13 +59,13 @@ extension SearchResultsCollectionViewController {
 
     private func makeVideoRegistration()
         -> UICollectionView.CellRegistration<UIKitRowVideoCell, SearchResultItemData.VideoPayload> {
-        UICollectionView.CellRegistration { [weak self] cell, _, payload in
+        UICollectionView.CellRegistration { [weak self] cell, path, payload in
             guard let self else { return }
             cell.configure(UIKitRowVideoCell.Model(
                 style: .feed, title: payload.title, sources: payload.sources,
                 duration: payload.durationSeconds,
                 subtitle: .metaLine(ownerName: payload.author, viewCount: payload.playCount),
-                columnWidth: videoColumnWidth, coverPresentation: coverPresentation
+                columnWidth: videoColumnWidth(path), coverPresentation: coverPresentation
             ))
         }
     }
@@ -115,13 +114,13 @@ extension SearchResultsCollectionViewController {
 
     private func makeLiveRegistration()
         -> UICollectionView.CellRegistration<UIKitLiveGridCell, SearchResultItemData.LivePayload> {
-        UICollectionView.CellRegistration { [weak self] cell, _, payload in
+        UICollectionView.CellRegistration { [weak self] cell, path, payload in
             guard let self else { return }
             let onlineText = payload.online > 0 ? FormatUtils.viewCount(payload.online) : ""
             cell.configure(UIKitLiveGridCell.Model(
                 title: payload.title, uname: payload.uname, areaName: payload.areaName,
                 coverURL: payload.coverURL, displayOnline: onlineText, liveStatus: payload.liveStatus,
-                columnWidth: liveColumnWidth, coverPresentation: coverPresentation
+                columnWidth: liveColumnWidth(path), coverPresentation: coverPresentation
             ))
         }
     }
@@ -295,18 +294,18 @@ extension SearchResultsCollectionViewController {
             let readableWidth = ReadableWidth.capped(contentWidth, to: ReadableWidth.feed)
             let spacing: CGFloat = sectionHasRepresentativeVideos(for: entityType) ? AppSpacing.s : 0
             return makeLayoutSection(
-                columns: 1,
+                columns: resultMargins.divided ? 2 : 1,
                 estimatedHeight: spacing > 0 ? 156 : 84,
                 insets: NSDirectionalEdgeInsets(
                     top: top, leading: hInset, bottom: bottom,
-                    trailing: hInset + max(0, contentWidth - readableWidth)
+                    trailing: hInset + (resultMargins.divided ? 0 : max(0, contentWidth - readableWidth))
                 ),
                 interGroupSpacing: spacing
             )
         case .liveRoom:
-            let count = max(1, FeedColumnPolicy.columnCount(.liveGrid, availableWidth: contentWidth))
+            let count = resultColumns(.liveGrid, width: contentWidth)
             let colWidth = FeedColumnPolicy.columnWidth(
-                availableWidth: contentWidth, count: count, spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
+                availableWidth: contentWidth, count: count, spacing: resultMargins.spacing
             )
             return makeLayoutSection(
                 columns: count,
@@ -315,7 +314,7 @@ extension SearchResultsCollectionViewController {
                 interGroupSpacing: UIKitFeedLayoutMetrics.gridRowSpacing
             )
         case .bangumi, .mediaFT, .article:
-            let count = max(1, FeedColumnPolicy.columnCount(.videoRow, availableWidth: contentWidth))
+            let count = resultColumns(.videoRow, width: contentWidth)
             return makeLayoutSection(
                 columns: count,
                 estimatedHeight: (entityType == .bangumi || entityType == .mediaFT) ? 136 : 96,
@@ -323,9 +322,9 @@ extension SearchResultsCollectionViewController {
                 interGroupSpacing: UIKitFeedLayoutMetrics.listRowSpacing
             )
         case .all, .video:
-            let count = max(1, FeedColumnPolicy.columnCount(.videoRow, availableWidth: contentWidth))
+            let count = resultColumns(.videoRow, width: contentWidth)
             let colWidth = FeedColumnPolicy.columnWidth(
-                availableWidth: contentWidth, count: count, spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
+                availableWidth: contentWidth, count: count, spacing: resultMargins.spacing
             )
             let isRegular = traitCollection.horizontalSizeClass == .regular
             let coverWidth = RowCardMetrics.coverWidth(columnWidth: colWidth, isRegularWidth: isRegular)
@@ -344,6 +343,15 @@ extension SearchResultsCollectionViewController {
         insets: NSDirectionalEdgeInsets,
         interGroupSpacing: CGFloat
     ) -> NSCollectionLayoutSection {
+        if resultMargins.divided && columns > 1 {
+            let width = max(1, currentContentWidth)
+            let group = resultMargins.searchGroup(width: width, count: columns, height: estimatedHeight,
+                rtl: collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+            let section = NSCollectionLayoutSection(group: group)
+            section.interGroupSpacing = interGroupSpacing
+            section.contentInsets = insets
+            return section
+        }
         let itemSize = NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1.0 / CGFloat(columns)), heightDimension: .estimated(estimatedHeight)
         )
@@ -354,10 +362,14 @@ extension SearchResultsCollectionViewController {
         let group = columns > 1
             ? NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: columns)
             : NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
-        if columns > 1 { group.interItemSpacing = .fixed(UIKitFeedLayoutMetrics.gridColumnSpacing) }
+        if columns > 1 { group.interItemSpacing = .fixed(resultMargins.spacing) }
         let section = NSCollectionLayoutSection(group: group)
         section.interGroupSpacing = interGroupSpacing
-        section.contentInsets = insets
+        let rtl = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        var adjusted = insets
+        adjusted.leading += rtl ? resultMargins.right : resultMargins.left
+        adjusted.trailing += rtl ? resultMargins.left : resultMargins.right
+        section.contentInsets = adjusted
         return section
     }
 
@@ -449,7 +461,7 @@ extension SearchResultsCollectionViewController {
         switch item.kind {
         case .video(let payload):
             let isRegular = traitCollection.horizontalSizeClass == .regular
-            let coverWidth = RowCardMetrics.coverWidth(columnWidth: videoColumnWidth, isRegularWidth: isRegular)
+            let coverWidth = RowCardMetrics.coverWidth(columnWidth: videoColumnWidth(indexPath), isRegularWidth: isRegular)
             return [UIKitCoverPipeline.request(
                 sources: payload.sources,
                 drawnBox: coverPresentation.size(width: max(1, coverWidth)),
@@ -477,7 +489,7 @@ extension SearchResultsCollectionViewController {
         case .liveRoom(let payload):
             return [UIKitCoverPipeline.request(
                 sources: .singleUnclassified(payload.coverURL),
-                drawnBox: coverPresentation.size(width: max(1, liveColumnWidth)),
+                drawnBox: coverPresentation.size(width: max(1, liveColumnWidth(indexPath))),
                 presentation: coverPresentation,
                 scale: scale
             )]

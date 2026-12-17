@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 struct DynamicsPeopleHeaderState: Equatable {
@@ -15,12 +14,68 @@ enum DynamicsEmptyFeedbackState: Equatable, Hashable, Sendable {
     case none, signIn
     case error(String)
     case empty(DynamicFeedSelection)
+
+    @MainActor
+    func makeConfiguration(onAction: @escaping () -> Void) -> UIContentUnavailableConfiguration? {
+        var config = UIContentUnavailableConfiguration.empty()
+        config.background = .clear()
+        config.textProperties.numberOfLines = 0
+        config.secondaryTextProperties.numberOfLines = 0
+        switch self {
+        case .none:
+            return nil
+        case .signIn:
+            config.image = UIImage(systemName: "person.crop.circle.badge.exclamationmark")
+            config.text = String(localized: "Sign In Required")
+            config.secondaryText = String(localized: "Sign in to view dynamics.")
+            config.button = .filled()
+            config.button.title = String(localized: "Sign In")
+            config.buttonProperties.primaryAction = UIAction { _ in onAction() }
+        case .error(let message):
+            config.image = UIImage(systemName: "exclamationmark.triangle")
+            config.text = String(localized: "Couldn't Load Feed")
+            config.secondaryText = message
+            config.button = .filled()
+            config.button.title = String(localized: "Retry")
+            config.buttonProperties.primaryAction = UIAction { _ in onAction() }
+        case .empty(.category(.all)), .empty(.people):
+            config.image = UIImage(systemName: "bolt.horizontal")
+            config.text = String(localized: "No Moments")
+            if case .empty(.people(authorMID: .some)) = self {
+                config.secondaryText = String(localized: "No dynamics from this person yet.")
+            } else {
+                config.secondaryText = String(localized: "Posts from people you follow will appear here.")
+            }
+        case .empty(.category(.bangumi)):
+            config.image = UIImage(systemName: "play.square.stack")
+            config.text = String(localized: "No Anime Updates")
+            config.secondaryText = String(localized: "Follow some anime and their updates will appear here.")
+        case .empty(.category(.article)):
+            config.image = UIImage(systemName: "doc.richtext")
+            config.text = String(localized: "No Articles")
+            config.secondaryText = String(localized: "Articles from people you follow will appear here.")
+        }
+        return config
+    }
+
+    @MainActor
+    func inlineHeight(for width: CGFloat, traits: UITraitCollection) -> CGFloat {
+        guard let config = makeConfiguration(onAction: {}) else { return 0 }
+        let sizingView = UIContentUnavailableView(configuration: config)
+        sizingView.traitOverrides.preferredContentSizeCategory = traits.preferredContentSizeCategory
+        let size = sizingView.systemLayoutSizeFitting(
+            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+        )
+        return max(260, ceil(size.height))
+    }
 }
 
 struct DynamicsItemFingerprint: Equatable {
     let stableID: String
     let likeCount, commentCount, forwardCount: Int?
     let liked: Bool?
+    let polls: [UIKitVoteCardView.Configuration]
 
     init(_ item: DynamicFeedResult.DynamicItem) {
         stableID = DynamicsViewModel.stableItemID(item)
@@ -29,6 +84,7 @@ struct DynamicsItemFingerprint: Equatable {
         liked = stat?.like?.status
         commentCount = stat?.comment?.count
         forwardCount = stat?.forward?.count
+        polls = item.pollConfigurations
     }
 }
 
@@ -45,38 +101,18 @@ struct DynamicsFeedCollectionActions {
     let onComment: (DynamicFeedResult.DynamicItem) -> Void
     let onLike: (DynamicFeedResult.DynamicItem) -> Void
     let peopleHeaderActions: UIKitDynamicsPeopleHeaderActions
-    let makeFeedbackView: (DynamicsEmptyFeedbackState) -> AnyView
+    let onRetry: () -> Void
+    let onSignIn: () -> Void
 }
 
-struct DynamicsFeedCollectionView: View {
+struct DynamicsFeedSnapshot {
     let items: [DynamicFeedResult.DynamicItem]
-    var fingerprints: [DynamicsItemFingerprint]? = nil
-    var itemsRevision: UInt64? = nil
-    let interactionStore: MomentInteractionStore
+    let fingerprints: [DynamicsItemFingerprint]
+    let itemsRevision: UInt64
     let peopleHeader: DynamicsPeopleHeaderState?
-    let inlineFeedback: DynamicsEmptyFeedbackState
-    let placeholderCount: Int
+    let feedback: DynamicsEmptyFeedbackState
     let showsPaginationSpinner: Bool
-    let isActive: Bool
-    let isDynamicsTabSelected: Bool
-    let scrollToTopTick: Int
-    let actions: DynamicsFeedCollectionActions
-
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        let resolvedFingerprints = fingerprints ?? items.map(DynamicsItemFingerprint.init)
-        UIKitCollectionHost(
-            isActive: isActive,
-            isTabSelected: isDynamicsTabSelected,
-            scrollToTopTick: scrollToTopTick,
-            onRefresh: actions.onRefresh,
-            makeController: { DynamicsFeedCollectionViewController() },
-            updateController: { controller in
-                controller.update(view: self, fingerprints: resolvedFingerprints, onOpenURL: { openURL($0) })
-            }
-        )
-    }
+    let placeholderCount: Int
 }
 
 private enum DynamicsSectionKey: String, Hashable, Sendable {
@@ -114,7 +150,7 @@ private final class DynamicsLoadingFooterCell: UICollectionViewCell {
 }
 
 @MainActor
-private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewController,
+final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewController,
     UICollectionViewDataSourcePrefetching {
     private struct PaginationKey: Hashable {
         let count: Int
@@ -128,6 +164,7 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
     }
 
     private let waterfallLayout = DynamicsWaterfallCollectionLayout()
+    private var lastDivision: CGRect?
     private var dataSource: UICollectionViewDiffableDataSource<DynamicsSectionKey, DynamicsCellKey>?
     private var currentSections: [DynamicsSectionKey] = []
     private var items: [DynamicFeedResult.DynamicItem] = []
@@ -142,7 +179,7 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
     private var interactionStore: MomentInteractionStore?
     private var likeObserverToken: UUID?
     private var peopleHeader: DynamicsPeopleHeaderState?
-    private var inlineFeedback: DynamicsEmptyFeedbackState = .none
+    private var feedback: DynamicsEmptyFeedbackState = .none
     private var placeholderCount = 0
     private var showsPaginationSpinner = false
     private var onOpenURL: ((URL) -> Void)?
@@ -177,6 +214,10 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
             skeletonHeight: { index, _ in
                 let heights: [CGFloat] = [212, 258, 236, 198, 250, 224]
                 return heights[index % heights.count]
+            },
+            feedbackHeight: { [weak self] width in
+                guard let self else { return 0 }
+                return feedback.inlineHeight(for: width, traits: traitCollection)
             }
         )
         return waterfallLayout
@@ -187,6 +228,7 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
         collectionView.prefetchDataSource = self
         DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
         configureDataSource()
+        updateFeedbackOverlay()
         applySnapshot()
     }
 
@@ -196,6 +238,18 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
             likeObserverToken = nil
         }
         super.tearDown()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let division = collectionView.activeVerticalDivision.map {
+            CGRect(x: $0.minX - collectionView.bounds.minX, y: 0, width: $0.width, height: 0)
+        }
+        guard division != lastDivision else { return }
+        lastDivision = division
+        prefetchCoordinator.cancelAll()
+        DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
+        waterfallLayout.invalidateLayout()
     }
 
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
@@ -241,19 +295,20 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
     }
 
     func update(
-        view: DynamicsFeedCollectionView,
-        fingerprints newFingerprints: [DynamicsItemFingerprint],
+        snapshot: DynamicsFeedSnapshot,
+        interactionStore newStore: MomentInteractionStore,
+        actions newActions: DynamicsFeedCollectionActions,
         onOpenURL newOpenURL: @escaping (URL) -> Void
     ) {
-        actions = view.actions
+        actions = newActions
         onOpenURL = newOpenURL
-        if interactionStore !== view.interactionStore {
+        if interactionStore !== newStore {
             if let token = likeObserverToken {
                 interactionStore?.removeLikeObserver(token)
                 likeObserverToken = nil
             }
-            interactionStore = view.interactionStore
-            likeObserverToken = view.interactionStore.addLikeObserver { [weak self] changedID in
+            interactionStore = newStore
+            likeObserverToken = newStore.addLikeObserver { [weak self] changedID in
                 guard let self else { return }
                 for cell in self.collectionView.visibleCells {
                     if let card = cell as? UIKitDynamicWaterfallCardCell, card.displayedItemID == changedID {
@@ -263,17 +318,12 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
             }
         }
 
-        let itemsChanged: Bool
-        if let incomingRev = view.itemsRevision, let currentRev = lastItemsRevision,
-           incomingRev == currentRev {
-            itemsChanged = false
-        } else {
-            itemsChanged = newFingerprints != fingerprints
-        }
-        let peopleChanged = view.peopleHeader != peopleHeader
-        let feedbackChanged = view.inlineFeedback != inlineFeedback
-        let placeholderChanged = view.placeholderCount != placeholderCount
-        let footerChanged = view.showsPaginationSpinner != showsPaginationSpinner
+        let itemsChanged = snapshot.itemsRevision != lastItemsRevision && snapshot.fingerprints != fingerprints
+        lastItemsRevision = snapshot.itemsRevision
+        let peopleChanged = snapshot.peopleHeader != peopleHeader
+        let feedbackChanged = snapshot.feedback != feedback
+        let placeholderChanged = snapshot.placeholderCount != placeholderCount
+        let footerChanged = snapshot.showsPaginationSpinner != showsPaginationSpinner
         guard itemsChanged || peopleChanged || feedbackChanged || placeholderChanged || footerChanged else { return }
 
         let previousCount = items.count
@@ -283,15 +333,14 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
         let previousPeopleHeader = peopleHeader
         let previousHeaderHeight = resolvedPeopleHeaderHeight(for: previousPeopleHeader)
 
-        lastItemsRevision = view.itemsRevision
         if itemsChanged {
-            items = view.items
-            fingerprints = newFingerprints
+            items = snapshot.items
+            fingerprints = snapshot.fingerprints
         }
-        peopleHeader = view.peopleHeader
-        inlineFeedback = view.inlineFeedback
-        placeholderCount = view.placeholderCount
-        showsPaginationSpinner = view.showsPaginationSpinner
+        peopleHeader = snapshot.peopleHeader
+        feedback = snapshot.feedback
+        placeholderCount = snapshot.placeholderCount
+        showsPaginationSpinner = snapshot.showsPaginationSpinner
 
         let newHeaderHeight = resolvedPeopleHeaderHeight(for: peopleHeader)
         let headerHeightChanged = abs(previousHeaderHeight - newHeaderHeight) > 0.5
@@ -301,6 +350,9 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
             if items.count != previousCount || orderedItemIDs.last != previousLastID { resetPaginationGate() }
         }
         guard isViewLoaded else { return }
+        if feedbackChanged || (previousPeopleHeader == nil) != (peopleHeader == nil) {
+            updateFeedbackOverlay()
+        }
 
         if peopleChanged, !itemsChanged, !feedbackChanged, !placeholderChanged, !footerChanged,
            previousPeopleHeader != nil, let newHeader = peopleHeader, !headerHeightChanged {
@@ -341,6 +393,24 @@ private final class DynamicsFeedCollectionViewController: UIKitBaseCollectionVie
 }
 
 private extension DynamicsFeedCollectionViewController {
+    func feedbackConfiguration(for state: DynamicsEmptyFeedbackState) -> UIContentUnavailableConfiguration? {
+        state.makeConfiguration { [weak self] in
+            guard let self, self.feedback == state else { return }
+            switch state {
+            case .signIn: actions?.onSignIn()
+            case .error: actions?.onRetry()
+            case .none, .empty: break
+            }
+        }
+    }
+
+    func updateFeedbackOverlay() {
+        // Keep the following rail interactive when feedback belongs below it.
+        let overlay = peopleHeader == nil ? feedbackConfiguration(for: feedback) : nil
+        collectionView.isHidden = overlay != nil
+        contentUnavailableConfiguration = overlay
+    }
+
     struct Registrations {
         let peopleHeader: UICollectionView.CellRegistration<UIKitDynamicsPeopleHeaderCell, DynamicsPeopleHeaderState>
         let card: UICollectionView.CellRegistration<UIKitDynamicWaterfallCardCell, String>
@@ -350,12 +420,9 @@ private extension DynamicsFeedCollectionViewController {
     }
 
     var activeColumnWidth: CGFloat {
-        let containerWidth = max(1, collectionView.bounds.width > 1 ? collectionView.bounds.width : currentContentWidth)
-        let isA11y = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        return DynamicsWaterfallCollectionLayout.columnWidth(
-            for: containerWidth,
-            isAccessibilityCategory: isA11y
-        )
+        if collectionView.bounds.width > 1 { return DynamicsWaterfallCollectionLayout.columns(in: collectionView).width }
+        return DynamicsWaterfallCollectionLayout.columns(width: currentContentWidth, division: nil,
+            accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory).width
     }
 
     func resolvedPeopleHeaderHeight(for state: DynamicsPeopleHeaderState?) -> CGFloat {
@@ -486,12 +553,8 @@ private extension DynamicsFeedCollectionViewController {
         }
         let feedback = UICollectionView.CellRegistration<UICollectionViewCell, DynamicsEmptyFeedbackState>(
             handler: { [weak self] cell, _, state in
-                guard let self, let view = actions?.makeFeedbackView(state) else { return }
                 cell.backgroundColor = .clear
-                cell.contentView.backgroundColor = .clear
-                cell.contentConfiguration = UIHostingConfiguration {
-                    view.frame(maxWidth: .infinity).padding(.vertical, AppSpacing.xl)
-                }.margins(.all, 0).background(.clear)
+                cell.contentConfiguration = self?.feedbackConfiguration(for: state)
             }
         )
         let footer = UICollectionView.CellRegistration<DynamicsLoadingFooterCell, Void> { cell, _, _ in
@@ -565,9 +628,9 @@ private extension DynamicsFeedCollectionViewController {
                 snapshot.appendSections([.footer])
                 snapshot.appendItems([.footerSpinner], toSection: .footer)
             }
-        } else if inlineFeedback != .none {
+        } else if peopleHeader != nil, feedback != .none {
             snapshot.appendSections([.feedback])
-            snapshot.appendItems([.feedback(inlineFeedback)], toSection: .feedback)
+            snapshot.appendItems([.feedback(feedback)], toSection: .feedback)
         } else if placeholderCount > 0 {
             snapshot.appendSections([.skeletons])
             snapshot.appendItems((0..<placeholderCount).map { .skeleton($0) }, toSection: .skeletons)

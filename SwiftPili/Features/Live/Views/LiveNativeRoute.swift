@@ -1,0 +1,333 @@
+import SwiftUI
+import UIKit
+import Observation
+
+@MainActor
+final class LiveRouteController: UIViewController, UIKitCollectionControllable {
+    private let roomID: Int
+    private let position: PlayerRoutePosition?
+    private let model = LiveRoomViewModel()
+    private let state = LiveRoomStageState()
+    private let target = PlayerViewportTarget()
+    private let session = PlayerStageSession(display: PlayerGestureDisplay())
+    private let stage = LiveRoomStageController()
+    private let chrome = PlayerDetailChromeController()
+    private let backdrop = PlayerAmbientArtworkView()
+    private let screenID = UUID()
+    private let handoff = NativeShellHandoff()
+    private var input: NativeRouteInput?
+    private var revision = 0
+    private var hostActive = true
+    private var appeared = false
+    private var previousImmersive: Bool?
+    private var previousAspect: Int?
+    private var hiddenStatus = false
+    private var isImmersive = false
+    private let translation = SystemTranslationHostController()
+
+    init(roomID: Int, position: PlayerRoutePosition?) {
+        self.roomID = roomID
+        self.position = position
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override var prefersStatusBarHidden: Bool { hiddenStatus }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.trackDivisionLayout()
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = .black
+        backdrop.isUserInteractionEnabled = false
+        backdrop.frame = view.bounds
+        view.addSubview(backdrop)
+        addChild(stage)
+        stage.view.frame = view.bounds
+        view.addSubview(stage.view)
+        stage.didMove(toParent: self)
+        // The stage tracks the keyboard through its own UIKit layout guides.
+        translation.view.frame = .zero
+        addChild(translation)
+        view.addSubview(translation.view)
+        translation.didMove(toParent: self)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        backdrop.frame = view.bounds
+        let pane = VideoDetailLayoutMetrics.singlePane(in: view, division: view.activeDivision)
+        if isImmersive {
+            stage.view.frame = pane ?? view.bounds
+        } else {
+            let top = hiddenStatus ? 0 : view.safeAreaInsets.top
+            let bottom = view.safeAreaInsets.bottom
+            let frame = pane ?? view.bounds.inset(by: UIEdgeInsets(top: 0, left: view.safeAreaInsets.left,
+                                                                 bottom: 0, right: view.safeAreaInsets.right))
+            stage.view.frame = frame.inset(by: UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0))
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        appeared = true
+        refresh()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        appeared = false
+        handoff.detach()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        appeared = false
+        if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
+            tearDown()
+        }
+    }
+
+    func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
+        guard hostActive != environment.isActive else { return }
+        hostActive = environment.isActive
+        refresh()
+    }
+
+    func bind(_ input: NativeRouteInput) {
+        self.input = input
+        loadViewIfNeeded()
+        refresh()
+    }
+
+    private func refresh() {
+        guard let input else { return }
+        revision &+= 1
+        let token = revision
+        var env = input.environment
+        env.appSurface = .cinematic
+        env.colorScheme = .dark
+        let coordinator = input.coordinator
+        let dismiss = input.nativeDismiss ?? { coordinator.goBack() }
+        let player = PlayerViewModel.shared
+        let (resolved, active, context, source, handoffTarget, fullscreen, covered) = withObservationTracking {
+            var route = LiveNativeRoute(roomID: roomID, routePosition: position, viewModel: model,
+                stageState: state, viewportTarget: target, playbackSession: session,
+                environment: env, coordinator: coordinator, motion: input.motion)
+            route.hostActive = hostActive
+            route.onBack = dismiss
+            let resolved = route.resolve()
+            let active = route.isActiveLiveRoute
+            let ownsPlayback = active && route.ownsPlayback
+            let context = ownsPlayback ? player.presentationContext(screenID: screenID, lease: model.playerOwnerLease,
+                route: .live(roomID), position: position, source: .live(roomID: roomID)) : nil
+            let source = CinematicBackdrop(coverURL: model.roomInfo?.coverURL(for: .roomPoster),
+                player: player, ownerLease: model.playerOwnerLease, isRouteActive: active).sourceForDisplay
+            let activity = ownsPlayback && roomID > 0
+                ? HandoffTarget.live(roomID: roomID, title: model.roomInfo?.title ?? "") : nil
+            let binding = resolved.0
+            let immersive = binding.outer.standard == nil
+            if isImmersive != immersive {
+                isImmersive = immersive
+                view.setNeedsLayout()
+            }
+            let ready = active && !player.isFullscreenPresentationActive && !player.isFullscreen && state.viewport != nil
+                && view.window != nil && !stage.view.bounds.isEmpty
+            let animate = ready && appeared && transitionCoordinator == nil
+                && previousImmersive == immersive && resolved.1 != nil
+                && previousAspect != resolved.2 && !input.motion.reducesGeometry
+            previousImmersive = ready ? immersive : nil
+            previousAspect = resolved.2
+            if animate { stage.view.layoutIfNeeded() }
+            stage.updateRoom(binding, environment: env, coordinator: coordinator,
+                             dismiss: dismiss)
+            stage.applyPlayback(binding.playback, target: target) { viewport, configuration in
+                viewport.apply(configuration, environment: env, animated: animate,
+                               disablesAnimations: input.motion.reducesGeometry)
+            }
+            if animate {
+                UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.9,
+                               initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.stage.view.layoutIfNeeded()
+                }
+            }
+            return (resolved, active, context, source, activity, player.isFullscreen,
+                    player.isFullscreenPresentationActive)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.revision == token else { return }
+                self.refresh()
+            }
+        }
+        let (binding, _, _) = resolved
+        let immersive = binding.outer.standard == nil
+        if let flags = input.liveFlags {
+            let ownsTouch = binding.playback?.ownsTouch == true
+            Task { @MainActor [weak self] in
+                guard self?.revision == token else { return }
+                if flags.immersive != immersive { flags.immersive = immersive }
+                if flags.ownsTouch != ownsTouch { flags.ownsTouch = ownsTouch }
+            }
+        }
+        backdrop.isHidden = immersive
+        backdrop.showBackdrop(source: immersive ? nil : source,
+            style: .cinematic(safeTop: view.safeAreaInsets.top, playerHeight: nil),
+            animateChanges: active, reduceTransparency: env.effectiveReduceTransparency,
+            increasedContrast: env.effectiveColorSchemeContrast == .increased, reduceMotion: env.effectiveReduceMotion)
+        stage.view.isUserInteractionEnabled = !covered
+        stage.view.accessibilityElementsHidden = covered
+        if hiddenStatus != (fullscreen || immersive) {
+            hiddenStatus = fullscreen || immersive
+            view.setNeedsLayout()
+            setNeedsStatusBarAppearanceUpdate()
+        }
+        if let context {
+            chrome.attach(to: self)
+            chrome.update(.init(presentation: context, navigation: coordinator, sceneID: env.appSceneID,
+                                liveRoom: model, fullscreen: fullscreen, presentationActive: covered))
+        } else { chrome.detach() }
+        handoff.update(appeared && view.window != nil ? handoffTarget : nil, on: self)
+        translation.update(configuration: binding.playback, immersive: false, sceneID: env.appSceneID)
+    }
+
+    func tearDown() {
+        guard input != nil else { return }
+        input = nil
+        previousImmersive = nil
+        previousAspect = nil
+        revision &+= 1
+        handoff.detach()
+        chrome.detach()
+        translation.clear()
+        backdrop.detach()
+        stage.dismantleRoom()
+    }
+}
+
+@MainActor
+struct LiveNativeRoute {
+    let roomID: Int
+    let routePosition: PlayerRoutePosition?
+    let viewModel: LiveRoomViewModel
+    let stageState: LiveRoomStageState
+    let viewportTarget: PlayerViewportTarget
+    let playbackSession: PlayerStageSession
+    let environment: AppServiceEnvironment
+    let coordinator: AppCoordinator
+    let motion: AppMotionPreferences
+    var hostActive = true
+    var onBack: (@MainActor () -> Void)? = nil
+
+    private var player: PlayerViewModel { PlayerViewModel.shared }
+
+    fileprivate var isActiveLiveRoute: Bool {
+        hostActive && coordinator.isActivePlayerRoute(.live(roomID), position: routePosition)
+    }
+
+    private var roomAvailability: LiveRoomAvailability {
+        LiveRoomAvailability.resolve(liveStatus: viewModel.roomInfo?.liveStatus)
+    }
+
+    private var isRoomOffline: Bool { roomAvailability.isOffline }
+
+    private func stagePresentation(size: CGSize) -> LiveRoomStageState.Presentation {
+        stageState.presentation(roomID: roomID, model: viewModel, player: player,
+                                regular: stageState.viewport?.regularWidth == true, size: size,
+                                offline: isRoomOffline)
+    }
+
+    private var playerPageNavigation: PlayerPageNavigationActions {
+        PlayerPageNavigationActions(
+            onBack: {
+                if let onBack { onBack() } else { coordinator.goBack() }
+            }, onHome: { coordinator.goHome() },
+            onDownload: nil, onReport: nil, pageOwnsInlineNavigation: true
+        )
+    }
+
+    fileprivate var ownsPlayback: Bool {
+        guard let lease = viewModel.playerOwnerLease else { return false }
+        return player.isCurrentOwner(lease, in: environment.appSceneID)
+    }
+
+    private var isCurrentRoomPlaybackUnavailable: Bool {
+        guard ownsPlayback, player.mode == .live else { return false }
+        return (player.error ?? player.videoPresentationFailureMessage) != nil
+    }
+
+    func resolve() -> (LiveRoomStageBinding, Animation?, Int?) {
+        let viewport = stageState.viewport
+        let size = viewport?.size ?? .zero
+        let presentation = stagePresentation(size: size)
+        let input = environment.authManager.isLoggedIn
+        let transport = viewModel.streamUnavailable == nil && viewModel.error == nil
+            && !isCurrentRoomPlaybackUnavailable
+        let outer = stageState.outerLayout(
+            size: size, insets: viewport?.containerInsets ?? .zero,
+            window: viewport?.insets, windowHeight: viewport?.windowHeight,
+            presentation: presentation, player: player, hasInfo: viewModel.roomInfo != nil,
+            offline: isRoomOffline, loggedIn: input, transport: transport,
+            division: viewport?.division, horizontalDivision: viewport?.horizontalDivision,
+            rtl: viewport?.rtl ?? false
+        )
+        return inlineContent(outer: outer, viewportReady: viewport != nil, currentSource: presentation.currentSource,
+                             hasInput: input, hasTransport: transport)
+    }
+
+    private func inlineContent(outer: LiveRoomStageState.OuterLayout, viewportReady: Bool, currentSource: Bool,
+                               hasInput: Bool, hasTransport: Bool) -> (LiveRoomStageBinding, Animation?, Int?) {
+        let layout = outer.standard
+        let immersive = layout == nil
+        let wide = layout?.wide == true
+        let liveAspectKey = (currentSource ? DetailPlayerGeometry.normalizedAspect(player.videoAspectRatio) : nil)
+            .map { Int(($0 * 100).rounded()) }
+        let liveAspectAnimation: Animation? = (!immersive
+            && DetailDepartureHeightFreezePolicy.allowsInlineHeightAnimation(
+                isActiveRoute: isActiveLiveRoute,
+                isWideLayout: wide,
+                isFullscreenPresentationActive: player.isFullscreenPresentationActive,
+                isFullscreen: player.isFullscreen
+            ))
+            ? motion.animation(normal: .snappy(duration: 0.22))
+            : nil
+        let radius = wide ? DetailStageLayout.playerCornerRadius : 0
+        let playback = viewportReady && isActiveLiveRoute && ownsPlayback && !PlayerDetailSurfacePolicy.hostOwnsInlineSurface(
+            player: player, lease: viewModel.playerOwnerLease
+        ) ? inlinePlayer(size: outer.frame.size, immersive: immersive, hostChrome: outer.chrome, radius: radius) : nil
+
+        return (LiveRoomStageBinding(
+            roomID: roomID, routePosition: routePosition, viewModel: viewModel, player: player,
+            state: stageState, active: isActiveLiveRoute && !player.isFullscreenPresentationActive,
+            roomAvailability: roomAvailability, outer: outer, navigation: playerPageNavigation,
+            hasInput: hasInput, hasTransport: hasTransport, target: viewportTarget, playback: playback
+        ), liveAspectAnimation, liveAspectKey)
+    }
+
+    private func inlinePlayer(size: CGSize, immersive: Bool, hostChrome: LiveHostChromeExtent,
+                              radius: CGFloat) -> PlayerViewportController.Configuration {
+        PlayerStageInput(
+            owner: PlayerViewModel.liveOwner(roomID), surfaceRole: .inline,
+            viewportTarget: viewportTarget, verticalPagingGestureSink: nil,
+            liveQualityControl: stageState.inlineQuality(roomID: roomID, position: routePosition,
+                                                       room: viewModel, player: player,
+                                                       coordinator: coordinator, immersive: immersive),
+            container: immersive ? .inlineFullBleed(hostChromeTop: hostChrome.top,
+                                                   hostChromeBottom: hostChrome.bottom,
+                                                   hostOwnsTransportRow: true) : .inlineSafeArea,
+            pageNavigationActions: immersive ? nil : playerPageNavigation,
+            showsAnimeOptions: false, fullscreenViewportAspect: nil,
+            inlineViewportSize: size, inlineCornerRadius: radius, isInlinePortraitImmersive: false,
+            fullscreenSafeAreaInsets: nil, screenLease: viewModel.playerOwnerLease,
+            presentationReceipt: nil, fullscreenHostIdentity: nil,
+            placeholderCoverURL: viewModel.roomInfo?.coverURL(for: .roomPoster),
+            showsLoadingIndicator: !isRoomOffline && viewModel.streamUnavailable == nil && viewModel.error == nil,
+            endedRecommendations: [], onSelectEndedRecommendation: nil,
+            appSceneID: environment.appSceneID, playerColorScheme: environment.colorScheme,
+            stageContrast: environment.effectiveColorSchemeContrast, verticalSizeClass: environment.verticalSizeClass,
+            reduceMotion: environment.effectiveReduceMotion,
+            reduceTransparency: environment.effectiveReduceTransparency,
+            motion: motion, session: playbackSession
+        ).makeConfiguration()
+    }
+}

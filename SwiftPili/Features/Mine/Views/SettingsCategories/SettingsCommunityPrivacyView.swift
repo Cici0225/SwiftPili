@@ -1,166 +1,47 @@
-import SwiftUI
+import Foundation
 
-struct SettingsCommunityPrivacyView: View {
-    private let experiments = ExperimentalSettingsStore.shared
-
-    @AppStorage("show_comment_ornaments") private var showCommentOrnaments = false
-    @AppStorage(ClipboardLinkDetector.settingsKey) private var clipboardLinkDetection = false
-
-    var body: some View {
-        List {
-            Group {
-                contentFilterSection
-                commentsSection
-                privacySection
-            }
-            .listRowBackground(AppFill.card)
+extension SettingsCategoryController {
+    func communitySections() -> [SettingsFormSection] {
+        let store = LocalContentFilterStore.shared
+        let filterValue = store.isEnabled && store.activeRuleCount > 0 ? String(store.activeRuleCount) : SettingsFormRow.onOff(store.isEnabled)
+        let filters = SettingsFormSection(String(localized: "Content Filtering"), [
+            .init(String(localized: "Local Content Filter"), "line.3.horizontal.decrease.circle", value: filterValue, .link(.localFilter)),
+            .init(String(localized: "AI Comment Filter"), "sparkle.magnifyingglass",
+                  value: SettingsHubSummary().aiCommentFilterSummary, .link(.aiFilter)),
+        ])
+        var comments: [SettingsFormRow] = [
+            .init(String(localized: "Verify Posted Comments"), "text.badge.checkmark", enabled: experiments.storageError == nil,
+                  .toggle(experiments.autoVerifyEnabled) { [experiments] in
+                      guard experiments.storageError == nil else { return }
+                      _ = experiments.setAutoVerifyEnabled($0)
+                  }),
+        ]
+        if experiments.captureAccess(.commentTools) != nil {
+            comments.append(.init(String(localized: "Comment Check"), "eye.trianglebadge.exclamationmark", .link(.commentCheck)))
         }
-        .readableFormWidth(.ambientBrowse)
-        .accentContentBoundary()
-        .navigationTitle(SettingsCategory.communityPrivacy.titleKey)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private extension SettingsCommunityPrivacyView {
-    var contentFilterSection: some View {
-        Section("Content Filtering") {
-            NavigationLink {
-                LocalContentFilterSettingsView()
-            } label: {
-                let filterStore = LocalContentFilterStore.shared
-                LabeledContent {
-                    if !filterStore.isEnabled {
-                        Text("Off")
-                    } else if filterStore.activeRuleCount > 0 {
-                        Text(verbatim: "\(filterStore.activeRuleCount)")
-                            .monospacedDigit()
-                    } else {
-                        Text("On")
-                    }
-                } label: {
-                    settingsLabel("Local Content Filter", symbol: "line.3.horizontal.decrease.circle")
-                }
-            }
-
-            NavigationLink {
-                CommentAIFilterSettingsView()
-            } label: {
-                LabeledContent {
-                    Text(aiCommentFilterSummary)
-                } label: {
-                    settingsLabel("AI Comment Filter", symbol: "sparkle.magnifyingglass")
-                }
-            }
-        }
-    }
-
-    var commentsSection: some View {
-        Section("Comments & Community") {
-            Toggle(isOn: Binding(
-                get: { experiments.autoVerifyEnabled },
-                set: { _ = experiments.setAutoVerifyEnabled($0) }
-            )) {
-                settingsLabel("Verify Posted Comments", symbol: "text.badge.checkmark")
-            }
-            .disabled(experiments.storageError != nil)
-
-            if let commentToolsAccess = experiments.captureAccess(.commentTools) {
-                NavigationLink {
-                    CommentCheckView(access: commentToolsAccess)
-                } label: {
-                    settingsLabel("Comment Check", symbol: "eye.trianglebadge.exclamationmark")
-                }
-            }
-
-            Toggle(isOn: $showCommentOrnaments) {
-                settingsLabel("Show Comment Ornaments", symbol: "sparkles")
-            }
-        }
-    }
-
-    var privacySection: some View {
-        Section("Privacy & Safety") {
-            Toggle(isOn: Binding(
-                get: { BlocklistManager.shared.isEnabled },
-                set: { BlocklistManager.shared.isEnabled = $0 }
-            )) {
-                settingsLabel("Enable Blocking", symbol: "hand.raised")
-            }
-
-            NavigationLink {
-                BlacklistView()
-            } label: {
-                let blockedCount = BlocklistManager.shared.blockedMids.count
-                LabeledContent {
-                    if blockedCount > 0 {
-                        Text(verbatim: "\(blockedCount)")
-                            .monospacedDigit()
-                    }
-                } label: {
-                    settingsLabel("Blocked Users", symbol: "person.crop.circle.badge.xmark")
-                }
-            }
-
-            Toggle(isOn: $clipboardLinkDetection) {
-                settingsLabel("Clipboard Link Detection", symbol: "doc.on.clipboard")
-            }
-
-            Toggle(isOn: Binding(
-                get: { HistoryPrivacyStore.shared.isPaused },
-                set: { newValue in
-                    Task {
-                        let applied = await HistoryPrivacyStore.shared.setPaused(newValue)
-                        if applied, newValue {
-                            await SpotlightIndexManager.shared.clearDomain(.history)
-                        }
-                    }
-                }
-            )) {
-                settingsLabel("Pause Watch History", symbol: "eye.slash")
-            }
-            .disabled(HistoryPrivacyStore.shared.isUpdating)
-            .task {
-                await HistoryPrivacyStore.shared.syncFromCloud()
-            }
-
-            Toggle(isOn: Binding(
-                get: { SpotlightIndexManager.shared.isEnabled },
-                set: { SpotlightIndexManager.shared.isEnabled = $0 }
-            )) {
-                settingsLabel("Spotlight Indexing", symbol: "magnifyingglass.circle")
-            }
-
-            Button(role: .destructive) {
+        comments.append(.preference(String(localized: "Show Comment Ornaments"), "sparkles", key: "show_comment_ornaments"))
+        let blocklist = BlocklistManager.shared
+        let history = HistoryPrivacyStore.shared
+        let spotlight = SpotlightIndexManager.shared
+        let privacy = SettingsFormSection(String(localized: "Privacy & Safety"), [
+            .init(String(localized: "Enable Blocking"), "hand.raised", .toggle(blocklist.isEnabled) { blocklist.isEnabled = $0 }),
+            .init(String(localized: "Blocked Users"), "person.crop.circle.badge.xmark",
+                  value: blocklist.blockedMids.isEmpty ? nil : String(blocklist.blockedMids.count), .link(.blocked)),
+            .preference(String(localized: "Clipboard Link Detection"), "doc.on.clipboard", key: ClipboardLinkDetector.settingsKey),
+            .init(String(localized: "Pause Watch History"), "eye.slash", enabled: !history.isUpdating, .toggle(history.isPaused) { paused in
                 Task {
-                    await SpotlightIndexManager.shared.clearAllIndexes()
-                    AppNoticeCenter.shared.show(
-                        String(localized: "Spotlight index cleared"),
-                        style: .success
-                    )
+                    guard !history.isUpdating else { return }
+                    if await history.setPaused(paused), paused { await spotlight.clearDomain(.history) }
                 }
-            } label: {
-                settingsLabel("Clear Spotlight Index", symbol: "trash")
-            }
-        }
-    }
-
-    var aiCommentFilterSummary: String {
-        guard experiments.isAllowed(.aiCommentFilter) else {
-            return String(localized: "Off")
-        }
-        let config = experiments.commentAIFilter
-        if config.rules.customThresholdOverride != nil {
-            return "\(config.mode.localizedTitle) \(config.effectiveThreshold)%"
-        }
-        return config.sensitivity.localizedTitle
-    }
-
-    func settingsLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
-        Label {
-            Text(title)
-        } icon: {
-            SettingsIcon(symbol: symbol)
-        }
+            }),
+            .init(String(localized: "Spotlight Indexing"), "magnifyingglass.circle", .toggle(spotlight.isEnabled) { spotlight.isEnabled = $0 }),
+            .init(String(localized: "Clear Spotlight Index"), "trash", .destructive {
+                Task {
+                    await spotlight.clearAllIndexes()
+                    AppNoticeCenter.shared.show(String(localized: "Spotlight index cleared"), style: .success)
+                }
+            }),
+        ])
+        return [filters, .init(String(localized: "Comments & Community"), comments), privacy]
     }
 }

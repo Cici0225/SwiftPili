@@ -44,6 +44,9 @@ final class CommentAIFilterEngine {
     @ObservationIgnored private var refinedOrder: [Int] = []
     @ObservationIgnored private var avatarCache: [String: CommentAIAvatarBlueResult] = [:]
     @ObservationIgnored private var avatarOrder: [String] = []
+    @ObservationIgnored private var rpidsByAvatarKey: [String: Set<Int>] = [:]
+    @ObservationIgnored private var avatarKeyByRpid: [Int: String] = [:]
+    @ObservationIgnored private var pendingAvatarComments: [String: [Int: (comment: CommentResult.CommentItem, upMid: Int?)]] = [:]
     @ObservationIgnored private var inFlightTasks: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var inFlightAvatarTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastAppliedRules: CommentAIFilterRuleSet
@@ -99,6 +102,9 @@ final class CommentAIFilterEngine {
             return cached
         }
         let avatarKey = CommentAIAvatarAnalyzer.normalizedCacheKey(for: comment.member.avatar)
+        if !avatarKey.isEmpty {
+            trackAvatarKey(avatarKey, for: comment.rpid)
+        }
         let avatarBlue = config.rules.avatarBlueEnabled ? avatarCache[avatarKey] : nil
         let scored = CommentAIHeuristicScorer.score(
             comment: comment,
@@ -150,6 +156,7 @@ final class CommentAIFilterEngine {
             task.cancel()
         }
         inFlightAvatarTasks.removeAll()
+        pendingAvatarComments.removeAll()
     }
 
     @discardableResult
@@ -165,23 +172,31 @@ final class CommentAIFilterEngine {
     ) {
         let avatarURL = comment.member.avatar
         let key = CommentAIAvatarAnalyzer.normalizedCacheKey(for: avatarURL)
-        guard !key.isEmpty, avatarCache[key] == nil, inFlightAvatarTasks[key] == nil else { return }
+        guard !key.isEmpty else { return }
+        trackAvatarKey(key, for: comment.rpid)
+        guard avatarCache[key] == nil else { return }
+        if pendingAvatarComments[key, default: [:]].count < 32 {
+            pendingAvatarComments[key, default: [:]][comment.rpid] = (comment, upMid)
+        }
+        guard inFlightAvatarTasks[key] == nil else { return }
 
-        let rpid = comment.rpid
-        let authorMid = comment.mid
         let task = Task { @MainActor [weak self] in
             let analysis = await CommentAIAvatarAnalyzer.analyze(urlString: avatarURL)
             guard let self else { return }
             self.inFlightAvatarTasks.removeValue(forKey: key)
+            let pending = self.pendingAvatarComments.removeValue(forKey: key) ?? [:]
             guard !Task.isCancelled, self.isEnabled, self.config.rules.avatarBlueEnabled,
                   let analysis else { return }
             self.storeAvatar(analysis, for: key)
             if analysis.tier != .none {
-                self.heuristicCache.removeValue(forKey: rpid)
-                self.refinedCache.removeValue(forKey: rpid)
-                self.publishRefinement(for: rpid)
-                if !self.isAllowedAuthor(mid: authorMid) {
-                    self.enqueueFoundationRefinementIfNeeded(for: comment, upMid: upMid)
+                let affectedRpids = self.rpidsByAvatarKey[key, default: []].union(pending.keys)
+                for affectedRpid in affectedRpids {
+                    self.heuristicCache.removeValue(forKey: affectedRpid)
+                    self.refinedCache.removeValue(forKey: affectedRpid)
+                    self.publishRefinement(for: affectedRpid)
+                }
+                for entry in pending.values where !self.isAllowedAuthor(mid: entry.comment.mid) {
+                    self.enqueueFoundationRefinementIfNeeded(for: entry.comment, upMid: entry.upMid)
                 }
             }
         }
@@ -231,8 +246,21 @@ final class CommentAIFilterEngine {
         heuristicOrder.removeAll()
         refinedCache.removeAll()
         refinedOrder.removeAll()
+        rpidsByAvatarKey.removeAll()
+        avatarKeyByRpid.removeAll()
         scoreCacheRevision &+= 1
         refinementVersion &+= 1
+    }
+
+    private func trackAvatarKey(_ key: String, for rpid: Int) {
+        if let existing = avatarKeyByRpid[rpid], existing != key {
+            rpidsByAvatarKey[existing]?.remove(rpid)
+            if rpidsByAvatarKey[existing]?.isEmpty == true {
+                rpidsByAvatarKey.removeValue(forKey: existing)
+            }
+        }
+        avatarKeyByRpid[rpid] = key
+        rpidsByAvatarKey[key, default: []].insert(rpid)
     }
 
     // MARK: - Bounded Cache Helpers
@@ -243,6 +271,12 @@ final class CommentAIFilterEngine {
             if heuristicOrder.count > Self.maxCacheEntries {
                 let evicted = heuristicOrder.removeFirst()
                 heuristicCache.removeValue(forKey: evicted)
+                if let oldKey = avatarKeyByRpid.removeValue(forKey: evicted) {
+                    rpidsByAvatarKey[oldKey]?.remove(evicted)
+                    if rpidsByAvatarKey[oldKey]?.isEmpty == true {
+                        rpidsByAvatarKey.removeValue(forKey: oldKey)
+                    }
+                }
             }
         }
         heuristicCache[rpid] = assessment

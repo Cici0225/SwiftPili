@@ -1,10 +1,21 @@
-import SwiftUI
 import UIKit
 
 @MainActor
 final class MomentDetailCollectionViewController: UIViewController,
     UICollectionViewDelegate,
     UICollectionViewDataSourcePrefetching {
+    private let splitPrimary: Bool
+    private let dock = MomentDockMount()
+    private var pendingDock: MomentDockConfiguration?
+
+    init(splitPrimary: Bool = false) {
+        self.splitPrimary = splitPrimary
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
     fileprivate struct SectionEdges {
         let comments: (first: Int?, last: Int?)
         let forwards: (first: String?, last: String?)
@@ -43,7 +54,7 @@ final class MomentDetailCollectionViewController: UIViewController,
         let view = UICollectionView(frame: .zero, collectionViewLayout: makeCollectionLayout())
         view.backgroundColor = .clear
         view.alwaysBounceVertical = true
-        view.keyboardDismissMode = .onDrag
+        view.keyboardDismissMode = splitPrimary ? .interactive : .onDrag
         view.delegate = self
         view.prefetchDataSource = self
         return view
@@ -55,11 +66,12 @@ final class MomentDetailCollectionViewController: UIViewController,
     private var currentSections: [MomentDetailSectionKey] = []
 
     private var currentInput: MomentDetailSnapshotInput?
-    private var hostEnvironment = EnvironmentValues()
+    private var hostEnvironment = CommentFeedEnvironment()
+    private var linkState: ContentLinkStateKey?
     private var item: DynamicFeedResult.DynamicItem?
     private var commentCache = IndexCache<CommentResult.CommentItem, Int>()
-    private var forwardCache = IndexCache<DynamicForwardItem, String>()
-    private var reactionCache = IndexCache<MomentDetailViewModel.ReactionEntry, String>()
+    private var forwardCache = IndexCache<MomentForwardRow, String>()
+    private var reactionCache = IndexCache<MomentReactionRow, String>()
     private var liked = false
     private var likeCount = 0
     private var followState: UIKitDynamicAuthorRowView.FollowState?
@@ -92,9 +104,13 @@ final class MomentDetailCollectionViewController: UIViewController,
         ])
 
         refreshControl.addTarget(self, action: #selector(handleRefreshControl), for: .valueChanged)
-        collectionView.refreshControl = refreshControl
+        if !splitPrimary { collectionView.refreshControl = refreshControl }
         configureDataSource()
         registerTraitObservers()
+        if let pendingDock {
+            updateDock(pendingDock)
+            self.pendingDock = nil
+        }
         let measured = measuredContentWidth()
         if measured > 1 {
             currentContentWidth = measured
@@ -108,9 +124,11 @@ final class MomentDetailCollectionViewController: UIViewController,
         hasViewAppeared = true
         if !hasAppliedInitialSnapshot {
             let measured = measuredContentWidth()
-            if measured > 1 { currentContentWidth = measured }
-            hasAppliedInitialSnapshot = true
-            applySnapshot(isInitialLayout: true)
+            if measured > 1 {
+                currentContentWidth = measured
+                hasAppliedInitialSnapshot = true
+                applySnapshot(isInitialLayout: true)
+            }
         }
     }
 
@@ -122,6 +140,7 @@ final class MomentDetailCollectionViewController: UIViewController,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         syncBottomSafeAreaIfNeeded()
+        dock.layout(in: view.bounds, bottomInset: max(view.safeAreaInsets.bottom, externalBottomSafeAreaInset))
         let measured = measuredContentWidth()
         if !hasAppliedInitialSnapshot {
             if measured > 1 {
@@ -140,7 +159,18 @@ final class MomentDetailCollectionViewController: UIViewController,
         scheduleGeometryReconfigure()
     }
 
+    private func updateDock(_ configuration: MomentDockConfiguration?) {
+        guard let view = viewIfLoaded else {
+            pendingDock = configuration
+            return
+        }
+        dock.update(configuration, in: view, style: overrideUserInterfaceStyle)
+        dock.layout(in: view.bounds, bottomInset: max(view.safeAreaInsets.bottom, externalBottomSafeAreaInset))
+    }
+
     func tearDown() {
+        pendingDock = nil
+        dock.tearDown()
         activeRefreshToken = nil
         refreshTask?.cancel()
         refreshTask = nil
@@ -153,18 +183,20 @@ final class MomentDetailCollectionViewController: UIViewController,
 
     func apply(
         view: MomentDetailCollectionView,
-        hostEnvironment newEnv: EnvironmentValues,
+        hostEnvironment newEnv: CommentFeedEnvironment,
+        linkState newLinkState: ContentLinkStateKey? = nil,
         externalBottomSafeAreaInset newBottomInset: CGFloat
     ) {
         let oldInput = currentInput
         let oldEnv = hostEnvironment
-        let sectionChanged = oldInput != nil
+        let sectionChanged = !splitPrimary && oldInput != nil
             && oldInput?.dynamicID == view.input.dynamicID
             && oldInput?.section != view.input.section
 
         currentInput = view.input
         hostEnvironment = newEnv
-        applyEnvironmentTraits(newEnv)
+        let style = newEnv.snapshot.colorScheme
+        if overrideUserInterfaceStyle != style { overrideUserInterfaceStyle = style }
         if abs(externalBottomSafeAreaInset - newBottomInset) > 0.5 {
             externalBottomSafeAreaInset = newBottomInset
             if isViewLoaded { syncBottomSafeAreaIfNeeded() }
@@ -174,14 +206,20 @@ final class MomentDetailCollectionViewController: UIViewController,
         likeCount = view.likeCount
         followState = view.followState
         actions = view.actions
+        if !splitPrimary { updateDock(view.item == nil ? nil : view.dock) }
         if oldInput != nil, oldInput?.dynamicID != view.input.dynamicID, isScrolledPastAuthor {
             isScrolledPastAuthor = false
             actions?.onScrolledPastAuthorChanged(false)
         }
 
-        let envChanged = environmentsDiffer(oldEnv, newEnv)
-        if isViewLoaded, hasAppliedInitialSnapshot, !envChanged, oldInput == view.input {
-            return
+        let envChanged = oldEnv.snapshot != newEnv.snapshot || linkState != newLinkState
+        linkState = newLinkState
+        if isViewLoaded, hasAppliedInitialSnapshot, !envChanged {
+            if splitPrimary {
+                if oldInput?.dynamicID == view.input.dynamicID,
+                   oldInput?.stateFingerprint == view.input.stateFingerprint,
+                   oldInput?.cardFingerprint == view.input.cardFingerprint { return }
+            } else if oldInput == view.input { return }
         }
 
         let (oldEdges, oldCommentIDs) = syncCaches(oldInput: oldInput, view: view, sectionChanged: sectionChanged)
@@ -194,12 +232,13 @@ final class MomentDetailCollectionViewController: UIViewController,
             applySnapshot(isInitialLayout: true)
             return
         }
-        if oldInput?.composerClearance != view.input.composerClearance {
+        if !splitPrimary, oldInput?.composerClearance != view.input.composerClearance {
             performWithoutLayoutAnimations {
                 collectionView.collectionViewLayout.invalidateLayout()
             }
         }
-        if oldInput?.headerFingerprint != view.input.headerFingerprint || envChanged {
+        if oldInput?.headerFingerprint != view.input.headerFingerprint || envChanged
+            || oldInput?.commentContext != view.input.commentContext {
             refreshVisibleStickyHeader()
         }
         let reconfigures = computeReconfigureKeys(
@@ -210,7 +249,10 @@ final class MomentDetailCollectionViewController: UIViewController,
             oldInput: oldInput, newInput: view.input,
             oldCommentIDs: oldCommentIDs, newCommentIDs: commentCache.orderedIDs
         )
-        applySnapshot(reconfigureKeys: reconfigures, resetCommentsToHeader: resetsCommentViewport)
+        applySnapshot(
+            reconfigureKeys: reconfigures, resetCommentsToHeader: resetsCommentViewport,
+            reloadCard: oldInput?.cardFingerprint?.content != view.input.cardFingerprint?.content
+        )
         if sectionChanged {
             scheduleScrollToInteractionsHeader(expectedSection: view.input.section)
         }
@@ -227,12 +269,14 @@ final class MomentDetailCollectionViewController: UIViewController,
             reactions: (first: reactionCache.orderedIDs.first, last: reactionCache.orderedIDs.last)
         )
         let oldCommentIDs = commentCache.orderedIDs
+        guard !splitPrimary else { return (oldEdges, oldCommentIDs) }
         let commentsChanged = oldInput?.commentFingerprints != view.input.commentFingerprints
-        let forwardsChanged = oldInput?.forwardIDs != view.input.forwardIDs
-        let reactionsChanged = oldInput?.reactionIDs != view.input.reactionIDs
+            || oldInput?.commentContext != view.input.commentContext
+        let forwardsChanged = oldInput?.forwardRows != view.input.forwardRows
+        let reactionsChanged = oldInput?.reactionRows != view.input.reactionRows
         if commentsChanged { commentCache.rebuild(from: view.comments, id: \.rpid) }
-        if forwardsChanged { forwardCache.rebuild(from: view.forwards, id: \.id) }
-        if reactionsChanged { reactionCache.rebuild(from: view.reactions, id: \.id) }
+        if forwardsChanged { forwardCache.rebuild(from: view.input.forwardRows, id: \.id) }
+        if reactionsChanged { reactionCache.rebuild(from: view.input.reactionRows, id: \.id) }
         if commentsChanged || forwardsChanged || reactionsChanged || sectionChanged
             || oldInput?.footerFingerprint != view.input.footerFingerprint {
             lastPaginationKey = nil
@@ -315,15 +359,25 @@ private extension MomentDetailCollectionViewController {
 
     func makeCollectionLayout() -> UICollectionViewLayout {
         UICollectionViewCompositionalLayout { [weak self] sectionIndex, env in
-            guard let self else { return nil }
-            let sections = currentSections
-            guard sectionIndex < sections.count else { return nil }
+            guard let self else { return Self.makeEmptyFallbackSection() }
+            // Use the snapshot that UICollectionViewDiffableDataSource is
+            // actually presenting. The cached section list can be one update
+            // ahead while a reload is being applied.
+            let snapshotSections = dataSource?.snapshot().sectionIdentifiers ?? []
+            let sections = snapshotSections.isEmpty ? currentSections : snapshotSections
+            guard sectionIndex < sections.count else { return Self.makeEmptyFallbackSection() }
             return makeSectionLayout(sections[sectionIndex], effectiveWidth: env.container.effectiveContentSize.width)
         }
     }
 
+    static func makeEmptyFallbackSection() -> NSCollectionLayoutSection {
+        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(1))
+        let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
+        return NSCollectionLayoutSection(group: group)
+    }
+
     func resolvedSideInset(effectiveWidth: CGFloat) -> CGFloat {
-        let outerMargin = AppSpacing.l
+        let outerMargin = splitPrimary ? MomentDetailSplitLayout.primaryInset : AppSpacing.l
         let column = max(1, min(effectiveWidth - outerMargin * 2, ReadableWidth.feed))
         return max(outerMargin, ((effectiveWidth - column) / 2).rounded(.down))
     }
@@ -371,6 +425,10 @@ private extension MomentDetailCollectionViewController {
             header.pinToVisibleBounds = true
             section.boundarySupplementaryItems = [header]
         }
+        if splitPrimary {
+            section.contentInsets.top = DetailStageLayout.outerMargin
+            section.contentInsets.bottom = DetailStageLayout.outerMargin + AppSpacing.s
+        }
         return section
     }
 
@@ -386,7 +444,7 @@ private extension MomentDetailCollectionViewController {
                     availableWidth: readableCardWidth,
                     expanded: true,
                     showsCardBackground: false,
-                    usesFlushHorizontalInsets: true,
+                    usesFlushHorizontalInsets: !splitPrimary,
                     showsDetailMetaFooter: true,
                     actions: makeCardActions()
                 ))
@@ -400,9 +458,9 @@ private extension MomentDetailCollectionViewController {
         let skeletonReg = UICollectionView.CellRegistration<UIKitCommentSkeletonCell, Int> { cell, _, index in
             cell.configure(accessibilityLabel: index == 0 ? String(localized: "Loading comments") : nil)
         }
-        let hostedReg = UICollectionView.CellRegistration<UICollectionViewCell, MomentDetailCellKey>(
+        let interactionReg = UICollectionView.CellRegistration<UIKitCommentFeedCell, MomentDetailCellKey>(
             handler: { [weak self] cell, _, key in
-                self?.configureHostedCell(cell, for: key)
+                self?.configureInteractionCell(cell, for: key)
             }
         )
         let headerReg = UICollectionView.SupplementaryRegistration<MomentDetailStickyHeaderView>(
@@ -422,7 +480,7 @@ private extension MomentDetailCollectionViewController {
             case .commentSkeleton(let idx):
                 return collection.dequeueConfiguredReusableCell(using: skeletonReg, for: indexPath, item: idx)
             default:
-                return collection.dequeueConfiguredReusableCell(using: hostedReg, for: indexPath, item: key)
+                return collection.dequeueConfiguredReusableCell(using: interactionReg, for: indexPath, item: key)
             }
         }
         ds.supplementaryViewProvider = { collection, _, indexPath in
@@ -466,93 +524,63 @@ private extension MomentDetailCollectionViewController {
         let divider = rpid != commentCache.orderedIDs.last
         cell.contentConfiguration = NativeCommentCellConfiguration(
             row: actions.makeCommentRow(comment),
-            openURL: { [weak self] url in self?.hostEnvironment.openURL(url) },
+            openURL: { [weak self] url in self?.hostEnvironment.openURL?(url) },
             openProfile: actions.onOpenProfile,
             divider: divider, dividerInset: 48,
             topInset: rpid != commentCache.orderedIDs.first ? 11 : 0,
-            bottomInset: divider ? 11 : 0
+            bottomInset: divider ? 11 : 0,
+            initialWidth: readableCardWidth
         )
     }
 
-    func configureHostedCell(_ cell: UICollectionViewCell, for key: MomentDetailCellKey) {
+    func configureInteractionCell(_ cell: UICollectionViewCell, for key: MomentDetailCellKey) {
         cell.backgroundColor = .clear
         cell.contentView.backgroundColor = .clear
-        if case .footer = key, case .comments = currentInput?.footerFingerprint, let actions {
-            cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: actions.makeCommentFooter)
+        // A disappearing row can lose its cache entry before reuse.
+        cell.contentConfiguration = nil
+        guard let currentInput, let actions else { return }
+        let makeView: () -> UIView
+        switch key {
+        case .state:
+            guard let state = currentInput.stateFingerprint.feedback else { return }
+            makeView = { MomentInteractionFeedback.state(state, retry: actions.onRetryMoment) }
+        case .forward(let id):
+            guard let row = forwardCache.byID[id] else { return }
+            let first = id == forwardCache.orderedIDs.first
+            let last = id == forwardCache.orderedIDs.last
+            makeView = { Self.singleColumnRow(row.makeView(actions: actions), first: first, last: last) }
+        case .reaction(let id):
+            guard let row = reactionCache.byID[id] else { return }
+            let first = id == reactionCache.orderedIDs.first
+            let last = id == reactionCache.orderedIDs.last
+            makeView = { Self.singleColumnRow(row.makeView(actions: actions), first: first, last: last) }
+        case .reactionBanner:
+            makeView = { MomentInteractionFeedback.banner() }
+        case .footer:
+            guard let footer = currentInput.footerFingerprint else { return }
+            makeView = { actions.makeFooterView(footer) }
+        case .card, .comment, .commentSkeleton:
             return
         }
-        let content: AnyView? = switch key {
-        case .state: actions?.makeStateView()
-        case .comment: nil
-        case .forward(let id): forwardCache.byID[id].flatMap { forward in
-            makeDividedCellView(
-                actions?.makeForwardRow(forward),
-                showsTopSpacing: id != forwardCache.orderedIDs.first,
-                showsBottomDivider: id != forwardCache.orderedIDs.last,
-                verticalPadding: 9,
-                dividerLeadingInset: 46
-            )
-        }
-        case .reaction(let id): reactionCache.byID[id].flatMap { entry in
-            makeDividedCellView(
-                actions?.makeReactionRow(entry),
-                showsTopSpacing: id != reactionCache.orderedIDs.first,
-                showsBottomDivider: id != reactionCache.orderedIDs.last,
-                verticalPadding: 9,
-                dividerLeadingInset: 46
-            )
-        }
-        case .reactionBanner: actions?.makeReactionBanner()
-        case .footer: actions?.makeFooterView()
-        case .card, .commentSkeleton: nil
-        }
-        guard let content else { cell.contentConfiguration = nil; return }
-        let env = hostEnvironment
-        let innerWidth = readableCardWidth
-        let liveOpenURL = OpenURLAction { [weak self] url in
-            guard let self else { return .systemAction }
-            self.hostEnvironment.openURL(url)
-            return .handled
-        }
-        let liveContentLinkContext: ContentLinkContext? = env.contentLinkContext.map { current in
-            current.forwarded(
-                isCurrent: { [weak self] in
-                    self?.hostEnvironment.contentLinkContext?.isCurrent() ?? false
-                },
-                beforeNavigate: { [weak self] in
-                    self?.hostEnvironment.contentLinkContext?.beforeNavigate()
-                }
-            )
-        }
-        cell.contentConfiguration = UIHostingConfiguration {
-            content
-                .environment(\.self, env)
-                .environment(\.openURL, liveOpenURL)
-                .environment(\.contentLinkContext, liveContentLinkContext)
-                .rowCardColumnWidth(innerWidth)
-        }.margins(.all, 0).background(.clear)
+        cell.contentConfiguration = NativeCommentChromeConfiguration(makeView: makeView)
     }
 
-    func makeDividedCellView(
-        _ row: AnyView?,
-        showsTopSpacing: Bool,
-        showsBottomDivider: Bool,
-        verticalPadding: CGFloat,
-        dividerLeadingInset: CGFloat
-    ) -> AnyView? {
-        guard let row else { return nil }
-        return AnyView(
-            VStack(alignment: .leading, spacing: 0) {
-                row
-                    .padding(.top, showsTopSpacing ? verticalPadding : 0)
-                if showsBottomDivider {
-                    Divider()
-                        .opacity(0.42)
-                        .padding(.top, verticalPadding)
-                        .padding(.leading, dividerLeadingInset)
-                }
-            }
-        )
+    private static func singleColumnRow(_ row: UIView, first: Bool, last: Bool) -> UIView {
+        let stack = UIStackView(arrangedSubviews: [row])
+        stack.axis = .vertical
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = .init(top: first ? 0 : 9, leading: 0, bottom: 0, trailing: 0)
+        if !last {
+            let divider = UIView()
+            divider.backgroundColor = .separator
+            divider.alpha = 0.42
+            divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+            let line = UIStackView(arrangedSubviews: [divider])
+            line.isLayoutMarginsRelativeArrangement = true
+            line.directionalLayoutMargins = .init(top: 9, leading: 46, bottom: 0, trailing: 0)
+            stack.addArrangedSubview(line)
+        }
+        return stack
     }
 
     func makeCardActions() -> UIKitDynamicCardCell.Actions {
@@ -563,7 +591,7 @@ private extension MomentDetailCollectionViewController {
             onOpenVideo: { [weak self] target in self?.actions?.onOpenVideo(target) },
             onOpenArticle: { [weak self] cvid in self?.actions?.onOpenArticle(cvid) },
             onOpenLiveRoom: { [weak self] roomID in self?.actions?.onOpenLiveRoom(roomID) },
-            onOpenURL: { [weak self] url in self?.hostEnvironment.openURL(url) },
+            onOpenURL: { [weak self] url in self?.hostEnvironment.openURL?(url) },
             onImageTap: { [weak self] preview in self?.actions?.onImageTap(preview) },
             onRepost: nil,
             onComment: nil,
@@ -587,7 +615,8 @@ private extension MomentDetailCollectionViewController {
         let insetWidth = boundsWidth
             - collectionView.safeAreaInsets.left
             - collectionView.safeAreaInsets.right
-        return max(1, min(insetWidth - AppSpacing.l * 2, ReadableWidth.feed))
+        let margin = splitPrimary ? MomentDetailSplitLayout.primaryInset : AppSpacing.l
+        return max(1, min(insetWidth - margin * 2, ReadableWidth.feed))
     }
 
     func shouldResetCommentsToHeader(
@@ -622,21 +651,30 @@ private extension MomentDetailCollectionViewController {
         reconfigureKeys: [MomentDetailCellKey] = [],
         reconfigureAll: Bool = false,
         resetCommentsToHeader: Bool = false,
+        reloadCard: Bool = false,
         isInitialLayout: Bool = false
     ) {
         guard let dataSource, let input = currentInput else { return }
         let currentSnapshot = dataSource.snapshot()
         var snapshot = NSDiffableDataSourceSnapshot<MomentDetailSectionKey, MomentDetailCellKey>()
         if let item {
-            snapshot.appendSections([.card, .interactions])
+            snapshot.appendSections([.card])
             snapshot.appendItems([.card(item.id)], toSection: .card)
-            appendInteractionItems(for: input, to: &snapshot)
-        } else {
+            if !splitPrimary {
+                snapshot.appendSections([.interactions])
+                appendInteractionItems(for: input, to: &snapshot)
+            }
+        } else if input.stateFingerprint.feedback != nil {
             snapshot.appendSections([.state])
             snapshot.appendItems([.state], toSection: .state)
         }
-        let existing = Set(currentSnapshot.itemIdentifiers)
+        var existing = Set(currentSnapshot.itemIdentifiers)
         var hasReconfigureTargets = false
+        // A reconfiguration keeps the card's internal body cache, which keys images by count.
+        if reloadCard, let item, existing.remove(.card(item.id)) != nil {
+            snapshot.reloadItems([.card(item.id)])
+            hasReconfigureTargets = true
+        }
         if reconfigureAll {
             let targets = snapshot.itemIdentifiers.filter { existing.contains($0) }
             if !targets.isEmpty {
@@ -662,6 +700,21 @@ private extension MomentDetailCollectionViewController {
            currentSnapshot.itemIdentifiers == snapshot.itemIdentifiers {
             return
         }
+        let oldInteractionItems = currentSnapshot.sectionIdentifiers.contains(.interactions)
+            ? currentSnapshot.itemIdentifiers(inSection: .interactions)
+            : []
+        let newInteractionItems = snapshot.sectionIdentifiers.contains(.interactions)
+            ? snapshot.itemIdentifiers(inSection: .interactions)
+            : []
+        let hadSkeletons = oldInteractionItems.contains {
+            if case .commentSkeleton = $0 { return true }
+            return false
+        }
+        let hasSkeletons = newInteractionItems.contains {
+            if case .commentSkeleton = $0 { return true }
+            return false
+        }
+        let usesFullReload = isInitialLayout || resetCommentsToHeader || (hadSkeletons != hasSkeletons)
         let shouldAnchorHeader = resetCommentsToHeader
             && !refreshControl.isRefreshing
             && !collectionView.isTracking
@@ -670,7 +723,11 @@ private extension MomentDetailCollectionViewController {
                 anchorScrollToInteractionsHeaderIfScrolledPast()
             }
             currentSections = snapshot.sectionIdentifiers
-            dataSource.apply(snapshot, animatingDifferences: false)
+            if usesFullReload {
+                dataSource.applySnapshotUsingReloadData(snapshot)
+            } else {
+                dataSource.apply(snapshot, animatingDifferences: false)
+            }
             if isInitialLayout {
                 collectionView.layoutIfNeeded()
                 let topOffset = -collectionView.adjustedContentInset.top
@@ -684,6 +741,48 @@ private extension MomentDetailCollectionViewController {
         }
     }
 
+}
+
+extension MomentDetailCollectionViewController {
+    private var pinnedHeaderHeight: CGFloat {
+        guard !splitPrimary else { return 0 }
+        return collectionView.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader)
+            .first?.bounds.height ?? (traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 52 : 46)
+    }
+
+    func captureDetailAnchor() -> DetailReadingAnchor? {
+        DetailReadingAnchor.capture(collectionView, pinnedHeight: pinnedHeaderHeight) { path in
+            guard let key = dataSource?.itemIdentifier(for: path) else { return nil }
+            switch key {
+            case .card(let id): return .header(.init(id))
+            case .comment(let id): return .item(.init(id))
+            case .forward(let id), .reaction(let id): return .item(.init(id))
+            default: return nil
+            }
+        }
+    }
+
+    func restoreDetailAnchor(_ anchor: DetailReadingAnchor) {
+        view.layoutIfNeeded()
+        let target: MomentDetailCellKey
+        switch anchor.key {
+        case .header(let key):
+            guard let id = key.base.base as? String else { return }
+            target = .card(id)
+        case .item(let key):
+            if let id = key.base.base as? Int {
+                target = .comment(id)
+            } else if let id = key.base.base as? String {
+                target = currentInput?.section == .forwards ? .forward(id) : .reaction(id)
+            } else { return }
+        default: return
+        }
+        anchor.restore(in: collectionView, at: dataSource?.indexPath(for: target), pinnedHeight: pinnedHeaderHeight)
+    }
+
+}
+
+private extension MomentDetailCollectionViewController {
     func unpinnedInteractionsMinY() -> CGFloat? {
         guard let item,
               let cardPath = dataSource?.indexPath(for: .card(item.id)),
@@ -728,12 +827,17 @@ private extension MomentDetailCollectionViewController {
         oldEdges: SectionEdges
     ) -> [MomentDetailCellKey] {
         guard let oldInput else { return [] }
-        if envChanged {
+        if envChanged || oldInput.dynamicID != newInput.dynamicID {
             return dataSource?.snapshot().itemIdentifiers ?? []
         }
         var keys: [MomentDetailCellKey] = []
         if oldInput.stateFingerprint != newInput.stateFingerprint { keys.append(.state) }
         if let card = newInput.cardFingerprint, oldInput.cardFingerprint != card { keys.append(.card(card.id)) }
+        guard !splitPrimary else { return keys }
+        if oldInput.commentContext != newInput.commentContext {
+            keys.append(contentsOf: commentCache.orderedIDs.map(MomentDetailCellKey.comment))
+            keys.append(.footer)
+        }
         if oldInput.footerFingerprint != newInput.footerFingerprint { keys.append(.footer) }
         if oldInput.commentFingerprints != newInput.commentFingerprints {
             let oldComments = Dictionary(
@@ -744,6 +848,13 @@ private extension MomentDetailCollectionViewController {
             }
         }
         if oldInput.section == newInput.section {
+            // Caches already contain the new snapshot. Inserts get configured by the data source.
+            for row in oldInput.forwardRows where forwardCache.byID[row.id] != row {
+                keys.append(.forward(row.id))
+            }
+            for row in oldInput.reactionRows where reactionCache.byID[row.id] != row {
+                keys.append(.reaction(row.id))
+            }
             keys.append(contentsOf: sectionBoundaryReconfigureKeys(section: newInput.section, oldEdges: oldEdges))
         }
         return keys
@@ -792,17 +903,6 @@ private extension MomentDetailCollectionViewController {
         return keys
     }
 
-    func environmentsDiffer(_ lhs: EnvironmentValues, _ rhs: EnvironmentValues) -> Bool {
-        lhs.colorScheme != rhs.colorScheme
-            || lhs.dynamicTypeSize != rhs.dynamicTypeSize
-            || lhs.horizontalSizeClass != rhs.horizontalSizeClass
-            || lhs.appSurface != rhs.appSurface
-            || lhs.layoutDirection != rhs.layoutDirection
-            || lhs.accessibilityReduceMotion != rhs.accessibilityReduceMotion
-            || lhs.accessibilityReduceTransparency != rhs.accessibilityReduceTransparency
-            || lhs.contentLinkContext?.stateKey != rhs.contentLinkContext?.stateKey
-    }
-
     func triggerPagination(
         index: Int, total: Int, section: MomentDetailView.InteractionSection, lastID: String, action: () -> Void
     ) {
@@ -831,8 +931,9 @@ private extension MomentDetailCollectionViewController {
     }
 
     func syncBottomSafeAreaIfNeeded() {
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, externalBottomSafeAreaInset - naturalBottom)
+        let desiredAdditional = CollectionBottomInset.additional(
+            required: externalBottomSafeAreaInset, safeArea: view.safeAreaInsets.bottom, applied: additionalSafeAreaInsets.bottom
+        )
         guard abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 else {
             pendingBottomSafeAreaSync = false
             return
@@ -857,11 +958,6 @@ private extension MomentDetailCollectionViewController {
             guard let self, !Task.isCancelled else { return }
             self.applySnapshot(reconfigureAll: true)
         }
-    }
-
-    func applyEnvironmentTraits(_ env: EnvironmentValues) {
-        let style: UIUserInterfaceStyle = env.colorScheme == .dark ? .dark : .light
-        if overrideUserInterfaceStyle != style { overrideUserInterfaceStyle = style }
     }
 
     func registerTraitObservers() {
@@ -902,7 +998,7 @@ private extension MomentDetailCollectionViewController {
                 for: item,
                 cardWidth: readableCardWidth,
                 expanded: true,
-                usesFlushHorizontalInsets: true,
+                usesFlushHorizontalInsets: !splitPrimary,
                 scale: scale
             )
         case .comment(let rpid):
@@ -913,7 +1009,7 @@ private extension MomentDetailCollectionViewController {
             let req = UIKitCoverPipeline.avatarRequest(urlString: face, pointSize: 36, scale: scale)
             return req.url != nil ? [req] : []
         case .reaction(let id):
-            guard let face = reactionCache.byID[id]?.item.face else { return [] }
+            guard let face = reactionCache.byID[id]?.user.face else { return [] }
             let req = UIKitCoverPipeline.avatarRequest(urlString: face, pointSize: 36, scale: scale)
             return req.url != nil ? [req] : []
         default: return []

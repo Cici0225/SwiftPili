@@ -1,86 +1,10 @@
+import Foundation
 import Observation
-import SwiftUI
 
 struct DetailAuthor: Hashable, Sendable {
     let mid: Int
     let name: String
     let avatarURL: String?
-}
-
-/// The host owns the relationship and navigation lifetime. Layout changes and
-/// collection-cell reuse keep the same state outside the rendered row.
-struct DetailAuthorRow: View {
-    let author: DetailAuthor
-    let fillsWidth: Bool
-    let relationship: DetailAuthorRelationship.Presentation
-    let onProfile: () -> Void
-    let onFollow: () -> Void
-    var onRetry: () -> Void = {}
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                profile
-                relationshipButton
-            }
-        } else {
-            HStack(spacing: 10) {
-                profile
-                if fillsWidth { Spacer(minLength: 0) }
-                relationshipButton
-            }
-        }
-    }
-
-    private var profile: some View {
-        Button(action: onProfile) {
-            HStack(spacing: 10) {
-                AvatarImage(urlString: author.avatarURL, size: 36)
-                    .accessibilityHidden(true)
-                Text(author.name)
-                    .appFont(.screenOwner)
-                    .fontWeight(.medium)
-                    .lineLimit(fillsWidth || dynamicTypeSize.isAccessibilitySize ? nil : 1)
-            }
-            .foregroundStyle(.primary)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.appControl)
-        .disabled(author.mid <= 0)
-    }
-
-    @ViewBuilder
-    private var relationshipButton: some View {
-        switch relationship {
-        case .hidden:
-            EmptyView()
-        case .failed:
-            Button(action: onRetry) {
-                Label("Retry", systemImage: "arrow.clockwise")
-                    .appFont(.controlLabel)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.appControl)
-        case .ready(let following, let isMutating):
-            Button(action: onFollow) {
-                (following ? Text("Following") : Text("+ Follow"))
-                    .appFont(.controlLabel)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(following ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(following ? Color(.tertiarySystemFill) : .biliAccent, in: Capsule())
-                    .appStateLabelFeedback(isOn: following, userActionInFlight: isMutating)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.appControl)
-            .disabled(isMutating)
-        }
-    }
 }
 
 @MainActor

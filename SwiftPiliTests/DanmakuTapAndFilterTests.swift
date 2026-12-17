@@ -24,6 +24,36 @@ private final class HighEnergyFetchCounter: @unchecked Sendable {
 
 @Suite("Danmaku Tap, Filtering & High-Energy Store Polish")
 struct DanmakuTapAndFilterTests {
+    @Test @MainActor func viewportTracksRotationAndClampsInsets() {
+        let view = DanmakuViewportView(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        defer { view.host.controller.teardown() }
+        view.configure(scaleMode: .fit, resolution: "1920x1080", isPortraitContent: false,
+                       portraitHint: nil, topSafeInset: 40)
+        view.layoutIfNeeded()
+        #expect(view.host.frame == CGRect(x: 0, y: 40, width: 320, height: 600))
+        #expect(view.host.picture == CGRect(x: 0, y: 190, width: 320, height: 180))
+        view.frame.size = CGSize(width: 640, height: 360)
+        view.layoutIfNeeded()
+        #expect(view.host.picture == CGRect(x: 0, y: -40, width: 640, height: 360))
+        view.configure(scaleMode: .fill, resolution: "", isPortraitContent: true,
+                       portraitHint: nil, topSafeInset: 900)
+        view.layoutIfNeeded()
+        #expect(view.host.frame.height == 1)
+        #expect(view.host.picture?.minY == -359)
+        #expect(!view.isUserInteractionEnabled)
+    }
+
+    @Test @MainActor func offlineViewportUpdatesOnBoundsChangeWithoutPlaybackTick() {
+        let view = OfflineDanmakuHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        defer { view.teardown() }
+        view.configure(aid: 1, cid: 2, folderURL: FileManager.default.temporaryDirectory,
+                       scaleMode: .fit, resolution: "1920x1080", isPortraitContent: false, isFullscreen: false)
+        #expect(view.picture == CGRect(x: 0, y: 230, width: 320, height: 180))
+        view.frame.size = CGSize(width: 640, height: 360)
+        view.layoutIfNeeded()
+        #expect(view.picture == view.bounds)
+    }
+
     private static func makeDummyImage(width: CGFloat = 100, height: CGFloat = 24) throws -> DanmakuTextRasterizer.Image {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = try #require(
@@ -204,11 +234,11 @@ struct DanmakuTapAndFilterTests {
         #expect(store.points(aid: 5001, cid: 6001).max() == 1.0)
     }
 
-    @Test("HighEnergyCurveOverlay.peakMarker requires global maximum >= 0.8")
+    @Test("HighEnergyCurveShape.peakMarker requires global maximum >= 0.8")
     @MainActor
     func highEnergyPeakMarkerThreshold() {
-        #expect(HighEnergyCurveOverlay.peakMarker(in: [0.2, 0.79, 0.4, 0.1]) == nil)
-        let marker = HighEnergyCurveOverlay.peakMarker(in: [0.1, 0.5, 1.0, 0.85, 0.2])
+        #expect(HighEnergyCurveShape(points: [0.2, 0.79, 0.4, 0.1]).peakMarker == nil)
+        let marker = HighEnergyCurveShape(points: [0.1, 0.5, 1.0, 0.85, 0.2]).peakMarker
         #expect(marker?.index == 2)
         #expect(marker?.fraction == 0.5)
         #expect(marker?.value == 1.0)

@@ -1,10 +1,638 @@
 import CoreGraphics
 import Foundation
 import Testing
+import UIKit
 @testable import SwiftPili
 
 @Suite("SeekBar & Buffering Polish")
 struct SeekBarAndBufferingPolishTests {
+    @Test @MainActor
+    func nativeStripSwitchesModesAndDetachesWithoutOwnership() {
+        let view = InlineSeekStripView(frame: CGRect(x: 0, y: 0, width: 320, height: 24))
+        let display = PlayerControlsDisplay(sceneID: nil, active: false, scale: 2, accent: .orange,
+                                            motion: .current, accessibilityEnabled: false, localeIdentifier: "en_US")
+        view.bind(.ambient, player: .shared, owner: "test-strip", isCurrentOwner: false, display: display)
+        #expect(view.intrinsicContentSize.height == 2.5)
+        #expect(view.isHidden && !view.isUserInteractionEnabled)
+        view.bind(.inline(gestureDisplay: PlayerGestureDisplay(), chromeInsets: .zero, containerHeight: 180),
+                  player: .shared, owner: "test-strip", isCurrentOwner: false, display: display)
+        #expect(view.intrinsicContentSize.height == CompactSeekBar.rowHeight)
+        view.updatePreview(true, animation: nil) { _ in }
+        view.detach()
+        view.detach()
+        #expect(view.overlay == nil)
+        #expect(view.isHidden && !view.isUserInteractionEnabled)
+    }
+
+    @Test @MainActor
+    func seekClockTargetsOnlyCurrentNativeBar() {
+        let runtime = SeekStripRuntime()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        let old = CompactSeekBar()
+        let current = CompactSeekBar()
+        window.addSubview(old)
+        window.addSubview(current)
+        var reads = 0
+        old.configure(.init(sampling: .init(runtime: runtime) {
+            Issue.record("Sampled a replaced bar")
+            return nil
+        }))
+        current.configure(.init(sampling: .init(runtime: runtime) {
+            reads += 1
+            return (0.25, 0.75)
+        }))
+        old.reset()
+        runtime.samplePosition()
+        #expect(reads == 1)
+        #expect(current.accessibilityValue == "25%")
+        #expect(runtime.tick == 0)
+        current.reset()
+        runtime.samplePosition()
+        #expect(reads == 1)
+    }
+
+    @Test @MainActor
+    func seekStripUnmountClearsPendingSpeedAndCurve() {
+        let runtime = SeekStripRuntime()
+        runtime.retainSpeed("2 MB/s", allowed: true)
+        runtime.retainSpeed(nil, allowed: true)
+        #expect(runtime.retainedSpeed == "2 MB/s")
+        runtime.points = [0.2, 0.6]
+        runtime.stop()
+        #expect(runtime.retainedSpeed == nil)
+        #expect(runtime.points.isEmpty)
+        runtime.retainSpeed("1 MB/s", allowed: true)
+        #expect(runtime.retainedSpeed == "1 MB/s")
+        runtime.retainSpeed(nil, allowed: false)
+        #expect(runtime.retainedSpeed == nil)
+    }
+
+    @MainActor private func descendants<T: UIView>(_ root: UIView, of type: T.Type) -> [T] {
+        root.subviews.flatMap { child in
+            [child as? T].compactMap { $0 } + descendants(child, of: type)
+        }
+    }
+
+    @Test @MainActor
+    func seekSessionCadenceSeparatesScrubbingFromPlayback() {
+        func interval(width: CGFloat = 300, seeking: Bool = false, rate: Double = 1) -> TimeInterval? {
+            SeekStripRuntime.cadence(duration: 6, width: width, scale: 2, seeking: seeking,
+                                     canSample: !seeking, rate: rate)
+        }
+        #expect(interval() == 1.0 / 60)
+        #expect(interval(rate: 0) == nil)
+        #expect(interval(rate: .nan) == nil)
+        #expect(interval(seeking: true, rate: 0) == BufferedTimeUIProjection.defaultCadence)
+        #expect(interval(width: 0, seeking: true) == nil)
+        #expect(interval(width: .infinity) == nil)
+    }
+
+    @Test @MainActor
+    func inlineInsetKeepsPreviewAndExtendedHitAreaAligned() {
+        let strip = InlineSeekStripView(frame: CGRect(x: 0, y: 0, width: 320, height: 24))
+        strip.setGeometry(inset: 20, ambient: false)
+        strip.configure(.init(prominent: true, pinned: true), visible: true, animation: nil)
+        strip.updatePreview(true, animation: nil) { _ in }
+        strip.layoutIfNeeded()
+        #expect(strip.bar.frame == CGRect(x: 20, y: 0, width: 280, height: 34))
+        #expect(strip.overlay?.frame == CGRect(x: 20, y: 0, width: 280, height: 24))
+        #expect(strip.hitTest(CGPoint(x: 19, y: 12), with: nil) == nil)
+        #expect(strip.hitTest(CGPoint(x: 160, y: 33), with: nil) === strip.bar)
+        strip.bounds.size.width = 400
+        strip.layoutIfNeeded()
+        #expect(strip.overlay?.frame.width == 360 && strip.bar.frame.width == 360)
+    }
+
+    @Test @MainActor
+    func inlineSeekExtensionDependsOnAncestorBounds() {
+        let parent = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        let strip = InlineSeekStripView(frame: CGRect(x: 0, y: 0, width: 320, height: 24))
+        parent.addSubview(strip)
+        strip.configure(.init(prominent: true, pinned: true), visible: true, animation: nil)
+        strip.layoutIfNeeded()
+
+        let below = CGPoint(x: 160, y: 33)
+        #expect(strip.bar.frame.height == 34)
+        #expect(parent.hitTest(below, with: nil) === strip.bar)
+        strip.configure(.init(prominent: false, pinned: true), visible: true, animation: nil)
+        strip.layoutIfNeeded()
+        #expect(strip.bar.frame.height == 24)
+        #expect(parent.hitTest(below, with: nil) === parent)
+        strip.configure(.init(scrubbing: true, prominent: false, pinned: true), visible: true, animation: nil)
+        strip.layoutIfNeeded()
+        #expect(strip.bar.frame.height == 34)
+        #expect(parent.hitTest(below, with: nil) === strip.bar)
+        #expect(parent.hitTest(CGPoint(x: 160, y: 34), with: nil) === parent)
+        let button = UIButton(frame: CGRect(x: 0, y: 24, width: 44, height: 20))
+        parent.addSubview(button)
+        #expect(parent.hitTest(CGPoint(x: 22, y: 30), with: nil) === button)
+
+        parent.frame.size.height = 24
+        #expect(strip.hitTest(below, with: nil) === strip.bar)
+        #expect(parent.hitTest(below, with: nil) == nil)
+    }
+
+    @Test @MainActor
+    func inlineStripOwnsPreviewAndVisibility() throws {
+        let strip = InlineSeekStripView(frame: CGRect(x: 0, y: 0, width: 320, height: 32))
+        strip.updateVisibility(true, interactive: true, animation: nil)
+        strip.updatePreview(true, animation: nil) { _ in }
+        let first = try #require(strip.overlay)
+        #expect(first.superview === strip && first.alpha == 1)
+        strip.updatePreview(true, animation: nil) { _ in }
+        #expect(strip.overlay === first)
+        strip.updatePreview(false, animation: nil) { _ in }
+        #expect(strip.overlay == nil && first.superview == nil)
+        strip.updateVisibility(false, interactive: true, animation: nil)
+        #expect(strip.alpha == 0 && !strip.isUserInteractionEnabled && strip.accessibilityElementsHidden)
+        strip.updateVisibility(true, interactive: false, animation: nil)
+        #expect(strip.alpha == 1 && !strip.isUserInteractionEnabled)
+        strip.updateVisibility(true, interactive: true, animation: nil)
+        #expect(strip.isUserInteractionEnabled && !strip.accessibilityElementsHidden)
+    }
+
+    @Test @MainActor
+    func inlinePreviewClampsAndRelayoutsOnResize() {
+        let view = InlineSeekPreviewView(frame: CGRect(x: 0, y: 0, width: 320, height: 32))
+        let preview = view.preview
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
+        func update(_ target: Double, compact: Bool) {
+            preview.configure(style: .strip, target: target, duration: 90, title: nil,
+                              image: compact ? image : nil, aspect: 1.6, fullscreen: false,
+                              speed: 1, accent: .orange)
+            view.configuration = .init(target: target, duration: 90, fullscreen: false,
+                                       controls: true, embedded: false, containerHeight: compact ? 100 : 400,
+                                       insets: .zero, hasImage: compact)
+            view.layoutIfNeeded()
+        }
+        update(0, compact: false)
+        #expect(preview.center.x == 78)
+        #expect(abs(preview.frame.maxY - (view.bounds.maxY - 72)) < 0.01)
+        update(90, compact: true)
+        #expect(preview.center.x == 242)
+        #expect(abs(preview.transform.a - 0.84) < 0.001)
+        #expect(abs(preview.frame.maxY - (view.bounds.maxY - 28)) < 0.01)
+        view.frame.size.width = 120
+        view.layoutIfNeeded()
+        #expect(preview.center.x == 60)
+        update(45, compact: false)
+        #expect(preview.transform == .identity)
+        #expect(!view.isUserInteractionEnabled)
+    }
+
+    @Test @MainActor
+    func nativePreviewSwitchesBetweenPortraitSwipeAndStrip() throws {
+        let view = PlayerSeekPreviewView()
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
+        let limit = CGSize(width: 320, height: 400)
+        view.configure(style: .portrait, target: 66, duration: 90, title: "第一章", image: image,
+                       aspect: 3, fullscreen: false, speed: 0.25, accent: .orange)
+        let full = view.sizeThatFits(limit)
+        view.frame = CGRect(origin: .zero, size: full)
+        view.layoutIfNeeded()
+        let thumbnail = try #require(descendants(view, of: UIImageView.self).first { $0.image === image })
+        #expect(thumbnail.bounds.size == CGSize(width: 184, height: 96))
+        #expect(full.height > 120)
+        let labels = descendants(view, of: UILabel.self)
+        #expect(labels.contains { $0.text == "1:06 / 1:30" })
+        view.configure(style: .swipe(base: 76), target: 66, duration: 90, title: "第二章", image: nil,
+                       aspect: .nan, fullscreen: true, speed: 0.25, accent: .orange)
+        #expect(thumbnail.image == nil)
+        #expect(labels.contains { $0.text == "-0:10" })
+        #expect(labels.contains { $0.text == "第二章" })
+        #expect(!labels.contains { $0.text == "第一章" })
+        view.configure(style: .strip, target: 0, duration: .nan, title: nil, image: nil,
+                       aspect: 1, fullscreen: false, speed: 1, accent: .orange)
+        let small = view.sizeThatFits(CGSize(width: 76, height: 300))
+        #expect(small.width <= 76 && small.height > 0 && small.height < full.height)
+        #expect(labels.compactMap(\.text) == ["0:00 / 0:00"])
+        #expect(!view.isUserInteractionEnabled)
+    }
+
+    @Test @MainActor
+    func nativeHUDClampsAdjustmentAndClearsKeyboardPosition() {
+        let adjustment = PlayerAdjustmentView()
+        adjustment.configure(volume: true, value: 1.4)
+        #expect(adjustment.accessibilityValue == "100%")
+        adjustment.configure(volume: false, value: .nan)
+        #expect(adjustment.accessibilityValue == "0%")
+        let command = PlayerCommandHUDView()
+        command.configure(.seek(delta: -9.9, target: -1, duration: 3600))
+        let labels = descendants(command, of: UILabel.self)
+        #expect(labels.compactMap(\.text) == ["-10s", "0:00 / 1:00:00"])
+        command.configure(.seek(delta: 5, target: .infinity, duration: .nan))
+        #expect(labels.compactMap(\.text) == ["+5s"])
+        command.configure(.mute(true))
+        #expect(labels.compactMap(\.text) == [String(localized: "Muted")])
+    }
+
+    @Test @MainActor
+    func nativeNoticeAndMuteButtonsUseOnlyCurrentCallbacks() throws {
+        let notice = PlayerNoticeView()
+        var actions = 0
+        let banner = PlayerNoticeBanner(text: "Continue", actionTitle: "Play", onAction: {})
+        notice.configure(banner, color: .orange) { actions += 10 }
+        let button = try #require(descendants(notice, of: UIButton.self).first { $0.accessibilityIdentifier == "player.noticeBanner.action" })
+        notice.configure(banner, color: .blue) { actions += 1 }
+        button.sendActions(for: .primaryActionTriggered)
+        notice.configure(.init(text: "Done"), color: .orange) { actions += 10 }
+        button.sendActions(for: .primaryActionTriggered)
+        #expect(!notice.isUserInteractionEnabled && button.isHidden && actions == 1)
+        let mute = PlayerMuteButton(frame: .zero)
+        #expect(mute.sizeThatFits(CGSize(width: 200, height: 100)).height >= 44)
+        let symbol = try #require(descendants(mute, of: UIImageView.self).first { $0.image != nil })
+        #expect(abs(symbol.tintColor.cgColor.alpha - 0.95) < 0.001)
+        mute.onUnmute = { actions += 1 }
+        mute.sendActions(for: .primaryActionTriggered)
+        mute.onUnmute = nil
+        mute.sendActions(for: .primaryActionTriggered)
+        #expect(actions == 2)
+    }
+
+    @Test @MainActor
+    func inlineAndFullscreenSeekChromeMatchesTrackAndHitGeometry() throws {
+        #expect(CompactSeekBar.rowHeight == 24)
+        let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 240, height: CompactSeekBar.rowHeight))
+        var props = CompactSeekBar.Configuration(progress: 0.25, buffered: 0.75, prominent: false,
+                                                pinned: true, accent: .orange, reduceMotion: true)
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        let track = try #require(bar.layer.sublayers?.first { $0.mask is CAShapeLayer })
+        let fills = try #require(track.sublayers)
+        try #require(fills.count >= 2)
+        let buffer = fills[0], played = fills[1]
+        let thumb = try #require(descendants(bar, of: UILabel.self).first)
+        let below = CGPoint(x: 120, y: 32)
+        #expect(track.frame == CGRect(x: 0, y: 21.5, width: 240, height: 2.5))
+        #expect(played.frame.width == 60 && buffer.frame.minX == 60 && buffer.frame.maxX == 180)
+        #expect(Self.approxEqual(track.backgroundColor?.alpha ?? 0, 0.20))
+        #expect(Self.approxEqual(buffer.backgroundColor?.alpha ?? 0, 0.35))
+        #expect(Self.approxEqual(played.backgroundColor?.alpha ?? 0, 0.85))
+        #expect(thumb.alpha == 0 && !bar.point(inside: below, with: nil))
+
+        props.prominent = true
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        #expect(track.frame.height == 3.5 && track.frame.maxY == 24)
+        #expect(Self.approxEqual(track.backgroundColor?.alpha ?? 0, 0.30))
+        #expect(Self.approxEqual(buffer.backgroundColor?.alpha ?? 0, 0.50))
+        #expect(played.backgroundColor == UIColor.orange.cgColor)
+        #expect(thumb.alpha == 1 && thumb.bounds.height == 11 && thumb.center.y == track.frame.midY)
+        #expect(bar.point(inside: below, with: nil))
+
+        bar.frame.size.height = CompactSeekBar.rowHeight + CompactSeekBar.hitExtension
+        bar.layoutIfNeeded()
+        #expect(track.frame.maxY == 24 && bar.hitTest(below, with: nil) === bar)
+        #expect(!bar.point(inside: CGPoint(x: 120, y: 1), with: nil))
+        #expect(!bar.point(inside: CGPoint(x: 120, y: 34), with: nil))
+        bar.frame.size.height = CompactSeekBar.rowHeight
+        props.pinned = false
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        #expect(track.frame.height == 3.5 && track.frame.midY == 12)
+        #expect(!bar.point(inside: below, with: nil))
+        props.scrubbing = true
+        props.points = [0, 1, 0]
+        props.progress = 0.875
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        let curve = try #require(descendants(bar, of: HighEnergyCurveView.self).first)
+        #expect(track.frame.height == 6 && track.frame.midY == 12)
+        #expect(thumb.bounds.height == 15 && thumb.center == CGPoint(x: 210, y: 12))
+        #expect(buffer.bounds.width == 0)
+        #expect(curve.frame.height == 16 && curve.frame.maxY == track.frame.minY - 2)
+        props.style = .portrait
+        props.prominent = false
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        #expect(track.frame.height == 7 && track.frame.midY == 12)
+        #expect(curve.frame.height == 13 && curve.frame.maxY == track.frame.minY - 1)
+        #expect(thumb.layer.shadowOpacity == 0.45 && thumb.layer.shadowRadius == 2.5)
+    }
+
+    @Test @MainActor
+    func curveEndpointsUseOnlyTheVisibleFillAndReuseTheMask() throws {
+        let curve = HighEnergyCurveView(frame: CGRect(x: 0, y: 0, width: 200, height: 16))
+        let points: [CGFloat] = [0.1, 1, 0.3]
+        curve.configure(points: points, playedWidth: 0, showsStroke: true, accent: .red)
+        curve.layoutIfNeeded()
+        let fill = try #require(curve.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first)
+        let mask = try #require(fill.mask as? CAShapeLayer)
+        let path = try #require(mask.path)
+        let empty = try #require(fill.colors as? [CGColor])
+        #expect(empty == Array(repeating: UIColor.white.withAlphaComponent(0.28).cgColor, count: 4))
+        curve.configure(points: points, playedWidth: 200, showsStroke: false, accent: .red)
+        curve.layoutIfNeeded()
+        let full = try #require(fill.colors as? [CGColor])
+        #expect(full == Array(repeating: UIColor.red.withAlphaComponent(0.62).cgColor, count: 4))
+        #expect(mask.path === path)
+    }
+
+    @Test @MainActor
+    func activeDragKeepsThumbFillChapterAndCurveInSyncAcrossClockUpdates() throws {
+        let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
+        var props = CompactSeekBar.Configuration(progress: 0.1, chapters: [0.5], points: [0, 1, 0],
+                                                pinned: true, reduceMotion: true)
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        bar.scrub(to: 80, upward: 0)
+        props.scrubbing = true
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        let track = try #require(bar.layer.sublayers?.first { $0.mask is CAShapeLayer })
+        let mask = try #require(track.mask as? CAShapeLayer)
+        let first = try #require(mask.path)
+        #expect(track.frame.height == 7.5 && track.frame.maxY == 24)
+        #expect(first.contains(CGPoint(x: 50, y: 0.5)))
+        #expect(!first.contains(CGPoint(x: 150, y: 0.5)))
+        #expect(!first.contains(CGPoint(x: 100, y: 4)))
+
+        bar.scrub(to: 170, upward: 36)
+        props.progress = 0.15
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        let second = try #require(mask.path)
+        let thumb = try #require(descendants(bar, of: UILabel.self).first)
+        let curve = try #require(descendants(bar, of: HighEnergyCurveView.self).first)
+        let fill = try #require(curve.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first)
+        #expect(thumb.center.x == 125)
+        #expect(track.sublayers?.dropFirst().first?.bounds.width == 125)
+        #expect(fill.locations == [0, 0.625, 0.625, 1])
+        #expect(!second.contains(CGPoint(x: 50, y: 0.5)))
+        #expect(second.contains(CGPoint(x: 150, y: 0.5)))
+        bar.finishDrag()
+        props.scrubbing = false
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        #expect(thumb.center.x == 30 && curve.isHidden)
+    }
+
+    @Test @MainActor
+    func seekChromeAnimatesThicknessButNeverPlaybackPosition() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
+        window.addSubview(bar)
+        var props = CompactSeekBar.Configuration(progress: 0.25, prominent: false, pinned: true)
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        let track = try #require(bar.layer.sublayers?.first { $0.mask is CAShapeLayer })
+        let thumb = try #require(descendants(bar, of: UILabel.self).first)
+        props.prominent = true
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        #expect(track.animation(forKey: "bounds.size.height")?.duration == 0.2)
+        #expect(track.mask?.animation(forKey: "path")?.duration == 0.2)
+        props.scrubbing = true
+        props.progress = 0.75
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        #expect(track.animation(forKey: "bounds.size.height")?.duration == 0.15)
+        #expect(thumb.layer.animation(forKey: "bounds.size")?.duration == 0.15)
+        #expect(thumb.center.x == 150 && thumb.layer.animation(forKey: "position") == nil)
+        props.speedText = "512 KB/s"
+        props.progress = 0.5
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        #expect(thumb.layer.animation(forKey: "bounds.size") is CASpringAnimation)
+        #expect(thumb.center.x == 100 && thumb.layer.animation(forKey: "position.x") == nil)
+        props.progress = 0
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        props.speedText = nil
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        #expect(thumb.layer.animation(forKey: "position.x") is CASpringAnimation)
+        props.progress = 0.25
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        #expect(thumb.center.x == 50 && thumb.layer.animation(forKey: "position.x") == nil)
+        props.reduceMotion = true
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        #expect(track.animationKeys()?.isEmpty != false)
+        #expect(track.mask?.animationKeys()?.isEmpty != false)
+        #expect(thumb.layer.animationKeys()?.isEmpty != false)
+    }
+
+    @Test @MainActor
+    func nativeSeekBarTracksDeltasAcrossReconfigurationAndCommitsOnce() {
+        let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
+        var values: [Double] = [], speeds: [Double] = []
+        var commits = 0
+        var props = CompactSeekBar.Configuration(progress: 0.1, chapters: [0.5], onScrub: { values.append($0) },
+                                                onCommit: { commits += 10 }, onSpeed: { speeds.append($0) })
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        bar.scrub(to: 80, upward: 0)
+        props.scrubbing = true
+        props.onCommit = { commits += 1 }
+        bar.configure(props)
+        bar.scrub(to: 120, upward: 36)
+        bar.scrub(to: 160, upward: 84)
+        bar.finishDrag()
+        bar.finishDrag()
+        #expect(values == [0.4, 0.5, 0.55])
+        #expect(speeds == [1, 0.5, 0.25, 1])
+        #expect(commits == 1)
+        bar.tap(at: -8)
+        #expect(values.last == 0)
+        #expect(commits == 2)
+        bar.scrub(to: 50, upward: 0)
+        bar.reset()
+        bar.finishDrag()
+        #expect(commits == 2)
+    }
+
+    @Test @MainActor
+    func seekCancellationResetsFineSpeedWithoutCommittingOrReplayingTheLastTouch() {
+        let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
+        var values: [Double] = [], speeds: [Double] = []
+        var commits = 0, cancellations = 0
+        let props = CompactSeekBar.Configuration(
+            progress: 0.25, onScrub: { values.append($0) }, onCommit: { commits += 1 },
+            onSpeed: { speeds.append($0) }, onCancel: { cancellations += 1 }
+        )
+        bar.configure(props)
+        bar.scrub(to: 150, upward: 84)
+        bar.accessibilityIncrement()
+        bar.tap(at: 75)
+        #expect(bar.accessibilityValue == "75%")
+        bar.cancelDrag()
+        bar.cancelDrag()
+        bar.finishDrag(at: 190)
+        #expect(bar.accessibilityValue == "25%")
+        #expect(values == [0.75] && speeds == [0.25, 1])
+        #expect(cancellations == 1 && commits == 0)
+
+        bar.scrub(to: 50, upward: 36)
+        bar.finishDrag(at: 100, upward: 36)
+        bar.finishDrag(at: 100)
+        #expect(values == [0.75, 0.25, 0.375])
+        #expect(commits == 1 && cancellations == 1)
+        bar.accessibilityDecrement()
+        #expect(values.last == 0.20 && commits == 2)
+    }
+
+    @Test @MainActor
+    func interruptedDragRetiresOnlyThePreviousCallbacks() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+        let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
+        window.addSubview(bar)
+        var commits = 0, cancellations = 0
+        let props = CompactSeekBar.Configuration(onCommit: { commits += 1 }, onCancel: { cancellations += 1 })
+        for replacement in [CompactSeekBar.Configuration(enabled: false), .init(style: .portrait)] {
+            bar.configure(props)
+            bar.scrub(to: 50, upward: 0)
+            bar.configure(replacement)
+            bar.finishDrag()
+        }
+        bar.configure(props)
+        bar.scrub(to: 50, upward: 0)
+        bar.removeFromSuperview()
+        bar.finishDrag()
+        #expect(cancellations == 3 && commits == 0)
+        window.addSubview(bar)
+        bar.scrub(to: 50, upward: 0)
+        bar.reset()
+        bar.finishDrag()
+        #expect(cancellations == 4 && commits == 0)
+    }
+
+    @Test @MainActor
+    func portraitPagingAndTapUseTheSameThreshold() {
+        typealias Intent = CompactSeekBar.TouchIntent
+        #expect(Intent.resolve(dx: 5, dy: -5, portrait: true) == .pending)
+        #expect(Intent.resolve(dx: 5, dy: -5, portrait: false) == .scrub)
+        #expect(Intent.resolve(dx: 5, dy: -6, portrait: true) == .page)
+        #expect(Intent.resolve(dx: -6, dy: 6, portrait: true) == .scrub)
+        #expect(Intent.resolve(dx: 0, dy: -6, portrait: false) == .scrub)
+    }
+
+    @Test @MainActor
+    func portraitCancellationEndsPreviewWithoutSeekingAndAllowsTheNextAdjustment() {
+        let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
+        let display = PlayerGestureDisplay()
+        let source = PlayerBarScrub.Source(owner: "portrait", generation: 1, load: 1,
+                                           backend: ObjectIdentifier(display), runtime: 1)
+        var scrub = PlayerBarScrub()
+        var seeks: [Double] = []
+        bar.configure(.init(
+            progress: 0.25, style: .portrait,
+            onScrub: { _ = scrub.update($0, from: source, duration: 100, display: display) },
+            onCommit: {
+                _ = scrub.finish(from: source, current: source, display: display) { seeks.append($0) }
+            },
+            onSpeed: { display.scrubSpeedMultiplier = $0 },
+            onTap: { seeks.append($0 * 100) },
+            onCancel: { _ = scrub.cancel(from: source, display: display) }
+        ))
+        bar.scrub(to: 50, upward: 0)
+        bar.scrub(to: 150, upward: 84)
+        #expect(display.isSeeking && display.seekValue == 37.5 && display.scrubSpeedMultiplier == 0.25)
+        bar.cancelDrag()
+        bar.finishDrag(at: 185)
+        #expect(scrub.active == nil && !display.isSeeking && display.scrubSpeedMultiplier == 1)
+        #expect(seeks.isEmpty)
+        bar.accessibilityIncrement()
+        #expect(seeks == [30])
+    }
+
+    @Test @MainActor
+    func staleObserverCannotCancelSameSourceDragOrReplacementPreview() {
+        let display = PlayerGestureDisplay()
+        let source = PlayerBarScrub.Source(owner: "video", generation: 1, load: 1,
+                                           backend: ObjectIdentifier(display), runtime: 1)
+        var scrub = PlayerBarScrub()
+        _ = scrub.update(0.25, from: source, duration: 100, display: display)
+        let old = scrub.interactionID
+        _ = scrub.cancel(from: source, display: display)
+        _ = scrub.update(0.25, from: source, duration: 100, display: display)
+        let current = scrub.interactionID
+        _ = scrub.cancelObserved(old, display: display)
+        #expect(scrub.active == source && display.isSeeking && display.seekValue == 25)
+        _ = scrub.update(0.5, from: source, duration: 100, display: display)
+        #expect(current != nil && scrub.interactionID == current)
+        display.scrub(fraction: 0.75, duration: 100)
+        _ = scrub.cancelObserved(current, display: display)
+        #expect(scrub.active == nil && display.isSeeking && display.seekValue == 75)
+    }
+
+    @Test @MainActor
+    func staleBarEventsCannotCommitOrCancelAReplacementPreview() {
+        let display = PlayerGestureDisplay()
+        let backend = ObjectIdentifier(display)
+        let old = PlayerBarScrub.Source(owner: "video", generation: 1, load: 1, backend: backend, runtime: 1)
+        let next = PlayerBarScrub.Source(owner: "video", generation: 1, load: 1, backend: backend, runtime: 2)
+        var scrub = PlayerBarScrub()
+        var seeks: [Double] = []
+        _ = scrub.update(0.25, from: old, duration: 100, display: display)
+        _ = scrub.finish(from: old, current: next, display: display) { seeks.append($0) }
+        #expect(!display.isSeeking && seeks.isEmpty)
+
+        _ = scrub.update(0.75, from: next, duration: 100, display: display)
+        _ = scrub.cancel(from: old, display: display)
+        _ = scrub.finish(from: old, current: next, display: display) { seeks.append($0) }
+        #expect(scrub.active == next && display.isSeeking && seeks.isEmpty)
+        _ = scrub.finish(from: next, current: next, display: display) { seeks.append($0) }
+        #expect(seeks == [75])
+
+        display.scrub(fraction: 0.5, duration: 100)
+        _ = scrub.update(0.1, from: next, duration: 100, display: display)
+        _ = scrub.cancel(from: next, display: display)
+        #expect(display.isSeeking && display.seekValue == 50 && scrub.active == nil)
+    }
+
+    @Test @MainActor
+    func portraitSeekStartsAtPlayheadAndSeparatesTapsFromDrags() {
+        let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 200, height: 24))
+        var values: [Double] = [], taps: [Double] = []
+        var commits = 0
+        bar.configure(.init(progress: 0.25, style: .portrait, onScrub: { values.append($0) },
+                            onCommit: { commits += 1 }, onTap: { taps.append($0) }))
+        bar.tap(at: 190)
+        bar.scrub(to: 150, upward: 0)
+        bar.scrub(to: 170, upward: 0)
+        bar.finishDrag()
+        #expect(taps == [0.95])
+        #expect(values == [0.25, 0.35])
+        #expect(commits == 1)
+        #expect(bar.accessibilityIdentifier == "player.portrait.seekBar")
+        bar.accessibilityIncrement()
+        #expect(values.last == 0.30)
+        #expect(commits == 2)
+        bar.configure(.init(progress: .nan, enabled: false, onCommit: { commits += 1 }))
+        bar.accessibilityDecrement()
+        bar.tap(at: 50)
+        #expect(commits == 2)
+        #expect(bar.accessibilityValue == "0%")
+    }
+
+    @Test @MainActor
+    func seekBarReusesCurveAndClampsSpeedLabelOnResize() throws {
+        let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 240, height: 24))
+        var props = CompactSeekBar.Configuration(progress: 1, points: [0, 1, 0], scrubbing: true,
+                                                pinned: true, speedText: "128.5 MB/s", reduceMotion: true)
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        let curve = try #require(bar.subviews.compactMap { $0 as? HighEnergyCurveView }.first)
+        let thumb = try #require(bar.subviews.compactMap { $0 as? UILabel }.first)
+        #expect(curve.frame.height == 16)
+        #expect(thumb.frame.maxX == 236)
+        #expect(bar.point(inside: CGPoint(x: 50, y: 32), with: nil))
+        props.style = .portrait
+        props.pinned = false
+        bar.frame.size.width = 100
+        bar.configure(props)
+        bar.layoutIfNeeded()
+        #expect(curve.frame.size == CGSize(width: 100, height: 13))
+        #expect(thumb.frame.maxX == 96)
+        #expect(!bar.point(inside: CGPoint(x: 50, y: 32), with: nil))
+        bar.configure(.init(style: .ambient))
+        bar.layoutIfNeeded()
+        #expect(curve.isHidden && thumb.alpha == 0 && thumb.text == nil)
+        #expect(!bar.isUserInteractionEnabled && !bar.isAccessibilityElement)
+    }
+
     @discardableResult
     private static func approxEqual(
         _ lhs: CGFloat,
@@ -15,6 +643,84 @@ struct SeekBarAndBufferingPolishTests {
     }
 
     // MARK: - PlayerBufferingPresentationPolicy
+
+    @Test @MainActor
+    func nativeBufferingRespectsDwellSuppressionAndDetachment() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        let view = PlayerBufferingView(frame: window.bounds)
+        window.addSubview(view)
+        func configure(_ buffering: Bool, suppressed: Bool = false, style: PlayerBufferingView.Style = .center) {
+            view.configure(style: style, buffering: buffering, suppressed: suppressed, speed: "12 KB/s",
+                           reports: false, reduceMotion: true, accent: .orange)
+        }
+        configure(true)
+        #expect(!view.isPresented)
+        try await Task.sleep(for: .milliseconds(260))
+        #expect(view.isPresented && view.isAccessibilityElement)
+        configure(false)
+        #expect(view.isPresented)
+        configure(true, suppressed: true)
+        #expect(!view.isPresented && !view.isAccessibilityElement)
+        configure(true, style: .corner)
+        #expect(view.sizeThatFits(window.bounds.size).height == 28)
+        try await Task.sleep(for: .milliseconds(240))
+        #expect(!view.isPresented)
+        configure(true, style: .mini)
+        #expect(view.sizeThatFits(window.bounds.size) == CGSize(width: 30, height: 30))
+        view.removeFromSuperview()
+        try await Task.sleep(for: .milliseconds(260))
+        #expect(!view.isPresented)
+    }
+
+    @Test @MainActor
+    func transportPreservesBothTimeWidthsAndLiveHeight() throws {
+        let row = PlayerTransportReadoutView()
+        let times = PlayerTransportReadout.finite(elapsed: "0:23", duration: "12:34:56")
+        row.configure(times, mode: .vod, seeking: false, reserveHeight: false, accent: .orange)
+        row.frame.size = row.intrinsicContentSize
+        row.layoutIfNeeded()
+        let labels = descendants(row, of: UILabel.self)
+        let start = try #require(labels.first { $0.text == "0:23" })
+        let end = try #require(labels.first { $0.text == "12:34:56" })
+        #expect(start.bounds.width == start.intrinsicContentSize.width)
+        #expect(end.bounds.width == end.intrinsicContentSize.width)
+        #expect(Self.approxEqual(start.textColor.cgColor.alpha, 0.95))
+        #expect(Self.approxEqual(end.textColor.cgColor.alpha, 0.68))
+        #expect(row.layer.shadowOpacity == 0.45)
+        let height = row.bounds.height
+        row.semanticContentAttribute = .forceRightToLeft
+        row.configure(times, mode: .vod, seeking: true, reserveHeight: false, accent: .orange)
+        row.layoutIfNeeded()
+        #expect(start.frame.maxX == row.bounds.width && end.frame.minX == 0)
+        #expect(start.textColor == .orange && row.intrinsicContentSize.height == height)
+
+        row.configure(.live(networkSpeed: 2048), mode: .live, seeking: false, reserveHeight: true, accent: .orange)
+        row.frame.size = row.intrinsicContentSize
+        row.layoutIfNeeded()
+        let badge = try #require(descendants(row, of: PlayerHUDCapsule.self).first)
+        #expect(badge.bounds.height == 21 && badge.frame.minX == 0)
+        #expect(Self.approxEqual(badge.layer.borderWidth, 0.65) && row.layer.shadowOpacity == 0.40)
+        row.configure(.live(networkSpeed: nil), mode: .live, seeking: false, reserveHeight: true, accent: .orange)
+        #expect(badge.isHidden && row.intrinsicContentSize.height == row.bounds.height)
+    }
+
+    @Test @MainActor
+    func nativeTransportReadoutSwitchesBetweenLiveAndFinite() {
+        let row = PlayerTransportReadoutView(frame: CGRect(x: 0, y: 0, width: 240, height: 24))
+        row.configure(.live(networkSpeed: 2048), mode: .live, seeking: false, reserveHeight: true, accent: .orange)
+        row.layoutIfNeeded()
+        let labels = descendants(row, of: UILabel.self)
+        #expect(labels.contains { $0.text == "2 KB/s" })
+        #expect(row.intrinsicContentSize.height >= 21)
+        row.configure(.finite(elapsed: "0:23", duration: "2:00"), mode: .vod, seeking: true,
+                      reserveHeight: false, accent: .orange)
+        row.layoutIfNeeded()
+        #expect(!labels.contains { $0.text == "2 KB/s" })
+        #expect(labels.contains { $0.text == "0:23" && $0.textColor == .orange })
+        row.configure(.live(networkSpeed: nil), mode: .live, seeking: false, reserveHeight: true, accent: .orange)
+        #expect(!labels.contains { $0.text == "0:23" || $0.text == "2:00" })
+        #expect(row.intrinsicContentSize.height >= 21)
+    }
 
     @Test("Buffering policy uses 180ms debounce delay and 300ms minimum visible dwell")
     func bufferingTimingConstants() {

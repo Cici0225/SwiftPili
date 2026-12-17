@@ -16,6 +16,8 @@ final class MineViewModel {
 
     @ObservationIgnored private var authManager: AuthManager
     @ObservationIgnored private var accountManager: AccountManager
+    @ObservationIgnored private var profileRequest: UUID?
+    @ObservationIgnored private var historyRequest: UUID?
 
     init(
         authManager: AuthManager = .shared,
@@ -31,28 +33,39 @@ final class MineViewModel {
     }
 
     func load() async {
+        guard !Task.isCancelled else { return }
+        let request = UUID()
+        let session = authManager.sessionGeneration
+        let revision = accountManager.identityRevision
+        profileRequest = request
+        func current() -> Bool {
+            !Task.isCancelled && profileRequest == request && authManager.isLoggedIn
+                && authManager.sessionGeneration == session && accountManager.identityRevision == revision
+        }
         isLoading = true
-        defer { isLoading = false }
+        defer { if profileRequest == request { isLoading = false } }
 
         guard authManager.isLoggedIn else { return }
 
         let mid = Int(authManager.dedeUserID ?? "0") ?? 0
 
         do {
-            userInfo = try await UserAPI.getMyInfo()
-            if let userInfo {
-                accountManager.noteUserInfo(userInfo)
-            }
+            let info = try await UserAPI.getMyInfo()
+            guard current(), mid == 0 || info.mid == mid else { return }
+            userInfo = info
+            accountManager.noteUserInfo(info)
         } catch {
-            if Task.isCancelled { return }
+            guard current() else { return }
             PlayerLog.log("[MineVM] getMyInfo failed: \(error), trying getUserInfo with mid=\(mid)")
         }
 
         if userInfo == nil, mid > 0 {
             do {
-                userInfo = try await UserAPI.getUserInfo(mid: mid)
+                let info = try await UserAPI.getUserInfo(mid: mid)
+                guard current(), info.mid == mid else { return }
+                userInfo = info
             } catch {
-                if Task.isCancelled { return }
+                guard current() else { return }
                 PlayerLog.log("[MineVM] getUserInfo fallback failed: \(error)")
             }
         }
@@ -61,21 +74,26 @@ final class MineViewModel {
             async let stat = try? UserAPI.getStat()
             async let favs = try? UserAPI.getFavorites(mid: mid)
 
-            if let stat = await stat { userStat = stat }
-            if let favs = await favs { favorites = favs.list ?? [] }
+            let (counts, folders) = await (stat, favs)
+            guard current() else { return }
+            if let counts { userStat = counts }
+            if let folders { favorites = folders.list ?? [] }
         }
     }
 
     func clearHistory() {
+        historyRequest = nil
         recentHistory = []
         historyAccount = nil
     }
 
     func loadHistory() async {
-        guard let account = BlocklistManager.AccountSource.capture() else { return }
+        guard !Task.isCancelled, let account = BlocklistManager.AccountSource.capture() else { return }
+        let request = UUID()
+        historyRequest = request
         do {
             let result = try await UserAPI.getHistory()
-            guard !Task.isCancelled, account == BlocklistManager.AccountSource.capture() else { return }
+            guard !Task.isCancelled, historyRequest == request, account == BlocklistManager.AccountSource.capture() else { return }
             recentHistory = result.list ?? []
             historyAccount = account
         } catch {

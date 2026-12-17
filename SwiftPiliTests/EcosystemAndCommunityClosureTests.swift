@@ -239,6 +239,9 @@ struct EcosystemAndCommunityClosureTests {
         srcDefaults.set("secret-buvid", forKey: "buvid3")
         srcDefaults.set("private-sb-id", forKey: "sponsorblock_user_id")
         srcDefaults.set(112, forKey: "wifi_quality")
+        srcDefaults.set(1.0, forKey: PlaybackRateOptions.minimumKey)
+        srcDefaults.set(2.5, forKey: PlaybackRateOptions.maximumKey)
+        srcDefaults.set(false, forKey: PlaybackRateOptions.reverseEnabledKey)
         srcDefaults.set(true, forKey: DanmakuFeatureGate.defaultsKey)
         srcDefaults.set(["kwA", "kwB"], forKey: DanmakuRenderPreferences.blockKeywordsKey)
 
@@ -275,6 +278,7 @@ struct EcosystemAndCommunityClosureTests {
             refreshLiveStores: false
         )
         #expect(dstDefaults.integer(forKey: "wifi_quality") == 80)
+        #expect(PlaybackRateOptions.rates(defaults: dstDefaults) == [-1, 0.5, 1, 1.5, 2, 2.5, 3])
         #expect(Set(dstDefaults.stringArray(forKey: DanmakuRenderPreferences.blockKeywordsKey) ?? []) == ["kwExisting", "kwA", "kwB"])
         #expect(mergeResult.mergedDanmakuRulesCount == 2)
         #expect(dstFilter.titleKeywords.map(\.pattern).contains("existingRule"))
@@ -290,6 +294,7 @@ struct EcosystemAndCommunityClosureTests {
         )
         #expect(overwriteResult.restoredPreferencesCount >= 3)
         #expect(dstDefaults.integer(forKey: "wifi_quality") == 112)
+        #expect(PlaybackRateOptions.rates(defaults: dstDefaults) == [1, 1.5, 2, 2.5])
         #expect(dstDefaults.bool(forKey: DanmakuFeatureGate.defaultsKey))
         #expect(dstFilter.titleKeywords.map(\.pattern) == ["clickbait"])
     }

@@ -1,215 +1,89 @@
-import SwiftUI
+import Observation
+import UIKit
 
-struct VideoEnhancementSettingsView: View {
+@MainActor
+final class VideoEnhancementSettingsPageController: PlayerSettingsFormController {
     private let experiments = ExperimentalSettingsStore.shared
-    private let interpolationBackendStore = InterpolationBackendPreferencesStore.shared
-    var access: ExperimentalAccessReceipt?
+    private let capabilities: VideoEnhancementCapabilities
+    private var supportRows: [PlayerFormRow] = []
+    private var retired = false
+    var access: ExperimentalAccessReceipt? {
+        didSet {
+            if access != oldValue, isViewLoaded, !retired { refresh() }
+        }
+    }
+
+    init(access: ExperimentalAccessReceipt? = nil, capabilities: VideoEnhancementCapabilities = .current) {
+        self.access = access
+        self.capabilities = capabilities
+        super.init()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = String(localized: "Video Enhancement")
+        tableView.cellLayoutMarginsFollowReadableWidth = true
+        observeDefaults()
+    }
 
     private var canMutate: Bool {
-        experiments.storageError == nil
-            && (access.map { experiments.isCurrentAccess($0) } ?? experiments.isAllowed(.videoEnhancement))
+        guard !retired, experiments.storageError == nil else { return false }
+        guard let access else { return experiments.isAllowed(.videoEnhancement) }
+        return access.feature == .videoEnhancement && experiments.isCurrentAccess(access)
     }
 
-    var body: some View {
-        let capabilities = VideoEnhancementCapabilities.current
-
-        List {
-            Group {
-                if let storageError = experiments.storageError {
-                    Section {
-                        Text(verbatim: storageError)
-                            .foregroundStyle(.red)
-                    }
-                }
-
-                superResolutionSection
-                interpolationSection
-
-                Section("Device Support") {
-                    capabilityRow("MetalFX Spatial", status: capabilities.metalFXSpatial)
-                    capabilityRow("Frame Interpolation", status: capabilities.frameInterpolation)
-                }
-            }
-            .listRowBackground(AppFill.card)
+    private func observeDefaults() {
+        guard !retired else { return }
+        withObservationTracking {
+            _ = canMutate
+            refresh()
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeDefaults() }
         }
-        .readableFormWidth()
-        .accentContentBoundary()
-        .navigationTitle("Video Enhancement")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
-    // MARK: Super resolution
+    private func refresh() {
+        tableView.tintColor = .biliAccent
+        let sections = PlayerFormSection.enhancement(player: nil, capabilities: capabilities)
+        supportRows = sections.last?.rows ?? []
+        configure(sections, overlay: false) { [weak self] in self?.canMutate == true }
+    }
 
-    private var superResolutionSection: some View {
-        Section {
-            Toggle(isOn: Binding(
-                get: { experiments.videoEnhancementDefaultSRMode == .metalFXSpatial },
-                set: { enabled in
-                    guard canMutate else { return }
-                    _ = experiments.setVideoEnhancementDefaultSRMode(enabled ? .metalFXSpatial : .off)
-                }
-            )) {
-                Label {
-                    Text("Default Super Resolution")
-                } icon: {
-                    SettingsIcon(symbol: "sparkles.tv")
-                }
-            }
-
-            if experiments.videoEnhancementDefaultSRMode == .metalFXSpatial {
-                VideoEnhancementTargetResolutionControls(
-                    targetResolution: experiments.videoEnhancementDefaultTargetResolution,
-                    isDisabled: false
-                ) { target in
-                    guard canMutate else { return }
-                    _ = experiments.setVideoEnhancementDefaultTargetResolution(target)
-                }
-
-                Picker(
-                    "Sharpness",
-                    selection: binding(
-                        \.videoEnhancementDefaultSharpness, experiments.setVideoEnhancementDefaultSharpness
-                    )
-                ) {
-                    ForEach(VideoSuperResolutionSharpness.allCases) { sharpness in
-                        Text(sharpness.label).tag(sharpness)
-                    }
-                }
-                .pickerStyle(.menu)
-                .menuOrder(.fixed)
-            }
-
-            Picker(
-                "Max Input Resolution",
-                selection: binding(
-                    \.videoEnhancementMaxInputResolution, experiments.setVideoEnhancementMaxInputResolution
-                )
-            ) {
-                ForEach(VideoEnhancementMaxInputResolution.allCases) { limit in
-                    Text(limit.label).tag(limit)
-                }
-            }
-            .pickerStyle(.menu)
-            .menuOrder(.fixed)
-
-            if experiments.videoEnhancementDefaultSRMode != .metalFXSpatial
-                || !experiments.videoEnhancementDefaultTargetResolution.isManual {
-                Toggle(isOn: binding(\.videoEnhancementLimitToScreen, experiments.setVideoEnhancementLimitToScreen)) {
-                    Label {
-                        Text("Limit to Screen Resolution")
-                    } icon: {
-                        SettingsIcon(symbol: "display")
-                    }
-                }
-            }
-        } header: {
-            Text("Super Resolution")
+    override func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
+        // The defaults form ends with read-only device badges rather than editable player controls.
+        guard path.section == numberOfSections(in: tableView) - 1, supportRows.indices.contains(path.row),
+              case .text(let value, _) = supportRows[path.row].control else {
+            return super.tableView(tableView, cellForRowAt: path)
         }
-        .disabled(!canMutate)
-    }
-
-    // MARK: Frame interpolation
-
-    private var interpolationSection: some View {
-        let vtSupported = VideoEnhancementCapabilities.current.supportsVideoToolboxFrameInterpolation
-
-        return Section {
-            Toggle(isOn: binding(
-                \.videoEnhancementDefaultFrameInterpolation, experiments.setVideoEnhancementDefaultFrameInterpolation
-            )) {
-                Label {
-                    Text("Default Frame Interpolation")
-                } icon: {
-                    SettingsIcon(symbol: "film.stack")
-                }
-            }
-
-            Picker(
-                "Target Frame Rate",
-                selection: binding(\.videoEnhancementDefaultRate, experiments.setVideoEnhancementDefaultRate)
-            ) {
-                ForEach(VideoInterpolationRate.allCases) { rate in
-                    Text(rate.label).tag(rate)
-                }
-            }
-            .pickerStyle(.menu)
-            .menuOrder(.fixed)
-
-            Picker(
-                "Interpolation Engine",
-                selection: Binding(
-                    get: {
-                        let stored = interpolationBackendStore.defaultBackend
-                        return stored.isSelectable(vtSupported: vtSupported)
-                            ? stored
-                            : stored.resolved(vtSupported: vtSupported)
-                    },
-                    set: { backend in
-                        guard canMutate, backend.isSelectable(vtSupported: vtSupported) else { return }
-                        _ = interpolationBackendStore.setDefaultBackend(backend)
-                    }
-                )
-            ) {
-                ForEach(VideoFrameInterpolationBackend.allCases) { backend in
-                    let selectable = backend.isSelectable(vtSupported: vtSupported)
-                    Text(backend.label)
-                        .selectionDisabled(!selectable)
-                        .disabled(!selectable)
-                        .tag(backend)
-                }
-            }
-            .pickerStyle(.menu)
-            .menuOrder(.fixed)
-
-            Toggle(isOn: Binding(
-                get: { interpolationBackendStore.defaultForceFrameInterpolation },
-                set: { enabled in
-                    guard canMutate else { return }
-                    _ = interpolationBackendStore.setDefaultForceFrameInterpolation(enabled)
-                }
-            )) {
-                Label {
-                    Text("Force Frame Interpolation")
-                } icon: {
-                    SettingsIcon(symbol: "bolt.fill")
-                }
-            }
-        } header: {
-            Text("Frame Interpolation")
-        } footer: {
-            Text("VideoEnhancementForceFIFooter")
+        let row = supportRows[path.row]
+        let status = path.row == 0 ? capabilities.metalFXSpatial : capabilities.frameInterpolation
+        let cell = UITableViewCell()
+        cell.selectionStyle = .none
+        var content = UIListContentConfiguration.valueCell()
+        content.text = row.title
+        content.textProperties.numberOfLines = 0
+        content.secondaryTextProperties.numberOfLines = 0
+        let badge = NSMutableAttributedString(string: "")
+        if let symbol = row.symbol, let image = UIImage(systemName: symbol) {
+            let attachment = NSTextAttachment()
+            attachment.image = image.withTintColor(status.isSupported ? .systemGreen : .secondaryLabel,
+                                                   renderingMode: .alwaysOriginal)
+            badge.append(NSAttributedString(attachment: attachment))
+            badge.append(NSAttributedString(string: " "))
         }
-        .disabled(!canMutate)
+        badge.append(NSAttributedString(string: value ?? ""))
+        content.secondaryAttributedText = badge
+        cell.contentConfiguration = content
+        cell.accessibilityLabel = row.title
+        cell.accessibilityValue = value
+        return cell
     }
 
-    // MARK: Helpers
-
-    /// Binding that reads from the store and writes through its setter only while access is current.
-    private func binding<Value>(
-        _ keyPath: KeyPath<ExperimentalSettingsStore, Value>,
-        _ setter: @escaping @MainActor (Value) -> Bool
-    ) -> Binding<Value> {
-        Binding(
-            get: { experiments[keyPath: keyPath] },
-            set: { value in
-                guard canMutate else { return }
-                _ = setter(value)
-            }
-        )
-    }
-
-    private func capabilityRow(
-        _ title: LocalizedStringKey,
-        status: VideoEnhancementCapabilityStatus
-    ) -> some View {
-        LabeledContent(title) {
-            HStack(spacing: 4) {
-                Image(systemName: status.symbolName)
-                    .foregroundStyle(status.isSupported ? Color.green : Color.secondary)
-                Text(status.localizedText)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
+    override func detach() {
+        retired = true
+        supportRows = []
+        super.detach()
     }
 }

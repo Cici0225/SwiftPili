@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 struct PGCFollowedPosterData: Identifiable, Equatable, Sendable {
@@ -17,13 +16,13 @@ struct PGCPosterItemData: Identifiable, Equatable, Sendable {
 }
 
 @MainActor
-private struct PGCFeedConfiguration {
+struct PGCFeedConfiguration {
     let followedTitle: String
     let catalogTitle: String
-    let followedItems: [PGCFollowedPosterData]
-    let followedRevision: UInt64?
-    let items: [PGCPosterItemData]
-    let itemsRevision: UInt64?
+    let followedItems: [BangumiFollowResult.FollowedBangumi]
+    let followedRevision: UInt64
+    let items: [PGCIndexResult.PGCItem]
+    let itemsRevision: UInt64
     let placeholderCount: Int
     let placeholderLabel: String
     let onLastAppear: () -> Void
@@ -42,48 +41,8 @@ private enum PGCCellKey: Hashable, Sendable {
     case skeleton(Int)
 }
 
-struct PGCFeedCollectionView: View {
-    let followedTitle: String
-    var catalogTitle: String = ""
-    let followedItems: [PGCFollowedPosterData]
-    var followedRevision: UInt64? = nil
-    let items: [PGCPosterItemData]
-    var itemsRevision: UInt64? = nil
-    var placeholderCount = 0
-    var placeholderLabel = ""
-    var isActive = true
-    var isHomeTabSelected = true
-    var scrollToTopTick = 0
-    var onRefresh: @MainActor () async -> Bool = { false }
-    let onLastAppear: () -> Void
-    let onSelectBangumi: (Int) -> Void
-
-    var body: some View {
-        let config = PGCFeedConfiguration(
-            followedTitle: followedTitle,
-            catalogTitle: catalogTitle,
-            followedItems: followedItems,
-            followedRevision: followedRevision,
-            items: items,
-            itemsRevision: itemsRevision,
-            placeholderCount: placeholderCount,
-            placeholderLabel: placeholderLabel,
-            onLastAppear: onLastAppear,
-            onSelectBangumi: onSelectBangumi
-        )
-        UIKitCollectionHost(
-            isActive: isActive,
-            isTabSelected: isHomeTabSelected,
-            scrollToTopTick: scrollToTopTick,
-            onRefresh: onRefresh,
-            makeController: { PGCFeedCollectionViewController() },
-            updateController: { controller in controller.update(config) }
-        )
-    }
-}
-
 @MainActor
-private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewController,
+final class PGCFeedCollectionViewController: UIKitBaseCollectionViewController,
     UICollectionViewDataSourcePrefetching {
     private struct PaginationKey: Hashable {
         let count: Int
@@ -107,20 +66,34 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
     private var onSelectBangumi: (Int) -> Void = { _ in }
     private var geometryTask: Task<Void, Never>?
 
+    private var margins = HomeFeedMargins(width: 0, division: nil)
+    private var feedWidth: CGFloat { margins.contentWidth(currentContentWidth) }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let next = HomeFeedMargins(in: collectionView, width: currentContentWidth, inset: UIKitFeedLayoutMetrics.horizontalInset)
+        guard margins != next else { return }
+        margins = next
+        prefetchCoordinator.cancelAll()
+        collectionView.collectionViewLayout.invalidateLayout()
+        scheduleGeometryReconfigure()
+    }
+
+    private func posterCount(_ width: CGFloat) -> Int {
+        FeedColumnPolicy.posterColumns(width: width, divided: margins.divided,
+                                       accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
+    }
+
     private var railCardWidth: CGFloat {
-        PGCFollowedRailPolicy.cardWidth(availableWidth: currentContentWidth)
+        margins.divided ? posterColumnWidth : PGCFollowedRailPolicy.cardWidth(availableWidth: feedWidth)
     }
 
     private var posterColumnCount: Int {
-        FeedColumnPolicy.pgcPosterColumnCount(availableWidth: currentContentWidth)
+        posterCount(feedWidth)
     }
 
     private var posterColumnWidth: CGFloat {
-        FeedColumnPolicy.columnWidth(
-            availableWidth: currentContentWidth,
-            count: posterColumnCount,
-            spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
-        )
+        margins.columnWidth(width: feedWidth, count: posterColumnCount)
     }
 
     override func makeCollectionLayout() -> UICollectionViewLayout {
@@ -129,7 +102,7 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
             let sections = currentSections
             guard sectionIndex < sections.count else { return nil }
             let effectiveWidth = environment.container.effectiveContentSize.width
-            let contentWidth = max(1, effectiveWidth - UIKitFeedLayoutMetrics.horizontalInset * 2)
+            let contentWidth = margins.contentWidth(effectiveWidth - UIKitFeedLayoutMetrics.horizontalInset * 2)
 
             switch sections[sectionIndex] {
             case .followedRail:
@@ -149,7 +122,7 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
 
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
         let oldRailWidth = PGCFollowedRailPolicy.cardWidth(availableWidth: oldWidth)
-        let oldCols = FeedColumnPolicy.pgcPosterColumnCount(availableWidth: oldWidth)
+        let oldCols = adaptivePosters(width: oldWidth)
         let widthChanged = abs(newWidth - lastReconfiguredWidth) > 1.5
         guard oldRailWidth != railCardWidth || oldCols != posterColumnCount || widthChanged else { return }
 
@@ -166,30 +139,17 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
         onLastAppear = config.onLastAppear
         onSelectBangumi = config.onSelectBangumi
 
-        let followedListChanged: Bool
-        if let incomingRev = config.followedRevision, let currentRev = lastFollowedRevision,
-           incomingRev == currentRev {
-            followedListChanged = false
-        } else {
-            followedListChanged = config.followedItems != followedItems
-        }
+        let followedListChanged = config.followedRevision != lastFollowedRevision
         let followedChanged = followedListChanged
             || config.followedTitle != followedTitle
             || config.catalogTitle != catalogTitle
 
-        let itemsChanged: Bool
-        if let incomingRev = config.itemsRevision, let currentRev = lastItemsRevision,
-           incomingRev == currentRev {
-            itemsChanged = false
-        } else {
-            itemsChanged = config.items != items
-        }
+        let itemsChanged = config.itemsRevision != lastItemsRevision
         let placeholderChanged = config.placeholderCount != placeholderCount
             || config.placeholderLabel != placeholderLabel
 
         guard followedChanged || itemsChanged || placeholderChanged else { return }
 
-        let previousCount = items.count
         let previousFollowedIDs = followedItems.map(\.id)
         let previousItemIDs = items.map(\.id)
         let previousFollowed = followedByID
@@ -199,13 +159,19 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
         catalogTitle = config.catalogTitle
         lastFollowedRevision = config.followedRevision
         if followedListChanged {
-            followedItems = config.followedItems
+            followedItems = config.followedItems.map {
+                PGCFollowedPosterData(id: $0.seasonId, title: $0.title ?? "", cover: $0.cover ?? "",
+                                      meta: $0.progressText ?? $0.newEpShow ?? " ")
+            }
             followedByID = Dictionary(uniqueKeysWithValues: followedItems.map { ($0.id, $0) })
         }
 
         lastItemsRevision = config.itemsRevision
         if itemsChanged {
-            items = config.items
+            items = config.items.map {
+                PGCPosterItemData(id: $0.seasonId, title: $0.title, cover: $0.cover,
+                                  badge: $0.badge, meta: $0.indexShow ?? $0.order)
+            }
             itemByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
             itemIndexByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
         }
@@ -213,7 +179,7 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
         placeholderCount = config.placeholderCount
         placeholderLabel = config.placeholderLabel
 
-        if items.count != previousCount {
+        if itemsChanged {
             resetPaginationGate()
         }
 
@@ -255,6 +221,10 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
     override func tearDown() {
         geometryTask?.cancel()
         geometryTask = nil
+        onLastAppear = {}
+        onSelectBangumi = { _ in }
+        collectionView.prefetchDataSource = nil
+        collectionView.delegate = nil
         super.tearDown()
     }
 
@@ -268,7 +238,7 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
     }
 
     override func willDisplayItem(at indexPath: IndexPath) {
-        guard let cellKey = dataSource?.itemIdentifier(for: indexPath),
+        guard isHostActive, isHostTabSelected, let cellKey = dataSource?.itemIdentifier(for: indexPath),
               case .poster(let seasonID) = cellKey,
               let index = itemIndexByID[seasonID] else { return }
         let key = PaginationKey(count: items.count, lastID: items.last?.id)
@@ -281,6 +251,7 @@ private final class PGCFeedCollectionViewController: UIKitBaseCollectionViewCont
     }
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        guard isHostActive, isHostTabSelected else { return }
         prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
             self?.coverRequest(for: indexPath)
         }
@@ -329,11 +300,11 @@ private extension PGCFeedCollectionViewController {
             case .posters, .skeletonPosters:
                 view.configure(
                     title: catalogTitle,
-                    showsDivider: true,
+                    showsDivider: false,
                     textStyle: .title3,
                     weight: .bold,
                     color: .label,
-                    topPadding: 14,
+                    topPadding: AppSpacing.row,
                     bottomPadding: 10
                 )
             case nil:
@@ -401,6 +372,12 @@ private extension PGCFeedCollectionViewController {
         }
     }
 
+    func applyMargins(_ section: NSCollectionLayoutSection) {
+        let rtl = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        section.contentInsets.leading += rtl ? margins.right : margins.left
+        section.contentInsets.trailing += rtl ? margins.left : margins.right
+    }
+
     func makeFollowedRailSection(contentWidth: CGFloat) -> NSCollectionLayoutSection {
         let cardWidth = PGCFollowedRailPolicy.cardWidth(availableWidth: contentWidth)
         let estimatedHeight = (cardWidth * 4 / 3).rounded() + 56
@@ -413,18 +390,20 @@ private extension PGCFeedCollectionViewController {
             widthDimension: .absolute(cardWidth),
             heightDimension: .estimated(estimatedHeight)
         )
-        let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
+        let group = margins.divided ? posterGroup(contentWidth: contentWidth)
+            : NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
 
         let section = NSCollectionLayoutSection(group: group)
-        section.orthogonalScrollingBehavior = .continuous
+        section.orthogonalScrollingBehavior = margins.divided ? .groupPaging : .continuous
         section.interGroupSpacing = UIKitFeedLayoutMetrics.gridColumnSpacing
         section.contentInsets = NSDirectionalEdgeInsets(
             top: 0,
             leading: UIKitFeedLayoutMetrics.horizontalInset,
-            bottom: 10,
+            bottom: AppSpacing.m,
             trailing: UIKitFeedLayoutMetrics.horizontalInset
         )
 
+        applyMargins(section)
         let headerSize = NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1.0),
             heightDimension: .estimated(48)
@@ -438,16 +417,12 @@ private extension PGCFeedCollectionViewController {
         return section
     }
 
-    func makePosterGridSection(contentWidth: CGFloat) -> NSCollectionLayoutSection {
-        let count = max(1, FeedColumnPolicy.pgcPosterColumnCount(availableWidth: contentWidth))
-        let colWidth = FeedColumnPolicy.columnWidth(
-            availableWidth: contentWidth,
-            count: count,
-            spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
-        )
+    func posterGroup(contentWidth: CGFloat) -> NSCollectionLayoutGroup {
+        let count = posterCount(contentWidth)
+        let colWidth = margins.columnWidth(width: contentWidth, count: count)
         let estimatedHeight = (colWidth * 4 / 3).rounded() + 58
         let itemSize = NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
+            widthDimension: margins.divided ? .absolute(colWidth) : .fractionalWidth(1.0 / CGFloat(count)),
             heightDimension: .estimated(max(80, estimatedHeight))
         )
         let item = NSCollectionLayoutItem(layoutSize: itemSize)
@@ -455,22 +430,37 @@ private extension PGCFeedCollectionViewController {
             widthDimension: .fractionalWidth(1.0),
             heightDimension: .estimated(max(80, estimatedHeight))
         )
+        if margins.divided {
+            let items = (0..<count).map { index in
+                let card = NSCollectionLayoutItem(layoutSize: itemSize)
+                let gap = index == count / 2 - 1 ? margins.spacing : AppSpacing.column
+                card.edgeSpacing = NSCollectionLayoutEdgeSpacing(leading: nil, top: nil,
+                    trailing: .fixed(index == count - 1 ? 0 : gap), bottom: nil)
+                return card
+            }
+            return .horizontal(layoutSize: groupSize, subitems: items)
+        }
         let group = NSCollectionLayoutGroup.horizontal(
             layoutSize: groupSize,
             repeatingSubitem: item,
             count: count
         )
         group.interItemSpacing = .fixed(UIKitFeedLayoutMetrics.gridColumnSpacing)
+        return group
+    }
 
+    func makePosterGridSection(contentWidth: CGFloat) -> NSCollectionLayoutSection {
+        let group = posterGroup(contentWidth: contentWidth)
         let showsCatalogHeader = !followedItems.isEmpty && !catalogTitle.isEmpty
         let section = NSCollectionLayoutSection(group: group)
         section.interGroupSpacing = UIKitFeedLayoutMetrics.gridRowSpacing
         section.contentInsets = NSDirectionalEdgeInsets(
-            top: showsCatalogHeader ? 4 : UIKitFeedLayoutMetrics.subBarTopInset,
+            top: showsCatalogHeader ? AppSpacing.xs : UIKitFeedLayoutMetrics.subBarTopInset,
             leading: UIKitFeedLayoutMetrics.horizontalInset,
             bottom: UIKitFeedLayoutMetrics.bottomInset,
             trailing: UIKitFeedLayoutMetrics.horizontalInset
         )
+        applyMargins(section)
         if showsCatalogHeader {
             let headerSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0),

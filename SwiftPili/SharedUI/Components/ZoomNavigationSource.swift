@@ -1,5 +1,4 @@
 import SwiftUI
-
 struct RouteZoomSource: Hashable, Sendable {
     let id: UUID?
 
@@ -181,7 +180,8 @@ private struct ZoomTransitionSource: ViewModifier {
                 }
             } else {
                 content.matchedTransitionSource(id: id, in: namespace) { source in
-                    source.background(.clear)
+                    source
+                        .background(.clear)
                 }
             }
         } else {

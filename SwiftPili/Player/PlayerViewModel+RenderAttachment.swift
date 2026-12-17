@@ -359,8 +359,9 @@ extension PlayerViewModel {
         }
         renderAttachment = nil
         renderAttachmentSurfaceLease = nil
+        // A replacement stage may already own the same lease before its renderer attaches.
         if let lease = activeSurfaceLease,
-           surfaceAuthority.active == lease {
+           surfaceAuthority.active == lease, !routeOwnership.hasMount(for: lease) {
             _ = surfaceAuthority.release(lease)
             activeSurfaceLease = nil
         }

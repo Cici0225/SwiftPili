@@ -1,5 +1,3 @@
-import Observation
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -21,42 +19,11 @@ func scheduleMainRunloopTurn(_ work: @escaping @MainActor () -> Void) {
     }
 }
 
-/// Hosts the resting bottom-right UIKit floating pencil launcher (`CommentComposerLauncher`)
-/// and mounts the pure UIKit comment composer panel directly onto the column-scoped
-/// `UIKeyboardLayoutGuide` stage (zero `UIHostingController`).
-struct CommentComposerMorphContainer<ExpandedComposer: View>: View {
+@MainActor
+final class CommentComposerDockView: UIView {
     static var bezelAwareHorizontalPadding: CGFloat { 20 }
     static var bezelAwareBottomFloor: CGFloat { 14 }
     static var bezelAwareRestingExtraSpacing: CGFloat { 6 }
-
-    let isExpanded: Bool
-    let hasDraft: Bool
-    var sourceIdentity: AnyHashable?
-    var showsLauncher = true
-    var ignoresContainerBottomSafeArea = false
-    let onExpand: () -> Void
-    let expandedComposer: () -> ExpandedComposer
-
-    @State private var dockSlot = CommentComposerDockSlot()
-    @AppMotion private var motion
-
-    init(
-        isExpanded: Bool,
-        hasDraft: Bool,
-        sourceIdentity: AnyHashable? = nil,
-        showsLauncher: Bool = true,
-        ignoresContainerBottomSafeArea: Bool = false,
-        onExpand: @escaping () -> Void,
-        @ViewBuilder expandedComposer: @escaping () -> ExpandedComposer
-    ) {
-        self.isExpanded = isExpanded
-        self.hasDraft = hasDraft
-        self.sourceIdentity = sourceIdentity
-        self.showsLauncher = showsLauncher
-        self.ignoresContainerBottomSafeArea = ignoresContainerBottomSafeArea
-        self.onExpand = onExpand
-        self.expandedComposer = expandedComposer
-    }
 
     static func resolvedBottomPadding(
         ignoresContainerBottomSafeArea: Bool,
@@ -73,83 +40,74 @@ struct CommentComposerMorphContainer<ExpandedComposer: View>: View {
         return max(physical, bezelAwareBottomFloor) + bezelAwareRestingExtraSpacing
     }
 
-    private var effectiveHorizontalPadding: CGFloat {
-        ignoresContainerBottomSafeArea ? Self.bezelAwareHorizontalPadding : AppSpacing.l
-    }
-
-    private var restingBottomPadding: CGFloat {
-        guard ignoresContainerBottomSafeArea else {
-            return IPadKeyboardComposerLayout.keyboardBottomSpacing
-        }
-        let physical = max(0, AppWindowMetrics.safeAreaInsets.bottom)
-        return max(physical, Self.bezelAwareBottomFloor) + Self.bezelAwareRestingExtraSpacing
-    }
-
-    var body: some View {
-        HStack {
-            Spacer(minLength: 0)
-            if showsLauncher {
-                CommentComposerLauncher(
-                    hasDraft: hasDraft,
-                    horizontalPadding: effectiveHorizontalPadding,
-                    bottomPadding: restingBottomPadding,
-                    action: onExpand
-                )
-                .opacity(isExpanded ? 0 : 1)
-                .allowsHitTesting(!isExpanded)
-                .accessibilityHidden(isExpanded)
-                .animation(motion.animation(normal: .easeOut(duration: 0.14)), value: isExpanded)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .bottomTrailing)
-        .background {
-            // Spans full container width so `AnchorView` tracks exact column bounds
-            // (iPad split-view column vs compact sheet vs full screen).
-            CommentKeyboardAccessoryPresenter(
-                isPresented: isExpanded,
-                maxWidth: ReadableWidth.feed,
-                dockSlot: dockSlot,
-                keyboardBackdropColor: nil
-            )
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-        .background {
-            expandedComposer()
-                .environment(\.commentComposerDockSlot, dockSlot)
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
-        }
-    }
-}
-
-/// Pure UIKit floating circular composer launcher button.
-struct CommentComposerLauncher: UIViewRepresentable {
     static let diameter: CGFloat = 48
     static var radius: CGFloat { diameter * 0.5 }
+    private let anchor = CommentKeyboardAccessoryPresenter.AnchorView(dockSlot: CommentComposerDockSlot())
+    private let launcher = LauncherView()
+    private(set) var panel = CommentComposerPanelView()
+    private var source: CommentComposerUploadOwner.SourceIdentity?
+    private var session: UUID?
 
-    let hasDraft: Bool
-    var horizontalPadding: CGFloat = AppSpacing.l
-    var bottomPadding: CGFloat = IPadKeyboardComposerLayout.keyboardBottomSpacing
-    let action: () -> Void
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func makeUIView(context: Context) -> LauncherView {
-        LauncherView()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(anchor)
+        addSubview(launcher)
     }
 
-    func updateUIView(_ view: LauncherView, context: Context) {
-        view.update(
-            hasDraft: hasDraft,
-            horizontalPadding: horizontalPadding,
-            bottomPadding: bottomPadding,
-            reduceTransparency: reduceTransparency,
-            action: action
-        )
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ config: CommentComposerPanelConfiguration, source: CommentComposerUploadOwner.SourceIdentity?,
+               session: UUID, expanded: Bool, horizontal: CGFloat,
+               style: UIUserInterfaceStyle, animated: Bool, onExpand: @escaping () -> Void) {
+        let replacing = self.session != nil && (session != self.session || source != self.source)
+        if replacing {
+            panel.tearDown()
+            panel = CommentComposerPanelView()
+            launcher.cancelTracking()
+        }
+        let animate = animated && window != nil && self.session != nil && !replacing
+        self.source = source
+        self.session = session
+        anchor.preferredInterfaceStyle = style
+        panel.dockSlot = anchor.dockSlot
+        panel.apply(config)
+        anchor.dockSlot.attach(panel)
+        anchor.update(isPresented: expanded, maxWidth: ReadableWidth.feed)
+
+        let visible = !expanded
+        let hasDraft = config.replyBanner != nil || !config.pictures.isEmpty
+            || !config.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        launcher.update(hasDraft: hasDraft, horizontalPadding: horizontal,
+                        reduceTransparency: config.reduceTransparency, action: visible ? onExpand : nil)
+        launcher.isUserInteractionEnabled = visible
+        launcher.accessibilityElementsHidden = !visible
+        let alpha: CGFloat = visible ? 1 : 0
+        if animate && launcher.alpha != alpha {
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.launcher.alpha = alpha
+            }
+        } else if !animate {
+            launcher.layer.removeAllAnimations()
+            launcher.alpha = alpha
+        }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: LauncherView, context: Context) -> CGSize? {
-        CGSize(width: Self.diameter + horizontalPadding * 2, height: Self.diameter + bottomPadding)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        anchor.frame = bounds
+        launcher.frame = bounds
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        launcher.isUserInteractionEnabled && launcher.point(inside: point, with: event)
+    }
+
+    func tearDown() {
+        launcher.cancelTracking()
+        launcher.isUserInteractionEnabled = false
+        panel.tearDown()
+        anchor.tearDown()
     }
 
     @MainActor
@@ -160,7 +118,6 @@ struct CommentComposerLauncher: UIViewRepresentable {
         private var action: (() -> Void)?
         private var appliedReduceTransparency: Bool?
         private var horizontalPadding: CGFloat = AppSpacing.l
-        private var bottomPadding: CGFloat = IPadKeyboardComposerLayout.keyboardBottomSpacing
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -174,7 +131,7 @@ struct CommentComposerLauncher: UIViewRepresentable {
             button.setImage(UIImage(systemName: "square.and.pencil", withConfiguration: symbolConfig), for: .normal)
             button.addAction(UIAction { [weak self] _ in self?.action?() }, for: .touchUpInside)
 
-            draftDot.backgroundColor = UIColor(Color.biliAccent)
+            draftDot.backgroundColor = .biliAccent
             draftDot.layer.cornerRadius = 4.5
             draftDot.layer.borderWidth = 1.5
             draftDot.isUserInteractionEnabled = false
@@ -195,15 +152,18 @@ struct CommentComposerLauncher: UIViewRepresentable {
             fatalError("init(coder:) has not been implemented")
         }
 
+        func cancelTracking() {
+            action = nil
+            button.cancelTracking(with: nil)
+        }
+
         func update(
             hasDraft: Bool,
             horizontalPadding: CGFloat,
-            bottomPadding: CGFloat,
             reduceTransparency: Bool,
-            action: @escaping () -> Void
+            action: (() -> Void)?
         ) {
             self.horizontalPadding = horizontalPadding
-            self.bottomPadding = bottomPadding
             self.action = action
 
             if appliedReduceTransparency != reduceTransparency {
@@ -212,7 +172,7 @@ struct CommentComposerLauncher: UIViewRepresentable {
             }
 
             draftDot.isHidden = !hasDraft
-            draftDot.backgroundColor = UIColor(Color.biliAccent)
+            draftDot.backgroundColor = .biliAccent
             button.accessibilityLabel = hasDraft
                 ? String(localized: "Continue editing comment draft")
                 : String(localized: "Write a comment")
@@ -223,7 +183,7 @@ struct CommentComposerLauncher: UIViewRepresentable {
             if reduceTransparency {
                 surfaceView.effect = nil
                 surfaceView.backgroundColor = .secondarySystemBackground
-                surfaceView.layer.cornerRadius = CommentComposerLauncher.radius
+                surfaceView.layer.cornerRadius = CommentComposerDockView.radius
                 surfaceView.clipsToBounds = true
                 layer.shadowOpacity = 0
             } else if #available(iOS 26.0, *) {
@@ -237,7 +197,7 @@ struct CommentComposerLauncher: UIViewRepresentable {
             } else {
                 surfaceView.backgroundColor = .clear
                 surfaceView.effect = UIBlurEffect(style: .systemMaterial)
-                surfaceView.layer.cornerRadius = CommentComposerLauncher.radius
+                surfaceView.layer.cornerRadius = CommentComposerDockView.radius
                 surfaceView.clipsToBounds = true
                 layer.shadowColor = UIColor.black.cgColor
                 layer.shadowOpacity = 0.14
@@ -248,11 +208,11 @@ struct CommentComposerLauncher: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            let side = CommentComposerLauncher.diameter
+            let side = CommentComposerDockView.diameter
             let x = effectiveUserInterfaceLayoutDirection == .rightToLeft
                 ? horizontalPadding
                 : bounds.width - horizontalPadding - side
-            let frame = CGRect(x: x, y: bounds.height - side - bottomPadding, width: side, height: side)
+            let frame = CGRect(x: x, y: 0, width: side, height: side)
             button.frame = frame
             surfaceView.frame = frame
             draftDot.frame = CGRect(x: frame.maxX - 12, y: frame.minY + 3, width: 9, height: 9)

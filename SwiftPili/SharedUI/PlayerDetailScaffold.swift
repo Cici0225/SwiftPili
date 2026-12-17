@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import UIKit
 
@@ -88,7 +89,8 @@ struct PlayerDetailContainerMetrics: Equatable, Sendable {
     @MainActor
     mutating func update(
         size: CGSize,
-        isRegularWidth: Bool
+        isRegularWidth: Bool,
+        divided: Bool = false
     ) {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
         if containerSize != size {
@@ -100,7 +102,7 @@ struct PlayerDetailContainerMetrics: Equatable, Sendable {
                 Self.lastMeasuredSizeForWindow = (windowSize: windowSize, detailSize: size)
             }
         }
-        let wide = DetailSplitPolicy.usesSplit(
+        let wide = (divided && isRegularWidth) || DetailSplitPolicy.usesSplit(
             isRegularWidth: isRegularWidth,
             containerSize: size
         )
@@ -119,98 +121,115 @@ struct PlayerDetailContainerMetrics: Equatable, Sendable {
     }
 }
 
-struct PlayerDetailGeometryObserver: ViewModifier {
-    let isFullscreenPresentationActive: Bool
-    var isActiveRoute: Bool = true
-    let onSizeChange: @MainActor (CGSize) -> Void
+struct PlayerDetailMeasurement: UIViewRepresentable {
+    let fullscreen: Bool
+    let active: Bool
+    let publish: @MainActor (CGSize) -> Void
+    let wide: Bool
+    let publishDocked: @MainActor (Bool) -> Void
 
-    @State private var pendingSize: CGSize?
-    @Environment(\.scenePhase) private var scenePhase
+    struct Sample: Equatable {
+        let size: CGSize
+        let restingHeight: CGFloat?
 
-    @MainActor
-    private var shouldDeferGeometryUpdates: Bool {
-        (DeviceCapability.supportsOrientationLock && isFullscreenPresentationActive)
-            || !isActiveRoute
-            || UIApplication.shared.applicationState != .active
+        var keyboardDocked: Bool {
+            guard let restingHeight, restingHeight.isFinite, restingHeight > 0 else { return false }
+            return restingHeight - size.height > 40
+        }
     }
 
-    func body(content: Content) -> some View {
-        content
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                if shouldDeferGeometryUpdates {
-                    pendingSize = size
-                    return
-                }
-                pendingSize = nil
-                onSizeChange(size)
-            }
-            .onChange(of: isFullscreenPresentationActive) { _, _ in
-                flushPendingSizeIfReady()
-            }
-            .onChange(of: isActiveRoute) { _, _ in
-                flushPendingSizeIfReady()
-            }
-            .onChange(of: scenePhase) { _, _ in
-                flushPendingSizeIfReady()
-            }
-            .onReceive(
-                NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
-            ) { _ in
-                flushPendingSizeIfReady()
-            }
+    static func keyboardOverlap(in view: UIView) -> CGFloat {
+        let safe = view.safeAreaLayoutGuide.layoutFrame
+        let keyboard = view.keyboardLayoutGuide.layoutFrame
+        guard !safe.isEmpty, !keyboard.isEmpty else { return 0 }
+        return safe.intersection(keyboard).height
     }
 
-    @MainActor
-    private func flushPendingSizeIfReady() {
-        guard !shouldDeferGeometryUpdates, let pending = pendingSize else { return }
-        pendingSize = nil
-        onSizeChange(pending)
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        return view
     }
-}
+    func updateUIView(_ view: Probe, context: Context) {
+        view.bind(self)
+    }
+    static func dismantleUIView(_ view: Probe, coordinator: ()) { view.detach() }
 
-struct PlayerDetailGeometryProbes: View {
-    let isWideLayout: Bool
-    let restingHeight: CGFloat
-    let isFullscreenPresentationActive: Bool
-    var isActiveRoute: Bool = true
-    let onSizeChange: @MainActor (CGSize) -> Void
-    let onKeyboardDockedChange: @MainActor (Bool) -> Void
+    final class Probe: UIView {
+        private var input: PlayerDetailMeasurement?
+        private var delivered: Sample?
+        private var pending: Task<Void, Never>?
 
-    var body: some View {
-        ZStack {
-            Color.clear
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                .playerDetailDeferredSize(
-                    isFullscreenPresentationActive: isFullscreenPresentationActive,
-                    isActiveRoute: isActiveRoute,
-                    onSizeChange: onSizeChange
-                )
-                .ignoresSafeArea(.container, edges: .all)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+        func bind(_ next: PlayerDetailMeasurement) {
+            input = next
+            if !next.active || (next.fullscreen && DeviceCapability.supportsOrientationLock) {
+                delivered = nil
+                pending?.cancel()
+                pending = nil
+                return
+            }
+            schedule()
+        }
 
-            if isWideLayout {
-                let restingHeight = self.restingHeight
-                Color.clear
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .onGeometryChange(for: Bool.self) { proxy in
-                        let safeHeight = proxy.size.height
-                        guard restingHeight.isFinite, restingHeight > 0,
-                              safeHeight.isFinite, safeHeight > 0 else { return false }
-                        return (restingHeight - safeHeight) > 40
-                    } action: { docked in
-                        onKeyboardDockedChange(docked)
-                    }
-                    .ignoresSafeArea(.container, edges: .all)
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            pending?.cancel()
+            pending = nil
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            delivered = nil
+            if let scene = window?.windowScene {
+                center.addObserver(self, selector: #selector(refreshMeasurement(_:)), name: UIScene.didActivateNotification,
+                                   object: scene)
+                center.addObserver(self, selector: #selector(refreshMeasurement(_:)),
+                                   name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
+                schedule()
             }
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            schedule()
+        }
+
+        @objc private func refreshMeasurement(_ notification: Notification) {
+            schedule()
+        }
+
+        private func schedule() {
+            guard pending == nil, window != nil, let current = input, current.active,
+                  !current.fullscreen || !DeviceCapability.supportsOrientationLock else { return }
+            pending = Task { @MainActor [weak self] in
+                guard !Task.isCancelled, let self else { return }
+                pending = nil
+                guard let input, input.active, window?.windowScene?.activationState == .foregroundActive,
+                      !input.fullscreen || !DeviceCapability.supportsOrientationLock,
+                      bounds.width.isFinite, bounds.height.isFinite,
+                      bounds.width > 0, bounds.height > 0 else { return }
+                let overlap = input.wide ? PlayerDetailMeasurement.keyboardOverlap(in: self) : 0
+                let sample = Sample(size: bounds.size, restingHeight: bounds.height + overlap)
+                guard delivered != sample else { return }
+                let previous = delivered
+                delivered = sample
+                if previous?.size != sample.size { input.publish(sample.size) }
+                if previous?.keyboardDocked != sample.keyboardDocked {
+                    input.publishDocked(sample.keyboardDocked)
+                }
+            }
+        }
+
+        func detach() {
+            pending?.cancel()
+            pending = nil
+            input = nil
+            delivered = nil
+            NotificationCenter.default.removeObserver(self)
+        }
     }
 }
 
-struct PlayerDetailInlineNavigationOverlay: View {
+struct PlayerDetailInlineNavigationOverlay {
     let player: PlayerViewModel
     let isActiveRoute: Bool
     let hasInlineExitChrome: @MainActor () -> Bool
@@ -218,201 +237,254 @@ struct PlayerDetailInlineNavigationOverlay: View {
     var scrimHeight: CGFloat?
     var cornerRadius: CGFloat = 0
     let actions: PlayerPageNavigationActions
+}
 
-    var body: some View {
-        if !player.isFullscreenPresentationActive, isActiveRoute {
-            let showsNavigation = !hasInlineExitChrome() || player.showControls || player.playbackEnded
-            let showsTopFeather = showsNavigation && !player.showControls && !player.playbackEnded
-            let featherHeight = scrimHeight.map { min(max($0, 0), 76) } ?? 76
-            ZStack(alignment: .topLeading) {
-                if !player.showControls && !player.playbackEnded {
-                    LinearGradient(
-                        colors: [.black.opacity(0.42), .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(width: scrimWidth, height: featherHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                    .opacity(showsTopFeather ? 1 : 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .animation(.easeOut(duration: 0.18), value: showsNavigation)
-                }
-                PlayerPageNavigationButtons(actions: actions)
-                    .padding(.horizontal, PlayerPageNavigationButtons.inlineHorizontalPadding)
-                    .padding(.top, PlayerPageNavigationButtons.topPadding)
-                    .opacity(showsNavigation ? 1 : 0)
-                    .allowsHitTesting(showsNavigation)
-                    .accessibilityHidden(!showsNavigation)
-                    .animation(.easeOut(duration: 0.18), value: showsNavigation)
+final class PlayerDetailNavigationView: UIView {
+    private typealias Buttons = PlayerPageNavigationButtons
+    let row = PlayerChromeButtonRow()
+    let feather = CAGradientLayer()
+    private var featherWidth: CGFloat?
+    private var featherHeight: CGFloat = 0
+    private var input: PlayerDetailInlineNavigationOverlay?
+    private var revision = 0
+
+    func bind(_ next: PlayerDetailInlineNavigationOverlay) {
+        guard next.isActiveRoute else { detach(); return }
+        input = next
+        refresh()
+    }
+
+    private func refresh() {
+        guard let input else { return }
+        revision &+= 1
+        let token = revision
+        let state = withObservationTracking {
+            if input.player.isFullscreenPresentationActive { return (true, false, false) }
+            let controls = input.player.showControls || input.player.playbackEnded
+            return (false, controls || !input.hasInlineExitChrome(), controls)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.revision == token else { return }
+                self.refresh()
             }
         }
+        let (fullscreen, visible, controls) = state
+        let previousSize = measuredSize(proposedWidth: bounds.width)
+        let previouslyCapped = feather.isHidden
+        isHidden = fullscreen
+        if fullscreen {
+            row.reset()
+            isUserInteractionEnabled = false
+            accessibilityElementsHidden = true
+        } else {
+            configure(actions: input.actions, visible: visible, width: input.scrimWidth,
+                      height: controls ? nil : (input.scrimHeight ?? 76), radius: input.cornerRadius)
+        }
+        if previousSize != measuredSize(proposedWidth: bounds.width) || previouslyCapped != feather.isHidden {
+            invalidateIntrinsicContentSize()
+        }
+    }
+
+    func measuredSize(proposedWidth: CGFloat?) -> CGSize {
+        guard !isHidden else { return .zero }
+        return Self.size(proposedWidth: proposedWidth, width: featherWidth,
+                         height: feather.isHidden ? nil : featherHeight)
+    }
+
+    override var intrinsicContentSize: CGSize { measuredSize(proposedWidth: nil) }
+
+    func detach() {
+        guard input != nil || !isHidden else { return }
+        revision &+= 1
+        input = nil
+        row.reset()
+        isHidden = true
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        invalidateIntrinsicContentSize()
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        feather.colors = [UIColor.black.withAlphaComponent(0.42).cgColor, UIColor.clear.cgColor]
+        feather.cornerCurve = .continuous
+        feather.masksToBounds = true
+        layer.addSublayer(feather)
+        addSubview(row)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private static func cappedHeight(_ height: CGFloat?) -> CGFloat {
+        min(max(height ?? 0, 0), 76)
+    }
+
+    static func size(proposedWidth: CGFloat?, width: CGFloat?, height: CGFloat?) -> CGSize {
+        let minimum = Buttons.slotWidth + 2 * Buttons.inlineHorizontalPadding
+        let available = width ?? proposedWidth ?? minimum
+        return CGSize(width: height == nil || !available.isFinite ? minimum : max(minimum, available),
+                      height: max(Buttons.topPadding + Buttons.buttonSize, cappedHeight(height)))
+    }
+
+    func configure(actions: PlayerPageNavigationActions, visible: Bool,
+                   width: CGFloat?, height: CGFloat?, radius: CGFloat) {
+        row.configure(leading: Buttons.items(actions), trailing: [], spacing: Buttons.spacing)
+        featherWidth = width
+        featherHeight = Self.cappedHeight(height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        feather.cornerRadius = radius
+        feather.isHidden = height == nil
+        CATransaction.commit()
+        setNeedsLayout()
+        isUserInteractionEnabled = visible
+        accessibilityElementsHidden = !visible
+        let target: CGFloat = visible ? 1 : 0
+        guard alpha != target else { return }
+        UIView.animate(withDuration: window == nil ? 0 : 0.18, delay: 0,
+                       options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.alpha = target
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // The player stage already positions this overlay relative to the safe area.
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let inset = Buttons.inlineHorizontalPadding
+        row.frame = CGRect(x: rtl ? bounds.width - inset - Buttons.slotWidth : inset,
+                           y: Buttons.topPadding, width: Buttons.slotWidth, height: Buttons.buttonSize)
+        let width = max(0, featherWidth ?? bounds.width)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        feather.frame = CGRect(x: rtl ? bounds.width - width : 0, y: 0, width: width, height: featherHeight)
+        CATransaction.commit()
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
     }
 }
 
-struct PlayerDetailChromeModifier<Backdrop: View>: ViewModifier {
-    let isFullscreenPresentationActive: Bool
-    let isStatusBarHidden: Bool
-    let guardsIPadTopSafeArea: Bool?
-    let preventsContentDismissal: Bool?
-    let presentationContext: PlayerScreenPresentationContext?
-    let coordinator: AppCoordinator
-    let liveRoom: LiveRoomViewModel?
-    let pageNavigationActions: PlayerPageNavigationActions?
-    let backdrop: Backdrop
-
-    func body(content: Content) -> some View {
-        dismissGated(
-            backdropApplied(
-                safeAreaGuarded(
-                    content
-                        .allowsHitTesting(!isFullscreenPresentationActive)
-                        .accessibilityHidden(isFullscreenPresentationActive)
-                )
-            )
-            .appSurface(.cinematic)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .navigationBar)
-            .toolbar(.hidden, for: .tabBar)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .keepsInteractivePopGesture()
-        )
-        .background(alignment: .topLeading) {
-            if let presentationContext {
-                ZStack(alignment: .topLeading) {
-                    PlayerFullscreenHost(
-                        context: presentationContext,
-                        navigation: coordinator,
-                        liveRoom: liveRoom
-                    )
-                    PlayerKeyboardCommandsHost(
-                        context: presentationContext,
-                        coordinator: coordinator,
-                        isFullscreenPresentationActive: isFullscreenPresentationActive,
-                        pageNavigationActions: pageNavigationActions
-                    )
-                }
-                .ignoresSafeArea(.keyboard, edges: .all)
-            }
-        }
-        .statusBarHidden(isStatusBarHidden)
+extension PlayerFullscreenHostCoordinator {
+    private var detailCommands: PlayerKeyboardCommandsViewController? {
+        children.compactMap { $0 as? PlayerKeyboardCommandsViewController }.first
     }
 
-    @ViewBuilder
-    private func safeAreaGuarded<Target: View>(_ view: Target) -> some View {
-        if let guardsIPadTopSafeArea {
-            view.guardIPadTopSafeArea(when: guardsIPadTopSafeArea)
+    func bindDetailCommands(presentation: PlayerScreenPresentationContext, navigation: AppCoordinator,
+                            fullscreen: Bool, presentationActive: Bool, actions: PlayerPageNavigationActions?) {
+        let active = fullscreen || presentationActive
+        update(context: presentation)
+        if let commands = detailCommands {
+            commands.update(context: presentation, coordinator: navigation,
+                isFullscreenPresentationActive: active, pageNavigationActions: actions)
         } else {
-            view
+            let commands = PlayerKeyboardCommandsViewController(scope: .inline, context: presentation,
+                coordinator: navigation, isFullscreenPresentationActive: active, pageNavigationActions: actions)
+            addChild(commands)
+            view.addSubview(commands.view)
+            commands.didMove(toParent: self)
         }
+        reconcile()
     }
 
-    @ViewBuilder
-    private func backdropApplied<Target: View>(_ view: Target) -> some View {
-        if Backdrop.self != EmptyView.self {
-            view.background { backdrop }
-        } else {
-            view
-        }
-    }
-
-    @ViewBuilder
-    private func dismissGated<Target: View>(_ view: Target) -> some View {
-        if let preventsContentDismissal {
-            view.preventsVideoDetailContentDismissal(isActive: preventsContentDismissal)
-        } else {
-            view
-        }
+    func unbindDetailCommands() {
+        guard let commands = detailCommands else { return }
+        commands.willMove(toParent: nil)
+        commands.viewIfLoaded?.removeFromSuperview()
+        commands.removeFromParent()
     }
 }
 
-extension View {
-    func locksHostingKeyboardSafeArea(isActive: Bool) -> some View {
-        ignoresSafeArea(.keyboard, edges: isActive ? .all : [])
+@MainActor
+final class PlayerDetailChromeController: UIViewController {
+    struct State {
+        let presentation: PlayerScreenPresentationContext
+        let navigation: AppCoordinator
+        let sceneID: UUID?
+        var liveRoom: LiveRoomViewModel? = nil
+        let fullscreen: Bool
+        let presentationActive: Bool
+        var actions: PlayerPageNavigationActions? = nil
     }
 
-    func playerDetailDeferredSize(
-        isFullscreenPresentationActive: Bool,
-        isActiveRoute: Bool = true,
-        onSizeChange: @escaping @MainActor (CGSize) -> Void
-    ) -> some View {
-        modifier(
-            PlayerDetailGeometryObserver(
-                isFullscreenPresentationActive: isFullscreenPresentationActive,
-                isActiveRoute: isActiveRoute,
-                onSizeChange: onSizeChange
-            )
-        )
+    private var host: PlayerFullscreenHostCoordinator?
+    private var commandHostKey: PlayerScreenHostKey?
+    private weak var navigation: AppCoordinator?
+    private weak var room: LiveRoomViewModel?
+
+    override func loadView() {
+        let anchor = UIView(frame: .zero)
+        anchor.isUserInteractionEnabled = false
+        anchor.accessibilityElementsHidden = true
+        view = anchor
     }
 
-    func playerDetailInlineContainerSize(
-        isFullscreenPresentationActive: Bool,
-        isActiveRoute: Bool = true,
-        onSizeChange: @escaping @MainActor (CGSize) -> Void
-    ) -> some View {
-        background {
-            GeometryReader { _ in
-                Color.clear
-                    .playerDetailDeferredSize(
-                        isFullscreenPresentationActive: isFullscreenPresentationActive,
-                        isActiveRoute: isActiveRoute,
-                        onSizeChange: onSizeChange
-                    )
-            }
-            .ignoresSafeArea(.all, edges: .vertical)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+    func attach(to page: UIViewController) {
+        guard parent !== page else { return }
+        if parent != nil { detach() }
+        page.loadViewIfNeeded()
+        page.addChild(self)
+        view.frame = page.view.bounds
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        page.view.addSubview(view)
+        didMove(toParent: page)
+    }
+
+    func update(_ state: State) {
+        loadViewIfNeeded()
+        let presentation = state.presentation
+        if host?.sceneID != state.sceneID || navigation !== state.navigation || room !== state.liveRoom {
+            removeHost()
         }
+        if host == nil {
+            let next = PlayerFullscreenHostCoordinator(context: presentation, navigation: state.navigation,
+                                                        liveRoom: state.liveRoom, sceneID: state.sceneID)
+            navigation = state.navigation
+            room = state.liveRoom
+            host = next
+            addChild(next)
+            view.addSubview(next.view)
+            next.view.frame = view.bounds
+            next.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            next.didMove(toParent: self)
+        }
+        // A pending key hold belongs to the original screen and playback lease.
+        if let commandHostKey, commandHostKey != presentation.hostKey {
+            host?.unbindDetailCommands()
+        }
+        commandHostKey = presentation.hostKey
+        host?.bindDetailCommands(presentation: presentation, navigation: state.navigation,
+                                 fullscreen: state.fullscreen, presentationActive: state.presentationActive,
+                                 actions: state.actions)
     }
 
-    func playerDetailChrome<Backdrop: View>(
-        isFullscreenPresentationActive: Bool,
-        isStatusBarHidden: Bool,
-        guardsIPadTopSafeArea: Bool? = true,
-        preventsContentDismissal: Bool? = nil,
-        presentationContext: PlayerScreenPresentationContext?,
-        coordinator: AppCoordinator,
-        liveRoom: LiveRoomViewModel? = nil,
-        pageNavigationActions: PlayerPageNavigationActions? = nil,
-        @ViewBuilder backdrop: () -> Backdrop
-    ) -> some View {
-        modifier(
-            PlayerDetailChromeModifier(
-                isFullscreenPresentationActive: isFullscreenPresentationActive,
-                isStatusBarHidden: isStatusBarHidden,
-                guardsIPadTopSafeArea: guardsIPadTopSafeArea,
-                preventsContentDismissal: preventsContentDismissal,
-                presentationContext: presentationContext,
-                coordinator: coordinator,
-                liveRoom: liveRoom,
-                pageNavigationActions: pageNavigationActions,
-                backdrop: backdrop()
-            )
-        )
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        host?.view.frame = view.bounds
     }
 
-    func playerDetailChrome(
-        isFullscreenPresentationActive: Bool,
-        isStatusBarHidden: Bool,
-        guardsIPadTopSafeArea: Bool? = nil,
-        preventsContentDismissal: Bool? = nil,
-        presentationContext: PlayerScreenPresentationContext?,
-        coordinator: AppCoordinator,
-        liveRoom: LiveRoomViewModel? = nil,
-        pageNavigationActions: PlayerPageNavigationActions? = nil
-    ) -> some View {
-        modifier(
-            PlayerDetailChromeModifier(
-                isFullscreenPresentationActive: isFullscreenPresentationActive,
-                isStatusBarHidden: isStatusBarHidden,
-                guardsIPadTopSafeArea: guardsIPadTopSafeArea,
-                preventsContentDismissal: preventsContentDismissal,
-                presentationContext: presentationContext,
-                coordinator: coordinator,
-                liveRoom: liveRoom,
-                pageNavigationActions: pageNavigationActions,
-                backdrop: EmptyView()
-            )
-        )
+    fileprivate func removeHost() {
+        guard let host else { return }
+        self.host = nil
+        commandHostKey = nil
+        navigation = nil
+        room = nil
+        host.unbindDetailCommands()
+        // didMove(toParent: nil) tears down the presentation and hands back the surface.
+        host.willMove(toParent: nil)
+        host.viewIfLoaded?.removeFromSuperview()
+        host.removeFromParent()
     }
+
+    func detach() {
+        removeHost()
+        guard parent != nil else { return }
+        willMove(toParent: nil)
+        viewIfLoaded?.removeFromSuperview()
+        removeFromParent()
+    }
+
 }

@@ -1,5 +1,22 @@
-import SwiftUI
 import UIKit
+
+struct FavoritePreviewIdentity: Equatable {
+    let resourceKey: String
+    let title: String
+    let author: String
+    let cover: String?
+    let duration: Int?
+    let playable: Bool
+
+    init(_ item: FavoriteContentResult.FavoriteMedia) {
+        resourceKey = item.resourceKey
+        title = item.title
+        author = item.upper?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        cover = item.cover
+        duration = item.duration
+        playable = item.isPlayableVideo
+    }
+}
 
 struct FavoriteFolderRowData: Identifiable, Equatable {
     let folder: FavoriteFolderResult.FavoriteFolder
@@ -38,7 +55,7 @@ struct FavoriteFolderRowData: Identifiable, Equatable {
             || isPreviewLoaded != other.isPreviewLoaded
             || isPreviewFailed != other.isPreviewFailed
             || isOwned != other.isOwned
-            || previews.map(\.resourceKey) != other.previews.map(\.resourceKey)
+            || !previews.elementsEqual(other.previews, by: { FavoritePreviewIdentity($0) == FavoritePreviewIdentity($1) })
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -47,49 +64,8 @@ struct FavoriteFolderRowData: Identifiable, Equatable {
     }
 }
 
-struct FavoritesCollectionView: View {
-    let rows: [FavoriteFolderRowData]
-    var placeholderCount: Int = 0
-    var placeholderLabel: String = ""
-    var isMutating: Bool = false
-    var previewGeneration: UInt64 = 0
-    var onRefresh: (@MainActor () async -> Bool)?
-    let onNeedPreview: (Int) -> Void
-    var onRetryPreview: ((Int) -> Void)?
-    var onNearEnd: (() -> Void)?
-    let onOpenFolder: (FavoriteFolderResult.FavoriteFolder) -> Void
-    let onSelectVideo: (VideoRouteTarget) -> Void
-    var onRequestEdit: ((FavoriteFolderResult.FavoriteFolder) -> Void)?
-    var onRequestUnsubscribe: ((FavoriteFolderResult.FavoriteFolder) -> Void)?
-    let onRequestDelete: (FavoriteFolderResult.FavoriteFolder) -> Void
-
-    var body: some View {
-        let config = FavoritesCollectionConfig(
-            rows: rows,
-            placeholderCount: placeholderCount,
-            placeholderLabel: placeholderLabel,
-            isMutating: isMutating,
-            previewGeneration: previewGeneration,
-            coverPresentation: CoverPresentationStore.shared.presentation,
-            onNeedPreview: onNeedPreview,
-            onRetryPreview: onRetryPreview,
-            onNearEnd: onNearEnd,
-            onOpenFolder: onOpenFolder,
-            onSelectVideo: onSelectVideo,
-            onRequestEdit: onRequestEdit,
-            onRequestUnsubscribe: onRequestUnsubscribe,
-            onRequestDelete: onRequestDelete
-        )
-        UIKitCollectionHost(
-            onRefresh: onRefresh,
-            makeController: { FavoritesCollectionViewController() },
-            updateController: { controller in controller.update(config) }
-        )
-    }
-}
-
 @MainActor
-private struct FavoritesCollectionConfig {
+struct FavoritesCollectionConfig {
     let rows: [FavoriteFolderRowData]
     let placeholderCount: Int
     let placeholderLabel: String
@@ -117,7 +93,7 @@ private enum FavoritesCellKey: Hashable, Sendable {
 }
 
 @MainActor
-private final class FavoritesCollectionViewController: UIKitBaseCollectionViewController {
+final class FavoritesCollectionViewController: UIKitBaseCollectionViewController {
     private struct PaginationKey: Hashable {
         let count: Int
         let lastID: Int?
@@ -145,7 +121,15 @@ private final class FavoritesCollectionViewController: UIKitBaseCollectionViewCo
     private var geometryTask: Task<Void, Never>?
     private var previewCheckTask: Task<Void, Never>?
 
+    var viewModel: FavoritesViewModel?
+
     override var allowsSelectionHighlight: Bool { false }
+
+    private var dividedMargins: HomeFeedMargins {
+        let width = shelfContainerWidth
+        guard isViewLoaded, width > 1 else { return HomeFeedMargins(width: 0, division: nil) }
+        return HomeFeedMargins(width: width, division: divisionSpan)
+    }
 
     override func makeCollectionLayout() -> UICollectionViewLayout {
         UICollectionViewCompositionalLayout { [weak self] sectionIndex, layoutEnvironment in
@@ -154,9 +138,36 @@ private final class FavoritesCollectionViewController: UIKitBaseCollectionViewCo
             } else {
                 false
             }
+            if let self {
+                let margins = self.dividedMargins
+                if margins.divided {
+                    let rtl = self.collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+                    let total = margins.homeWidth(self.shelfContainerWidth)
+                    let leftW = max(1, margins.homeColumn(width: total, count: 2, item: 0, rtl: rtl))
+                    let rightW = max(1, margins.homeColumn(width: total, count: 2, item: 1, rtl: rtl))
+                    let est: CGFloat = 210
+                    let item1 = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
+                        widthDimension: .absolute(leftW), heightDimension: .estimated(est)
+                    ))
+                    item1.edgeSpacing = .init(leading: nil, top: nil, trailing: .fixed(margins.spacing), bottom: nil)
+                    let item2 = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
+                        widthDimension: .absolute(rightW), heightDimension: .estimated(est)
+                    ))
+                    let group = NSCollectionLayoutGroup.horizontal(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(est)),
+                        subitems: [item1, item2]
+                    )
+                    let section = NSCollectionLayoutSection(group: group)
+                    section.interGroupSpacing = AppSpacing.s
+                    section.contentInsets = NSDirectionalEdgeInsets(
+                        top: AppSpacing.xs, leading: 0, bottom: AppSpacing.m, trailing: 0
+                    )
+                    return section
+                }
+            }
             var listConfig = UICollectionLayoutListConfiguration(appearance: .plain)
             listConfig.backgroundColor = .clear
-            listConfig.showsSeparators = !isSkeleton
+            listConfig.showsSeparators = false
             if !isSkeleton {
                 listConfig.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
                     self?.trailingSwipeActions(at: indexPath)
@@ -172,6 +183,13 @@ private final class FavoritesCollectionViewController: UIKitBaseCollectionViewCo
                     trailing: 0
                 )
             }
+            if let self {
+                // A partial window with room for one shelf still needs its asymmetric margins.
+                let margins = self.dividedMargins
+                let rtl = self.collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+                section.contentInsets.leading += rtl ? margins.right : margins.left
+                section.contentInsets.trailing += rtl ? margins.left : margins.right
+            }
             return section
         }
     }
@@ -180,6 +198,14 @@ private final class FavoritesCollectionViewController: UIKitBaseCollectionViewCo
         super.viewDidLoad()
         configureDataSource()
         applySnapshot(reconfigureAll: false)
+    }
+
+    static func shelfWidth(bounds: CGFloat, safe: UIEdgeInsets) -> CGFloat {
+        max(0, bounds - safe.left - safe.right)
+    }
+
+    private var shelfContainerWidth: CGFloat {
+        Self.shelfWidth(bounds: collectionView.bounds.width, safe: collectionView.safeAreaInsets)
     }
 
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
@@ -329,7 +355,7 @@ private final class FavoritesCollectionViewController: UIKitBaseCollectionViewCo
                     completion(true)
                 }
                 editAction.image = UIImage(systemName: "pencil")
-                editAction.backgroundColor = UIColor(AccentStore.shared.semanticAccent)
+                editAction.backgroundColor = .biliAccent
                 actions.append(editAction)
             }
 
@@ -386,13 +412,25 @@ private final class FavoritesCollectionViewController: UIKitBaseCollectionViewCo
         ]
     }
 
+    private func cellContainerWidth(for indexPath: IndexPath) -> CGFloat {
+        let margins = dividedMargins
+        guard margins.divided else { return margins.contentWidth(shelfContainerWidth) }
+        let rtl = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        return margins.homeColumn(
+            width: margins.homeWidth(shelfContainerWidth),
+            count: 2,
+            item: indexPath.item,
+            rtl: rtl
+        )
+    }
+
     private func configureDataSource() {
         let folderReg = UICollectionView.CellRegistration<FavoriteFolderShelfCell, FavoriteFolderRowData>(
-            handler: { [weak self] cell, _, row in
+            handler: { [weak self] cell, path, row in
                 guard let self else { return }
                 cell.configure(
                     row: row,
-                    containerWidth: collectionView.bounds.width,
+                    containerWidth: cellContainerWidth(for: path),
                     coverPresentation: coverPresentation,
                     onOpenFolder: { [weak self] in
                         self?.onOpenFolder(row.folder)
@@ -404,17 +442,13 @@ private final class FavoritesCollectionViewController: UIKitBaseCollectionViewCo
                         self?.onRetryPreview?(row.folder.id)
                     }
                 )
-                cell.applyCollectionBadge(
-                    isCollection: row.folder.isCollectedSeason,
-                    traits: cell.traitCollection
-                )
             }
         )
         let skeletonReg = UICollectionView.CellRegistration<FavoriteFolderSkeletonCell, Int>(
-            handler: { [weak self] cell, _, index in
+            handler: { [weak self] cell, path, index in
                 guard let self else { return }
                 cell.configure(
-                    containerWidth: collectionView.bounds.width,
+                    containerWidth: cellContainerWidth(for: path),
                     coverPresentation: coverPresentation,
                     accessibilityLabel: index == 0 && !placeholderLabel.isEmpty ? placeholderLabel : nil
                 )
@@ -499,82 +533,6 @@ private final class FavoritesCollectionViewController: UIKitBaseCollectionViewCo
 }
 
 @MainActor
-private final class FavoriteCollectionBadgePill: UIView {
-    private let label = UILabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        setup()
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setup() {
-        layer.cornerCurve = .continuous
-        isUserInteractionEnabled = false
-
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = String(localized: "Collection")
-        label.numberOfLines = 1
-        label.adjustsFontForContentSizeCategory = true
-        label.setContentCompressionResistancePriority(.required, for: .horizontal)
-        label.setContentHuggingPriority(.required, for: .horizontal)
-        addSubview(label)
-
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-        setContentHuggingPriority(.required, for: .horizontal)
-
-        NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-        ])
-    }
-
-    func configure(traits: UITraitCollection) {
-        let accent = UIColor(AccentStore.shared.semanticAccent)
-        backgroundColor = accent.withAlphaComponent(0.14)
-        label.textColor = accent
-        label.font = UIKitFeedFont.systemFont(
-            textStyle: .caption2,
-            weight: .semibold,
-            traitCollection: traits
-        )
-        layer.cornerRadius = ceil(label.font.lineHeight + 4) / 2
-    }
-}
-
-@MainActor
-private extension FavoriteFolderShelfCell {
-    static let collectionBadgeTag = 0x434F4C4C
-
-    func applyCollectionBadge(isCollection: Bool, traits: UITraitCollection) {
-        guard let headerButton = contentView.subviews.first(where: { $0 is UIButton }),
-              let headerRow = headerButton.subviews.first(where: { $0 is UIStackView }) as? UIStackView else {
-            return
-        }
-        let badgeView: FavoriteCollectionBadgePill
-        if let existing = headerRow.arrangedSubviews.first(where: { $0.tag == Self.collectionBadgeTag })
-            as? FavoriteCollectionBadgePill {
-            badgeView = existing
-        } else {
-            let pill = FavoriteCollectionBadgePill()
-            pill.tag = Self.collectionBadgeTag
-            let insertIndex = min(2, headerRow.arrangedSubviews.count)
-            headerRow.insertArrangedSubview(pill, at: insertIndex)
-            badgeView = pill
-        }
-        badgeView.isHidden = !isCollection
-        if isCollection {
-            badgeView.configure(traits: traits)
-        }
-    }
-}
-
-@MainActor
 private final class FavoriteFolderSkeletonCell: UICollectionViewListCell {
     private let iconShape = UIView()
     private let titleShape = UIView()
@@ -632,7 +590,7 @@ private final class FavoriteFolderSkeletonCell: UICollectionViewListCell {
         cardsStack.translatesAutoresizingMaskIntoConstraints = false
         cardsStack.axis = .horizontal
         cardsStack.alignment = .top
-        cardsStack.spacing = 10
+        cardsStack.spacing = 12
         shelfClipContainer.addSubview(cardsStack)
 
         for _ in 0..<4 {
@@ -650,26 +608,26 @@ private final class FavoriteFolderSkeletonCell: UICollectionViewListCell {
 
         NSLayoutConstraint.activate([
             headerLeading,
-            iconShape.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
-            iconShape.widthAnchor.constraint(equalToConstant: 28),
-            iconShape.heightAnchor.constraint(equalToConstant: 28),
+            iconShape.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
+            iconShape.widthAnchor.constraint(equalToConstant: 36),
+            iconShape.heightAnchor.constraint(equalToConstant: 36),
 
-            titleShape.leadingAnchor.constraint(equalTo: iconShape.trailingAnchor, constant: 8),
-            titleShape.centerYAnchor.constraint(equalTo: iconShape.centerYAnchor),
+            titleShape.leadingAnchor.constraint(equalTo: iconShape.trailingAnchor, constant: 12),
+            titleShape.topAnchor.constraint(equalTo: iconShape.topAnchor, constant: 2),
             titleShape.widthAnchor.constraint(equalToConstant: 118),
             titleShape.heightAnchor.constraint(equalToConstant: 14),
 
-            countShape.leadingAnchor.constraint(equalTo: titleShape.trailingAnchor, constant: 8),
-            countShape.centerYAnchor.constraint(equalTo: iconShape.centerYAnchor),
-            countShape.widthAnchor.constraint(equalToConstant: 28),
-            countShape.heightAnchor.constraint(equalToConstant: 18),
+            countShape.leadingAnchor.constraint(equalTo: titleShape.leadingAnchor),
+            countShape.bottomAnchor.constraint(equalTo: iconShape.bottomAnchor, constant: -2),
+            countShape.widthAnchor.constraint(equalToConstant: 52),
+            countShape.heightAnchor.constraint(equalToConstant: 10),
 
             headerTrailing,
             trailingShape.centerYAnchor.constraint(equalTo: iconShape.centerYAnchor),
-            trailingShape.widthAnchor.constraint(equalToConstant: 52),
+            trailingShape.widthAnchor.constraint(equalToConstant: 10),
             trailingShape.heightAnchor.constraint(equalToConstant: 12),
 
-            shelfClipContainer.topAnchor.constraint(equalTo: iconShape.bottomAnchor, constant: 10),
+            shelfClipContainer.topAnchor.constraint(equalTo: iconShape.bottomAnchor, constant: 14),
             shelfClipContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             shelfClipContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             shelfClipContainer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),

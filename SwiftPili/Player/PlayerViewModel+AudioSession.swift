@@ -7,17 +7,20 @@ extension PlayerViewModel {
     func setMute(_ reason: MuteAuthority.Reason, _ active: Bool) {
         guard let muted = muteAuthority.set(reason, active: active) else { return }
         backend.isMuted = muted
+        reversePlayback?.setMuted(muted)
         PlayerLog.log("[Player] mute → \(muted) (\(muteAuthority.reasonsDescription))")
     }
 
     func releaseAllMute() {
         guard let muted = muteAuthority.releaseAll() else { return }
         backend.isMuted = muted
+        reversePlayback?.setMuted(muted)
         PlayerLog.log("[Player] mute → \(muted) (teardown)")
     }
 
     func reassertMuteOnActiveBackend() {
         backend.isMuted = muteAuthority.isMuted
+        reversePlayback?.setMuted(muteAuthority.isMuted)
     }
 
     private static func activateAudioSession() throws {

@@ -1,33 +1,46 @@
-import SwiftUI
+import UIKit
 import WebKit
 
-struct GeetestView: UIViewRepresentable {
-    let gt: String
-    let challenge: String
-    let token: String
-    let onSuccess: (CaptchaValidation) -> Void
-    let onFailure: () -> Void
+final class GeetestView: UIViewController {
+    private let gt: String
+    private let challenge: String
+    private let handler: Handler
+    private weak var webView: WKWebView?
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onSuccess: onSuccess, onFailure: onFailure, token: token)
+    init(gt: String, challenge: String, token: String, completion: @escaping (CaptchaValidation?) -> Void) {
+        self.gt = gt
+        self.challenge = challenge
+        handler = Handler(token: token, completion: completion)
+        super.init(nibName: nil, bundle: nil)
+        title = String(localized: "Verify")
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
         let config = WKWebViewConfiguration()
-        config.userContentController.add(context.coordinator, name: "geetest")
+        config.userContentController.add(handler, name: "geetest")
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.isOpaque = false
-        webView.backgroundColor = .clear
+        webView.backgroundColor = .systemBackground
         webView.scrollView.backgroundColor = .clear
-
-        let html = geetestHTML(gt: gt, challenge: challenge)
-        webView.loadHTMLString(html, baseURL: URL(string: "https://www.bilibili.com"))
-        return webView
+        self.webView = webView
+        view = webView
+        webView.loadHTMLString(Self.geetestHTML(gt: gt, challenge: challenge), baseURL: URL(string: "https://www.bilibili.com"))
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func invalidate() {
+        handler.completion = nil
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "geetest")
+        webView?.stopLoading()
+    }
 
-    private func geetestHTML(gt: String, challenge: String) -> String {
+    private static func literal(_ string: String) -> String {
+        guard let data = try? JSONEncoder().encode(string) else { return "\"\"" }
+        return String(decoding: data, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")
+    }
+
+    static func geetestHTML(gt: String, challenge: String) -> String {
         """
         <!DOCTYPE html>
         <html>
@@ -43,8 +56,8 @@ struct GeetestView: UIViewRepresentable {
             <script src="https://static.geetest.com/static/js/gt.0.5.0.js"></script>
             <script>
                 initGeetest({
-                    gt: "\(gt)",
-                    challenge: "\(challenge)",
+                    gt: \(literal(gt)),
+                    challenge: \(literal(challenge)),
                     offline: false,
                     new_captcha: true,
                     product: "bind",
@@ -75,35 +88,32 @@ struct GeetestView: UIViewRepresentable {
         """
     }
 
-    class Coordinator: NSObject, WKScriptMessageHandler {
-        let onSuccess: (CaptchaValidation) -> Void
-        let onFailure: () -> Void
-        let token: String
+    @MainActor
+    final class Handler: NSObject, WKScriptMessageHandler {
+        fileprivate var completion: ((CaptchaValidation?) -> Void)?
+        private let token: String
 
-        init(onSuccess: @escaping (CaptchaValidation) -> Void, onFailure: @escaping () -> Void, token: String) {
-            self.onSuccess = onSuccess
-            self.onFailure = onFailure
+        init(token: String, completion: @escaping (CaptchaValidation?) -> Void) {
             self.token = token
+            self.completion = completion
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let body = message.body as? String,
-                  let data = body.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
-                return
-            }
+            guard message.name == "geetest", message.frameInfo.isMainFrame,
+                  let body = message.body as? String else { return }
+            receive(body)
+        }
 
+        func receive(_ body: String) {
+            guard let completion,
+                  let json = try? JSONDecoder().decode([String: String].self, from: Data(body.utf8)) else { return }
+            self.completion = nil
             if json["type"] == "success",
-               let challenge = json["challenge"],
-               let validate = json["validate"] {
-                let validation = CaptchaValidation(
-                    token: token,
-                    challenge: challenge,
-                    validate: validate
-                )
-                Task { @MainActor in onSuccess(validation) }
+               let challenge = json["challenge"], !challenge.isEmpty,
+               let validate = json["validate"], !validate.isEmpty {
+                completion(CaptchaValidation(token: token, challenge: challenge, validate: validate))
             } else {
-                Task { @MainActor in onFailure() }
+                completion(nil)
             }
         }
     }

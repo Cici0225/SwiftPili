@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 struct LiveFeedItemData: Identifiable, Equatable, Sendable {
@@ -35,46 +34,8 @@ private enum LiveFeedCellKey: Hashable, Sendable {
     case skeleton(Int)
 }
 
-struct LiveFeedCollectionView: View {
-    let items: [LiveFeedItemData]
-    var cardsRevision: UInt64? = nil
-    var showsSkeletons = false
-    var skeletonLabel = ""
-    var canLoadMore = false
-    var paginationCursor = ""
-    var isActive = true
-    var isLiveTabSelected = true
-    var scrollToTopTick = 0
-    var onRefresh: @MainActor () async -> Bool = { false }
-    let onLastAppear: () -> Void
-    let onSelectRoom: (Int) -> Void
-
-    var body: some View {
-        let coverPresentation = CoverPresentationStore.shared.presentation
-        let config = LiveFeedConfiguration(
-            items: items,
-            cardsRevision: cardsRevision,
-            coverPresentation: coverPresentation,
-            showsSkeletons: showsSkeletons,
-            skeletonLabel: skeletonLabel,
-            canLoadMore: canLoadMore,
-            paginationCursor: paginationCursor,
-            onLastAppear: onLastAppear,
-            onSelectRoom: onSelectRoom
-        )
-        UIKitCollectionHost(
-            isActive: isActive,
-            isTabSelected: isLiveTabSelected,
-            scrollToTopTick: scrollToTopTick,
-            onRefresh: onRefresh,
-            makeController: { LiveFeedCollectionViewController() },
-            updateController: { controller in controller.update(config) }
-        )
-    }
-}
-
 @MainActor
-private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
+final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
     UICollectionViewDataSourcePrefetching {
     private struct PaginationKey: Hashable {
         let count: Int
@@ -97,12 +58,48 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
     private var onSelectRoom: (Int) -> Void = { _ in }
     private var geometryTask: Task<Void, Never>?
 
-    private var liveColumnCount: Int {
-        max(1, FeedColumnPolicy.columnCount(.liveGrid, availableWidth: currentContentWidth))
+    struct Panes: Equatable {
+        let leading: CGFloat
+        let trailing: CGFloat
+        let gap: CGFloat
+        init?(bounds: CGRect, division: CGRect?, rtl: Bool) {
+            guard let division else { return nil }
+            let inset = UIKitFeedLayoutMetrics.horizontalInset + UIKitFeedLayoutMetrics.gridColumnSpacing / 2
+            let left = division.minX - bounds.minX - inset
+            let right = bounds.maxX - division.maxX - inset
+            guard min(left, right) >= 150 else { return nil }
+            leading = rtl ? right : left
+            trailing = rtl ? left : right
+            gap = division.width + UIKitFeedLayoutMetrics.gridColumnSpacing
+        }
+    }
+    private var panes: Panes?
+    private var liveColumnCount: Int { columns(for: currentContentWidth) }
+
+    private func columns(for width: CGFloat) -> Int {
+        let usable = panes.map { 2 * min($0.leading, $0.trailing) + UIKitFeedLayoutMetrics.gridColumnSpacing } ?? width
+        return FeedColumnPolicy.homeColumns(.liveGrid, width: usable, divided: panes != nil,
+                                     accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
     }
 
-    private var liveColumnWidth: CGFloat {
-        FeedColumnPolicy.columnWidth(
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let next = Panes(bounds: view.safeAreaLayoutGuide.layoutFrame, division: view.activeVerticalDivision,
+                         rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+        guard next != panes else { return }
+        panes = next
+        prefetchCoordinator.cancelAll()
+        collectionView.collectionViewLayout.invalidateLayout()
+        scheduleGeometryReconfigure()
+    }
+
+    private func liveColumnWidth(_ index: Int) -> CGFloat {
+        if let panes {
+            let half = max(1, liveColumnCount / 2)
+            let width = index % liveColumnCount < half ? panes.leading : panes.trailing
+            return FeedColumnPolicy.columnWidth(availableWidth: width, count: half, spacing: UIKitFeedLayoutMetrics.gridColumnSpacing)
+        }
+        return FeedColumnPolicy.columnWidth(
             availableWidth: currentContentWidth,
             count: liveColumnCount,
             spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
@@ -131,7 +128,7 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
     }
 
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
-        let oldColumns = max(1, FeedColumnPolicy.columnCount(.liveGrid, availableWidth: oldWidth))
+        let oldColumns = columns(for: oldWidth)
         let widthChanged = abs(newWidth - lastReconfiguredWidth) > 1.5
         guard oldColumns != liveColumnCount || widthChanged else { return }
 
@@ -145,7 +142,22 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
         scheduleGeometryReconfigure()
     }
 
-    func update(_ config: LiveFeedConfiguration) {
+    func update(state: LiveListViewModel.SectionState, loading: Bool,
+                onLastAppear: @escaping () -> Void, onSelectRoom: @escaping (Int) -> Void) {
+        let cards = state.cards
+        let rows = lastCardsRevision == state.cardsRevision ? items : cards.map { card in
+            LiveFeedItemData(id: card.id, roomID: card.roomid, title: card.title, uname: card.uname,
+                             areaName: card.areaName, coverURL: card.displayCover,
+                             displayOnline: card.displayOnline, liveStatus: card.liveStatus)
+        }
+        update(LiveFeedConfiguration(items: rows, cardsRevision: state.cardsRevision,
+            coverPresentation: CoverPresentationStore.shared.presentation, showsSkeletons: loading,
+            skeletonLabel: String(localized: "Loading live streams"),
+            canLoadMore: state.hasMore && !state.isLoading && state.loadFailure == nil,
+            paginationCursor: "page:\(state.page)", onLastAppear: onLastAppear, onSelectRoom: onSelectRoom))
+    }
+
+    private func update(_ config: LiveFeedConfiguration) {
         onLastAppear = config.onLastAppear
         onSelectRoom = config.onSelectRoom
         canLoadMore = config.canLoadMore
@@ -166,6 +178,7 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
         let skeletonChanged = config.showsSkeletons != showsSkeletons
             || config.skeletonLabel != skeletonLabel
 
+        lastCardsRevision = config.cardsRevision
         guard itemsChanged || presentationChanged || skeletonChanged else { return }
 
         let previousCount = items.count
@@ -177,7 +190,6 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
             itemByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
             itemIndexByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
         }
-        lastCardsRevision = config.cardsRevision
         coverPresentation = config.coverPresentation
         showsSkeletons = config.showsSkeletons
         skeletonLabel = config.skeletonLabel
@@ -218,6 +230,9 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
     }
 
     override func tearDown() {
+        onLastAppear = {}
+        onSelectRoom = { _ in }
+        collectionView.backgroundView = nil
         geometryTask?.cancel()
         geometryTask = nil
         super.tearDown()
@@ -233,7 +248,7 @@ private final class LiveFeedCollectionViewController: UIKitBaseCollectionViewCon
     }
 
     override func willDisplayItem(at indexPath: IndexPath) {
-        guard isHostActive,
+        guard isHostActive, isHostTabSelected,
               canLoadMore,
               let roomID = roomID(at: indexPath),
               let index = itemIndexByID[roomID] else {
@@ -280,7 +295,7 @@ private extension LiveFeedCollectionViewController {
             handler: { [weak self] cell, _, index in
                 guard let self else { return }
                 cell.configure(
-                    columnWidth: liveColumnWidth,
+                    columnWidth: liveColumnWidth(index),
                     coverPresentation: coverPresentation,
                     accessibilityLabel: index == 0 && !skeletonLabel.isEmpty ? skeletonLabel : nil
                 )
@@ -301,7 +316,7 @@ private extension LiveFeedCollectionViewController {
                     coverURL: item.coverURL,
                     displayOnline: item.displayOnline,
                     liveStatus: item.liveStatus,
-                    columnWidth: liveColumnWidth,
+                    columnWidth: liveColumnWidth(indexPath.item),
                     coverPresentation: coverPresentation
                 )
                 return collectionView.dequeueConfiguredReusableCell(
@@ -324,8 +339,11 @@ private extension LiveFeedCollectionViewController {
         traitCollection: UITraitCollection,
         isSkeleton: Bool
     ) -> NSCollectionLayoutSection {
-        let count = max(1, FeedColumnPolicy.columnCount(.liveGrid, availableWidth: contentWidth))
-        let colWidth = FeedColumnPolicy.columnWidth(
+        let count = columns(for: contentWidth)
+        let colWidth = panes.map {
+            FeedColumnPolicy.columnWidth(availableWidth: max($0.leading, $0.trailing), count: count / 2,
+                                         spacing: UIKitFeedLayoutMetrics.gridColumnSpacing)
+        } ?? FeedColumnPolicy.columnWidth(
             availableWidth: contentWidth,
             count: count,
             spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
@@ -375,17 +393,31 @@ private extension LiveFeedCollectionViewController {
             )
         }
         let item = NSCollectionLayoutItem(layoutSize: itemSize)
-        let group = NSCollectionLayoutGroup.horizontal(
-            layoutSize: groupSize,
-            repeatingSubitem: item,
-            count: count
-        )
-        group.interItemSpacing = .fixed(UIKitFeedLayoutMetrics.gridColumnSpacing)
+        let group: NSCollectionLayoutGroup
+        if let panes {
+            let groups = [panes.leading, panes.trailing].map { width in
+                let size = NSCollectionLayoutSize(widthDimension: .absolute(width), heightDimension: groupSize.heightDimension)
+                let cardWidth = FeedColumnPolicy.columnWidth(
+                    availableWidth: width, count: count / 2, spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
+                )
+                let card = NSCollectionLayoutItem(layoutSize: .init(
+                    widthDimension: .absolute(cardWidth), heightDimension: itemSize.heightDimension
+                ))
+                let side = NSCollectionLayoutGroup.horizontal(layoutSize: size, repeatingSubitem: card, count: count / 2)
+                side.interItemSpacing = .fixed(UIKitFeedLayoutMetrics.gridColumnSpacing)
+                return side
+            }
+            group = .horizontal(layoutSize: groupSize, subitems: groups)
+            group.interItemSpacing = .fixed(panes.gap)
+        } else {
+            group = .horizontal(layoutSize: groupSize, repeatingSubitem: item, count: count)
+            group.interItemSpacing = .fixed(UIKitFeedLayoutMetrics.gridColumnSpacing)
+        }
 
         let section = NSCollectionLayoutSection(group: group)
         section.interGroupSpacing = UIKitFeedLayoutMetrics.gridRowSpacing
         section.contentInsets = NSDirectionalEdgeInsets(
-            top: UIKitFeedLayoutMetrics.topInset,
+            top: UIKitFeedLayoutMetrics.subBarTopInset,
             leading: UIKitFeedLayoutMetrics.horizontalInset,
             bottom: UIKitFeedLayoutMetrics.bottomInset,
             trailing: UIKitFeedLayoutMetrics.horizontalInset
@@ -456,7 +488,7 @@ private extension LiveFeedCollectionViewController {
         }
         return UIKitCoverPipeline.request(
             sources: .singleUnclassified(item.coverURL),
-            drawnBox: coverPresentation.size(width: max(1, liveColumnWidth)),
+            drawnBox: coverPresentation.size(width: max(1, liveColumnWidth(indexPath.item))),
             presentation: coverPresentation,
             scale: traitCollection.displayScale
         )

@@ -1,23 +1,14 @@
 import Observation
-import SwiftUI
 import UIKit
 
 @MainActor
-struct CommentLoadFeedbackView: UIViewRepresentable {
+struct CommentLoadFeedbackView {
     let feedback: CommentLoadFeedback
     let isLoading: Bool
     let isEmpty: Bool
     var hasMore = false
     var showsMoreButton = false
     let retry: () -> Void
-
-    func makeUIView(context: Context) -> UIStackView { UIStackView() }
-    func updateUIView(_ view: UIStackView, context: Context) { populate(view) }
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIStackView, context: Context) -> CGSize? {
-        guard let width = proposal.width else { return nil }
-        return uiView.systemLayoutSizeFitting(CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
-                                              verticalFittingPriority: .fittingSizeLevel)
-    }
 
     func makeView() -> UIView {
         let view = UIStackView()
@@ -26,7 +17,6 @@ struct CommentLoadFeedbackView: UIViewRepresentable {
     }
 
     private func populate(_ stack: UIStackView) {
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         guard isLoading || feedback.failure != nil || isEmpty || hasMore else { return }
         Self.configure(stack, top: 18)
         if isLoading {
@@ -182,72 +172,20 @@ enum CommentListFooter {
     }
 }
 
-struct CommentSheetListHeader: View {
-    let total: Int
-    let sortSelection: CommentSort?
-    let anchors: CommentZoomAnchors
-    let onSelectSort: ((CommentSort) -> Void)?
-    let onClose: () -> Void
-
-    var body: some View {
-        CommentSheetHeaderBar {
-            CommentSectionHeading(total: total)
-        } trailing: {
-            HStack(alignment: .center, spacing: AppSpacing.s) {
-                if let sortSelection, let onSelectSort {
-                    CommentSortBar(selection: sortSelection, onSelect: onSelectSort)
-                }
-                CommentHeaderCircleButton(
-                    systemName: "xmark",
-                    accessibilityLabel: "Close comments",
-                    anchors: anchors,
-                    role: .closeControl,
-                    action: onClose
-                )
-            }
-        }
-    }
-}
-
 struct CommentListRowFingerprint: Hashable, Sendable {
     let upMid: Int?
     let oid: Int
     let type: Int
     let sort: CommentSort
     let lineage: UUID?
+    var composer: CommentComposerUploadOwner.Context? = nil
 }
 
-struct CommentSheetHeaderBar<Leading: View, Trailing: View>: View {
-    @ViewBuilder let leading: () -> Leading
-    @ViewBuilder let trailing: () -> Trailing
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: AppSpacing.s) {
-                leading()
-                Spacer(minLength: 0)
-                trailing()
-            }
-            .padding(.horizontal, AppSpacing.l)
-            .padding(.top, AppSpacing.m)
-            .padding(.bottom, AppSpacing.s)
-            Divider()
-                .opacity(0.35)
-        }
-        .frame(minHeight: 54)
-    }
-}
-
-struct CommentSectionHeading: UIViewRepresentable {
-    let total: Int
-
-    func makeUIView(context: Context) -> UIStackView { Self.makeView(total: total) }
-    func updateUIView(_ row: UIStackView, context: Context) {
+@MainActor
+enum CommentSectionHeading {
+    static func update(_ row: UIStackView, total: Int) {
         (row.arrangedSubviews.last as? UILabel)?.text = FormatUtils.viewCount(total)
         row.arrangedSubviews.last?.isHidden = total <= 0
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIStackView, context: Context) -> CGSize? {
-        uiView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
     }
 
     static func makeView(total: Int) -> UIStackView {
@@ -257,12 +195,12 @@ struct CommentSectionHeading: UIViewRepresentable {
         title.adjustsFontForContentSizeCategory = true
         title.accessibilityTraits = .header
         let count = UILabel()
-        count.text = FormatUtils.viewCount(total)
+        count.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         count.font = .preferredFont(forTextStyle: .caption1)
         count.adjustsFontForContentSizeCategory = true
         count.textColor = .secondaryLabel
-        count.isHidden = total <= 0
         let row = UIStackView(arrangedSubviews: [title, count])
+        update(row, total: total)
         row.alignment = .firstBaseline
         row.spacing = 6
         return row
@@ -308,31 +246,5 @@ final class InlineCommentReplyState {
     func adaptPresentation(isInline: Bool) {
         presentation.cancelPendingAction()
         presentation.isPresented = isInline && target != nil
-    }
-}
-
-struct CommentSheetReplyView: View {
-    let target: CommentThreadTarget
-    let upMid: Int?
-    let anchors: CommentZoomAnchors
-    let onBack: () -> Void
-    let onClose: () -> Void
-    let onAvatarTap: (Int) -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            CommentThreadHeader(isWideLayout: false, anchors: anchors, onBack: onBack, onClose: onClose)
-            CommentThreadView(
-                oid: target.oid,
-                rootComment: target.root,
-                highlightRpid: target.highlightRpid,
-                type: target.type,
-                upMid: upMid,
-                isStandalonePage: false,
-                onAvatarTap: onAvatarTap
-            )
-            .id(target.id)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }

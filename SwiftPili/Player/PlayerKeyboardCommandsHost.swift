@@ -1,5 +1,24 @@
-import SwiftUI
 import UIKit
+
+enum PlayerKeyboardHUD {
+    case seek(delta: TimeInterval, target: TimeInterval)
+    case volume(Double)
+    case mute(Bool)
+
+    @MainActor func post() {
+        let payload: [AnyHashable: Any]
+        switch self {
+        case let .seek(delta, target):
+            payload = ["kind": "seek", "delta": delta, "target": target]
+        case let .volume(value):
+            payload = ["kind": "volume", "value": value]
+        case let .mute(muted):
+            payload = ["kind": "mute", "isMuted": muted]
+        }
+        NotificationCenter.default.post(name: PlayerKeyboardShortcutPolicy.keyboardHUDNotification,
+                                        object: nil, userInfo: payload)
+    }
+}
 
 struct PlayerRightArrowPressStateMachine: Equatable, Sendable {
     static let holdThresholdSeconds: TimeInterval = 0.22
@@ -89,7 +108,6 @@ struct PlayerRightArrowPressStateMachine: Equatable, Sendable {
 }
 
 enum PlayerKeyboardShortcutPolicy {
-    static let playbackRates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     static let seekStepSeconds: TimeInterval = 10
     static let volumeStep: Float = 0.0625
     static let keyboardHUDNotification = Notification.Name("SwiftPili.PlayerKeyboardHUD")
@@ -197,27 +215,20 @@ enum PlayerKeyboardShortcutPolicy {
     static func steppedPlaybackRate(
         from current: Float,
         deltaSteps: Int,
-        supportsPlaybackRate: Bool
+        supportsPlaybackRate: Bool,
+        defaults: UserDefaults = .standard
     ) -> Float? {
         guard supportsPlaybackRate, current.isFinite, deltaSteps != 0 else { return nil }
+        let rates = PlaybackRateOptions.forwardRates(defaults: defaults)
+        guard !rates.isEmpty else { return nil }
         let epsilon: Float = 0.001
+        let extra = Int(min(deltaSteps.magnitude - 1, UInt(rates.count - 1)))
         if deltaSteps > 0 {
-            let next = playbackRates.first { $0 > current + epsilon } ?? playbackRates.last
-            guard let next else { return nil }
-            let targetIndex = min(
-                (playbackRates.firstIndex(of: next) ?? 0) + max(0, deltaSteps - 1),
-                playbackRates.count - 1
-            )
-            return playbackRates[targetIndex]
-        } else {
-            let prev = playbackRates.last { $0 < current - epsilon } ?? playbackRates.first
-            guard let prev else { return nil }
-            let targetIndex = max(
-                (playbackRates.firstIndex(of: prev) ?? 0) - max(0, (-deltaSteps) - 1),
-                0
-            )
-            return playbackRates[targetIndex]
+            guard let next = rates.firstIndex(where: { $0 > current + epsilon }) else { return rates.last }
+            return rates[min(next + extra, rates.count - 1)]
         }
+        guard let previous = rates.lastIndex(where: { $0 < current - epsilon }) else { return rates.first }
+        return rates[max(previous - extra, 0)]
     }
 
     static func clampedVolume(current: Float, delta: Float) -> Float {
@@ -429,6 +440,11 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
     override func willMove(toParent parent: UIViewController?) {
         super.willMove(toParent: parent)
         if parent == nil {
+            if scope == .inline {
+                context = nil
+                pageNavigationActions = nil
+                if isFirstResponder { resignFirstResponder() }
+            }
             cancelRightArrowHoldIfNeeded()
             cancelFocusRecoveryMonitor()
             detachAncestorEscapeCommand()
@@ -795,8 +811,10 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
     }
 
     private func syncAncestorEscapeAttachment() {
+        // The zero-size fullscreen mount is not on the detail content's responder chain.
+        let ancestor = parent is PlayerFullscreenHostCoordinator ? parent?.parent : parent
         guard isEligibleIgnoringModal,
-              let targetHost = parent,
+              let targetHost = ancestor,
               !(targetHost is PlayerFullscreenHostController) else {
             detachAncestorEscapeCommand()
             return
@@ -1029,14 +1047,6 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
 
     // MARK: - Actions
 
-    private static func postKeyboardHUD(_ userInfo: [AnyHashable: Any]) {
-        NotificationCenter.default.post(
-            name: PlayerKeyboardShortcutPolicy.keyboardHUDNotification,
-            object: nil,
-            userInfo: userInfo
-        )
-    }
-
     @objc private func handleTogglePlayPause() {
         PlayerViewModel.shared.togglePlayPause()
     }
@@ -1057,11 +1067,7 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
             return
         }
         player.seek(to: target)
-        Self.postKeyboardHUD([
-            "kind": "seek",
-            "delta": Double(delta),
-            "target": Double(target),
-        ])
+        PlayerKeyboardHUD.seek(delta: delta, target: target).post()
     }
 
     @objc private func handleVolumeUp() {
@@ -1078,10 +1084,7 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
             player.setMute(.userMute, false)
         }
         let next = SystemVolumeController.shared.stepVolume(by: delta)
-        Self.postKeyboardHUD([
-            "kind": "volume",
-            "value": Double(next),
-        ])
+        PlayerKeyboardHUD.volume(Double(next)).post()
     }
 
     @objc private func handleToggleFullscreen() {
@@ -1100,10 +1103,7 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
         let player = PlayerViewModel.shared
         let next = !player.muteAuthority.holds(.userMute)
         player.setMute(.userMute, next)
-        Self.postKeyboardHUD([
-            "kind": "mute",
-            "isMuted": next,
-        ])
+        PlayerKeyboardHUD.mute(next).post()
     }
 
     @objc private func handlePreviousItem() {
@@ -1174,52 +1174,5 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
                 coordinator?.goBack()
             }
         }
-    }
-}
-
-struct PlayerKeyboardCommandsHostMount: UIViewControllerRepresentable {
-    let presentationContext: PlayerScreenPresentationContext?
-    let coordinator: AppCoordinator
-    let isFullscreenPresentationActive: Bool
-    var pageNavigationActions: PlayerPageNavigationActions? = nil
-
-    func makeUIViewController(context _: Context) -> PlayerKeyboardCommandsViewController {
-        PlayerKeyboardCommandsViewController(
-            scope: .inline,
-            context: presentationContext,
-            coordinator: coordinator,
-            isFullscreenPresentationActive: isFullscreenPresentationActive,
-            pageNavigationActions: pageNavigationActions
-        )
-    }
-
-    func updateUIViewController(
-        _ controller: PlayerKeyboardCommandsViewController,
-        context _: Context
-    ) {
-        controller.update(
-            context: presentationContext,
-            coordinator: coordinator,
-            isFullscreenPresentationActive: isFullscreenPresentationActive,
-            pageNavigationActions: pageNavigationActions
-        )
-    }
-}
-
-struct PlayerKeyboardCommandsHost: View {
-    let context: PlayerScreenPresentationContext?
-    let coordinator: AppCoordinator
-    let isFullscreenPresentationActive: Bool
-    var pageNavigationActions: PlayerPageNavigationActions? = nil
-
-    var body: some View {
-        PlayerKeyboardCommandsHostMount(
-            presentationContext: context,
-            coordinator: coordinator,
-            isFullscreenPresentationActive: isFullscreenPresentationActive,
-            pageNavigationActions: pageNavigationActions
-        )
-        .frame(width: 0, height: 0)
-        .allowsHitTesting(false)
     }
 }

@@ -99,6 +99,7 @@
 "History" = "History";
 "Home" = "Home";
 "Homepage Layout" = "Homepage Layout";
+"Show Large First Video Card" = "Show Large First Video Card";
 "Layout" = "Layout";
 "Import" = "Import";
 "Import Cookies" = "Import Cookies";
@@ -282,6 +283,11 @@
 "Removed from Watch Later" = "Removed from Watch Later";
 "Watch Later failed: %@" = "Watch Later failed: %@";
 "When Playback Ends" = "When Playback Ends";
+"Playback Speed Options" = "Playback Speed Options";
+"Minimum Speed" = "Minimum Speed";
+"Maximum Speed" = "Maximum Speed";
+"Show Reverse Playback" = "Show Reverse Playback";
+"Reverse Playback" = "Reverse Playback";
 "Wi-Fi Quality" = "Wi-Fi Quality";
 "Write a comment..." = "Write a comment...";
 "Zoom to Fill" = "Zoom to Fill";
@@ -2350,3 +2356,10 @@
 "Deleted moments cannot be recovered." = "Deleted moments cannot be recovered.";
 "Locating comment…" = "Locating comment…";
 "Target reply is unavailable" = "Target reply is unavailable";
+"Crop Avatar" = "Crop Avatar";
+"Choose" = "Choose";
+"Check Visibility" = "Check Visibility";
+"Comment tools are unavailable. Enable them in Settings to check visibility." = "Comment tools are unavailable. Enable them in Settings to check visibility.";
+"Checking comment visibility…" = "Checking comment visibility…";
+"Visibility check failed" = "Visibility check failed";
+"Reply posted, couldn't refresh list" = "Reply posted, couldn't refresh list";

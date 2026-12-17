@@ -1,11 +1,10 @@
-import SwiftUI
 import UIKit
 
 enum PlayerAmbientPolicy {
     static let analysisBox = CGSize(width: 64, height: 36)
     static let blurRadius: CGFloat = 7.5
     static let saturation: Double = 1.14
-    static let groundColor = Color(white: 0.035)
+    static let groundColor = UIColor(white: 0.035, alpha: 1)
     static let crossFadeDuration: Double = 0.65
 
     static func unifiedOpacity(isIncreasedContrast: Bool) -> Double {
@@ -59,131 +58,11 @@ enum PlayerAmbientPolicy {
     }
 }
 
-struct PlayerAmbientBackdrop: View {
-    let source: PlayerAmbientSource
-    var isPortraitImmersive = false
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @State private var isAppForeground = UIApplication.shared.applicationState != .background
-
-    var body: some View {
-        GeometryReader { proxy in
-            let size = proxy.size
-            let effectiveOpacity = isPortraitImmersive
-                ? PlayerAmbientPolicy.storyImmersiveOpacity(isIncreasedContrast: contrast == .increased)
-                : PlayerAmbientPolicy.unifiedOpacity(isIncreasedContrast: contrast == .increased)
-            let maskStops: [Gradient.Stop] = isPortraitImmersive
-                ? [
-                    .init(color: .white, location: 0.0),
-                    .init(color: .white.opacity(0.96), location: 0.75),
-                    .init(color: .white.opacity(0.86), location: 1.0)
-                ]
-                : [
-                    .init(color: .white, location: 0.0),
-                    .init(color: .white.opacity(0.92), location: 0.68),
-                    .init(color: .white.opacity(0.58), location: 0.92),
-                    .init(color: .white.opacity(0.32), location: 1.0)
-                ]
-            ZStack {
-                PlayerAmbientPolicy.groundColor
-                if isAppForeground, !reduceTransparency {
-                    ZStack {
-                        PlayerAmbientArtworkView(source: source)
-                            .blur(radius: PlayerAmbientPolicy.blurRadius, opaque: true)
-                            .saturation(PlayerAmbientPolicy.saturation)
-                            .scaleEffect(
-                                PlayerAmbientPolicy.scale(
-                                    from: PlayerAmbientPolicy.analysisBox,
-                                    toCover: size
-                                )
-                            )
-                            .frame(width: size.width, height: size.height)
-                            .clipped()
-                        AmbientLiveLayerView()
-                            .frame(width: size.width, height: size.height)
-                    }
-                    .mask(
-                        RadialGradient(
-                            stops: maskStops,
-                            center: .center,
-                            startRadius: 16,
-                            endRadius: max(size.width, size.height) * 0.66
-                        )
-                    )
-                    .opacity(effectiveOpacity)
-                }
-            }
-            .frame(width: size.width, height: size.height)
-        }
-        .clipped()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            isAppForeground = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            isAppForeground = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            isAppForeground = false
-        }
-    }
-}
-
-struct PlayerFullscreenAmbientBackdrop: View {
-    let player: PlayerViewModel
-    var isPortraitImmersive = false
-    var fallbackCoverURL: String? = nil
-
-    var body: some View {
-        if let source = sourceForDisplay {
-            PlayerAmbientBackdrop(
-                source: source,
-                isPortraitImmersive: isPortraitImmersive
-            )
-        }
-    }
-
-    private var sourceForDisplay: PlayerAmbientSource? {
-        guard let lease = player.currentOwnerLease,
-              player.isAmbientVideoLoaded(for: lease),
-              player.ambientModeEnabled,
-              ExperimentalSettingsPolicy.isAllowed(.ambient),
-              (player.mode == .vod
-                || player.mode == .live
-                || (isPortraitImmersive && player.mode == .offline)) else { return nil }
-        if let source = player.ambientSource,
-           PlayerAmbientPolicy.isEligible(
-               mode: player.mode,
-               isEnabled: player.ambientModeEnabled,
-               hasSource: true
-           ) {
-            return source
-        }
-        let cover = player.ambientCoverURL ?? fallbackCoverURL
-        return PlayerAmbientSource(
-            artwork: PlayerAmbientArtwork(url: cover ?? "ambient://live-frame"),
-            fallbackCover: cover
-        )
-    }
-}
-
-struct OutgoingRouteStillView: View {
-    let image: UIImage
-    let height: CGFloat
-
-    var body: some View {
-        Color.black
-            .overlay {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-            }
-            .frame(height: height)
-            .frame(maxWidth: .infinity)
-            .clipped()
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+extension PlayerAmbientArtworkView {
+    func showBackdrop(source: PlayerAmbientSource?, style: Style, animateChanges: Bool,
+                      reduceTransparency: Bool, increasedContrast: Bool, reduceMotion: Bool) {
+        configure(source: reduceTransparency ? nil : source, style: style,
+                  increasedContrast: increasedContrast, reduceMotion: reduceMotion || !animateChanges)
     }
 }
 
@@ -263,101 +142,5 @@ enum PlayerDanmakuPicture {
         }
         let portrait = portraitHint ?? isPortraitContent
         return portrait ? CGSize(width: 9, height: 16) : CGSize(width: 16, height: 9)
-    }
-}
-
-struct DanmakuSymbolIcon: View {
-    static let activeSymbolName = "bubble.left.and.text.bubble.right.fill"
-    static let inactiveSymbolName = "bubble.left.and.text.bubble.right"
-
-    let isOn: Bool
-    var fontSize: CGFloat = 13.2
-    var matchesSubheadlineCapsuleMetrics = false
-    var activeColor: Color = .biliAccent
-    var inactiveColor: Color = .white.opacity(0.90)
-
-    var body: some View {
-        if matchesSubheadlineCapsuleMetrics {
-            Image(systemName: "captions.bubble")
-                .font(.subheadline.weight(.semibold))
-                .hidden()
-                .overlay {
-                    renderedGlyph
-                }
-        } else {
-            renderedGlyph
-        }
-    }
-
-    @ViewBuilder
-    private var renderedGlyph: some View {
-        if isOn {
-            Image(systemName: Self.activeSymbolName)
-                .font(.system(size: fontSize, weight: .semibold))
-                .foregroundStyle(activeColor)
-        } else {
-            let slashSpan = fontSize * 1.34
-            Image(systemName: Self.inactiveSymbolName)
-                .font(.system(size: fontSize, weight: .medium))
-                .foregroundStyle(inactiveColor)
-                .compositingGroup()
-                .mask {
-                    ZStack {
-                        Rectangle()
-                            .fill(.white)
-                            .padding(-4)
-                        Capsule()
-                            .fill(.black)
-                            .frame(width: slashSpan * 1.06, height: max(2.8, fontSize * 0.21))
-                            .rotationEffect(.degrees(-42))
-                    }
-                    .compositingGroup()
-                    .luminanceToAlpha()
-                }
-                .overlay {
-                    Capsule()
-                        .fill(inactiveColor)
-                        .frame(width: slashSpan, height: max(1.35, fontSize * 0.105))
-                        .rotationEffect(.degrees(-42))
-                }
-        }
-    }
-}
-
-struct PlayerDanmakuOverlay: View {
-    let player: PlayerViewModel
-    var topSafeInset: CGFloat = 0
-
-    static func topInsetViewportHeight(totalHeight: CGFloat, topSafeInset: CGFloat) -> CGFloat {
-        let clampedTop = min(max(0, topSafeInset), max(0, totalHeight - 1))
-        return max(0, totalHeight - clampedTop)
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            let clampedTop = min(max(0, topSafeInset), max(0, proxy.size.height - 1))
-            let safeHeight = Self.topInsetViewportHeight(
-                totalHeight: proxy.size.height,
-                topSafeInset: clampedTop
-            )
-            let fullPicture = PlayerDanmakuPicture.rect(
-                in: proxy.size,
-                scaleMode: player.scaleMode,
-                resolution: player.videoResolution,
-                isPortraitContent: player.isPortraitContent,
-                portraitHint: player.danmakuPortraitHint
-            )
-            let shiftedPicture = clampedTop > 0
-                ? fullPicture.offsetBy(dx: 0, dy: -clampedTop)
-                : fullPicture
-            DanmakuOverlayView(
-                scaleMode: player.scaleMode,
-                picture: shiftedPicture
-            )
-            .frame(width: proxy.size.width, height: safeHeight)
-            .offset(y: clampedTop)
-            .allowsHitTesting(false)
-        }
-        .allowsHitTesting(false)
     }
 }

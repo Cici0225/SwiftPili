@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import Observation
-import SwiftUI
+import UIKit
 
 enum MiniPlayerEdge: String, CaseIterable, Equatable, Sendable {
     case top
@@ -108,6 +108,8 @@ final class InAppMiniPlayerState {
     private var isInitialized = false
 
     private(set) var activeSession: InAppMiniPlayerSession?
+    // A new presentation can reuse the same playback lease. Metadata edits do not restart it.
+    private(set) var activationID: UInt64 = 0
     @ObservationIgnored
     var returnHandoff: MiniPlayerReturnHandoff?
     var dockPosition: MiniPlayerDockPosition = .bottomTrailing {
@@ -156,6 +158,7 @@ final class InAppMiniPlayerState {
 
     func activate(_ session: InAppMiniPlayerSession) {
         returnHandoff = nil
+        activationID &+= 1
         activeSession = session
     }
 
@@ -257,6 +260,42 @@ final class InAppMiniPlayerState {
     }
 }
 
+enum MiniPlayerCardDrag {
+    case idle
+    case dragging(CGSize)
+    case cancelled
+    case swiping(CGSize)
+
+    var isDragging: Bool {
+        if case .dragging = self { return true }
+        return false
+    }
+
+    var offset: CGSize {
+        switch self {
+        case .dragging(let translation), .swiping(let translation): translation
+        case .idle, .cancelled: .zero
+        }
+    }
+
+    mutating func update(_ translation: CGSize) {
+        // Translations after a resize still originate in the old coordinate space.
+        switch self {
+        case .idle, .dragging: self = .dragging(translation)
+        case .cancelled, .swiping: break
+        }
+    }
+
+    @MainActor
+    static func predictedEndTranslation(_ translation: CGSize, velocity: CGPoint) -> CGSize {
+        // UIKit reports points/second; resolveRelease expects an undamped end translation.
+        let rate = UIScrollView.DecelerationRate.normal.rawValue
+        let seconds = rate / (1 - rate) / 1000
+        return CGSize(width: translation.width + velocity.x * seconds,
+                      height: translation.height + velocity.y * seconds)
+    }
+}
+
 enum InAppMiniPlayerLayoutPolicy {
     static let cornerRadius: CGFloat = 14
     static let phoneHorizontalSize = CGSize(width: 196, height: 110)
@@ -330,7 +369,7 @@ enum InAppMiniPlayerLayoutPolicy {
     static func safeCenterBounds(
         cardSize: CGSize,
         containerSize: CGSize,
-        safeArea: EdgeInsets,
+        safeArea: NSDirectionalEdgeInsets,
         topBarClearance: CGFloat,
         bottomBarClearance: CGFloat,
         horizontalMargin: CGFloat
@@ -348,14 +387,40 @@ enum InAppMiniPlayerLayoutPolicy {
         return SafeCenterBounds(minX: minX, maxX: maxX, minY: minY, maxY: maxY)
     }
 
+    static func fittingCard(_ card: CGSize, usable: CGRect, division: CGRect?) -> CGSize {
+        guard let division, usable.intersects(division), card.width > 0, card.height > 0 else { return card }
+        let vertical = division.height > division.width
+        let width = vertical ? max(division.minX - usable.minX, usable.maxX - division.maxX) : usable.width
+        let height = vertical ? usable.height : max(division.minY - usable.minY, usable.maxY - division.maxY)
+        let scale = min(1, width / card.width, height / card.height)
+        guard scale > 0, scale < 1 else { return card }
+        return CGSize(width: floor(card.width * scale), height: floor(card.height * scale))
+    }
+
+    static func avoidingDivision(_ center: CGPoint, division: CGRect?, cardSize: CGSize,
+                                 limits: SafeCenterBounds) -> CGPoint {
+        guard let division, !division.isEmpty else { return center }
+        let vertical = division.height > division.width
+        let half = (vertical ? cardSize.width : cardSize.height) / 2
+        let start = (vertical ? division.minX : division.minY) - half
+        let end = (vertical ? division.maxX : division.maxY) + half
+        let position = vertical ? center.x : center.y
+        guard position > start, position < end else { return center }
+        let range = vertical ? limits.minX...limits.maxX : limits.minY...limits.maxY
+        let valid = [start, end].filter { range.contains($0) }
+        guard let nearest = valid.min(by: { abs($0 - position) < abs($1 - position) }) else { return center }
+        return vertical ? CGPoint(x: nearest, y: center.y) : CGPoint(x: center.x, y: nearest)
+    }
+
     static func anchorCenter(
         for dock: MiniPlayerDockPosition,
         cardSize: CGSize,
         containerSize: CGSize,
-        safeArea: EdgeInsets,
+        safeArea: NSDirectionalEdgeInsets,
         topBarClearance: CGFloat,
         bottomBarClearance: CGFloat,
-        horizontalMargin: CGFloat
+        horizontalMargin: CGFloat,
+        division: CGRect? = nil
     ) -> CGPoint {
         let bounds = safeCenterBounds(
             cardSize: cardSize,
@@ -367,16 +432,17 @@ enum InAppMiniPlayerLayoutPolicy {
         )
         let t = dock.progress.isFinite ? min(max(dock.progress, 0), 1) : 1
 
-        switch dock.edge {
+        let center: CGPoint = switch dock.edge {
         case .leading:
-            return CGPoint(x: bounds.minX, y: bounds.minY + bounds.verticalSpan * t)
+            CGPoint(x: bounds.minX, y: bounds.minY + bounds.verticalSpan * t)
         case .trailing:
-            return CGPoint(x: bounds.maxX, y: bounds.minY + bounds.verticalSpan * t)
+            CGPoint(x: bounds.maxX, y: bounds.minY + bounds.verticalSpan * t)
         case .top:
-            return CGPoint(x: bounds.minX + bounds.horizontalSpan * t, y: bounds.minY)
+            CGPoint(x: bounds.minX + bounds.horizontalSpan * t, y: bounds.minY)
         case .bottom:
-            return CGPoint(x: bounds.minX + bounds.horizontalSpan * t, y: bounds.maxY)
+            CGPoint(x: bounds.minX + bounds.horizontalSpan * t, y: bounds.maxY)
         }
+        return avoidingDivision(center, division: division, cardSize: cardSize, limits: bounds)
     }
 
     static func dismissProgress(
@@ -404,7 +470,7 @@ enum InAppMiniPlayerLayoutPolicy {
         predictedEndTranslation: CGSize,
         cardSize: CGSize,
         containerSize: CGSize,
-        safeArea: EdgeInsets,
+        safeArea: NSDirectionalEdgeInsets,
         topBarClearance: CGFloat,
         bottomBarClearance: CGFloat,
         horizontalMargin: CGFloat,

@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
+import UIKit
 import UniformTypeIdentifiers
 @testable import SwiftPili
 
@@ -144,6 +145,81 @@ struct GIFHapticsAndAmbientPolishTests {
     }
 
     // MARK: - 2. CinematicBackdrop Seamless Decay Envelope
+
+    @Test("Ambient image processing fills the analysis box for both orientations")
+    func ambientAnalysisBox() throws {
+        let processor = AmbientImageProcessor(tile: nil, radius: 7.5)
+        for (width, height) in [(160, 90), (36, 64), (8, 8)] {
+            let input = try Self.makeSolidCGImage(width: width, height: height, red: 1, green: 0, blue: 0)
+            let result = try #require(processor.render(input))
+            #expect(result.width == 64)
+            #expect(result.height == 36)
+        }
+        #expect(processor.identifier != AmbientImageProcessor(tile: nil, radius: 2).identifier)
+    }
+
+    @MainActor @Test("Ambient live layer clears on removal and cannot restart after dismantle")
+    func ambientLiveLifetime() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let view = PlayerAmbientArtworkView(frame: window.bounds)
+        let source = PlayerAmbientSource(artwork: .init(url: "ambient://live-frame"), fallbackCover: nil)
+        func configure(_ next: PlayerAmbientSource?) {
+            view.configure(source: next, style: .fullscreen(portrait: true), increasedContrast: false, reduceMotion: true)
+            view.layoutIfNeeded()
+        }
+        configure(source)
+        let content = try #require(view.subviews.first)
+        #expect(content.isHidden)
+        window.addSubview(view)
+        let live = try #require(content.subviews.compactMap { $0 as? AmbientLiveLayerHostView }.first)
+        let frame = try Self.makeSolidCGImage(width: 8, height: 8, red: 0, green: 1, blue: 0)
+        live.apply(frame: frame, animated: true)
+        #expect(live.layer.contents != nil)
+        #expect(live.layer.animation(forKey: "ambientFade") == nil)
+        view.removeFromSuperview()
+        #expect(live.layer.contents == nil)
+        #expect(live.superview == nil)
+        window.addSubview(view)
+        #expect(live.window === window)
+        configure(nil)
+        #expect(live.window == nil)
+        configure(source)
+        #expect(live.window === window)
+        view.detach()
+        configure(source)
+        #expect(content.isHidden)
+        #expect(live.window == nil)
+    }
+
+    @MainActor @Test("Cinematic mask follows resizing and is removed when switching to fullscreen")
+    func ambientMaskAndContrast() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let view = PlayerAmbientArtworkView(frame: window.bounds)
+        window.addSubview(view)
+        defer { view.detach() }
+        let source = PlayerAmbientSource(artwork: .init(url: "ambient://live-frame"), fallbackCover: nil)
+        let content = try #require(view.subviews.first)
+        let radial = try #require(content.layer.mask as? CAGradientLayer)
+        view.configure(source: source, style: .cinematic(safeTop: 54, playerHeight: 230),
+                       increasedContrast: false, reduceMotion: false)
+        for size in [window.bounds.size, CGSize(width: 844, height: 390)] {
+            view.frame.size = size
+            view.layoutIfNeeded()
+            let envelope = CinematicBackdropEnvelope.make(for: size, safeTop: 54, inlinePlayerHeight: 230)
+            let vertical = try #require(radial.mask as? CAGradientLayer)
+            #expect(Self.approxEqual(content.bounds.height, envelope.height))
+            #expect(Self.approxEqual(radial.startPoint.y, envelope.playerCenterFraction))
+            #expect(vertical.locations == envelope.verticalStops.map { NSNumber(value: $0.location) })
+            #expect(radial.locations == envelope.radialStops.map { NSNumber(value: $0.location) })
+        }
+        for portrait in [false, true] {
+            view.configure(source: source, style: .fullscreen(portrait: portrait), increasedContrast: true, reduceMotion: true)
+            view.layoutIfNeeded()
+            #expect(radial.mask == nil)
+            #expect(content.frame == view.bounds)
+            #expect(Self.approxEqual(content.alpha, portrait ? 0.68 : 0.22))
+        }
+    }
 
     @Test("CinematicBackdropEnvelope decays monotonically below player and reaches zero smoothly at bottom")
     func cinematicBackdropEnvelopeMonotonicDecayAndZeroBottom() {

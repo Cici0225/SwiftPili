@@ -1,7 +1,5 @@
 import Foundation
 import Observation
-import SwiftUI
-import UniformTypeIdentifiers
 
 // MARK: - Persisted Rule Models
 
@@ -130,22 +128,6 @@ struct LocalContentFilterImportSummary: Equatable, Sendable {
 
     var totalAdded: Int {
         addedUPs + addedVideos + addedTitleKeywords + addedCommentKeywords
-    }
-}
-
-struct LocalContentFilterDocument: FileDocument, Sendable {
-    static let readableContentTypes: [UTType] = [.json]
-
-    let data: Data
-
-    init(data: Data) { self.data = data }
-
-    init(configuration: ReadConfiguration) throws {
-        data = configuration.file.regularFileContents ?? Data()
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
     }
 }
 

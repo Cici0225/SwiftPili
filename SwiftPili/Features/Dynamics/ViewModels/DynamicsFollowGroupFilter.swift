@@ -37,6 +37,8 @@ final class DynamicsFollowGroupStore {
 
     @ObservationIgnored private var memberCache: [Int: Set<Int>] = [:]
     @ObservationIgnored private var loadedAccountIdentity: UInt64?
+    @ObservationIgnored private var selectionRevision: UInt64 = 0
+    @ObservationIgnored private var appliedTag: RelationTag?
 
     var activeMemberMIDs: Set<Int>? {
         guard let selectedTag else { return nil }
@@ -52,6 +54,8 @@ final class DynamicsFollowGroupStore {
     }
 
     func reset() {
+        selectionRevision &+= 1
+        appliedTag = nil
         tags = []
         selectedTag = nil
         memberCache = [:]
@@ -83,34 +87,52 @@ final class DynamicsFollowGroupStore {
         }
     }
 
-    func selectTag(_ tag: RelationTag?) async -> Set<Int>? {
-        guard let tag else {
-            selectedTag = nil
-            return nil
-        }
+    func selectTag(
+        _ tag: RelationTag?,
+        fetch: @MainActor (Int, Int) async throws -> [Int] = { id, page in
+            try await UserAPI.getRelationTagMembers(tagid: id, pn: page, ps: 50).map(\.mid)
+        },
+        apply: (Set<Int>?) -> Void
+    ) async {
+        selectionRevision &+= 1
+        let revision = selectionRevision
+        let identity = AccountManager.shared.identityRevision
         selectedTag = tag
+        isLoadingMembers = false
+        guard let tag else {
+            appliedTag = nil
+            apply(nil)
+            return
+        }
         if let cached = memberCache[tag.tagid] {
-            return cached
+            appliedTag = tag
+            apply(cached)
+            return
         }
         isLoadingMembers = true
-        defer { isLoadingMembers = false }
+        defer {
+            if selectionRevision == revision {
+                isLoadingMembers = false
+                selectedTag = appliedTag
+            }
+        }
 
         var collected: Set<Int> = []
         let maxPages = 5
         for page in 1 ... maxPages {
             do {
-                let members = try await UserAPI.getRelationTagMembers(tagid: tag.tagid, pn: page, ps: 50)
-                if members.isEmpty { break }
-                for member in members {
-                    collected.insert(member.mid)
-                }
+                let members = try await fetch(tag.tagid, page)
+                guard selectionRevision == revision, AccountManager.shared.identityRevision == identity,
+                      !Task.isCancelled else { return }
+                collected.formUnion(members)
                 if members.count < 50 { break }
             } catch {
                 PlayerLog.log("[DynamicsFollowGroup] load members for tag \(tag.tagid) page \(page) failed: \(error)")
-                break
+                return
             }
         }
         memberCache[tag.tagid] = collected
-        return selectedTag?.tagid == tag.tagid ? collected : nil
+        appliedTag = tag
+        apply(collected)
     }
 }

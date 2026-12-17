@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import os
 import Testing
+import UIKit
 @testable import SwiftPili
 
 @Suite("Track 7: High-Energy Progress Bar & AI Video Summary")
@@ -165,17 +166,40 @@ struct Track7HighEnergyAndAISummaryTests {
     @Test("HighEnergyCurveShape builds a non-empty bounded path for valid points")
     func highEnergyCurveShapeBounds() {
         let emptyShape = HighEnergyCurveShape(points: [0.5])
-        #expect(emptyShape.path(in: CGRect(x: 0, y: 0, width: 200, height: 18)).isEmpty)
+        #expect(emptyShape.stroke(in: CGRect(x: 0, y: 0, width: 200, height: 18)).isEmpty)
 
         let shape = HighEnergyCurveShape(points: [0.0, 0.25, 1.0, 0.4, 0.0])
         let rect = CGRect(x: 0, y: 0, width: 200, height: 18)
-        let path = shape.path(in: rect)
+        let path = shape.fill(in: rect, stroke: shape.stroke(in: rect))
         #expect(!path.isEmpty)
-        let bounds = path.boundingRect
+        let bounds = path.boundingBoxOfPath
         #expect(bounds.minX >= rect.minX - 0.5)
         #expect(bounds.maxX <= rect.maxX + 0.5)
         #expect(bounds.minY >= rect.minY - 0.5)
         #expect(bounds.maxY <= rect.maxY + 0.5)
+    }
+
+    @MainActor @Test func nativeCurveScrubsResizesAndClearsReusedContent() throws {
+        let view = HighEnergyCurveView(frame: CGRect(x: 0, y: 0, width: 200, height: 16))
+        let points: [CGFloat] = [0.2, 1, 0.4]
+        view.configure(points: points, playedWidth: 50, showsStroke: true, accent: .red)
+        view.layoutIfNeeded()
+        let fill = try #require(view.layer.sublayers?.compactMap { $0 as? CAGradientLayer }.first)
+        let mask = try #require(fill.mask as? CAShapeLayer)
+        let path = try #require(mask.path)
+        #expect(fill.locations == [0, 0.25, 0.25, 1])
+        #expect(!view.isUserInteractionEnabled && view.accessibilityElementsHidden)
+        view.configure(points: points, playedWidth: 220, showsStroke: false, accent: .blue)
+        view.layoutIfNeeded()
+        #expect(fill.locations == [0, 1, 1, 1])
+        #expect(mask.path === path)
+        view.bounds.size.width = 300
+        view.layoutIfNeeded()
+        #expect(mask.path?.boundingBoxOfPath.width == 300)
+        view.configure(points: [], playedWidth: .nan, showsStroke: true, accent: .red)
+        view.layoutIfNeeded()
+        #expect(mask.path?.isEmpty == true)
+        #expect(fill.locations == [0, 0, 0, 1])
     }
 
     // MARK: - AI Video Summary Response Decoding

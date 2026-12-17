@@ -1,11 +1,185 @@
 import Foundation
 import os
 import Testing
+import UIKit
 @testable import SwiftPili
 
 @Suite("Track10InteractiveSteinVideo")
 @MainActor
 struct Track10InteractiveSteinVideoTests {
+
+    private func display(_ question: SteinEdgeInfo.Question, generation: UInt64 = 1,
+                         immersive: Bool = false) -> InteractiveChoiceDisplay {
+        .init(generation: generation, edgeID: 1, question: question, choices: question.choices ?? [],
+              variables: [.init(id: "hp", name: "HP", value: 10)], countdown: true, awaitingEnd: true,
+              canvas: CGSize(width: 1920, height: 1080), scaleMode: .fit, resolution: "1920x1080",
+              portrait: false, portraitHint: nil, fullscreen: true, immersive: immersive,
+              layout: .init(pillTopPadding: 8, pillTrailingPadding: 12, stackedLeadingPadding: 16,
+                            stackedTrailingPadding: 16, stackedBottomPadding: 32))
+    }
+
+    @Test func hiddenChoiceViewTracksOnlyAttachedPlaybackOwner() async {
+        let clock = PlaybackClockState()
+        let session = PlayerSessionState()
+        let ownership = PlayerRouteOwnershipCoordinator()
+        let owner = ownership.claimOwnership(owner: "story").lease
+        let story = InteractiveVideoController()
+        let question = SteinEdgeInfo.Question(id: 1, startTimeR: 1000, choices: [.init(id: 2, cid: 102, option: "Next")])
+        let edge = SteinEdgeInfo(edgeId: 1, edges: .init(questions: [question]))
+        story.configureSessionForTesting(aid: 8000, cid: 101, ownerLease: owner, edge: edge)
+        session.currentAid = 8000
+        clock.duration = 10
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        let view = InteractiveChoiceView(frame: window.bounds)
+        view.isHidden = true
+        view.bindPlayback(clock: clock, session: session, ownership: ownership, owner: owner, story: story)
+        window.addSubview(view)
+        await Task.yield()
+        clock.mediaTime = 2
+        await Task.yield()
+        #expect(story.activeQuestion == question)
+        clock.mediaTime = 0
+        view.removeFromSuperview()
+        await Task.yield()
+        #expect(story.activeQuestion == question)
+        window.addSubview(view)
+        await Task.yield()
+        #expect(story.activeQuestion == nil)
+        clock.mediaTime = 2
+        ownership.claimOwnership(owner: "another")
+        await Task.yield()
+        #expect(story.activeQuestion == nil)
+        view.unbindPlayback()
+        story.reset()
+    }
+
+    @Test func narrowCanvasAvoidsTreeAndLongListScrollsFromGaps() throws {
+        let view = InteractiveChoiceView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        let canvas = SteinEdgeInfo.Question(id: 1, type: 2, title: String(repeating: "Question ", count: 10),
+                                           choices: [.init(id: 2, cid: 200, option: "Next", x: 900, y: 800)])
+        view.configure(display(canvas), progress: 1, remaining: 5, reduceMotion: true)
+        view.layoutIfNeeded()
+        let header = try #require(view.subviews.first { $0.accessibilityIdentifier == "player.interactiveQuestion" })
+        let tree = try #require(view.subviews.first { $0.accessibilityIdentifier == "player.storyTreeButton" })
+        #expect(!header.frame.intersects(tree.frame))
+        #expect(view.bounds.contains(header.frame))
+        let choices = (1...10).map { SteinEdgeInfo.Choice(id: $0, cid: $0, option: "Next") }
+        view.configure(display(.init(id: 2, choices: choices)), progress: 1, remaining: 5, reduceMotion: true)
+        view.layoutIfNeeded()
+        let scroll = try #require(view.buttons.first?.superview as? UIScrollView)
+        let gap = scroll.convert(CGPoint(x: scroll.bounds.midX, y: 48), to: view)
+        #expect(scroll.isScrollEnabled)
+        #expect(view.hitTest(gap, with: nil) === scroll)
+    }
+
+    @Test func canvasChoiceTracksPictureAndPassesThroughEmptySpace() throws {
+        let view = InteractiveChoiceView(frame: CGRect(x: 0, y: 0, width: 360, height: 640))
+        let state = display(.init(id: 1, type: 2, choices: [
+            .init(id: 2, cid: 200, option: "Top left", x: -120, y: -50),
+            .init(id: 3, cid: 300, option: "Bottom right", x: 2200, y: 1500)
+        ]))
+        view.configure(state, progress: 1, remaining: 5, reduceMotion: true)
+        for size in [CGSize(width: 360, height: 640), CGSize(width: 880, height: 320)] {
+            view.frame.size = size
+            view.layoutIfNeeded()
+            let picture = PlayerDanmakuPicture.rect(in: size, scaleMode: .fit, resolution: "1920x1080", isPortraitContent: false)
+            #expect(view.buttons.count == 2)
+            for button in view.buttons {
+                let rect = button.convert(button.bounds, to: view)
+                #expect(picture.contains(rect))
+                #expect(view.hitTest(CGPoint(x: rect.midX, y: rect.midY), with: nil) === button)
+            }
+            #expect(view.hitTest(CGPoint(x: size.width / 2, y: size.height / 2), with: nil) == nil)
+        }
+    }
+
+    @Test func choiceGridKeepsButtonsOnTicksAndRejectsRetiredControls() throws {
+        let view = InteractiveChoiceView(frame: CGRect(x: 0, y: 0, width: 420, height: 600))
+        let question = SteinEdgeInfo.Question(id: 1, title: "Which?", choices: [
+            .init(id: 2, cid: 200, option: "Left"), .init(id: 3, cid: 300, option: "Right"),
+            .init(id: 4, cid: 400, option: "Below")
+        ])
+        var choices: [Int] = []
+        view.onChoice = { choices.append($0.id) }
+        view.configure(display(question), progress: 1, remaining: 5, reduceMotion: true)
+        view.layoutIfNeeded()
+        let first = try #require(view.buttons.first)
+        #expect(first.frame.minY == view.buttons[1].frame.minY)
+        #expect(first.frame.maxY < view.buttons[2].frame.minY)
+        view.configure(display(question), progress: 0.6, remaining: 3, reduceMotion: true)
+        #expect(first === view.buttons.first)
+        first.sendActions(for: .touchUpInside)
+        view.configure(display(question, generation: 2, immersive: true), progress: 1, remaining: 5, reduceMotion: true)
+        view.layoutIfNeeded()
+        #expect(view.buttons[0].frame.maxY < view.buttons[1].frame.minY)
+        first.sendActions(for: .touchUpInside)
+        view.buttons[1].sendActions(for: .touchUpInside)
+        #expect(choices == [2, 3])
+    }
+
+    @Test func choiceFromPreviousSessionCannotSelectSameQuestion() throws {
+        let story = InteractiveVideoController(edgeFetcher: { _, _, _, _, _ in .init(isLeaf: 1) })
+        let choice = SteinEdgeInfo.Choice(id: 2, cid: 102, option: "Next")
+        let question = SteinEdgeInfo.Question(id: 1, startTimeR: 1000, choices: [choice])
+        let edge = SteinEdgeInfo(edgeId: 1, edges: .init(questions: [question]))
+        story.configureSessionForTesting(aid: 8000, cid: 101, edge: edge)
+        let previous = display(question, generation: story.sessionGeneration)
+        story.configureSessionForTesting(aid: 8000, cid: 101, edge: edge)
+        story.updatePlaybackProgress(mediaTime: 1.5, duration: 10, isPlaying: true)
+        #expect(story.activeQuestion == question)
+        previous.select(choice, in: story)
+        #expect(!story.isSwitchingBranch)
+        display(question, generation: story.sessionGeneration).select(choice, in: story)
+        #expect(story.isSwitchingBranch)
+        story.reset()
+    }
+
+    @Test func currentStoryRowDismissesOnlyOnceWithoutRestarting() {
+        let story = InteractiveVideoController()
+        story.configureSessionForTesting(aid: 8000, cid: 101, edge: .init(title: "Current", edgeId: 1))
+        let tree = InteractiveStoryTreeController(story: story)
+        var dismissals = 0
+        tree.onDismiss = { dismissals += 1 }
+        tree.loadViewIfNeeded()
+        let path = IndexPath(row: 0, section: 0)
+        let cell = tree.tableView(tree.tableView, cellForRowAt: path)
+        #expect(cell.accessibilityTraits.contains(.selected))
+        tree.tableView(tree.tableView, didSelectRowAt: path)
+        tree.tableView(tree.tableView, didSelectRowAt: path)
+        tree.restart()
+        #expect(dismissals == 1)
+        #expect(!story.isSwitchingBranch)
+    }
+
+    @Test func staleStoryTreeCannotJumpOrRestartSameVideo() {
+        let story = InteractiveVideoController()
+        let edge = SteinEdgeInfo(edgeId: 1, storyList: [
+            .init(nodeId: 2, edgeId: 2, title: "Other", cid: 102, isCurrent: 0)
+        ])
+        story.configureSessionForTesting(aid: 8000, cid: 101, edge: edge)
+        let tree = InteractiveStoryTreeController(story: story)
+        tree.loadViewIfNeeded()
+        story.configureSessionForTesting(aid: 8000, cid: 101, edge: edge)
+        tree.tableView(tree.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+        tree.restart()
+        #expect(!story.isSwitchingBranch)
+    }
+
+    @Test func storyTreeObservesEmptyAndSameIdentityContentChanges() async throws {
+        let story = InteractiveVideoController()
+        let tree = InteractiveStoryTreeController(story: story)
+        tree.view.frame = CGRect(x: 0, y: 0, width: 360, height: 480)
+        #expect(tree.contentUnavailableConfiguration != nil)
+        for title in ["One", "Updated"] {
+            let node = SteinEdgeInfo.StoryNode(nodeId: 1, edgeId: 1, title: title, cid: 101, isCurrent: 1)
+            story.applyLoadedEdge(.init(edgeId: 1, storyList: [node]), cid: 101, isInitialSeed: false)
+            await Task.yield()
+            tree.tableView.layoutIfNeeded()
+            #expect(tree.contentUnavailableConfiguration == nil)
+            let cell = try #require(tree.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+            #expect(cell.accessibilityLabel == title)
+        }
+    }
 
     // MARK: - Model Decoding
 

@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 enum PlayerContainerPresentation: Equatable, Sendable {
     case inlineSafeArea
@@ -65,30 +65,6 @@ enum PlayerTransportPlacement: Equatable, Sendable {
             hostOwnsTransportRow ? .hostOwned : .playerBottomEdge
         case .inlineSafeArea, .fullscreen:
             .playerBottomEdge
-        }
-    }
-}
-
-extension View {
-    @ViewBuilder
-    func playerChromeCapsule(
-        horizontal: CGFloat = 12,
-        vertical: CGFloat = 6,
-        minHeight: CGFloat? = nil
-    ) -> some View {
-        let base = font(.subheadline)
-            .fontWeight(.semibold)
-            .foregroundStyle(.white)
-            .padding(.horizontal, horizontal)
-            .padding(.vertical, vertical)
-            .background(.ultraThinMaterial, in: Capsule())
-            .environment(\.colorScheme, .dark)
-        if let minHeight {
-            base
-                .frame(minHeight: minHeight)
-                .contentShape(Rectangle())
-        } else {
-            base
         }
     }
 }

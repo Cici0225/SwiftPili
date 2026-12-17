@@ -24,6 +24,8 @@ import UIKit
     weak var hiddenSourceView: UIView?
     var activeAnimator: UIViewPropertyAnimator?
     var hidesStatusBar = false
+    var isCancelingDrag = false
+    private var dragBaseTranslation = CGPoint.zero
     private var lastLayoutSize = CGSize.zero
 
     override var prefersStatusBarHidden: Bool { hidesStatusBar }
@@ -89,12 +91,17 @@ import UIKit
     }
 
     func dismiss(animated: Bool) {
+        dismiss(animated: animated, velocity: .zero)
+    }
+
+    func dismiss(animated: Bool, velocity: CGPoint) {
         guard let dismissingItem = item, phase != .dismissing, phase != .idle else { return }
         onRequestDismiss?(dismissingItem.id)
         if let presented = presentedViewController {
             presented.dismiss(animated: false)
         }
         stopActiveAnimator(atCurrentPosition: true)
+        isCancelingDrag = false
         phase = .dismissing
 
         guard animated else {
@@ -102,11 +109,13 @@ import UIKit
             return
         }
         let destSource = sourceWindow.flatMap { dismissingItem.origin?.resolve(index: currentIndex, in: $0) }
-        animateDismiss(item: dismissingItem, destination: destSource)
+        animateDismiss(item: dismissingItem, destination: destSource, velocity: velocity)
     }
 
     func cancelActiveTransition() {
         stopActiveAnimator()
+        isCancelingDrag = false
+        dragBaseTranslation = .zero
         restoreHiddenSourceView()
         setStatusBarImmersive(false, animated: false)
         if let presented = presentedViewController {
@@ -126,23 +135,27 @@ import UIKit
     func finishDismissal(itemID: UUID) {
         guard item?.id == itemID else { return }
         stopActiveAnimator()
+        isCancelingDrag = false
+        dragBaseTranslation = .zero
 
-        // The overlay still holds the final animation frame while ownership returns
-        // to the source window. Keep the pager and its image intact through that handoff.
+        // Unhide the underlying source view first so sourceWindow renders it
+        // before the overlay window and transitionClipView disappear on the next frame.
         UIView.performWithoutAnimation {
             restoreHiddenSourceView()
-            onDidFinishDismissal?(itemID)
         }
-        guard item?.id == itemID else { return }
-        item = nil
-        sourceWindow = nil
-        initialSourceIndex = nil
-        initialSourceSnapshot = nil
-        phase = .idle
-
-        // Releasing old pages can trigger collection-view layout. Do it off the close frame.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.phase == .idle, self.item == nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+            guard let self, self.phase == .dismissing, self.item?.id == itemID else { return }
+            UIView.performWithoutAnimation {
+                self.onDidFinishDismissal?(itemID)
+            }
+            // The handoff can synchronously present another item on this controller.
+            guard self.phase == .dismissing, self.item?.id == itemID else { return }
+            self.transitionClipView.isHidden = true
+            self.item = nil
+            self.sourceWindow = nil
+            self.initialSourceIndex = nil
+            self.initialSourceSnapshot = nil
+            self.phase = .idle
             self.pagerView.reloadData()
             self.transitionImageView.image = nil
             self.chromeView.reset()
@@ -270,24 +283,33 @@ import UIKit
     @objc private func handleDismissPan(_ recognizer: UIPanGestureRecognizer) {
         switch recognizer.state {
         case .began:
+            if isCancelingDrag {
+                stopActiveAnimator(atCurrentPosition: true)
+                isCancelingDrag = false
+            }
+            dragBaseTranslation = CGPoint(x: pagerView.transform.tx, y: pagerView.transform.ty)
             phase = .dragging
             pagerView.isScrollEnabled = false
         case .changed:
             let translation = recognizer.translation(in: view)
-            let progress = min(max(translation.y / 320, 0), 1)
-            let scale: CGFloat = translation.y > 0 ? max(0.55, 1.0 - progress * 0.42) : 1.0
-            pagerView.transform = CGAffineTransform(translationX: translation.x, y: translation.y)
+            let tx = dragBaseTranslation.x + translation.x
+            let ty = dragBaseTranslation.y + translation.y
+            let progress = min(max(ty / 320, 0), 1)
+            let scale: CGFloat = ty > 0 ? max(0.55, 1.0 - progress * 0.42) : 1.0
+            pagerView.transform = CGAffineTransform(translationX: tx, y: ty)
                 .scaledBy(x: scale, y: scale)
             backdropView.alpha = max(0, 1.0 - progress * 1.15)
-            chromeView.alpha = max(0, 1.0 - min(1, max(0, translation.y) / 48))
+            chromeView.alpha = max(0, 1.0 - min(1, max(0, ty) / 48))
         case .ended, .cancelled, .failed:
             pagerView.isScrollEnabled = true
             let translation = recognizer.translation(in: view)
+            let totalY = dragBaseTranslation.y + translation.y
             let velocity = recognizer.velocity(in: view)
-            if recognizer.state == .ended, translation.y > 100 || velocity.y > 600 {
-                dismiss(animated: true)
+            dragBaseTranslation = .zero
+            if recognizer.state == .ended, totalY > 100 || velocity.y > 600 {
+                dismiss(animated: true, velocity: velocity)
             } else {
-                cancelInteractiveDrag()
+                cancelInteractiveDrag(velocity: velocity)
             }
         default:
             break
@@ -358,7 +380,8 @@ extension ImagePreviewViewController: UICollectionViewDataSource, UICollectionVi
 
 extension ImagePreviewViewController: UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === dismissPan, phase == .presented,
+        let canStartPan = phase == .presented || (phase == .dragging && isCancelingDrag)
+        guard gestureRecognizer === dismissPan, canStartPan,
               presentedViewController == nil,
               !pagerView.isDragging, !pagerView.isDecelerating else { return false }
         let velocity = dismissPan.velocity(in: view)

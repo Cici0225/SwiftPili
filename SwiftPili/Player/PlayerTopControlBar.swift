@@ -1,42 +1,41 @@
 import SwiftUI
+import UIKit
 
-struct PlayerPageNavigationButtons: View {
+extension PlayerTopControlContainer {
+    func bind(_ bar: PlayerTopControlsInput, layout: Layout) {
+        observeControls { host in
+            let (content, compactTools) = bar.toolbar(fullscreen: layout.fullscreen)
+            host.configure(layout, content: content, compactTools: compactTools)
+            host.updatePanels(bar.panels)
+            let panels = bar.morePanels
+            let menu = bar.moreControl()
+            host.bindMore { button, expanded in
+                var current = menu
+                current.omitsExpandedToolbarDuplicates = layout.fullscreen && expanded
+                current.bindNativeButton(button, panels: panels)
+            }
+        }
+    }
+}
+
+enum PlayerPageNavigationButtons {
     static let buttonSize: CGFloat = 44
     static let spacing: CGFloat = 6
     static let slotWidth = 2 * buttonSize + spacing
     static let inlineHorizontalPadding: CGFloat = 12
     static let topPadding: CGFloat = 8
 
-    let actions: PlayerPageNavigationActions
-
-    var body: some View {
-        HStack(spacing: Self.spacing) {
-            Button(action: actions.onBack) {
-                Image(systemName: "chevron.backward")
-                    .font(.title3)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.white)
-                    .frame(width: Self.buttonSize, height: Self.buttonSize)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityIdentifier("player.pageBack")
-            .accessibilityLabel(Text("Back"))
-
-            Button(action: actions.onHome) {
-                Image(systemName: "house")
-                    .font(.title3)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.white)
-                    .frame(width: Self.buttonSize, height: Self.buttonSize)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityIdentifier("player.pageHome")
-            .accessibilityLabel(Text("Home"))
-        }
+    @MainActor
+    static func items(_ actions: PlayerPageNavigationActions) -> [PlayerChromeItem] {
+        [PlayerChromeItem(id: "player.pageBack", label: String(localized: "Back"), symbol: "chevron.backward",
+                          style: .navigation, canCollapse: false, action: .tap(actions.onBack)),
+         PlayerChromeItem(id: "player.pageHome", label: String(localized: "Home"), symbol: "house",
+                          style: .navigation, action: .tap(actions.onHome))]
     }
 }
 
-struct PlayerTopControlBar: View {
+@MainActor
+struct PlayerTopControlsInput {
     let player: PlayerViewModel
     let screenLease: PlayerOwnerLease?
     let presentationReceipt: PlayerPresentationReceipt?
@@ -52,16 +51,9 @@ struct PlayerTopControlBar: View {
     var onOpenComments: (() -> Void)? = nil
     var onOpenVideoEnhancementDrawer: ((PlayerVideoEnhancementPresentation) -> Void)? = nil
     var onOpenEqualizerDrawer: ((PlayerEqualizerDrawerRequest) -> Void)? = nil
-    @AppStorage(DanmakuFeatureGate.defaultsKey) private var danmakuEnabled = false
-    @State private var barWidth: CGFloat = 0
-
-    private var isNarrowFullscreenBar: Bool {
-        player.isFullscreen && barWidth > 0 && barWidth < 540
-    }
-
-    private var isCompactInlineBar: Bool {
-        !player.isFullscreen && (barWidth == 0 || barWidth < 540)
-    }
+    @Binding var danmakuEnabled: Bool
+    let appSceneID: UUID?
+    let morePanels: PlayerMorePanelController
 
     private var activeFullscreenDrawerQueue: PlaybackQueueContext? {
         player.isFullscreen && player.hasDrawerQueue ? player.activeDrawerQueue : nil
@@ -76,245 +68,49 @@ struct PlayerTopControlBar: View {
         player.mode != .offline
     }
 
-    var body: some View {
-        HStack(spacing: (player.isFullscreen && !isNarrowFullscreenBar) ? 12 : 8) {
-            if !player.isFullscreen, let pageNavigationActions {
-                if pageNavigationActions.pageOwnsInlineNavigation {
-                    Color.clear
-                        .frame(
-                            width: PlayerPageNavigationButtons.slotWidth,
-                            height: PlayerPageNavigationButtons.buttonSize
-                        )
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                } else {
-                    PlayerPageNavigationButtons(actions: pageNavigationActions)
-                }
-            } else if player.isFullscreen {
-                Button {
-                    player.requestFullscreenTransition(target: false, source: .button)
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.title3)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                        .accessibilityHidden(true)
-                }
-                .accessibilityLabel(Text("Exit fullscreen"))
+    fileprivate var panels: PlayerTopControlContainer.Panels {
+        .init(fullscreen: player.isFullscreen, enabled: danmakuEnabled,
+              queueGone: !player.hasDrawerQueue && player.activePlaylistQueue == nil,
+              danmaku: danmakuPanelPresented, subtitles: subtitlePanelPresented,
+              playlist: playlistPanelPresented, ownsControls: { ownsControls },
+              close: { panel in
+                  switch panel {
+                  case .danmaku: danmakuPanelPresented = false
+                  case .subtitles: subtitlePanelPresented = false
+                  case .playlist: playlistPanelPresented = false
+                  }
+              }, hold: { player.setDanmakuSettingsHold($0) },
+              scope: screenLease.map { .init(player: ObjectIdentifier(player), lease: $0) })
+    }
 
-                if barWidth == 0 || barWidth >= 400 {
-                    LandscapeStatusInfo()
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            if let live = liveQualityControl, !live.options.isEmpty {
-                let label = live.currentLabel ?? String(localized: "Auto")
-                Menu {
-                    ForEach(live.options) { option in
-                        Button {
-                            live.select(option.qn)
-                        } label: {
-                            HStack {
-                                Text(option.label)
-                                if option.qn == live.current {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(label)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .playerChromeCapsule(minHeight: 44)
-                }
-                .accessibilityLabel(Text("Video quality \(label)"))
-            }
-
-            PlayerPlaybackOptionsMenu(player: player)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-
-            if !player.mode.supportsPlaybackRate {
-                liveSleepTimerMenu
-            }
-
-            if DetailDanmakuEntryPolicy.chromeShowsToggle(
-                usesOnlineVODServices: hasDanmakuSupport,
-                hasOfflineDanmaku: player.hasRegisteredOfflineDanmaku
-            ) {
-                Button {
-                    danmakuEnabled.toggle()
-                } label: {
-                    DanmakuSymbolIcon(
-                        isOn: danmakuEnabled,
-                        fontSize: 13.0,
-                        matchesSubheadlineCapsuleMetrics: true,
-                        activeColor: Color.biliAccent,
-                        inactiveColor: .white.opacity(0.92)
-                    )
-                    .playerChromeCapsule(horizontal: 10, minHeight: 44)
-                    .accessibilityHidden(true)
-                }
-                .danmakuToggleAccessibility(isOn: danmakuEnabled)
-            }
-
-            if isNarrowFullscreenBar {
-                narrowFullscreenToolsMenu
-            } else if isCompactInlineBar {
-                if supportsCasting, PlayerCastingController.shared.isActiveCasting {
-                    castToolbarButton
-                }
-            } else {
-                if supportsCasting {
-                    castToolbarButton
-                }
-
-                if DetailDanmakuEntryPolicy.chromeShowsSettings(
-                    usesOnlineVODServices: hasDanmakuSupport,
-                    hasOfflineDanmaku: player.hasRegisteredOfflineDanmaku,
-                    danmakuEnabled: danmakuEnabled,
-                    isFullscreen: player.isFullscreen
-                ) {
-                    Button {
-                        toggleDanmakuSettingsPanel()
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .playerChromeCapsule(horizontal: 10, minHeight: 44)
-                            .accessibilityHidden(true)
-                    }
-                    .accessibilityLabel(Text("Danmaku Settings"))
-                }
-
-                if showsSponsorBlockControl {
-                    Button {
-                        showSponsorBlock = true
-                    } label: {
-                        Image(systemName: "shield.lefthalf.filled")
-                            .playerChromeCapsule(horizontal: 10, minHeight: 44)
-                            .accessibilityHidden(true)
-                    }
-                    .accessibilityIdentifier("player.sponsorBlock")
-                    .accessibilityLabel(Text("SponsorBlock"))
-                }
-
-                if player.isFullscreen {
-                    if let drawerQueue = activeFullscreenDrawerQueue {
-                        Button {
-                            playlistPanelPresented = true
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "list.bullet.rectangle")
-                                Text("\(drawerQueue.displayIndex)/\(drawerQueue.totalCount)")
-                                    .font(.caption.weight(.semibold))
-                                    .monospacedDigit()
-                            }
-                            .playerChromeCapsule(horizontal: 10, minHeight: 44)
-                            .accessibilityHidden(true)
-                        }
-                        .accessibilityIdentifier("player.topBarPlaylist")
-                        .accessibilityLabel(drawerQueue.isPlaylist ? Text("Playlist") : Text("Episodes"))
-                        .accessibilityValue(Text("\(drawerQueue.displayIndex)/\(drawerQueue.totalCount)"))
-                    }
-
-                    Menu {
-                        PlayerSubtitleQuickMenuItems(
-                            player: player,
-                            onOpenSubtitleSettings: toggleSubtitleSettingsPanel
-                        )
-                    } label: {
-                        Image(systemName: player.hasAnyActiveSubtitle ? "captions.bubble.fill" : "captions.bubble")
-                            .playerChromeCapsule(horizontal: 10, minHeight: 44)
-                            .accessibilityHidden(true)
-                    }
-                    .accessibilityIdentifier("player.topBarSubtitles")
-                    .accessibilityLabel(Text("Subtitles"))
-                    .accessibilityValue(Text(activeSubtitleAccessibilityValue))
-                }
-            }
-
-            PlayerMoreControl(
-                player: player, screenLease: screenLease,
-                presentationReceipt: presentationReceipt, fullscreenHostIdentity: fullscreenHostIdentity,
-                showsAnimeOptions: showsAnimeOptions,
-                onOpenComments: onOpenComments,
-                omitsExpandedToolbarDuplicates: player.isFullscreen && !isNarrowFullscreenBar,
-                onDownload: pageNavigationActions?.onDownload,
-                onReport: pageNavigationActions?.onReport,
-                onHideVideo: pageNavigationActions?.onHideVideo,
-                onBlockOwner: pageNavigationActions?.onBlockOwner,
-                onDanmakuSettings: (hasDanmakuSupport && danmakuEnabled) ? {
-                    openDanmakuSettingsPanel()
-                } : nil,
-                onSubtitleSettings: {
-                    openSubtitleSettingsPanel()
-                },
-                onSponsorBlock: showsSponsorBlockControl ? {
-                    showSponsorBlock = true
-                } : nil,
-                onCast: supportsCasting ? {
-                    PlayerCastingController.shared.presentPicker()
-                } : nil,
-                onOpenVideoEnhancementDrawer: onOpenVideoEnhancementDrawer,
-                onOpenEqualizerDrawer: onOpenEqualizerDrawer
-            )
-            .accessibilityIdentifier("player.more")
-        }
-        .padding(
-            .horizontal,
-            (player.isFullscreen ? 0 : PlayerPageNavigationButtons.inlineHorizontalPadding) + chromeInsets.horizontal
+    fileprivate func moreControl() -> PlayerMoreControl {
+        PlayerMoreControl(
+            player: player, screenLease: screenLease,
+            presentationReceipt: presentationReceipt, fullscreenHostIdentity: fullscreenHostIdentity,
+            showsAnimeOptions: showsAnimeOptions,
+            onOpenComments: onOpenComments,
+            onDownload: pageNavigationActions?.onDownload,
+            onReport: pageNavigationActions?.onReport,
+            onHideVideo: pageNavigationActions?.onHideVideo,
+            onBlockOwner: pageNavigationActions?.onBlockOwner,
+            onDanmakuSettings: (hasDanmakuSupport && danmakuEnabled) ? { openDanmakuSettingsPanel() } : nil,
+            onSubtitleSettings: { openSubtitleSettingsPanel() },
+            onSponsorBlock: showsSponsorBlockControl ? { showSponsorBlock = true } : nil,
+            onCast: supportsCasting ? { PlayerCastingController.shared.presentPicker() } : nil,
+            onOpenVideoEnhancementDrawer: onOpenVideoEnhancementDrawer,
+            onOpenEqualizerDrawer: onOpenEqualizerDrawer
         )
-        .padding(.top, PlayerPageNavigationButtons.topPadding + chromeInsets.top)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            if abs(barWidth - width) > 1 {
-                barWidth = width
-            }
-        }
-        .onChange(of: danmakuPanelPresented) { _, _ in
-            syncControlsHold()
-        }
-        .onChange(of: player.isFullscreen) { _, _ in
-            danmakuPanelPresented = false
-            subtitlePanelPresented = false
-            playlistPanelPresented = false
-            syncControlsHold()
-        }
-        .onChange(of: danmakuEnabled) { _, enabled in
-            if !enabled {
-                danmakuPanelPresented = false
-                syncControlsHold()
-            }
-        }
-        .onChange(of: subtitlePanelPresented) { _, _ in
-            syncControlsHold()
-        }
-        .onChange(of: playlistPanelPresented) { _, _ in
-            syncControlsHold()
-        }
-        .onChange(of: !player.hasDrawerQueue && player.activePlaylistQueue == nil) { _, isGone in
-            if isGone {
-                playlistPanelPresented = false
-            }
-        }
-        .onDisappear {
-            playlistPanelPresented = false
-            if screenLease.map(player.isCurrentOwner) ?? false {
-                danmakuPanelPresented = false
-                subtitlePanelPresented = false
-                player.setDanmakuSettingsHold(false)
-            }
-        }
+    }
+
+    private var ownsControls: Bool {
+        guard let screenLease, player.isCurrentOwner(screenLease, in: appSceneID) else { return false }
+        guard let presentationReceipt else { return !player.isFullscreen }
+        guard let fullscreenHostIdentity, presentationReceipt.context.ownerLease == screenLease else { return false }
+        return player.isCurrentPresentationReceipt(presentationReceipt, hostIdentity: fullscreenHostIdentity)
     }
 
     private func syncControlsHold() {
+        guard ownsControls else { return }
         player.setDanmakuSettingsHold(
             danmakuPanelPresented
                 || subtitlePanelPresented
@@ -350,113 +146,109 @@ struct PlayerTopControlBar: View {
         syncControlsHold()
     }
 
-    private var liveSleepTimerMenu: some View {
-        Menu {
-            ForEach(PlayerSleepTimerOption.options(allowsEndOfVideo: false)) { option in
-                Button {
-                    player.setSleepTimer(option)
-                } label: {
-                    HStack {
-                        Text(option.label)
-                        if option == player.sleepTimerOption {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: player.sleepTimerOption == .off ? "moon.zzz" : "moon.zzz.fill")
-                if let badge = player.sleepTimerMenuBadge {
-                    Text(verbatim: badge)
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
-            }
-            .playerChromeCapsule(horizontal: 10, minHeight: 44)
-            .accessibilityHidden(true)
+    fileprivate func toolbar(fullscreen: Bool) -> (PlayerTopControlRow.Content, [PlayerChromeItem]) {
+        let generation = player.loadGeneration
+        let account = AccountManager.shared.identityRevision
+        let admit: @MainActor () -> Bool = {
+            player.loadGeneration == generation && AccountManager.shared.identityRevision == account && ownsControls
         }
-        .accessibilityIdentifier("player.liveSleepTimer")
-        .accessibilityLabel(Text("Sleep Timer"))
-        .accessibilityValue(Text(player.sleepTimerMenuBadge ?? String(localized: "Off")))
+        var leading: [PlayerChromeItem] = []
+        if player.isFullscreen {
+            leading.append(.init(id: "player.exit", label: String(localized: "Exit fullscreen"), symbol: "chevron.left",
+                                 style: .navigation, canCollapse: false, action: .tap {
+                guard admit() else { return }
+                player.requestFullscreenTransition(target: false, source: .button)
+            }))
+        } else if let pageNavigationActions, !pageNavigationActions.pageOwnsInlineNavigation {
+            leading = PlayerPageNavigationButtons.items(pageNavigationActions)
+        }
+        var items = playbackItems(admit: admit)
+        if DetailDanmakuEntryPolicy.chromeShowsToggle(usesOnlineVODServices: hasDanmakuSupport,
+                                                       hasOfflineDanmaku: player.hasRegisteredOfflineDanmaku) {
+            items.append(.init(id: "player.danmaku", label: String(localized: "Danmaku"),
+                               symbol: danmakuEnabled ? DanmakuSymbolIcon.activeSymbolName : DanmakuSymbolIcon.inactiveSymbolName,
+                               value: danmakuEnabled ? String(localized: "On") : String(localized: "Off"),
+                               color: danmakuEnabled ? .biliAccent : .white.withAlphaComponent(0.92), style: .danmaku, action: .tap {
+                guard admit() else { return }
+                danmakuEnabled.toggle()
+            }))
+        }
+        let content = PlayerTopControlRow.Content(
+            navigation: leading, reservesNavigation: pageNavigationActions?.pageOwnsInlineNavigation == true,
+            playback: items, tools: toolItems(compactInline: false, admit: admit)
+        )
+        return (content, fullscreen ? [] : toolItems(compactInline: true, admit: admit))
     }
 
-    private var castToolbarButton: some View {
-        let isActive = PlayerCastingController.shared.isActiveCasting
-        return Menu {
-            PlayerCastQuickMenuItems()
-        } label: {
-            Image(systemName: isActive ? "tv.fill" : "airplayvideo")
-                .foregroundStyle(isActive ? Color.biliAccent : .white)
-                .playerChromeCapsule(horizontal: 10, minHeight: 44)
-                .accessibilityHidden(true)
+    private func playbackItems(admit: @escaping @MainActor () -> Bool) -> [PlayerChromeItem] {
+        var items: [PlayerChromeItem] = []
+        if let live = liveQualityControl, !live.options.isEmpty {
+            let title = live.currentLabel ?? String(localized: "Auto")
+            items.append(.init(id: "player.liveQuality", label: String(localized: "Video quality \(title)"),
+                               symbol: "chevron.down", title: title, style: .quality, action: .menu {
+                PlayerPlaybackOptionsMenu.live(live, admit: admit)
+            }))
         }
-        .accessibilityIdentifier("player.cast")
-        .accessibilityLabel(Text("Cast to TV"))
+        if player.mode.supportsPlaybackRate {
+            let offline = player.mode == .offline
+            let quality = player.mode.usesOnlineVODServices && !player.availableQualities.isEmpty
+            let title = quality ? (PlayerViewModel.qualityMap[player.currentQuality] ?? "\(player.currentQuality)")
+                : (offline ? PlayerMoreUIMenuBuilder.speedLabel(Double(player.playbackRate)) : nil)
+            items.append(.init(id: "player.playbackOptions", label: quality ? String(localized: "Resolution") : String(localized: "Speed"),
+                               symbol: quality ? "chevron.down" : (offline ? "speedometer" : "slider.horizontal.3"),
+                               title: title, value: title, style: quality ? .quality : .playbackMenu, action: .menu {
+                PlayerPlaybackOptionsMenu.playback(player: player, admit: admit)
+            }))
+        } else {
+            items.append(.init(id: "player.liveSleepTimer", label: String(localized: "Sleep Timer"),
+                               symbol: player.sleepTimerOption == .off ? "moon.zzz" : "moon.zzz.fill",
+                               title: player.sleepTimerMenuBadge, value: player.sleepTimerMenuBadge ?? String(localized: "Off"),
+                               style: .timer, action: .menu { PlayerMoreUIMenuBuilder.sleepMenu(player: player, actionAdmission: admit).children }))
+        }
+        return items
     }
 
-    private var narrowFullscreenToolsMenu: some View {
-        Menu {
-            if supportsCasting {
-                Menu {
-                    PlayerCastQuickMenuItems()
-                } label: {
-                    Label("Cast to TV", systemImage: "tv.badge.wifi")
-                }
-            }
-            if let drawerQueue = activeFullscreenDrawerQueue {
-                Button {
-                    playlistPanelPresented = true
-                } label: {
-                    let formatKey = drawerQueue.isPlaylist
-                        ? String(localized: "Playlist (%lld/%lld)")
-                        : String(localized: "Episodes (%lld/%lld)")
-                    Label(
-                        String(
-                            format: formatKey,
-                            drawerQueue.displayIndex,
-                            drawerQueue.totalCount
-                        ),
-                        systemImage: "list.bullet.rectangle"
-                    )
-                }
-            }
-            if DetailDanmakuEntryPolicy.chromeShowsSettings(
-                usesOnlineVODServices: hasDanmakuSupport,
-                hasOfflineDanmaku: player.hasRegisteredOfflineDanmaku,
-                danmakuEnabled: danmakuEnabled,
-                isFullscreen: player.isFullscreen
-            ) {
-                Button {
-                    toggleDanmakuSettingsPanel()
-                } label: {
-                    Label("Danmaku Settings", systemImage: "slider.horizontal.3")
-                }
-            }
-            if showsSponsorBlockControl {
-                Button {
-                    showSponsorBlock = true
-                } label: {
-                    Label("SponsorBlock", systemImage: "shield.lefthalf.filled")
-                }
-            }
-            Menu {
-                PlayerSubtitleQuickMenuItems(
-                    player: player,
-                    onOpenSubtitleSettings: toggleSubtitleSettingsPanel
-                )
-            } label: {
-                Label(
-                    "Subtitles",
-                    systemImage: player.hasAnyActiveSubtitle ? "captions.bubble.fill" : "captions.bubble"
-                )
-            }
-        } label: {
-            Image(systemName: "slider.horizontal.3")
-                .playerChromeCapsule(horizontal: 10, minHeight: 44)
-                .accessibilityHidden(true)
+    private func toolItems(compactInline: Bool, admit: @escaping @MainActor () -> Bool) -> [PlayerChromeItem] {
+        var tools: [PlayerChromeItem] = []
+        let casting = PlayerCastingController.shared.isActiveCasting
+        if supportsCasting && (!compactInline || casting) {
+            tools.append(.init(id: "player.cast", label: String(localized: "Cast to TV"),
+                               symbol: casting ? "tv.fill" : "airplayvideo", color: casting ? .biliAccent : .white,
+                               action: .menu { PlayerPlaybackOptionsMenu.cast(admit: admit) }))
         }
-        .accessibilityLabel(Text("Player Tools"))
+        guard !compactInline else { return tools }
+        if DetailDanmakuEntryPolicy.chromeShowsSettings(usesOnlineVODServices: hasDanmakuSupport,
+            hasOfflineDanmaku: player.hasRegisteredOfflineDanmaku, danmakuEnabled: danmakuEnabled, isFullscreen: player.isFullscreen) {
+            tools.append(.init(id: "player.danmakuSettings", label: String(localized: "Danmaku Settings"),
+                               symbol: "slider.horizontal.3", action: .tap {
+                guard admit(), hasDanmakuSupport, danmakuEnabled, DanmakuFeatureGate.isEnabled() else { return }
+                toggleDanmakuSettingsPanel()
+            }))
+        }
+        if showsSponsorBlockControl {
+            tools.append(.init(id: "player.sponsorBlock", label: String(localized: "SponsorBlock"),
+                               symbol: "shield.lefthalf.filled", action: .tap {
+                guard admit(), showsSponsorBlockControl else { return }
+                showSponsorBlock = true
+            }))
+        }
+        if let queue = activeFullscreenDrawerQueue {
+            let position = "\(queue.displayIndex)/\(queue.totalCount)"
+            let label = queue.isPlaylist ? String(localized: "Playlist") : String(localized: "Episodes")
+            tools.append(.init(id: "player.topBarPlaylist", label: label, symbol: "list.bullet.rectangle",
+                               title: position, value: position, style: .count, action: .tap {
+                guard admit(), player.hasDrawerQueue else { return }
+                playlistPanelPresented = true
+            }))
+        }
+        if player.isFullscreen {
+            tools.append(.init(id: "player.topBarSubtitles", label: String(localized: "Subtitles"),
+                               symbol: player.hasAnyActiveSubtitle ? "captions.bubble.fill" : "captions.bubble",
+                               value: activeSubtitleAccessibilityValue, action: .menu {
+                PlayerMoreUIMenuBuilder.buildSubtitleSubmenu(player: player, actionAdmission: admit,
+                    onOpenSubtitleSettings: toggleSubtitleSettingsPanel).children
+            }))
+        }
+        return tools
     }
 }

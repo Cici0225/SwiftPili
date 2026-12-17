@@ -16,12 +16,12 @@ enum DanmakuReportReason: Int, CaseIterable, Identifiable, Sendable {
 
     var id: Int { rawValue }
 
-    var titleKey: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .spoiler: "Spoiler"
-        case .spamAd: "Spam / Ad"
-        case .abuse: "Abuse"
-        case .offTopic: "Off-topic"
+        case .spoiler: String(localized: "Spoiler")
+        case .spamAd: String(localized: "Spam / Ad")
+        case .abuse: String(localized: "Abuse")
+        case .offTopic: String(localized: "Off-topic")
         }
     }
 }
@@ -443,122 +443,8 @@ final class DanmakuTapCoordinator {
     }
 }
 
-struct PlayerDanmakuTapOverlay: View {
-    let player: PlayerViewModel
-    let chromeInsets: PlayerChromeInsets
-    let topSafeInset: CGFloat
-    let isFullscreen: Bool
-    let isPortraitImmersive: Bool
-
-    private var coordinator: DanmakuTapCoordinator { .shared }
-    @State private var measuredCardSize = CGSize(width: 296, height: 96)
-
-    init(
-        player: PlayerViewModel,
-        chromeInsets: PlayerChromeInsets,
-        topSafeInset: CGFloat = 0,
-        isFullscreen: Bool = false,
-        isPortraitImmersive: Bool = false
-    ) {
-        self.player = player
-        self.chromeInsets = chromeInsets
-        self.topSafeInset = topSafeInset
-        self.isFullscreen = isFullscreen
-        self.isPortraitImmersive = isPortraitImmersive
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            ZStack {
-                if let bullet = coordinator.selectedBullet {
-                    activePopoverLayer(for: bullet, in: proxy.size)
-                }
-                if let message = coordinator.toastMessage {
-                    toastLayer(message: message, isError: coordinator.toastIsError, in: proxy.size)
-                }
-            }
-            .frame(width: proxy.size.width, height: proxy.size.height)
-        }
-        .allowsHitTesting(coordinator.hasActiveSelection)
-    }
-
-    @ViewBuilder
-    private func activePopoverLayer(for bullet: HitDanmakuBullet, in size: CGSize) -> some View {
-        let topOffset = max(0, topSafeInset)
-        let anchorInStage = bullet.anchorRectInOverlay.offsetBy(dx: 0, dy: topOffset)
-        let compact = size.height < 260
-        let cardWidth = Self.cardWidth(viewportWidth: size.width, chromeInsets: chromeInsets)
-        let cardHeight = max(compact ? 84 : 92, measuredCardSize.height)
-        let center = Self.popoverCenter(
-            anchorRectInStage: anchorInStage,
-            cardSize: CGSize(width: cardWidth, height: cardHeight),
-            viewportSize: size,
-            chromeInsets: chromeInsets,
-            showsControls: player.showControls,
-            isFullscreen: isFullscreen,
-            isPortraitImmersive: isPortraitImmersive
-        )
-
-        dismissScrim
-        bulletHighlight(anchorInStage)
-        DanmakuActionPopoverCard(
-            bullet: bullet,
-            coordinator: coordinator,
-            width: cardWidth,
-            compact: compact
-        )
-        .onGeometryChange(for: CGSize.self) { proxy in
-            proxy.size
-        } action: { newSize in
-            if newSize.width > 1, newSize.height > 1 {
-                measuredCardSize = newSize
-            }
-        }
-        .position(x: center.x, y: center.y)
-        .transition(.scale(scale: 0.94).combined(with: .opacity))
-    }
-
-    private var dismissScrim: some View {
-        Color.black.opacity(0.001)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                coordinator.dismiss()
-            }
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(Text("Dismiss danmaku actions"))
-    }
-
-    private func bulletHighlight(_ rect: CGRect) -> some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .strokeBorder(Color.biliAccent.opacity(0.85), lineWidth: 1.5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.biliAccent.opacity(0.14))
-            )
-            .frame(width: max(20, rect.width + 8), height: max(18, rect.height + 6))
-            .position(x: rect.midX, y: rect.midY)
-            .allowsHitTesting(false)
-    }
-
-    private func toastLayer(message: String, isError: Bool, in size: CGSize) -> some View {
-        let baseBottom: CGFloat
-        if isPortraitImmersive {
-            baseBottom = chromeInsets.bottom + 94
-        } else if player.showControls {
-            baseBottom = chromeInsets.bottom + (isFullscreen ? 88 : 58)
-        } else {
-            baseBottom = max(18, chromeInsets.bottom + 18)
-        }
-        let maxPadding = max(16, size.height * 0.42)
-        return VStack {
-            Spacer()
-            DanmakuActionToastPill(message: message, isError: isError)
-                .padding(.bottom, min(baseBottom, maxPadding))
-        }
-        .allowsHitTesting(false)
-        .transition(.opacity)
-    }
-
+@MainActor
+enum PlayerDanmakuTapOverlay {
     // Retained for legacy Track8DanmakuInteractionTests compatibility; runtime uses explicit topSafeInset.
     static func overlayTopOffset(
         viewportSize: CGSize,
@@ -569,6 +455,30 @@ struct PlayerDanmakuTapOverlay: View {
         return (isPortraitViewport && mode != .live) ? max(0, chromeInsets.top) : 0
     }
 
+    static func cardWidth(
+        viewportWidth: CGFloat,
+        chromeInsets: PlayerChromeInsets
+    ) -> CGFloat {
+        DanmakuPopoverView.cardWidth(viewportWidth: viewportWidth, chromeInsets: chromeInsets)
+    }
+
+    static func popoverCenter(
+        anchorRectInStage: CGRect,
+        cardSize: CGSize,
+        viewportSize: CGSize,
+        chromeInsets: PlayerChromeInsets,
+        showsControls: Bool = false,
+        isFullscreen: Bool = false,
+        isPortraitImmersive: Bool = false
+    ) -> CGPoint {
+        DanmakuPopoverView.popoverCenter(anchorRectInStage: anchorRectInStage, cardSize: cardSize,
+                                         viewportSize: viewportSize, chromeInsets: chromeInsets,
+                                         showsControls: showsControls, isFullscreen: isFullscreen,
+                                         isPortraitImmersive: isPortraitImmersive)
+    }
+}
+
+extension DanmakuPopoverView {
     static func cardWidth(
         viewportWidth: CGFloat,
         chromeInsets: PlayerChromeInsets
@@ -640,196 +550,51 @@ struct PlayerDanmakuTapOverlay: View {
     }
 }
 
-private struct DanmakuActionPopoverCard: View {
-    let bullet: HitDanmakuBullet
-    let coordinator: DanmakuTapCoordinator
-    let width: CGFloat
-    var compact: Bool = false
-
-    private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: AppRadius.panel, style: .continuous)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 4 : 6) {
-            previewHeader
-            actionsRow
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, compact ? 6 : 8)
-        .frame(width: width)
-        .clipShape(shape)
-        .appGlass(in: shape, interactive: true)
-        .environment(\.colorScheme, .dark)
-    }
-
-    private var previewHeader: some View {
-        HStack(alignment: .top, spacing: 6) {
-            Text(verbatim: bullet.displayText)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(2)
-                .truncationMode(.tail)
-                .padding(.top, 4)
-            Spacer(minLength: 4)
-            closeButton
+extension DanmakuPopoverView {
+    func bind(player: PlayerViewModel, chromeInsets: PlayerChromeInsets, topSafeInset: CGFloat,
+              fullscreen: Bool, immersive: Bool, accent: UIColor, reduceTransparency: Bool,
+              reduceMotion: Bool, animated: Bool) {
+        observeDisplay(animated: animated) { [weak self] animate in
+            guard let self else { return }
+            let display = self.snapshot(player: player, chromeInsets: chromeInsets, topSafeInset: topSafeInset,
+                                        isFullscreen: fullscreen, isPortraitImmersive: immersive)
+            self.bindActions(display)
+            self.configure(display, accent: accent, reduceTransparency: reduceTransparency,
+                           reduceMotion: reduceMotion, animated: animate)
         }
     }
 
-    private var closeButton: some View {
-        Button {
-            coordinator.dismiss()
-        } label: {
-            Image(systemName: "xmark")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(.white.opacity(0.76))
-                .frame(width: 24, height: 24)
-                .background(Color.white.opacity(0.10), in: Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+    private func snapshot(player: PlayerViewModel, chromeInsets: PlayerChromeInsets, topSafeInset: CGFloat,
+                          isFullscreen: Bool, isPortraitImmersive: Bool) -> DanmakuPopoverDisplay {
+        let coordinator = DanmakuTapCoordinator.shared
+        let selection = coordinator.selectedBullet.map { bullet in
+            DanmakuPopoverSelection(
+                bullet: bullet, cid: coordinator.selectedCid, mode: coordinator.selectedMode,
+                liked: coordinator.isLiked, likeEnabled: coordinator.canLikeSelected && !coordinator.isSubmittingLike,
+                blockSenderEnabled: coordinator.canBlockSenderSelected, canReport: coordinator.canReportSelected
+            )
         }
-        .buttonStyle(.plain)
-        .padding(-10)
-        .accessibilityLabel(Text("Close"))
-    }
-
-    private var actionsRow: some View {
-        HStack(spacing: 6) {
-            likeButton
-            copyButton
-            blockSenderButton
-            moreMenu
-        }
-    }
-
-    private var likeButton: some View {
-        DanmakuActionChipButton(
-            title: coordinator.isLiked ? "Liked" : "+1",
-            symbol: coordinator.isLiked ? "hand.thumbsup.fill" : "hand.thumbsup",
-            highlighted: coordinator.isLiked,
-            disabled: !coordinator.canLikeSelected || coordinator.isSubmittingLike,
-            action: coordinator.performLike
+        return DanmakuPopoverDisplay(
+            selection: selection, message: coordinator.toastMessage, isError: coordinator.toastIsError,
+            chromeInsets: chromeInsets, topSafeInset: topSafeInset, showsControls: player.showControls,
+            isFullscreen: isFullscreen, isPortraitImmersive: isPortraitImmersive
         )
     }
 
-    private var copyButton: some View {
-        DanmakuActionChipButton(
-            title: "Copy",
-            symbol: "doc.on.doc",
-            highlighted: false,
-            disabled: false,
-            action: coordinator.performCopy
-        )
-    }
-
-    private var blockSenderButton: some View {
-        DanmakuActionChipButton(
-            title: "Block Sender",
-            symbol: "person.slash",
-            highlighted: false,
-            disabled: !coordinator.canBlockSenderSelected,
-            action: coordinator.performBlockSender
-        )
-    }
-
-    private var moreMenu: some View {
-        Menu {
-            Button {
-                coordinator.performBlockText()
-            } label: {
-                Label("Block This Danmaku Text", systemImage: "nosign")
+    private func bindActions(_ display: DanmakuPopoverDisplay) {
+        onAction = { [selection = display.selection] action in
+            let coordinator = DanmakuTapCoordinator.shared
+            guard let selection, coordinator.selectedBullet == selection.bullet,
+                  coordinator.selectedCid == selection.cid, coordinator.selectedMode == selection.mode else { return }
+            switch action {
+            case .dismiss: coordinator.dismiss()
+            case .like: coordinator.performLike()
+            case .copy: coordinator.performCopy()
+            case .blockSender: coordinator.performBlockSender()
+            case .openMenu: coordinator.cancelAutoDismiss()
+            case .blockText: coordinator.performBlockText()
+            case .report(let reason): coordinator.performReport(reason: reason)
             }
-
-            if coordinator.canReportSelected {
-                Menu {
-                    ForEach(DanmakuReportReason.allCases) { reason in
-                        Button {
-                            coordinator.performReport(reason: reason)
-                        } label: {
-                            Text(reason.titleKey)
-                        }
-                    }
-                } label: {
-                    Label("Report", systemImage: "exclamationmark.bubble")
-                }
-            }
-        } label: {
-            moreMenuLabel
         }
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                coordinator.cancelAutoDismiss()
-            }
-        )
-        .accessibilityLabel(Text("More actions"))
-    }
-
-    private var moreMenuLabel: some View {
-        Image(systemName: "ellipsis")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.white.opacity(0.90))
-            .frame(width: 36, height: 34)
-            .background(Color.white.opacity(0.12), in: Capsule())
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-    }
-}
-
-private struct DanmakuActionChipButton: View {
-    let title: LocalizedStringKey
-    let symbol: String
-    let highlighted: Bool
-    let disabled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            chipLabel
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.38 : 1)
-    }
-
-    private var chipLabel: some View {
-        HStack(spacing: 4) {
-            Image(systemName: symbol)
-                .font(.caption2.weight(.semibold))
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-        .foregroundStyle(highlighted ? Color.white : Color.white.opacity(0.92))
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, minHeight: 34)
-        .background(chipFill, in: Capsule())
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-    }
-
-    private var chipFill: Color {
-        highlighted ? Color.biliAccent : Color.white.opacity(0.12)
-    }
-}
-
-private struct DanmakuActionToastPill: View {
-    let message: String
-    let isError: Bool
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(isError ? Color.orange : Color.biliAccent)
-            Text(verbatim: message)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .appGlass(in: Capsule())
-        .environment(\.colorScheme, .dark)
     }
 }

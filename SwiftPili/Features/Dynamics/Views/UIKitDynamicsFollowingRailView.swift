@@ -1,5 +1,4 @@
 import Kingfisher
-import SwiftUI
 import UIKit
 
 // MARK: - Dynamic Rail Metrics Helper
@@ -491,49 +490,6 @@ private final class DynamicsRailActionButton: UIButton {
                 self.iconBox.transform = .identity
             }
         }
-    }
-}
-
-// MARK: - SwiftUI Bridge (`UIViewRepresentable` — Safe Anywhere, Zero UIViewController)
-
-struct UIKitDynamicsFollowingPeopleCollectionView: UIViewRepresentable {
-    let people: [DynamicFollowingPerson]
-    let selectedMID: Int?
-    let isLoading: Bool
-    let hasLoaded: Bool
-    let hasMore: Bool
-    let failure: String?
-    let onSelectAll: () -> Void
-    let onSelect: (DynamicFollowingPerson) -> Void
-    let onLoadMore: () -> Void
-    let onRetry: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeUIView(context: Context) -> DynamicsFollowingRailView {
-        DynamicsFollowingRailView()
-    }
-
-    func updateUIView(_ view: DynamicsFollowingRailView, context: Context) {
-        view.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        view.update(
-            people: people,
-            selectedMID: selectedMID,
-            isLoading: isLoading,
-            hasLoaded: hasLoaded,
-            hasMore: hasMore,
-            failure: failure,
-            onSelectAll: onSelectAll,
-            onSelect: onSelect,
-            onLoadMore: onLoadMore,
-            onRetry: onRetry
-        )
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: DynamicsFollowingRailView, context: Context) -> CGSize? {
-        let width = proposal.width ?? uiView.bounds.width
-        let height = DynamicsFollowingRailMetrics.railHeight(for: uiView.traitCollection)
-        return CGSize(width: width.isFinite && width > 0 ? width : 200, height: height)
     }
 }
 

@@ -155,7 +155,7 @@ extension PlayerViewModel {
             audioURL: loadAudioURL,
             headers: PlayerBackendLoadConfiguration.biliHeaders,
             startPosition: openAt,
-            playbackRate: playbackRate,
+            playbackRate: session.playbackRate,
             hardwareDecode: PlayerPlaybackPreferences.hardwareDecodeEnabled,
             networkCaching: PlayerBackendLoadConfiguration.networkCaching(for: mode),
             maxBuffer: bufferSeconds,

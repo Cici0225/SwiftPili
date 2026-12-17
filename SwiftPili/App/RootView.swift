@@ -1,448 +1,426 @@
-import Combine
+import Observation
+import SwiftData
 import SwiftUI
 import UIKit
-struct RootView: View {
-    @Environment(AppCoordinator.self) var coordinator
-    @Environment(AppNoticeCenter.self) private var noticeCenter: AppNoticeCenter?
-    @Environment(\.appSceneID) private var appSceneID
-    @Environment(\.horizontalSizeClass) var horizontalSizeClass
-    @AppMotion private var motion
-    @AppStorage("sidebar-customization") var tabCustomization: TabViewCustomization
-    @AppStorage(AppearanceMode.storageKey) var appearanceRaw = AppearanceMode.system.rawValue
-    @AppStorage(SetupWizardPolicy.completedStorageKey) private var hasCompletedSetup = false
-    @State private var showSetupWizard = false
-    @Namespace private var navigationZoomNamespace
-    @State private var detailPresentation = RootDetailPresentationState()
-    @State private var retainedCoverRoot: DetailRouteOccurrence?
-    @State private var contentLinkLifetime = ContentLinkLifetime()
-    private var navigationTint: Color? { AccentStore.shared.navigationTint }
-    private var semanticAccent: Color { AccentStore.shared.semanticAccent }
-    @ViewBuilder
-    private func bottomChrome(showsSurface: Bool) -> some View {
-        let chromeTransition = showsSurface
-            ? motion.transition(normal: .move(edge: .bottom).combined(with: .opacity))
-            : motion.transition(normal: .opacity)
-        ZStack {
-            if let suggestion = coordinator.clipboardSuggestion {
-                ClipboardLinkBanner(
-                    suggestion: suggestion,
-                    accent: semanticAccent,
-                    showsSurface: showsSurface,
-                    open: { coordinator.acceptClipboardSuggestion() },
-                    dismiss: { coordinator.dismissClipboardSuggestion() }
-                )
-                .transition(chromeTransition)
-            } else if DownloadManager.shared.hasInFlightDownloads {
-                DownloadProgressCapsuleHost(
-                    accent: semanticAccent,
-                    open: { coordinator.navigate(to: .downloads) },
-                    showsSurface: showsSurface
-                )
-                .transition(chromeTransition)
-            }
-        }
-        .animation(motion.animation(normal: .snappy(duration: 0.22)), value: coordinator.clipboardSuggestion)
-    }
-    private var hasBottomChrome: Bool {
-        coordinator.clipboardSuggestion != nil || DownloadManager.shared.hasInFlightDownloads
-    }
-    private var usesRegularDetailHost: Bool {
-        showsSidebar
-    }
-    private var detailPresentationInput: RootDetailPresentationState.Input {
-        let eligible = usesRegularDetailHost
-        return .init(
-            navigation: eligible ? coordinator.detailNavigation : nil,
-            navigationRevision: eligible ? coordinator.contentLinkNavigationRevision : 0,
-            accountRevision: AccountManager.shared.identityRevision,
-            isEligible: eligible
-        )
-    }
-    var hidesDetailInRootShell: Bool {
-        detailPresentation.hidesDetailInRootShell(for: detailPresentationInput)
+
+@MainActor
+final class RootShellController: UIViewController {
+    private let modelContainer: ModelContainer
+    private let session: AppSceneSession
+    private var sessions = ShellTabSessions()
+    private var tabs = ShellTabController()
+    private let overlay = ShellOverlayController()
+    private let coverAnchor = DetailCoverAnchor()
+    private var liveFlags = LivePresentationFlags()
+    private var bangumiFlags = BangumiPresentationFlags()
+    private var lastAccount: UInt64?
+    private var lastAuthGeneration: UUID?
+    private var lastCoverRoot: DetailRouteOccurrence?
+    private var lastBottomInset: CGFloat = 0
+    private var verticalBar = false
+    private var revision = 0
+    private var detached = false
+
+    init(modelContainer: ModelContainer, session: AppSceneSession) {
+        self.modelContainer = modelContainer
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
     }
 
-    private var navigationContent: some View {
-        rootShell
-            .fullScreenCover(
-                isPresented: detailCoverPresented,
-                onDismiss: {
-                    retainedCoverRoot = nil
-                    detailPresentation.noteCoverDismissed(currentInput: detailPresentationInput)
-                },
-                content: {
-                    detailCover.modifier(
-                        DetailCoverLinkModifier(coordinator: coordinator) { url, context in
-                            handleOpenURL(url, context: context)
-                        }
-                    )
-                }
-            )
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var childForStatusBarHidden: UIViewController? { tabs }
+    override var childForStatusBarStyle: UIViewController? { tabs }
+    override var childForHomeIndicatorAutoHidden: UIViewController? { tabs }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+
+        coverAnchor.isUserInteractionEnabled = false
+        coverAnchor.frame = view.bounds
+        coverAnchor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(coverAnchor)
+
+        mountTabs(tabs)
+
+        addChild(overlay)
+        overlay.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(overlay.view)
+        NSLayoutConstraint.activate([
+            overlay.view.topAnchor.constraint(equalTo: view.topAnchor),
+            overlay.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        constrainOverlay(to: tabs)
+        overlay.didMove(toParent: self)
+
+        registerForTraitChanges([
+            UITraitHorizontalSizeClass.self,
+            UITraitVerticalSizeClass.self,
+            UITraitUserInterfaceStyle.self,
+            UITraitDisplayScale.self,
+            UITraitAccessibilityContrast.self,
+            UITraitPreferredContentSizeCategory.self,
+            UITraitLayoutDirection.self,
+        ]) { (self: Self, _) in
+            self.refresh()
+        }
+        #if canImport(UIKit, _version: 9127.0.85)
+        if #available(iOS 27.1, *) {
+            // The system can move its bar between edges without a size-class
+            // change. Sample the new safe area and edge together during layout.
+            registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (root: RootShellController, _) in
+                root.view.setNeedsLayout()
+                root.tabs.viewIfLoaded?.setNeedsLayout()
+            }
+        }
+        #endif
+        for name in [
+            UIAccessibility.reduceMotionStatusDidChangeNotification,
+            UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            UIAccessibility.darkerSystemColorsStatusDidChangeNotification,
+        ] {
+            NotificationCenter.default.addObserver(self, selector: #selector(accessibilityChanged),
+                                                   name: name, object: nil)
+        }
+        lastBottomInset = max(0, view.safeAreaInsets.bottom)
+        verticalBar = traitCollection.shellUsesVerticalBar
+        refresh()
     }
 
-    @ViewBuilder
-    private var detailCover: some View {
-        if let root = detailPresentation.navigation?.root ?? retainedCoverRoot {
-            let coverGeneration = detailPresentation.generation
-            let isAtRoot = detailPresentation.isVisible
-                && detailPresentation.navigation != nil
-                && detailCoverPath(root: root).wrappedValue.isEmpty
-            NavigationStack(path: detailCoverPath(root: root)) {
-                detailPage(root)
-                    .keepsInteractivePopGesture()
-                    .toolbar {
-                        if root.route.requiresCoverCloseButton {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button {
-                                    coordinator.goBack()
-                                } label: {
-                                    Image(systemName: "xmark")
-                                }
-                                .tint(Color.primary)
-                                .accessibilityLabel(Text("Close"))
-                            }
-                        }
-                    }
-                    .environment(\.zoomDestinationSuppressed, true)
-                    .navigationDestination(for: DetailRouteOccurrence.self) { occurrence in
-                        detailPage(occurrence)
-                            .keepsInteractivePopGesture()
-                    }
-            }
-            .background {
-                DetailCoverEdgePopHost(
-                    isAtRoot: isAtRoot,
-                    isBlocked: { PlayerViewModel.existingShared?.chrome.isFullscreen ?? false }
-                ) {
-                    detailPresentation.markEdgePopCompleted(
-                        root: root,
-                        generation: coverGeneration
-                    )
-                    coordinator.goBack()
-                    detailPresentation.reconcile(
-                        detailPresentationInput,
-                        entryAnimation: nil,
-                        exitAnimation: nil,
-                        currentInput: { detailPresentationInput }
-                    )
-                }
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-            .environment(\.appSceneID, appSceneID)
-            .environment(coordinator)
-            .environment(noticeCenter)
-            .environment(\.appNoticeCenter, noticeCenter)
-            .environment(\.navigationZoomNamespace, navigationZoomNamespace)
-            .modifier(CoverZoom(
-                sourceID: motion.reducesGeometry ? nil : root.route.zoomSourceID,
-                namespace: navigationZoomNamespace
-            ))
-            .id(root)
-            .onAppear { retainedCoverRoot = root }
-            .overlay {
-                InAppMiniPlayerOverlay(
-                    topBarClearance: 52,
-                    bottomBarClearance: 20,
-                    horizontalMargin: 16,
-                    isCovered: !detailCoverPresented.wrappedValue || coordinator.activePlayerDestination != nil
-                )
-            }
-            .appNoticeOverlay()
-        }
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        syncBarLayout()
     }
 
-    private func detailPage(_ occurrence: DetailRouteOccurrence) -> some View {
-        coordinator.destination(for: occurrence.route, position: occurrence.position)
-            .accentContentBoundary()
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        syncBarLayout()
     }
 
-    private var hasMountedDetailCover: Bool {
-        (detailPresentation.navigation?.root ?? retainedCoverRoot) != nil
-            || detailCoverPresented.wrappedValue
+    @objc private func accessibilityChanged() {
+        refresh()
     }
 
-    private var rootShell: some View {
-        shell
-            .tabViewStyle(.sidebarAdaptable)
-            .tabViewCustomization($tabCustomization)
-            .glassTabBarBehaviour()
-            .appBottomChrome(
-                isPresented: hasBottomChrome,
-                bottomOverlayPadding: showsSidebar ? 16 : 58
-            ) { showsSurface in
-                bottomChrome(showsSurface: showsSurface)
-            }
-            .allowsHitTesting(!detailPresentation.projectionHeld)
-            .accessibilityHidden(detailPresentation.projectionHeld)
-            .overlay {
-                if !hasMountedDetailCover {
-                    InAppMiniPlayerOverlay(
-                        topBarClearance: showsSidebar ? 16 : 52,
-                        bottomBarClearance: showsSidebar ? 20 : (hasBottomChrome ? 120 : 68),
-                        horizontalMargin: showsSidebar ? 16 : 12,
-                        isCovered: detailCoverPresented.wrappedValue
-                    )
-                }
-            }
-            .appNoticeOverlay(bottomPadding: showsSidebar ? 8 : 54)
+    private func syncBarLayout() {
+        let inset = max(0, view.safeAreaInsets.bottom)
+        let vertical = traitCollection.shellUsesVerticalBar
+        guard inset.isFinite, abs(inset - lastBottomInset) > 0.5 || verticalBar != vertical else { return }
+        lastBottomInset = inset
+        verticalBar = vertical
+        refresh()
     }
 
-    private var detailCoverPresented: Binding<Bool> {
-        Binding(
-            get: { detailPresentation.isVisible && detailPresentation.navigation != nil },
-            set: { presented in
-                guard !presented, detailPresentation.isVisible,
-                      let navigation = detailPresentation.navigation else { return }
-                let generation = detailPresentation.generation
-                let input = detailPresentationInput
-                guard input.requiresOuterHost, input.navigation == navigation,
-                      detailPresentation.accountRevision == input.accountRevision,
-                      coordinator.popDetailNavigation(to: [], from: navigation)
-                else { return }
-                detailPresentation.noteCommittedNativePop(
-                    root: navigation.root, generation: generation, input: detailPresentationInput
-                )
-            }
-        )
-    }
-
-    private func detailCoverPath(root: DetailRouteOccurrence) -> Binding<[DetailRouteOccurrence]> {
-        let navigation = detailPresentation.navigation
-        let generation = detailPresentation.generation
-        let revision = coordinator.contentLinkNavigationRevision
-        return Binding(
-            get: {
-                guard let currentNavigation = detailPresentation.navigation,
-                      currentNavigation.root == root else { return [] }
-                return Array(detailPresentation.nativePath(
-                    for: currentNavigation,
-                    generation: detailPresentation.generation,
-                    input: detailPresentationInput
-                ).dropFirst())
-            },
-            set: { pushed in
-                let input = detailPresentationInput
-                let path = [root] + pushed
-                guard let navigation, navigation.root == root,
-                      detailPresentation.isVisible,
-                      detailPresentation.generation == generation,
-                      input.navigationRevision == revision,
-                      detailPresentation.navigation == navigation,
-                      detailPresentation.accountRevision == input.accountRevision,
-                      input.requiresOuterHost, input.navigation == navigation,
-                      path.count < navigation.path.count,
-                      navigation.path.prefix(path.count).elementsEqual(path)
-                else { return }
-                coordinator.popDetailNavigation(to: path, from: navigation)
-            }
-        )
-    }
-
-    private func inspectClipboard() {
-        let pasteboard = UIPasteboard.general
-        coordinator.inspectClipboardForLink(changeCount: pasteboard.changeCount) {
-            pasteboard.hasStrings ? pasteboard.string : nil
-        }
-    }
-
-    private func handleOpenURL(_ url: URL, context: ContentLinkContext) -> OpenURLAction.Result {
-        coordinator.contentLinks.cancel()
-        if url.scheme == "swiftpili", url.host() == "seek" {
-            let player = PlayerViewModel.shared
-            if let seconds = Double(url.lastPathComponent),
-               player.mode == .vod, player.currentURL != nil,
-               player.duration > 0, seconds < player.duration {
-                PlayerLog.log("[Player] comment timestamp tapped → seek \(Int(seconds))s")
-                player.seek(to: seconds)
-            } else {
-                PlayerLog.log("[Player] comment timestamp ignored (no VOD playing or out of range)")
-            }
-            return .handled
-        }
-        return coordinator.openContentURL(url, context: context)
-    }
-
-    var body: some View {
-        navigationContent
-        .appGlobalKeyboardShortcuts()
-        .environment(\.navigationZoomNamespace, navigationZoomNamespace)
-        .onChange(of: detailPresentationInput, initial: true) { _, input in
-            detailPresentation.reconcile(
-                input,
-                entryAnimation: motion.feedbackAnimation(normal: AppTransitionMotion.detailEntryAnimation),
-                exitAnimation: motion.feedbackAnimation(normal: AppTransitionMotion.detailExitAnimation),
-                currentInput: { detailPresentationInput }
-            )
-        }
-        .onChange(of: horizontalSizeClass, initial: true) { old, new in
-            if old != new {
-                coordinator.noteContentLinkNavigationChange()
-            }
-            if ShellNavigationPolicy.showsSidebar(
-                isPad: DeviceCapability.supportsPadDetailSplit,
-                isRegularWidth: new == .regular
-            ) {
-                coordinator.unfoldSidebarSelection()
-            } else {
-                coordinator.foldSidebarSelection()
-            }
-        }
-        .onReceive(
-            NotificationCenter.default.publisher(
-                for: UIApplication.didBecomeActiveNotification
-            )
-        ) { _ in
-            inspectClipboard()
-            Task { await MessageUnreadCenter.shared.refreshIfNeeded() }
-        }
-        .task {
-            inspectClipboard()
-            Task { await MessageUnreadCenter.shared.refreshIfNeeded(force: true) }
-            #if DEBUG
-            SeekHarness.startIfRequested(coordinator: coordinator)
-            #endif
-        }
-        .tint(navigationTint)
-        .onOpenURL { url in
-            coordinator.handle(
-                url: url,
-                context: coordinator.activeCoverLinkContext ?? contentLinkLifetime.capture()
-            )
-        }
-        .onChange(of: AppIntentNavigationBridge.shared.revision, initial: true) { _, _ in
-            if let pendingURL = AppIntentNavigationBridge.shared.consumePendingURL() {
-                coordinator.handle(
-                    url: pendingURL,
-                    context: coordinator.activeCoverLinkContext ?? contentLinkLifetime.capture()
-                )
-            }
-        }
-        .environment(\.contentLinkContext, contentLinkLifetime.capture())
-        .environment(\.openURL, OpenURLAction { url in
-            handleOpenURL(url, context: contentLinkLifetime.capture())
-        })
-        .contentLinkFeedback(
-            controller: coordinator.contentLinks,
-            scopeID: contentLinkLifetime.id,
-            bottomPadding: showsSidebar ? 8 : 54
-        )
-        .onAppear {
-            contentLinkLifetime.activate()
-            coordinator.rootLinkContext = contentLinkLifetime.capture()
-            if !hasCompletedSetup {
-                showSetupWizard = true
-            }
-        }
-        .sheet(
-            isPresented: $showSetupWizard,
-            onDismiss: { hasCompletedSetup = true },
-            content: { SetupWizardView() }
-        )
-        .onDisappear {
-            contentLinkLifetime.deactivate()
-            coordinator.contentLinks.cancel(lifetimeID: contentLinkLifetime.id)
-        }
-        .preferredColorScheme((AppearanceMode(rawValue: appearanceRaw) ?? .system).colorScheme)
-        .onChange(of: FullscreenLoginHandoff.shared.isReady) { _, ready in
-            if ready, FullscreenLoginHandoff.shared.consume(for: appSceneID) {
-                coordinator.presentLogin()
-            }
-        }
-        .sheet(item: Binding(
-            get: { coordinator.loginPresentation },
-            set: { coordinator.loginPresentation = $0 }
-        )) { _ in
-            NavigationStack {
-                LoginView()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { coordinator.loginPresentation = nil }
-                        }
-                    }
-            }
-            .accentContentBoundary()
-        }
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func glassTabBarBehaviour() -> some View {
-        if #available(iOS 26.0, *), DeviceCapability.usesPhoneTabBarMinimization {
-            tabBarMinimizeBehavior(.onScrollDown)
+    private func constrainOverlay(to controller: ShellTabController) {
+        // The overlay is a sibling of the tabs. Its inherited safe area alone
+        // doesn't include a sidebar or a vertical tab bar on either edge.
+        let frame: UILayoutGuide
+        if #available(iOS 26.0, *) {
+            frame = controller.contentLayoutGuide
         } else {
-            self
+            frame = controller.view.safeAreaLayoutGuide
         }
+        NSLayoutConstraint.activate([
+            overlay.view.leftAnchor.constraint(equalTo: frame.leftAnchor),
+            overlay.view.rightAnchor.constraint(equalTo: frame.rightAnchor),
+        ])
     }
-}
 
-private extension View {
-    @ViewBuilder
-    func appBottomChrome(
-        isPresented: Bool,
-        bottomOverlayPadding: CGFloat = 58,
-        @ViewBuilder content: @escaping (_ showsSurface: Bool) -> some View
-    ) -> some View {
-        if #available(iOS 26.1, *) {
-            tabViewBottomAccessory(isEnabled: isPresented) { content(false) }
-        } else if #available(iOS 26.0, *) {
-            tabViewBottomAccessory {
-                if isPresented { content(false) }
-            }
+    private func mountTabs(_ controller: ShellTabController) {
+        addChild(controller)
+        controller.view.frame = view.bounds
+        controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if overlay.viewIfLoaded?.superview === view {
+            view.insertSubview(controller.view, belowSubview: overlay.view)
         } else {
-            overlay(alignment: .bottom) {
-                if isPresented {
-                    content(true)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, bottomOverlayPadding)
-                }
-            }
+            view.addSubview(controller.view)
         }
+        controller.didMove(toParent: self)
     }
-}
 
-private struct DetailCoverLinkModifier: ViewModifier {
-    let coordinator: AppCoordinator
-    let handleOpenURL: @MainActor (URL, ContentLinkContext) -> OpenURLAction.Result
-    @State private var lifetime = ContentLinkLifetime()
+    private func replaceTabs() {
+        tabs.detach()
+        tabs.willMove(toParent: nil)
+        tabs.viewIfLoaded?.removeFromSuperview()
+        tabs.removeFromParent()
+        sessions = ShellTabSessions()
+        let next = ShellTabController()
+        tabs = next
+        mountTabs(next)
+        constrainOverlay(to: next)
+        setNeedsStatusBarAppearanceUpdate()
+    }
 
-    func body(content: Content) -> some View {
-        let context = lifetime.capture()
-        content
-            .environment(\.contentLinkContext, context)
-            .environment(\.openURL, OpenURLAction { url in
-                handleOpenURL(url, lifetime.capture())
-            })
-            .contentLinkFeedback(
-                controller: coordinator.contentLinks,
-                scopeID: lifetime.id
+    private func makeEnvironment(account: UInt64, linkContext: ContentLinkContext) -> AppServiceEnvironment {
+        var env = AppServiceEnvironment()
+        env.appSceneID = session.id
+        env.appNoticeCenter = session.notices
+        env.modelContext = modelContainer.mainContext
+        env.applyUIKitTraits(traitCollection)
+        env.contentLinkContext = linkContext
+        let session = self.session
+        env.openURL = OpenURLAction { url in
+            session.openPresentedURL(url, account: account, context: linkContext)
+        }
+        return env
+    }
+
+    private func refresh() {
+        guard !detached, isViewLoaded else { return }
+        revision &+= 1
+        let token = revision
+        let motion = AppMotionPreferences.current
+        let rootLinkContext = session.rootLinks.capture()
+
+        let snapshot = withObservationTracking {
+            let account = AccountManager.shared.identityRevision
+            let authGen = AuthManager.shared.sessionGeneration
+            let coordinator = session.coordinator
+            _ = coordinator.shellSelection
+            let scrollTick = coordinator.scrollToTopTick
+            let activeDetailRoute = coordinator.activeDetailRoute
+            let activePlayerDestination = coordinator.activePlayerDestination
+            let hasBottomChrome = session.hasBottomChrome
+            let detailPresentation = session.detailPresentation
+            let projectionHeld = detailPresentation.projectionHeld
+            var layout = session.shellLayout(fallbackRegularWidth: traitCollection.horizontalSizeClass == .regular)
+            layout.verticalBar = verticalBar
+            let cover = session.detailCover(account: account, sidebar: layout.sidebar)
+            let coverPresented = cover.presented.wrappedValue
+            let coverRoot = cover.root
+            let coverLinks = detailPresentation.coverLinks
+            let coverPushed = coverRoot.map { cover.path(for: $0).wrappedValue } ?? []
+            let tint = AccentStore.shared.navigationTint
+            let covers = CoverPresentationStore.shared.presentation
+            let isFullscreen = PlayerViewModel.existingShared?.isFullscreen == true
+            let liveOwnsTouch = liveFlags.ownsTouch
+            let liveImmersive = liveFlags.immersive
+            let bangumiOwnsTouch = bangumiFlags.ownsTouch
+            let bangumiShowsNotice = bangumiFlags.showsNotice
+            return (
+                account: account, authGen: authGen, scrollTick: scrollTick,
+                activeDetailRoute: activeDetailRoute, activePlayerDestination: activePlayerDestination,
+                hasBottomChrome: hasBottomChrome, projectionHeld: projectionHeld,
+                layout: layout, cover: cover, coverPresented: coverPresented,
+                coverRoot: coverRoot, coverLinks: coverLinks, coverPushed: coverPushed,
+                tint: tint, covers: covers, isFullscreen: isFullscreen,
+                liveOwnsTouch: liveOwnsTouch, liveImmersive: liveImmersive,
+                bangumiOwnsTouch: bangumiOwnsTouch, bangumiShowsNotice: bangumiShowsNotice
             )
-            .onAppear {
-                lifetime.activate()
-                coordinator.activeCoverLinkContext = lifetime.capture()
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.revision == token, !self.detached else { return }
+                self.refresh()
             }
-            .onDisappear {
-                lifetime.deactivate()
-                if coordinator.activeCoverLinkContext?.presentationID == lifetime.id {
-                    coordinator.activeCoverLinkContext = nil
-                }
-                coordinator.contentLinks.cancel(lifetimeID: lifetime.id)
-            }
+        }
+
+        if let prevAccount = lastAccount, let prevAuth = lastAuthGeneration,
+           prevAccount != snapshot.account || prevAuth != snapshot.authGen {
+            replaceTabs()
+        }
+        lastAccount = snapshot.account
+        lastAuthGeneration = snapshot.authGen
+
+        if lastCoverRoot != snapshot.coverRoot {
+            lastCoverRoot = snapshot.coverRoot
+            liveFlags = LivePresentationFlags()
+            bangumiFlags = BangumiPresentationFlags()
+        }
+
+        view.tintColor = snapshot.tint.map { UIColor($0) }
+
+        let env = makeEnvironment(account: snapshot.account, linkContext: rootLinkContext)
+        tabs.update(
+            session: session, account: snapshot.account, showsSidebar: snapshot.layout.sidebar,
+            sessions: sessions, environment: env, motion: motion, bottom: lastBottomInset
+        )
+        tabs.view.isUserInteractionEnabled = !snapshot.projectionHeld
+        tabs.view.accessibilityElementsHidden = snapshot.projectionHeld
+
+        let rootOverlay = ShellOverlayMount(
+            session: session, links: rootLinkContext, layout: snapshot.layout,
+            activeDetailRoute: snapshot.activeDetailRoute,
+            bottomChrome: snapshot.hasBottomChrome, showsMini: snapshot.coverRoot == nil,
+            covered: snapshot.coverPresented, blocked: snapshot.projectionHeld, motion: motion
+        )
+        rootOverlay.bind(overlay, environment: env)
+
+        let stack: DetailCoverStack?
+        let coverEnv: AppServiceEnvironment
+        if snapshot.coverPresented, let root = snapshot.coverRoot, let links = snapshot.coverLinks {
+            let coordinator = session.coordinator
+            let top = snapshot.coverPushed.last ?? root
+            let player = PlayerScreenRoute(route: top.route)
+            let active = player.map { coordinator.isActivePlayerRoute($0, position: top.position) } ?? false
+            let isLive = if case .live? = player { true } else { false }
+            let isBangumi = if case .bangumi? = player { true } else { false }
+            let guardsContent = if case .video? = player { true } else { isBangumi }
+            let ownsTouch = (isLive && snapshot.liveOwnsTouch) || (isBangumi && snapshot.bangumiOwnsTouch)
+            let hidesStatus = active && ((isLive && snapshot.liveImmersive) || snapshot.isFullscreen)
+            let linkContext = links.capture()
+            let coverOverlay = ShellOverlayMount(
+                session: session, links: linkContext, layout: nil,
+                activeDetailRoute: top.route, bangumiNotice: isBangumi && snapshot.bangumiShowsNotice,
+                bottomChrome: false, showsMini: true,
+                covered: snapshot.activePlayerDestination != nil, blocked: false, motion: motion
+            )
+            stack = DetailCoverStack(
+                cover: snapshot.cover, path: [root] + snapshot.coverPushed, motion: motion,
+                scrollTick: snapshot.scrollTick, covers: snapshot.covers,
+                live: isLive ? liveFlags : nil, bangumi: isBangumi ? bangumiFlags : nil,
+                overlay: coverOverlay, hidesStatus: hidesStatus, ownsTouch: ownsTouch,
+                guardsContent: active && guardsContent,
+                identity: .init(account: snapshot.authGen, context: ObjectIdentifier(modelContainer.mainContext))
+            )
+            coverEnv = makeEnvironment(account: snapshot.account, linkContext: linkContext)
+        } else {
+            stack = nil
+            coverEnv = env
+        }
+        coverAnchor.update(stack, environment: coverEnv, animated: true)
+    }
+
+    func detach() {
+        guard !detached else { return }
+        detached = true
+        revision &+= 1
+        for name in [
+            UIAccessibility.reduceMotionStatusDidChangeNotification,
+            UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            UIAccessibility.darkerSystemColorsStatusDidChangeNotification,
+        ] {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+        }
+        coverAnchor.update(nil, environment: AppServiceEnvironment(), animated: false)
+        overlay.detach()
+        tabs.detach()
     }
 }
 
-private struct CoverZoom: ViewModifier {
-    let sourceID: UUID?
-    let namespace: Namespace.ID
+@MainActor
+struct DetailCoverStack {
+    let cover: AppSceneSession.DetailCover
+    let path: [DetailRouteOccurrence]
+    let motion: AppMotionPreferences
+    let scrollTick: Int
+    let covers: CoverPresentation
+    let live: LivePresentationFlags?
+    let bangumi: BangumiPresentationFlags?
+    let overlay: ShellOverlayMount
+    let hidesStatus: Bool
+    let ownsTouch: Bool
+    let guardsContent: Bool
+    struct Identity: Equatable {
+        let account: UUID
+        let context: ObjectIdentifier
+    }
+    let identity: Identity
+}
 
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if let sourceID {
-            content.navigationTransition(.zoom(sourceID: AnyHashable(sourceID), in: namespace))
-        } else {
-            content
+@MainActor
+struct ShellOverlayMount {
+    let session: AppSceneSession
+    let links: ContentLinkContext
+    let layout: AppSceneSession.ShellLayout?
+    var activeDetailRoute: Route? = nil
+    var bangumiNotice = false
+    let bottomChrome: Bool
+    let showsMini: Bool
+    let covered: Bool
+    let blocked: Bool
+    let motion: AppMotionPreferences
+
+    func bind(_ controller: ShellOverlayController, environment: AppServiceEnvironment) {
+        let mini: MiniPlayerStageView.Configuration? = showsMini ? .shell(
+            top: layout?.miniPlayerTop ?? 52,
+            bottom: layout?.miniPlayerBottom(hasBottomChrome: bottomChrome) ?? 20,
+            margin: layout?.miniPlayerMargin ?? 16, covered: covered, sceneID: session.id,
+            environment: environment, motion: motion
+        ) : nil
+        let noticePadding: CGFloat
+        switch (layout?.sidebar, activeDetailRoute) {
+        case (false, .momentDetail), (nil, .momentDetail): noticePadding = 74
+        case (false, .commentThread), (nil, .commentThread): noticePadding = 64
+        default: noticePadding = bangumiNotice ? 64 : layout?.noticePadding ?? 0
         }
+        controller.bind(session: session, links: links, mini: mini,
+                        noticePadding: noticePadding,
+                        undoPadding: layout?.undoToastBottom(hasBottomChrome: bottomChrome),
+                        blocked: blocked, reduceTransparency: environment.effectiveReduceTransparency,
+                        reduceMotion: motion.reducesGeometry)
+    }
+}
+
+final class ShellOverlayController: UIViewController {
+    private final class OverlayView: UIView {
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            let hit = super.hitTest(point, with: event)
+            return hit === self ? nil : hit
+        }
+    }
+
+    private let feedback = ContentLinkFeedbackController()
+    private var undo: ContentFilterUndoToastHost?
+    private var miniPlayer: MiniPlayerStageView?
+
+    override func loadView() { view = OverlayView() }
+
+    func bind(session: AppSceneSession, links: ContentLinkContext, mini: MiniPlayerStageView.Configuration?,
+              noticePadding: CGFloat, undoPadding: CGFloat?, blocked: Bool, reduceTransparency: Bool,
+              reduceMotion: Bool) {
+        loadViewIfNeeded()
+        if let undoPadding {
+            let host = undo ?? ContentFilterUndoToastHost(center: .shared)
+            if undo == nil {
+                undo = host
+                host.translatesAutoresizingMaskIntoConstraints = false
+                view.insertSubview(host, at: 0)
+                let safe = view.safeAreaLayoutGuide
+                NSLayoutConstraint.activate([
+                    host.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+                    host.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+                    host.topAnchor.constraint(equalTo: safe.topAnchor),
+                    host.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+                ])
+            }
+            host.isUserInteractionEnabled = !blocked
+            host.accessibilityElementsHidden = blocked
+            host.configure(bottomPadding: undoPadding, reduceTransparency: reduceTransparency, reduceMotion: reduceMotion)
+        } else {
+            removeUndo()
+        }
+        if let mini {
+            let stage = miniPlayer ?? MiniPlayerStageView()
+            if miniPlayer == nil {
+                miniPlayer = stage
+                stage.frame = view.bounds
+                stage.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                view.addSubview(stage)
+            }
+            stage.configure(mini, coordinator: session.coordinator)
+        } else {
+            removeMini()
+        }
+        feedback.mountRoot(on: self, notices: session.notices, links: session.coordinator.contentLinks,
+                           context: links, bottomPadding: noticePadding)
+    }
+
+    private func removeUndo() {
+        undo?.dismantle()
+        undo?.removeFromSuperview()
+        undo = nil
+    }
+
+    private func removeMini() {
+        miniPlayer?.reset()
+        miniPlayer?.removeFromSuperview()
+        miniPlayer = nil
+    }
+
+    func detach() {
+        feedback.detach()
+        removeMini()
+        removeUndo()
     }
 }

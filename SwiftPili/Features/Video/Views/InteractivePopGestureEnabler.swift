@@ -1,86 +1,60 @@
 import ObjectiveC
-import SwiftUI
 import UIKit
 
-extension View {
-    func keepsInteractivePopGesture() -> some View {
-        background(
-            InteractivePopGestureEnabler()
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        )
+@MainActor
+final class DetailRootCloseItem {
+    private weak var owner: UIViewController?
+    private var item: UIBarButtonItem?
+    private var action: (@MainActor () -> Void)?
+    private var attachment: UUID?
+
+    func update(owner: UIViewController?, action: (@MainActor () -> Void)?) {
+        guard let owner, let action, let nav = owner.navigationController,
+              nav.viewControllers.first === owner, nav.topViewController === owner else {
+            detach()
+            return
+        }
+        if self.owner !== owner { detach() }
+        self.owner = owner
+        self.action = action
+        let current = owner.navigationItem.leftBarButtonItems ?? []
+        if let item, current.contains(where: { $0 === item }) { return }
+        let token = UUID()
+        attachment = token
+        let button = UIBarButtonItem(image: UIImage(systemName: "xmark"), primaryAction: UIAction { [weak self] _ in
+            guard let self, self.attachment == token, let owner = self.owner, let item = self.item,
+                  owner.navigationItem.leftBarButtonItems?.contains(where: { $0 === item }) == true,
+                  owner.navigationController?.topViewController === owner,
+                  owner.presentedViewController == nil else { return }
+            self.action?()
+        })
+        button.accessibilityLabel = String(localized: "Close")
+        button.tintColor = .label
+        item = button
+        owner.navigationItem.leftBarButtonItems = [button] + current
+    }
+
+    func detach() {
+        if let owner, let item, let current = owner.navigationItem.leftBarButtonItems,
+           current.contains(where: { $0 === item }) {
+            let remaining = current.filter { $0 !== item }
+            owner.navigationItem.leftBarButtonItems = remaining.isEmpty ? nil : remaining
+        }
+        owner = nil
+        attachment = nil
+        action = nil
+        item = nil
     }
 }
 
-private struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
-    func makeUIViewController(context _: Context) -> ProbeController {
-        ProbeController()
+@MainActor
+enum NativeShellPopGesture {
+    static func attach(to navigation: UINavigationController) {
+        NavigationPopGestureOwner.owner(for: navigation).adopt(probe: ObjectIdentifier(navigation))
     }
 
-    func updateUIViewController(_ controller: ProbeController, context _: Context) {
-        controller.adoptIfPossible()
-    }
-
-    static func dismantleUIViewController(_ controller: ProbeController, coordinator _: Void) {
-        controller.relinquishIfNeeded()
-    }
-
-    @MainActor
-    final class ProbeController: UIViewController {
-        private weak var adoptedNavigation: UINavigationController?
-
-        override func loadView() {
-            let view = UIView(frame: .zero)
-            view.backgroundColor = .clear
-            view.isUserInteractionEnabled = false
-            view.isAccessibilityElement = false
-            self.view = view
-        }
-
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            adoptIfPossible()
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            adoptIfPossible()
-        }
-
-        override func viewDidDisappear(_ animated: Bool) {
-            super.viewDidDisappear(animated)
-            relinquishIfNeeded()
-        }
-
-        func adoptIfPossible() {
-            guard let navigation = nearestNavigationController else {
-                PlayerLog.log("[PopGesture] probe: no UINavigationController in the parent chain")
-                return
-            }
-            if let previous = adoptedNavigation, previous !== navigation {
-                NavigationPopGestureOwner.owner(for: previous).relinquish(probe: ObjectIdentifier(self))
-            }
-            adoptedNavigation = navigation
-            NavigationPopGestureOwner.owner(for: navigation).adopt(probe: ObjectIdentifier(self))
-        }
-
-        func relinquishIfNeeded() {
-            let navigation = adoptedNavigation ?? nearestNavigationController
-            adoptedNavigation = nil
-            guard let navigation else { return }
-            NavigationPopGestureOwner.owner(for: navigation).relinquish(probe: ObjectIdentifier(self))
-        }
-
-        private var nearestNavigationController: UINavigationController? {
-            var candidate: UIViewController? = self
-            while let current = candidate {
-                if let navigation = current as? UINavigationController { return navigation }
-                if let navigation = current.navigationController { return navigation }
-                candidate = current.parent
-            }
-            return nil
-        }
+    static func detach(from navigation: UINavigationController) {
+        NavigationPopGestureOwner.owner(for: navigation).relinquish(probe: ObjectIdentifier(navigation))
     }
 }
 
@@ -158,6 +132,17 @@ private final class NavigationPopGestureOwner: NSObject, UIGestureRecognizerDele
         }
     }
 
+    private var isNativeShell: Bool {
+        guard let navigation else { return false }
+        return activeProbes.contains(ObjectIdentifier(navigation))
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard isNativeShell else { return true }
+        guard let navigation else { return false }
+        return navigation.viewControllers.count > 1 && navigation.transitionCoordinator == nil
+    }
+
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldBeRequiredToFailBy other: UIGestureRecognizer
@@ -165,6 +150,15 @@ private final class NavigationPopGestureOwner: NSObject, UIGestureRecognizerDele
         guard let navigation,
               navigation.viewControllers.count > 1,
               navigation.transitionCoordinator == nil else {
+            return false
+        }
+        // Only the inner stack may claim priority; reciprocal failure requirements conflict.
+        if let edge = gestureRecognizer as? UIScreenEdgePanGestureRecognizer,
+           let nested = other as? UIScreenEdgePanGestureRecognizer,
+           !edge.edges.intersection(nested.edges).isEmpty,
+           let outerView = edge.view, let innerView = nested.view,
+           innerView !== outerView, innerView.isDescendant(of: outerView),
+           isNativeShell || (nested.delegate as? NavigationPopGestureOwner)?.isNativeShell == true {
             return false
         }
         let name = String(describing: type(of: other))

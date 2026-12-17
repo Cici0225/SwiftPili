@@ -8,9 +8,682 @@ import UIKit
 import Vision
 @testable import SwiftPili
 
+#if targetEnvironment(simulator)
+@MainActor
+struct ReverseMediaTests {
+    // The H.264 fixture increases luma linearly for eight seconds. Read back the displayed pixels.
+    @Test(arguments: [0.0, 4.6]) func reverseWithRealVideo(origin: Double) async throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+        let video = dir.appendingPathComponent("reverse-video.mp4")
+        let audio = dir.appendingPathComponent("reverse-audio.mp4")
+        try #require(FileManager.default.fileExists(atPath: video.path))
+        let session = MediaEngineSession(
+            demux: PathAAdaptiveDemuxer(), videoDecoder: VideoToolboxDecoder(),
+            videoDecoderFactory: { VideoToolboxDecoder() }, audioDecoder: AudioToolboxAudioDecoder(),
+            videoRender: SampleBufferVideoRenderer(), audioRender: EngineAudioRenderer(),
+            seekFastPreroll: true, videoPrerollClassifierFactory: { VideoSampleDependencyClassifier(codec: $0, config: $1) },
+            diagnostics: PlayerLogMediaEngineDiagnostics(), tracing: StartupTraceMediaEngineTracing()
+        )
+        (session.audioRender as? EngineAudioRenderer)?.preferHardwareGraph = false
+        let backend = DemandPacedPlayerBackend(session: session, byteStore: nil)
+        defer { backend.stop() }
+        let window = UIWindow(windowScene: try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        window.rootViewController = backend.renderViewController
+        window.isHidden = false
+        defer { window.isHidden = true }
+        backend.onStateChanged = { event in if case .error(let error) = event { Issue.record("backend error \(error)") } }
+        backend.load(url: video, audioURL: audio, headers: [:], startPosition: 0, playbackRate: 1,
+                     hardwareDecode: true, networkCaching: 0, maxBuffer: 5, preferNativeVideoToolbox: true)
+        for _ in 0..<600 where !backend.isReadyToPlay { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(backend.isReadyToPlay)
+        backend.play()
+        try await Task.sleep(for: .milliseconds(300))
+        let vm = PlayerViewModel.shared
+        let originalBackend = vm.activeBackend
+        let originalKind = vm.activeBackendKind
+        let originalRate = vm.playbackRate
+        let originalMode = vm.mode
+        let originalClock = (vm.mediaTime, vm.duration, vm.nearEndDisplayTime, vm.settledSeekDisplaySample)
+        let originalTransport = (vm.playbackIntent, vm.isPlaying, vm.isBuffering, vm.pendingSeekTarget)
+        let originalAdmission = (vm.playbackTerminalState, vm.terminalOpenFailure, vm.error, vm.unavailability)
+        let key = PlaybackRateOptions.reverseEnabledKey
+        let originalSetting = UserDefaults.standard.object(forKey: key)
+        vm.activeBackend = backend
+        vm.activeBackendKind = .demandPaced
+        defer {
+            vm.suspendPlayback()
+            vm.activeBackend = originalBackend
+            vm.activeBackendKind = originalKind
+            vm.playbackRate = originalRate
+            vm.mode = originalMode
+            (vm.mediaTime, vm.duration, vm.nearEndDisplayTime, vm.settledSeekDisplaySample) = originalClock
+            (vm.playbackIntent, vm.isPlaying, vm.isBuffering, vm.pendingSeekTarget) = originalTransport
+            (vm.playbackTerminalState, vm.terminalOpenFailure, vm.error, vm.unavailability) = originalAdmission
+            UserDefaults.standard.set(originalSetting, forKey: key)
+        }
+        UserDefaults.standard.set(true, forKey: key)
+        vm.mode = .offline
+        vm.duration = backend.duration
+        vm.mediaTime = origin
+        vm.nearEndDisplayTime = nil
+        vm.pendingSeekTarget = nil
+        vm.playbackRate = 1
+        vm.playbackTerminalState = .active
+        vm.terminalOpenFailure = false
+        vm.error = nil
+        vm.unavailability = nil
+        vm.setRate(-1)
+        try #require(vm.playbackRate == -1 && vm.isPlaying)
+        for _ in 0..<120 where vm.reversePlayback?.displayedTime == nil { try await Task.sleep(for: .milliseconds(25)) }
+        var frames = [UInt8]()
+        var times = [Double]()
+        for _ in 0..<16 {
+            try await Task.sleep(for: .milliseconds(120))
+            guard vm.reversePlayback?.displayedTime != nil else { continue }
+            times.append(vm.displayTime)
+            guard let frame = backend.currentDisplayedFrameCaptureSource()?.pixelBuffer else { continue }
+            CVPixelBufferLockBaseAddress(frame, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+            let ptr = CVPixelBufferGetBaseAddressOfPlane(frame, 0) ?? CVPixelBufferGetBaseAddress(frame)
+            let luma = try #require(ptr).load(as: UInt8.self)
+            if frames.last != luma { frames.append(luma) }
+        }
+        #expect(vm.reversePlayback?.previewFailure == nil, "failure \(vm.reversePlayback?.previewFailure ?? "none")")
+        #expect((vm.reversePlayback?.audioScheduledSegments ?? 0) > 0)
+        #expect(vm.playbackRate == -1, "times \(times)")
+        #expect(times.count >= 6 && times == times.sorted(by: >))
+        #expect(frames.count >= 6 && frames.dropFirst().elementsEqual(frames.dropFirst().sorted(by: >)), "samples \(frames) times \(times)")
+        vm.pause()
+        let stopped = vm.displayTime
+        for _ in 0..<120 where vm.isSeekInFlight { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(abs(vm.displayTime - stopped) < 0.05 && !vm.isPlaying)
+        vm.setRate(-1)
+        for _ in 0..<120 where vm.reversePlayback?.displayedTime == nil { try await Task.sleep(for: .milliseconds(25)) }
+        let last = vm.displayTime
+        vm.setRate(1, flushPipeline: true)
+        for _ in 0..<120 where !backend.isPlaying || backend.currentTime <= last { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(backend.isPlaying && backend.currentTime > last, "resumed at \(backend.currentTime) from \(last)")
+    }
+}
+#endif
+
 @Suite("PlayerArchitecture")
 @MainActor
 struct PlayerArchitectureTests {
+    @Test func reversePlaybackTracksElapsedTimeAndCancels() async throws {
+        let driver = ReversePlaybackDriver(from: 8)
+        #expect(driver.target(atElapsed: 0.5) == 7.5)
+        #expect(driver.target(atElapsed: 3.25) == 4.75)
+        #expect(driver.target(atElapsed: 10) == 0)
+        var sample: TimeInterval?
+        driver.schedule { sample = $0 }
+        driver.cancel()
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(sample == nil)
+        let target = await withCheckedContinuation { continuation in
+            driver.schedule { continuation.resume(returning: $0) }
+        }
+        #expect(target >= 0 && target < 8)
+    }
+
+    @Test func reversePCMReversesStereoSamplesAndClipsBoundaries() throws {
+        let rate = ReversePCM.rate
+        let interleaved: [Float] = [
+            0.1, -0.1,
+            0.2, -0.2,
+            0.3, -0.3,
+            0.4, -0.4,
+        ]
+        let data = interleaved.withUnsafeBufferPointer { Data(buffer: $0) }
+        // Frame starts 1 sample before `lower` and ends 1 sample after `upper` (2-sample interval).
+        let frame = MediaAudioFrame(
+            pts: 1.0 - 1.0 / rate,
+            duration: 4.0 / rate,
+            sampleRate: rate,
+            channelCount: 2,
+            pcm: data
+        )
+        let buffer = try ReversePCM.buffer(from: 1.0, to: 1.0 + 2.0 / rate, frames: [frame])
+        #expect(buffer.frameLength == 2)
+        let channels = try #require(buffer.floatChannelData)
+        // Inside [lower, upper): sample 1 (0.2, -0.2) then sample 2 (0.3, -0.3) → reversed: sample 2 then sample 1.
+        #expect(abs(channels[0][0] - 0.3) < 0.0001)
+        #expect(abs(channels[1][0] - (-0.3)) < 0.0001)
+        #expect(abs(channels[0][1] - 0.2) < 0.0001)
+        #expect(abs(channels[1][1] - (-0.2)) < 0.0001)
+    }
+
+    @Test func reversePCMHasNoZeroSampleDropoutsForResampledFrames() throws {
+        let rate = ReversePCM.rate
+        // Simulate 44.1 kHz AAC packets resampled to 48 kHz (alternating 1114 / 1115 frames per 1024/44100 s).
+        let packetDur = 1024.0 / 44_100.0
+        var frames: [MediaAudioFrame] = []
+        var pts = 0.0
+        for index in 0..<50 {
+            let count = (index % 2 == 0) ? 1114 : 1115
+            var interleaved = [Float](repeating: 0, count: count * 2)
+            for i in 0..<count {
+                interleaved[2 * i] = 0.5
+                interleaved[2 * i + 1] = -0.5
+            }
+            let data = interleaved.withUnsafeBufferPointer { Data(buffer: $0) }
+            frames.append(MediaAudioFrame(
+                pts: pts, duration: Double(count) / rate, sampleRate: rate, channelCount: 2, pcm: data
+            ))
+            pts += packetDur
+        }
+        let buffer = try ReversePCM.buffer(from: 0.0, to: 1.0, frames: frames)
+        let channels = try #require(buffer.floatChannelData)
+        let total = Int(buffer.frameLength)
+        #expect(total == 48_000)
+        var dropouts = 0
+        for i in 0..<total {
+            if abs(channels[0][i] - 0.5) > 0.001 || abs(channels[1][i] - (-0.5)) > 0.001 {
+                dropouts += 1
+            }
+        }
+        #expect(dropouts == 0, "found \(dropouts) zero-sample dropouts in resampled reverse PCM")
+    }
+
+    @Test func forwardRatesReachBackendClockAndAudioRenderer() throws {
+        let session = DemandMediaEngineAssembly.makeDemandBringUp()
+        let audio = try #require(session.audioRender as? EngineAudioRenderer)
+        audio.preferHardwareGraph = false
+        let backend = DemandPacedPlayerBackend(
+            session: session, memoryWarningCenter: NotificationCenter(), byteStore: nil
+        )
+        backend.playbackRate = 2.5
+        try audio.start(source: session)
+        defer { audio.stop() }
+        session.onEvent?(.playing)
+        for rate in [Float(2.5), 3, 1] {
+            if rate != 2.5 { backend.playbackRate = rate }
+            #expect(backend.playbackRate == rate)
+            #expect(backend.effectivePlaybackRate == rate)
+            #expect(session.clock.contentSeconds(forWallDelta: 2) == 2 * Double(rate))
+            #expect(audio.playbackRate == rate)
+            if audio.pitchCorrectionActive {
+                #expect(audio.timePitchRate == rate)
+                #expect(audio.timePitchBypassed == (rate == 1))
+            }
+            #expect(audio.launchReserveContentSeconds == 0.25 * Double(rate))
+            #expect(audio.seekTransitionReserveContentSeconds == 0.25 * Double(rate))
+        }
+        session.onEvent?(.paused)
+        #expect(backend.effectivePlaybackRate == 0)
+    }
+
+    @Test func fastForwardScalesPCMConsumptionAndAudioLatency() {
+        for rate in [Float(2.5), 3] {
+            let frames = PCMSourceReadPlan.requiredReadFrames(
+                outputFrames: 480, step: Double(rate), phase: 0, carryFrames: 1
+            )
+            #expect(frames == Int(480 * rate))
+            let timing = MediaAudioPresentationTiming(
+                outputLatency: 0.125, processingLatency: 0.0625, appliedRate: rate
+            )
+            let sample = MediaAudioPresentationSnapshot(contentTime: 10, timing: timing)
+            #expect(sample.mediaTime == 10 - 0.125 * Double(rate))
+        }
+    }
+
+    @Test func stagePreferencesObserveOnlyTheirStoreAndResolveLegacyLoading() async throws {
+        let suite = "PlayerArchitectureTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = PlayerStagePreferences(defaults: defaults)
+        let initial = prefs.snapshot
+        #expect(initial.highEnergy && !initial.danmaku)
+        defaults.set(true, forKey: "show_network_speed")
+        defaults.set(false, forKey: PlayerPlaybackPreferences.highEnergyBarEnabledKey)
+        prefs.controls.danmaku.wrappedValue = true
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+        for _ in 0..<100 where !prefs.snapshot.danmaku { await Task.yield() }
+        #expect(prefs.controls.resolvedShowNetworkSpeed && !prefs.controls.highEnergy)
+        #expect(prefs.snapshot.danmaku && DanmakuFeatureGate.isEnabled(defaults))
+        defaults.set(false, forKey: "show_network_speed")
+        defaults.set(PlayerLoadingDisplayMode.seekBarCapsule.rawValue, forKey: PlayerPlaybackPreferences.loadingDisplayModeKey)
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+        for _ in 0..<100 where prefs.snapshot.legacySpeed { await Task.yield() }
+        #expect(!prefs.controls.legacySpeed && prefs.controls.resolvedShowNetworkSpeed)
+    }
+
+    @Test func viewportBindsInEitherOrderAndIgnoresRetiredSourceTeardown() {
+        let target = PlayerViewportTarget()
+        let first = PlayerViewportTarget.Source()
+        let second = PlayerViewportTarget.Source()
+        let viewport = PlayerViewportController()
+        var updates: [Int] = []
+        target.bind(first) { _ in updates.append(1) }
+        #expect(updates.isEmpty)
+        target.controller = viewport
+        target.controller = viewport
+        target.bind(second) { _ in updates.append(2) }
+        target.bind(first) { _ in updates.append(99) }
+        first.disconnect()
+        target.controller = nil
+        target.controller = viewport
+        #expect(updates == [1, 2, 2])
+        second.disconnect()
+        target.controller = nil
+        target.controller = viewport
+        #expect(updates == [1, 2, 2])
+    }
+
+    @Test func fullscreenMountsOneNativeViewportInsideTransitionStage() throws {
+        let context = PlayerScreenPresentationContext(
+            screenID: UUID(), ownerLease: .init(owner: "fixture", generation: 1),
+            route: .video(.bvid("BV1")), position: .init(tab: .home, sidebarID: nil, depth: 1),
+            source: .vod(aid: 1, cid: 2, source: .ugc))
+        let presenter = PlayerFullscreenHostCoordinator(context: context, navigation: AppCoordinator(playbackHookProvider: { nil }),
+                                                       liveRoom: nil, sceneID: UUID())
+        let host = PlayerFullscreenHostController(receipt: .init(id: UUID(), context: context),
+                                                  presenter: presenter, liveRoom: nil, initialInlineSnapshot: nil)
+        host.view.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        host.prepareContentForWindowPresentation()
+        let viewports = host.children.compactMap { $0 as? PlayerViewportController }
+        #expect(viewports.count == 1)
+        let viewport = try #require(viewports.first)
+        let container = try #require(viewport.view.superview)
+        #expect(container !== host.view && container.subviews.last === viewport.view)
+        #expect(container.subviews.first?.isUserInteractionEnabled == false)
+        container.frame = CGRect(x: 10, y: 44, width: 320, height: 180)
+        container.layoutIfNeeded()
+        #expect(viewport.view.frame == container.bounds)
+        #expect(viewport.interaction.view.frame == viewport.view.bounds)
+        viewport.detach()
+    }
+
+    @Test func viewportKeepsInteractionOutsideFittedMedia() throws {
+        let host = PlayerViewportController()
+        host.view.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        host.updateLayout(.init(aspect: 2, offset: 0, radius: 12), animated: false)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let plane = try #require(host.stage.view.superview)
+        #expect(plane.frame == CGRect(x: 0, y: 50, width: 400, height: 200))
+        #expect(host.interaction.view.frame == host.view.bounds)
+        #expect(host.accessories.frame == plane.bounds)
+        #expect(host.stage.view.layer.cornerRadius == 12 && !host.accessories.clipsToBounds)
+        #expect(host.view.hitTest(CGPoint(x: 20, y: 10), with: nil) == nil)
+        host.detach()
+    }
+
+    @Test func portraitDismissMovesMediaAndAccessoriesButNotHUD() throws {
+        let host = PlayerViewportController()
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        host.updateLayout(.init(aspect: nil, offset: 36, radius: 0), animated: false)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let plane = try #require(host.stage.view.superview)
+        #expect(plane.transform.ty == 36 && host.accessories.superview === plane)
+        #expect(host.interaction.view.frame == host.view.bounds)
+        #expect(host.view.subviews.last === host.interaction.view)
+        host.updateLayout(.init(aspect: nil, offset: 0, radius: 0), animated: false)
+        #expect(plane.transform == .identity)
+        host.detach()
+    }
+
+    @Test func stageKeepsStatsAboveReplacedDrawerWithoutBlockingDismissal() throws {
+        let host = PlayerStageController()
+        host.view.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        let gestures = PlayerGestureDisplay()
+        func update(_ page: PlayerLandscapeDrawerPage?) {
+            let drawer = page.map { PlayerStageController.Drawer(id: UUID(), page: $0, enhancementRows: nil, dismiss: {}) }
+            host.updateOverlays(.init(insets: .zero, drawer: drawer, stats: gestures, currentOwner: false),
+                                player: .shared, environment: .init())
+            host.view.layoutIfNeeded()
+        }
+        update(.playlist(player: .shared))
+        let stats = try #require(host.view.subviews.last as? PlayerStatsOverlayView)
+        let drawer = try #require(host.drawer)
+        update(.subtitles(player: .shared))
+        #expect(host.view.subviews.last === stats && host.drawer === drawer)
+        #expect(host.view.hitTest(CGPoint(x: 10, y: 100), with: nil) is PlayerDrawerBackdropView)
+        update(nil)
+        #expect(drawer.parent == nil && host.drawer == nil)
+        host.detach()
+        #expect(stats.superview == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func hoverTransitionTargetsUpperPaneBeforeCompletion(book: Bool) throws {
+        let context = PlayerScreenPresentationContext(
+            screenID: UUID(), ownerLease: .init(owner: "hover", generation: 1),
+            route: .video(.bvid("BV1")), position: .init(tab: .home, sidebarID: nil, depth: 1),
+            source: .vod(aid: 1, cid: 2, source: .ugc))
+        let presenter = PlayerFullscreenHostCoordinator(context: context, navigation: AppCoordinator(playbackHookProvider: { nil }),
+                                                       liveRoom: nil, sceneID: UUID())
+        let bounds = CGRect(x: 0, y: 0, width: book ? 950 : 668, height: book ? 668 : 836)
+        let inline = CGRect(x: 0, y: 44, width: book ? 449 : 668, height: 348)
+        let snapshot = PlayerFullscreenStageGeometry.InlineSnapshot(
+            frameInWindow: inline, frameInScreen: inline, windowSize: bounds.size, windowFrameInScreen: bounds, cornerRadius: 0)
+        let cover = UIView()
+        let host = PlayerFullscreenHostController(receipt: .init(id: UUID(), context: context),
+            presenter: presenter, liveRoom: nil, initialInlineSnapshot: snapshot, initialTransitionCover: .snapshotView(cover))
+        host.displayDivision = { stage in
+            guard stage.frame == bounds else { return nil }
+            return book ? CGRect(x: 449, y: 0, width: 52, height: 668)
+                        : CGRect(x: 0, y: 392, width: 668, height: 52)
+        }
+        host.view.frame = bounds
+        host.prepareContentForWindowPresentation()
+        let viewport = try #require(host.children.compactMap { $0 as? PlayerViewportController }.first)
+        defer { host.cancelActiveTransition(); viewport.detach() }
+        host.animateEnter { _ in }
+        let primary = CGRect(x: 0, y: 0, width: book ? 449 : 668, height: book ? 668 : 392)
+        #expect(viewport.stage.media.frame == primary)
+        #expect(viewport.accessories.frame == primary)
+        #expect(cover.frame == primary)
+        host.animateLeave(to: snapshot) { _ in }
+        if !host.usesFadeOutLeave(to: snapshot) {
+            #expect(viewport.fullscreenPanes == nil)
+            #expect(viewport.stage.media.frame.size == inline.size)
+            #expect(cover.frame.size == inline.size)
+        }
+    }
+
+    @Test func fullscreenHoverRelayoutsWithoutReplacingMedia() {
+        let host = PlayerViewportController()
+        let bounds = CGRect(x: 0, y: 0, width: 668, height: 836)
+        host.view.frame = bounds
+        let media = host.stage.media
+        for division: CGRect? in [
+            CGRect(x: 0, y: 392, width: 668, height: 52),
+            CGRect(x: 0, y: 410, width: 668, height: 16),
+            nil,
+            CGRect(x: 312, y: 0, width: 44, height: 836)
+        ] {
+            host.fullscreenPanes = DetailSplitPolicy.horizontalPanes(in: bounds, division: division)
+            host.view.layoutIfNeeded()
+            host.stage.view.layoutIfNeeded()
+            var expected = bounds
+            if let division, division.width > division.height { expected.size.height = division.minY }
+            #expect(host.stage.media === media)
+            #expect(host.stage.view.frame == bounds)
+            #expect(media.frame == expected)
+            #expect(host.accessories.frame == expected)
+            #expect(host.interaction.view.frame == expected)
+        }
+    }
+
+    @Test func stageControllerKeepsHiddenChromeAndRetiresCastChild() throws {
+        let host = PlayerStageController()
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 220)
+        let panels = PlayerMorePanelController()
+        let controls = PlayerControlsInput(
+            player: .shared, owner: "stage", isCurrentOwner: false, screenLease: nil,
+            presentationReceipt: nil, fullscreenHostIdentity: nil, gestureDisplay: PlayerGestureDisplay(),
+            liveQualityControl: nil, pageNavigationActions: nil, showsAnimeOptions: false,
+            chromeInsets: .zero, transportPlacement: .playerBottomEdge, suppressTransportRow: false,
+            danmakuPanelPresented: .constant(false), subtitlePanelPresented: .constant(false),
+            showSponsorBlock: .constant(false), playlistPanelPresented: .constant(false))
+        func bind(_ chrome: PlayerStageController.Chrome, casting: Bool = false) {
+            let input = PlayerMediaStageView.Input(
+                player: .shared,
+                backdrop: .init(lease: nil, immersive: false, portrait: false, inline: true, unified: false,
+                                fallbackCoverURL: nil, reduceTransparency: true, increasedContrast: false,
+                                reduceMotion: true, animateGround: false),
+                generation: 0, renderLease: nil, cornerRadius: 0, casting: casting, active: false, danmakuInset: nil,
+                frame: .none, cover: .init(url: nil, viewport: nil, portraitImmersive: false),
+                coverProgress: false, buffering: false, suppressSpinner: true)
+            host.bind(input, chrome: chrome, panels: panels, environment: .init(), motion: .current,
+                      preferences: .current())
+        }
+        bind(.standard(controls, visible: true))
+        let bar = try #require(host.standard)
+        host.view.frame = CGRect(x: 0, y: 0, width: 668, height: 836)
+        host.fullscreenPanes = DetailSplitPolicy.horizontalPanes(
+            in: host.view.bounds, division: CGRect(x: 0, y: 392, width: 668, height: 52))
+        host.view.layoutIfNeeded()
+        #expect(bar.frame == CGRect(x: 0, y: 444, width: 668, height: 392))
+        host.fullscreenPanes = nil
+        host.view.layoutIfNeeded()
+        #expect(bar.frame == host.view.bounds)
+        bind(.standard(controls, visible: false))
+        #expect(host.standard === bar && !bar.isUserInteractionEnabled && bar.alpha == 0)
+        bind(.standard(controls, visible: true))
+        #expect(host.standard === bar && bar.isUserInteractionEnabled)
+        bind(.cast(cover: nil, live: false, insets: .zero, fullscreen: false,
+                   reserved: false, back: nil, toggle: {}), casting: true)
+        let cast = try #require(host.cast)
+        #expect(cast.parent === host && bar.superview == nil && host.media.superview === host.view)
+        bind(.none)
+        #expect(cast.parent == nil && host.children.isEmpty)
+        host.detach()
+    }
+
+    @Test func interactionHostPreservesPopoverOrderAndEmptySpace() {
+        let host = PlayerInteractionController()
+        host.view.frame = CGRect(x: 0, y: 0, width: 375, height: 812)
+        func update(choices: Bool, danmaku: Bool) {
+            host.bind(.init(player: .shared, owner: nil, choices: choices, danmaku: danmaku,
+                            fullscreen: true, portrait: false, ended: false, chrome: .zero),
+                      reduced: true, opaque: true, animated: false)
+        }
+        update(choices: false, danmaku: true)
+        let popover = host.view.subviews.last
+        update(choices: true, danmaku: true)
+        #expect(host.view.subviews.last === popover && host.children.count == 1)
+        update(choices: false, danmaku: false)
+        #expect(host.view.hitTest(CGPoint(x: 50, y: 50), with: nil) == nil)
+        #expect(host.children.isEmpty && popover?.superview == nil)
+        host.detach()
+    }
+
+    @Test func cornerBadgeKeepsBottomLeadingAnchor() {
+        let size = CGSize(width: 100, height: 28)
+        for rtl in [true, false] {
+            let transform = PlayerBufferingView.cornerTransition(size: size, rtl: rtl)
+            let anchor = CGPoint(x: rtl ? 50 : -50, y: 14)
+            let result = anchor.applying(transform)
+            #expect(abs(result.x - anchor.x) < 0.001 && abs(result.y - anchor.y) < 0.001)
+            #expect(transform.a == 0.94 && transform.d == 0.94)
+        }
+    }
+
+    @Test func stageSessionsIsolateTransientStateAndPreserveInjectedDisplay() {
+        let display = PlayerGestureDisplay()
+        let inline = PlayerStageSession(display: display)
+        let fullscreen = PlayerStageSession(display: PlayerGestureDisplay())
+        #expect(inline.mountID != fullscreen.mountID)
+        #expect(inline.display === display && fullscreen.display !== display)
+        inline.panels.present(.sheet(.playlist))
+        fullscreen.panels.present(.sheet(.subtitles))
+        fullscreen.gestures.beginOverlay(at: .zero)
+        fullscreen.pulse(at: CGPoint(x: 50, y: 120))
+        inline.clearTransientState()
+        #expect(inline.panels.current == nil && fullscreen.panels.sheet == .subtitles)
+        #expect(fullscreen.gestures.phase == .tracking && fullscreen.doubleTapLikePulse != nil)
+        fullscreen.clearTransientState()
+        #expect(fullscreen.doubleTapLikePulse == nil)
+    }
+
+    @Test func stageAccessoriesRespectNoticeAndRetireSkipAction() throws {
+        let view = PlayerStageAccessoriesView(frame: CGRect(x: 0, y: 0, width: 375, height: 812))
+        var count = 0
+        func bind(notice: Bool, visible: Bool) {
+            view.configure(player: .shared, chrome: .zero, fullscreen: true, portrait: true,
+                           cornerVisible: false, stalled: false,
+                           skip: visible ? .init(category: .sponsor, atTop: true, notice: notice, controls: false,
+                                                 perform: { count += 1 }) : nil, reduceMotion: true)
+            view.layoutIfNeeded()
+        }
+        bind(notice: false, visible: true)
+        let button = try #require(view.subviews.last as? SponsorSkipButton)
+        #expect(button.frame.minY == 54 && button.bounds.height >= 44)
+        #expect(view.hitTest(CGPoint(x: 12, y: 300), with: nil) == nil)
+        bind(notice: true, visible: true)
+        #expect(button.frame.minY == 102)
+        button.sendActions(for: .touchUpInside)
+        bind(notice: false, visible: false)
+        button.sendActions(for: .touchUpInside)
+        #expect(count == 1 && button.superview == nil)
+    }
+
+    @Test func stageRoleReplacementReleasesLastOldMountBeforeClaim() throws {
+        let routes = PlayerRouteOwnershipCoordinator()
+        let owner = routes.claimOwnership(owner: "inline").lease
+        let id = UUID()
+        routes.mount(id, owner: owner, role: .inline)
+        routes.activeSurfaceLease = routes.surfaceAuthority.claim(ownerLease: owner, role: .inline)
+        let retiring = routes.mount(id, owner: owner, role: .fullscreen)
+        let old = try #require(retiring)
+        #expect(old == routes.activeSurfaceLease)
+        let released = routes.surfaceAuthority.release(old)
+        #expect(released)
+        routes.activeSurfaceLease = routes.surfaceAuthority.claim(ownerLease: owner, role: .fullscreen)
+        #expect(routes.activeSurfaceLease?.role == .fullscreen)
+        routes.activeSurfaceLease = routes.surfaceAuthority.handoff(ownerLease: owner, to: .inline)
+        let alreadyHandedOff = routes.mount(id, owner: owner, role: .inline)
+        #expect(alreadyHandedOff == nil)
+    }
+
+    @Test func stageLifecycleCoalescesWindowMovesAndRetiresPendingUpdates() async {
+        let lifecycle = PlayerStageLifecycle()
+        let mountID = UUID()
+        var actions: [String] = []
+        func bind(fullscreen: Bool, replacement: UUID? = nil) {
+            lifecycle.bind(.init(
+                state: .init(mountID: replacement ?? mountID, owner: .init(owner: "vod", generation: 1), role: .inline,
+                             recommendations: [], paging: nil, enabled: !fullscreen,
+                             fullscreen: fullscreen, inlineImmersive: false, portrait: false, controls: true),
+                mount: { actions.append("mount") },
+                unmount: { actions.append(replacement == nil ? "unmount" : "replacement") },
+                syncRecommendations: { actions.append("recommendations") }, resetInput: { actions.append("reset") },
+                resetPresentation: { actions.append("transition") }, resetPortrait: { actions.append("portrait") },
+                scheduleControls: { actions.append("controls") }
+            ))
+        }
+        bind(fullscreen: false)
+        #expect(actions.isEmpty)
+        lifecycle.setVisible(true)
+        for _ in 0..<100 where actions.isEmpty { await Task.yield() }
+        lifecycle.setVisible(false)
+        lifecycle.setVisible(true)
+        bind(fullscreen: true)
+        for _ in 0..<100 where actions.count < 3 { await Task.yield() }
+        bind(fullscreen: false, replacement: UUID())
+        lifecycle.detach()
+        lifecycle.detach()
+        await Task.yield()
+        #expect(actions == ["mount", "controls", "transition", "unmount"])
+        actions.removeAll()
+        bind(fullscreen: false)
+        for _ in 0..<100 where actions.isEmpty { await Task.yield() }
+        bind(fullscreen: false, replacement: UUID())
+        for _ in 0..<100 where actions.count < 6 { await Task.yield() }
+        lifecycle.detach()
+        #expect(actions == ["mount", "controls", "unmount", "mount", "reset", "controls", "replacement"])
+    }
+
+    @Test func stagePagingLocksWindowOriginAndReservesLeadingEdge() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let stage = UIView(frame: CGRect(x: 20, y: 30, width: 200, height: 300))
+        window.addSubview(stage)
+        let coordinates = PlayerStagePagingCoordinates()
+        coordinates.view = stage
+        stage.semanticContentAttribute = .forceLeftToRight
+        #expect(coordinates.begin(CGPoint(x: 40, y: 50), reserve: 24) == nil)
+        let start = CGPoint(x: 60, y: 70)
+        #expect(coordinates.begin(start, reserve: 24) == CGPoint(x: 40, y: 40))
+        stage.frame.origin.y += 75
+        #expect(coordinates.finish(start: start, translation: CGSize(width: 0, height: 75)) == CGPoint(x: 40, y: 115))
+        stage.semanticContentAttribute = .forceRightToLeft
+        #expect(coordinates.begin(CGPoint(x: 200, y: 125), reserve: 24) == nil)
+        #expect(coordinates.start == nil)
+    }
+
+    @Test func nativeMediaStageResizesArtworkAndPassesThroughTouches() throws {
+        let stage = PlayerMediaStageView(frame: CGRect(x: 0, y: 0, width: 400, height: 225))
+        let still = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
+        let artwork = stage.subviews.compactMap { $0 as? PlayerStageArtworkView }
+        try #require(artwork.count == 2)
+        let loading = try #require(stage.subviews.last as? PlayerStageLoadingView)
+        var input = PlayerMediaStageView.Input(
+            player: .shared,
+            backdrop: .init(lease: nil, immersive: false, portrait: false, inline: true, unified: false,
+                            fallbackCoverURL: nil, reduceTransparency: true, increasedContrast: false,
+                            reduceMotion: true, animateGround: false),
+            generation: 0, renderLease: nil, cornerRadius: 0, casting: false, active: false, danmakuInset: nil,
+            frame: .still(still), cover: .init(url: nil, viewport: nil, portraitImmersive: false),
+            coverProgress: false, buffering: false, suppressSpinner: false
+        )
+        stage.bind(input, scale: 2, showNetworkSpeed: false)
+        for size in [CGSize(width: 400, height: 225), CGSize(width: 225, height: 400)] {
+            stage.frame.size = size
+            stage.setNeedsLayout()
+            stage.layoutIfNeeded()
+            #expect(artwork.allSatisfy { $0.frame == stage.bounds })
+            #expect(loading.frame == stage.bounds)
+            #expect(stage.hitTest(CGPoint(x: 50, y: 50), with: nil) == nil)
+        }
+        var retries = 0
+        input.status = .error("Failed", nil, false, .zero, { retries += 1 })
+        stage.bind(input, scale: 2, showNetworkSpeed: false)
+        let error = try #require(stage.subviews.last as? PlayerPlaybackErrorView)
+        error.retry.sendActions(for: .touchUpInside)
+        input.status = nil
+        stage.bind(input, scale: 2, showNetworkSpeed: false)
+        error.retry.sendActions(for: .touchUpInside)
+        #expect(retries == 1 && error.superview == nil)
+        stage.detach()
+        stage.detach()
+        #expect(stage.subviews.count == 3)
+    }
+
+    @Test(arguments: [false, true])
+    func overlappingStageMountsReleaseOnlyTheLastInstance(cancel: Bool) throws {
+        let routes = PlayerRouteOwnershipCoordinator()
+        let owner = routes.claimOwnership(owner: "vod").lease
+        let claimed = routes.surfaceAuthority.claim(ownerLease: owner, role: .inline)
+        let surface = try #require(claimed)
+        routes.activeSurfaceLease = surface
+        let first = UUID(), second = UUID()
+        routes.mount(first, owner: owner, role: .inline)
+        routes.mount(second, owner: owner, role: .inline)
+        routes.mount(first, owner: owner, role: .inline)
+        #expect(!routes.ownsMount(first, owner: owner, role: .inline))
+        #expect(routes.ownsMount(second, owner: owner, role: .inline))
+        let departing = cancel ? second : first
+        let remaining = cancel ? first : second
+        #expect(routes.unmount(departing) == nil)
+        #expect(routes.unmount(departing) == nil)
+        #expect(routes.hasMount(for: surface))
+        #expect(routes.ownsMount(remaining, owner: owner, role: .inline))
+        #expect(routes.unmount(remaining) == surface)
+        #expect(!routes.hasMount(for: surface))
+    }
+
+    @Test func retiredMountCannotReleaseAnotherRoleOrOwnerGeneration() throws {
+        let routes = PlayerRouteOwnershipCoordinator()
+        let owner = routes.claimOwnership(owner: "vod").lease
+        let inline = UUID(), fullscreen = UUID()
+        routes.mount(inline, owner: owner, role: .inline)
+        _ = routes.surfaceAuthority.claim(ownerLease: owner, role: .inline)
+        let handedOff = routes.surfaceAuthority.handoff(ownerLease: owner, to: .fullscreen)
+        routes.activeSurfaceLease = try #require(handedOff)
+        routes.mount(fullscreen, owner: owner, role: .fullscreen)
+        #expect(routes.unmount(inline) == nil)
+        let replacement = routes.claimOwnership(owner: "vod").lease
+        routes.activeSurfaceLease = .init(ownerLease: replacement, token: 3, role: .fullscreen)
+        #expect(routes.unmount(fullscreen) == nil)
+    }
+
+    @Test func holdReleaseIsScopedToItsStageOrKeyboard() {
+        let session = PlayerSessionState()
+        let stage = UUID()
+        session.rateHold = .init(previousRate: 1.25, mount: stage)
+        #expect(session.finishRateHold(mount: UUID()) == nil)
+        #expect(session.finishRateHold(mount: nil) == nil)
+        #expect(session.finishRateHold(mount: stage) == 1.25)
+        #expect(session.finishRateHold(mount: stage) == nil)
+        session.rateHold = .init(previousRate: 1.5, mount: nil)
+        #expect(session.finishRateHold(mount: stage) == nil)
+        #expect(session.finishRateHold(mount: nil) == 1.5)
+    }
+
     @Test("PlaybackClockState mutations do not trigger Observation notifications on PlayerChromeState")
     func clockMutationsDoNotInvalidateChromeObservers() {
         let clock = PlaybackClockState()
@@ -2504,6 +3177,37 @@ struct PlayerArchitectureTests {
         CVPixelBufferUnlockBaseAddress(splitNV12, .readOnly)
         CVPixelBufferUnlockBaseAddress(sharpNV12, .readOnly)
         CVPixelBufferUnlockBaseAddress(sharpBGRA, .readOnly)
+    }
+
+    @Test @MainActor
+    func renderSurfaceSurvivesResizeAndPreviousContainerTeardown() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        let root = UIViewController()
+        window.rootViewController = root
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let old = PlayerContainerView(frame: CGRect(x: 0, y: 0, width: 360, height: 200))
+        let current = PlayerContainerView(frame: CGRect(x: 0, y: 0, width: 200, height: 360))
+        root.view.addSubview(old)
+        root.view.addSubview(current)
+        let renderer = UIViewController()
+        old.update(hostedVC: renderer, generation: 1, presentationCornerRadius: 12)
+        #expect(renderer.view.superview === old)
+        current.attach(hostedVC: renderer, generation: 2)
+        old.unbind()
+        #expect(old.currentPresentationCornerRadius == 0)
+        #expect(renderer.view.superview === current)
+        #expect(renderer.parent === root)
+        current.frame.size = CGSize(width: 380, height: 190)
+        current.syncHostedSurfaceLayoutIfNeeded()
+        #expect(renderer.view.frame == current.bounds)
+        current.frame.size = CGSize(width: 190, height: 380)
+        current.layoutIfNeeded()
+        #expect(renderer.view.frame == current.bounds)
+        #expect(current.presentationSnapshot.renderGeneration == 2)
+        current.unbind()
+        #expect(renderer.parent == nil)
+        #expect(renderer.view.superview == nil)
     }
 
     @Test("SampleBufferVideoRenderer hold view and PlayerContainerView recovery cover stay transparent for ambient glow")

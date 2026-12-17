@@ -22,6 +22,7 @@ final class ArticleReaderViewModel {
 
     struct PreparedCommentRequest: Sendable {
         fileprivate let source: SourceReceipt
+        let sortValue: Int
         fileprivate let page: Int
         fileprivate let mode: CommentRequestMode
         fileprivate let token: FeedLoadToken
@@ -75,6 +76,7 @@ final class ArticleReaderViewModel {
     @ObservationIgnored private var commentRowsRevision: UInt64 = 0
     @ObservationIgnored private var suppressBlocksDidSet = false
     var commentTotal = 0
+    private(set) var commentSort: CommentSort = .latest
     private(set) var commentFeedback = CommentLoadFeedback()
     private(set) var commentsClosed = false
     var isLoadingComments: Bool { commentLoadingToken != nil }
@@ -89,28 +91,7 @@ final class ArticleReaderViewModel {
     @ObservationIgnored private var loadingCVID: Int?
     @ObservationIgnored private var settledCVID: Int?
     @ObservationIgnored private var loadGeneration: UInt64 = 0
-    let commentUpload = CommentComposerUploadOwner()
-    @ObservationIgnored private let commentComposerIdentifier = UUID()
-    private var commentReplacementEpoch: UInt64 = 0
-    private(set) var commentSendError: String?
-
-    var commentComposerContext: CommentComposerUploadOwner.Context {
-        .init(
-            owner: commentComposerIdentifier,
-            sourceRevision: sourceRevision,
-            replacementEpoch: commentReplacementEpoch
-        )
-    }
-
-    func commentDraftWasReplaced() {
-        commentReplacementEpoch &+= 1
-        commentUpload.retire()
-        commentSendError = nil
-    }
-
-    func clearCommentSendError() {
-        commentSendError = nil
-    }
+    let commentComposer = SingleDraftCommentComposer()
 
     func source(for requestedCvid: Int) -> SourceReceipt? {
         guard requestedCvid > 0, cvid == requestedCvid,
@@ -136,12 +117,12 @@ final class ArticleReaderViewModel {
         if sourceChanged {
             self.account = account
             sourceRevision &+= 1
-            commentUpload.retire()
-            commentSendError = nil
+            commentComposer.resetSource()
             commentAdmission.supersede()
             commentLoadingToken = nil
             comments = []
             commentTotal = 0
+            commentSort = .latest
             page = 1
             hasMore = true
             commentListReceipt = nil
@@ -380,8 +361,21 @@ final class ArticleReaderViewModel {
         guard let token = commentAdmission.admit(kind: kind, cursor: "page:\(requestedPage)") else { return nil }
         commentLoadingToken = token
         commentFeedback.started()
-        return PreparedCommentRequest(source: source, page: requestedPage,
+        return PreparedCommentRequest(source: source, sortValue: commentSort.apiValue, page: requestedPage,
                                       mode: .append(commentListReceipt), token: token)
+    }
+
+    func prepareCommentSort(_ sort: CommentSort, from source: SourceReceipt) -> PreparedCommentRequest? {
+        guard !Task.isCancelled, self.source(for: source.cvid) == source,
+              !commentsClosed, sort != commentSort else { return nil }
+        // A page from the previous order must not be appended, even if the new first page fails.
+        commentSort = sort
+        commentListReceipt = nil
+        comments = []
+        page = 1
+        hasMore = true
+        commentFeedback = CommentLoadFeedback()
+        return prepareCommentRefresh(from: source)
     }
 
     func prepareCommentRefresh(from source: SourceReceipt) -> PreparedCommentRequest? {
@@ -389,7 +383,8 @@ final class ArticleReaderViewModel {
         let token = commentAdmission.supersedeAndAdmit(kind: .refresh, cursor: "page:1")
         commentLoadingToken = token
         commentFeedback.started()
-        return PreparedCommentRequest(source: source, page: 1, mode: .replacement, token: token)
+        return PreparedCommentRequest(source: source, sortValue: commentSort.apiValue, page: 1,
+                                      mode: .replacement, token: token)
     }
 
     @discardableResult
@@ -409,7 +404,8 @@ final class ArticleReaderViewModel {
         }
         do {
             let result = try await CommentAPI.getComments(
-                oid: request.source.cvid, type: 12, pn: request.page, authentication: authentication
+                oid: request.source.cvid, type: 12, sort: request.sortValue, pn: request.page,
+                authentication: authentication
             )
             guard !Task.isCancelled, isCurrentCommentRequest(request) else { return false }
             var incoming = request.page == 1 ? result.repliesWithPinned : (result.replies ?? [])
@@ -473,11 +469,11 @@ final class ArticleReaderViewModel {
         parent: Int?,
         pictures: [ComposedPicture],
         expectedSource: SourceReceipt
-    ) async -> Bool {
+    ) async -> SingleDraftCommentComposer.Outcome {
         guard !Task.isCancelled, !commentsClosed,
               source(for: expectedSource.cvid) == expectedSource,
-              let authentication = mutationAuthentication else { return false }
-        commentSendError = nil
+              let authentication = mutationAuthentication else { return .failed(nil) }
+        let verification = ExperimentalSettingsStore.shared.captureAutoVerification()
         do {
             let result = try await CommentAPI.postComment(
                 oid: expectedSource.cvid,
@@ -488,26 +484,34 @@ final class ArticleReaderViewModel {
                 pictures: pictures,
                 authentication: authentication
             )
-            guard !Task.isCancelled, source(for: expectedSource.cvid) == expectedSource else { return false }
+            guard !Task.isCancelled, source(for: expectedSource.cvid) == expectedSource else { return .failed(nil) }
+            if let rpid = result.rpid, rpid > 0 {
+                CommentVisibilityChecker.verifyAfterPosting(
+                    oid: expectedSource.cvid,
+                    type: 12,
+                    rpid: rpid,
+                    root: root,
+                    verification: verification
+                )
+            }
             if let request = prepareCommentRefresh(from: expectedSource) {
                 await performCommentRequest(request)
             }
-            guard !Task.isCancelled, source(for: expectedSource.cvid) == expectedSource else { return false }
+            guard !Task.isCancelled, source(for: expectedSource.cvid) == expectedSource else { return .failed(nil) }
             if !commentsClosed, commentListReceipt?.source == expectedSource,
                let created = result.acceptedTopLevelReply(matching: result.rpid, root: root, parent: parent),
                comments.insertAcceptedTopLevelCommentIfNeeded(created) {
                 commentTotal += 1
             }
-            return true
+            return .accepted
         } catch {
             guard !Task.isCancelled, !error.isCancellation,
-                  source(for: expectedSource.cvid) == expectedSource else { return false }
+                  source(for: expectedSource.cvid) == expectedSource else { return .failed(nil) }
             PlayerLog.log("[ArticleVM] post failed: \(error)")
-            commentSendError = String(
+            return .failed(String(
                 format: String(localized: "Failed to post: %@"),
                 error.localizedDescription
-            )
-            return false
+            ))
         }
     }
 }

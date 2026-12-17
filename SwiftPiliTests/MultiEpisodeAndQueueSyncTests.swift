@@ -116,6 +116,134 @@ struct MultiEpisodeAndQueueSyncTests {
 
     // MARK: - 1. Cross-Module Queue Contracts
 
+    @Test func playlistOverlayHeaderOrderAndEditingDone() throws {
+        let player = PlayerViewModel.shared
+        let queue = PlaybackQueueContext(kind: .playlist(name: "List"),
+                                         items: Self.makeOfflineQueueItems(count: 3), currentIndex: 1)
+        player.setPlaybackQueue(queue)
+        let drawer = PlaylistDrawerController(player: player)
+        defer { drawer.detach(); player.clearPlaybackQueue() }
+        var closes = 0
+        drawer.onClose = { closes += 1 }
+        drawer.loadViewIfNeeded()
+        let navigation = drawer.makeNavigation(overlay: true)
+        let root = try #require(navigation.topViewController)
+        let header = try #require(root.view.subviews.compactMap { $0 as? UIStackView }.first)
+        let items = header.arrangedSubviews
+        try #require(items.count == 4)
+        #expect((items[0] as? UILabel)?.text == "\(queue.drawerTitle) (2/3)")
+        let order = try #require(items[1] as? UIButton)
+        #expect(order.showsMenuAsPrimaryAction && order.menu != nil)
+        #expect(order.accessibilityValue == queue.playlistOrderMode.label)
+        #expect(items[2].accessibilityIdentifier == "playlistDrawer.exit")
+        #expect((items[3] as? UIButton)?.currentTitle == String(localized: "Done"))
+
+        drawer.setEditing(true, animated: false)
+        #expect(drawer.isEditing)
+        let finishEditing = try #require(header.arrangedSubviews.last as? UIButton)
+        finishEditing.sendActions(for: .touchUpInside)
+        #expect(!drawer.isEditing && !drawer.tableView.isEditing && closes == 0)
+        let close = try #require(header.arrangedSubviews.last as? UIButton)
+        close.sendActions(for: .touchUpInside)
+        #expect(closes == 1)
+    }
+
+    @Test func playlistSheetRestoresNavigationAfterOverlay() throws {
+        let player = PlayerViewModel.shared
+        player.setPlaybackQueue(.init(kind: .playlist(name: "List"), items: Self.makeOfflineQueueItems(count: 2)))
+        defer { player.clearPlaybackQueue() }
+        let overlay = PlaylistDrawerController(player: player)
+        let landscape = overlay.makeNavigation(overlay: true)
+        #expect(landscape.isNavigationBarHidden)
+        #expect(landscape.topViewController?.children.first === overlay)
+        overlay.detach()
+
+        let drawer = PlaylistDrawerController(player: player)
+        defer { drawer.detach() }
+        let sheet = drawer.makeNavigation(overlay: false)
+        drawer.loadViewIfNeeded()
+        #expect(!sheet.isNavigationBarHidden && sheet.topViewController === drawer)
+        #expect(drawer.navigationItem.leftBarButtonItem?.accessibilityIdentifier == "playlistDrawer.exit")
+        let buttons = try #require(drawer.navigationItem.rightBarButtonItems)
+        #expect(buttons.first?.action == #selector(PlaylistDrawerController.done))
+        #expect(buttons.last?.menu != nil)
+    }
+
+    @Test func drawerReordersBothDirectionsAndPreservesCurrentItem() {
+        let player = PlayerViewModel.shared
+        let items = Self.makeOfflineQueueItems(count: 4)
+        player.setPlaybackQueue(.init(kind: .offline(name: "Downloads"), items: items, currentIndex: 1))
+        let drawer = PlaylistDrawerController(player: player)
+        defer { drawer.detach(); player.clearPlaybackQueue() }
+        drawer.loadViewIfNeeded()
+        drawer.setEditing(true, animated: false)
+        let first = IndexPath(row: 0, section: 0)
+        let last = IndexPath(row: 3, section: 0)
+        #expect(drawer.tableView(drawer.tableView, canMoveRowAt: first))
+        drawer.tableView(drawer.tableView, moveRowAt: first, to: last)
+        #expect(player.playbackQueue?.items == [items[1], items[2], items[3], items[0]])
+        #expect(player.playbackQueue?.currentItem == items[1])
+        drawer.tableView(drawer.tableView, moveRowAt: last, to: first)
+        #expect(player.playbackQueue?.items == items)
+        drawer.tableView(drawer.tableView, commit: .delete, forRowAt: last)
+        #expect(player.playbackQueue?.items == Array(items.prefix(3)))
+        #expect(player.playbackQueue?.currentItem == items[1])
+        drawer.done()
+        #expect(!drawer.isEditing)
+    }
+
+    @Test func drawerRejectsStaleActionsAndClosesOnceOnSelection() {
+        let player = PlayerViewModel.shared
+        let items = Self.makeOfflineQueueItems(count: 3)
+        let queue = PlaybackQueueContext(kind: .offline(name: "Downloads"), items: items)
+        player.setPlaybackQueue(queue)
+        let drawer = PlaylistDrawerController(player: player)
+        defer { drawer.detach(); player.clearPlaybackQueue() }
+        var closed = 0
+        var selected: [String] = []
+        drawer.onClose = { closed += 1 }
+        player.liveQueueItemSelectionHandler = { selected.append($0.id); return true }
+        drawer.loadViewIfNeeded()
+        let last = IndexPath(row: 2, section: 0)
+        let replacement = PlaybackQueueContext(kind: queue.kind, items: items.reversed())
+        player.setPlaybackQueue(replacement)
+        drawer.tableView(drawer.tableView, commit: .delete, forRowAt: last)
+        drawer.tableView(drawer.tableView, didSelectRowAt: last)
+        #expect(player.playbackQueue == replacement)
+        #expect(selected.isEmpty)
+        #expect(closed == 0)
+        player.setPlaybackQueue(queue)
+        drawer.tableView(drawer.tableView, didSelectRowAt: last)
+        drawer.done()
+        #expect(selected == [items[2].id])
+        #expect(closed == 1)
+    }
+
+    @Test func drawerClearsEditingOnReadOnlyQueueAndClosesWhenGone() async {
+        let player = PlayerViewModel.shared
+        let items = Self.makeOfflineQueueItems(count: 2)
+        player.setPlaybackQueue(.init(kind: .playlist(name: "List"), items: items))
+        let drawer = PlaylistDrawerController(player: player)
+        defer { drawer.detach(); player.clearPlaybackQueue() }
+        var closed = 0
+        drawer.onClose = { closed += 1 }
+        drawer.loadViewIfNeeded()
+        drawer.setEditing(true, animated: false)
+        #expect(drawer.navigationItem.leftBarButtonItem?.accessibilityIdentifier == "playlistDrawer.exit")
+        player.setPlaybackQueue(.init(kind: .bangumiSeason(seasonId: 1), items: items))
+        for _ in 0..<20 where drawer.isEditing { await Task.yield() }
+        #expect(!drawer.isEditing)
+        #expect(drawer.navigationItem.leftBarButtonItem == nil)
+        let first = IndexPath(row: 0, section: 0)
+        #expect(!drawer.tableView(drawer.tableView, canEditRowAt: first))
+        let cell = drawer.tableView(drawer.tableView, cellForRowAt: first)
+        #expect(cell.accessibilityLabel?.hasPrefix(items[0].artist) == true)
+        #expect(cell.accessibilityTraits.contains(.selected))
+        player.clearPlaybackQueue()
+        for _ in 0..<20 where closed == 0 { await Task.yield() }
+        #expect(closed == 1)
+    }
+
     @Test("OfflinePlaybackQueuePayload, offline queue kind, drawerTitle, isMutableQueue, and activeDrawerQueue contracts")
     func offlineQueueAndDrawerContracts() throws {
         let payloadA = OfflinePlaybackQueuePayload(

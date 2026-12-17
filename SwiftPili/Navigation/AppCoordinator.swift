@@ -1,4 +1,4 @@
-import SwiftUI
+import Observation
 import UIKit
 
 struct VideoNavigationAdmission: Equatable, Sendable {
@@ -42,6 +42,7 @@ final class AppCoordinator {
     let contentLinks = ContentLinkController()
     @ObservationIgnored var rootLinkContext: ContentLinkContext?
     @ObservationIgnored var activeCoverLinkContext: ContentLinkContext?
+    @ObservationIgnored var searchFocusRevision: UInt64?
     var contentLinkNavigationRevision: UInt64 = 0
 
     @ObservationIgnored
@@ -245,6 +246,13 @@ final class AppCoordinator {
         return playerDestination(stack: stack(for: selectedTab), tab: selectedTab)
     }
 
+    func playerRoutePosition(for route: Route, in selection: SidebarSelection) -> PlayerRoutePosition? {
+        switch selection {
+        case .tab(let tab): playerRoutePosition(for: route, tab: tab)
+        case .row(let row): playerRoutePosition(for: route, sidebarRow: row)
+        }
+    }
+
     func playerRoutePosition(
         for route: Route, tab: AppTab? = nil, sidebarRow: SidebarDestination? = nil
     ) -> PlayerRoutePosition? {
@@ -266,15 +274,21 @@ final class AppCoordinator {
         sidebarRowStacks[row.id] ?? []
     }
 
-    func sidebarRowStackBinding(
-        for row: SidebarDestination,
-        hidingDetail: @escaping () -> Bool = { false }
-    ) -> Binding<[Route]> {
-        projectedStackBinding(
-            get: { self.sidebarRowStacks[row.id] ?? [] },
-            set: { self.setSidebarRowStack($0, for: row) },
-            hidingDetail: hidingDetail
-        )
+    var shellSelection: SidebarSelection {
+        selectedSidebarRow.map(SidebarSelection.row) ?? .tab(selectedTab)
+    }
+
+    func select(_ selection: SidebarSelection) {
+        switch selection {
+        case .tab(let tab):
+            if selectedSidebarRow != nil { selectedSidebarRow = nil }
+            else if tab == selectedTab { handleTabReselect(tab) }
+            selectedTab = tab
+        case .row(let row):
+            if selectedSidebarRow == row { handleSidebarRowReselect(row) }
+            selectedSidebarRow = row
+            selectedTab = row.parentTab
+        }
     }
 
     func foldSidebarSelection() {
@@ -288,14 +302,20 @@ final class AppCoordinator {
     }
 
     func unfoldSidebarSelection() {
-        guard selectedSidebarRow == nil,
-              let unfolded = SidebarDestination.unfolded(tab: selectedTab, stack: stack(for: selectedTab))
-        else { return }
+        guard selectedSidebarRow == nil else { return }
         layoutMigrationDepth += 1
         defer { layoutMigrationDepth -= 1 }
-        sidebarRowStacks[unfolded.row.id] = unfolded.rowStack
-        setStack([], for: unfolded.row.parentTab)
-        selectedSidebarRow = unfolded.row
+        // A compact window can switch tabs after folding a sidebar path.
+        // Restore that path to its row without stealing the current selection.
+        for tab in AppTab.allCases {
+            guard let (row, path) = SidebarDestination.unfolded(tab: tab, stack: stack(for: tab)) else { continue }
+            // An independent, already populated sidebar path takes precedence
+            // over a background tab that happens to share the same root.
+            guard tab == selectedTab || sidebarRowStack(for: row).isEmpty else { continue }
+            sidebarRowStacks[row.id] = path
+            setStack([], for: tab)
+            if tab == selectedTab { selectedSidebarRow = row }
+        }
     }
 
     private func setStack(_ stack: [Route], for tab: AppTab) {
@@ -353,33 +373,20 @@ final class AppCoordinator {
         NavigationProjection.project(stack(for: tab))
     }
 
-    func stackBinding(
-        for tab: AppTab,
-        hidingDetail: @escaping () -> Bool = { false }
-    ) -> Binding<[Route]> {
-        projectedStackBinding(
-            get: { self.stack(for: tab) },
-            set: { self.setStack($0, for: tab) },
-            hidingDetail: hidingDetail
-        )
+    func shellStack(for selection: SidebarSelection, hidingDetail: Bool) -> [Route] {
+        let routes: [Route] = switch selection {
+        case .tab(let tab): stack(for: tab)
+        case .row(let row): sidebarRowStack(for: row)
+        }
+        return hidingDetail ? NavigationProjection.contentStack(from: routes) : routes
     }
 
-    private func projectedStackBinding(
-        get fullStack: @escaping () -> [Route],
-        set setFullStack: @escaping ([Route]) -> Void,
-        hidingDetail: @escaping () -> Bool
-    ) -> Binding<[Route]> {
-        Binding(
-            get: {
-                hidingDetail()
-                    ? NavigationProjection.contentStack(from: fullStack())
-                    : fullStack()
-            },
-            set: { projectedStack in
-                guard !hidingDetail() else { return }
-                setFullStack(projectedStack)
-            }
-        )
+    func updateShellStack(_ path: [Route], for selection: SidebarSelection, hidingDetail: Bool) {
+        guard !hidingDetail else { return }
+        switch selection {
+        case .tab(let tab): setStack(path, for: tab)
+        case .row(let row): setSidebarRowStack(path, for: row)
+        }
     }
 
     func stack(for tab: AppTab) -> [Route] {
@@ -487,6 +494,7 @@ final class AppCoordinator {
     }
 
     func resetForAccountChange() {
+        searchFocusRevision = nil
         contentLinks.cancel()
         videoNavigationAdmission.cancel()
         pendingCommentNavigation = nil
@@ -868,85 +876,6 @@ final class AppCoordinator {
 }
 
 extension AppCoordinator {
-    @ViewBuilder
-    func destination(for route: Route, position: PlayerRoutePosition? = nil) -> some View {
-        let routePosition = position ?? playerRoutePosition(for: route)
-        switch route {
-        case .videoDetail(let target):
-            VideoDetailView(target: target, routePosition: routePosition)
-                .videoZoomDestination(sourceID: target.zoomSourceID)
-        case .liveRoom(let roomID, let zoom):
-            LiveRoomView(roomID: roomID, routePosition: routePosition)
-                .zoomDestination(zoom)
-        case .userSpace(let mid):
-            UserSpaceView(mid: mid)
-                .toolbar(.visible, for: .navigationBar)
-        case .search(let type, let keyword):
-            SearchView(initialType: type, initialKeyword: keyword)
-                .toolbar(.visible, for: .navigationBar)
-        case .favorites:
-            FavoritesView()
-                .toolbar(.visible, for: .navigationBar)
-        case .myBangumi:
-            MyBangumiView()
-                .toolbar(.visible, for: .navigationBar)
-        case .history:
-            FullHistoryView()
-                .toolbar(.visible, for: .navigationBar)
-        case .following(let mid):
-            FollowingListView(mode: .following, mid: mid)
-                .toolbar(.visible, for: .navigationBar)
-        case .followers(let mid):
-            FollowingListView(mode: .followers, mid: mid)
-                .toolbar(.visible, for: .navigationBar)
-        case .watchLater:
-            WatchLaterListView()
-                .toolbar(.visible, for: .navigationBar)
-        case .downloads:
-            DownloadsView()
-                .toolbar(.visible, for: .navigationBar)
-        case .messages:
-            MessageCenterView()
-                .toolbar(.visible, for: .navigationBar)
-        case .offlinePlayer(let id, let zoom):
-            OfflinePlayerView(pagingContext: .single(id), routePosition: routePosition)
-                .zoomDestination(zoom)
-        case .offlinePager(let context, let zoom):
-            OfflinePlayerView(pagingContext: context, routePosition: routePosition)
-                .zoomDestination(zoom)
-        case .chat(let talkerId, let name, let face):
-            ChatView(talkerId: talkerId, name: name, face: face)
-                .toolbar(.visible, for: .navigationBar)
-        case .favoriteDetail(let mediaId, let title, let isSeason):
-            FavoriteDetailView(mediaId: mediaId, title: title, isSeason: isSeason)
-                .toolbar(.visible, for: .navigationBar)
-        case .bangumiDetail(let seasonId, let zoom):
-            BangumiDetailView(seasonId: seasonId, routePosition: routePosition)
-                .zoomDestination(zoom)
-        case .bangumiHistory(let seasonId, let episode, let zoom):
-            BangumiDetailView(seasonId: seasonId, routePosition: routePosition, historyEpisode: episode)
-                .zoomDestination(zoom)
-        case .momentDetail(let dynamicId):
-            MomentDetailView(dynamicId: dynamicId)
-                .toolbar(.visible, for: .navigationBar)
-        case .commentThread(let target):
-            CommentThreadView(
-                oid: target.oid,
-                rootComment: target.root,
-                highlightRpid: target.highlightRpid,
-                type: target.type,
-                upMid: target.upMid,
-                isStandalonePage: true
-            )
-            .toolbar(.visible, for: .navigationBar)
-            .toolbar(.hidden, for: .tabBar)
-        case .articleReader(let cvid):
-            ArticleReaderView(cvid: cvid)
-                .toolbar(.visible, for: .navigationBar)
-        case .musicInfo, .inAppWeb:
-            contentLinkDestination(for: route)
-        }
-    }
     var detailNavigation: DetailNavigation? {
         if let row = selectedSidebarRow {
             return DetailNavigation(

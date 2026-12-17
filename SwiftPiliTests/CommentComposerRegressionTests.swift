@@ -9,6 +9,801 @@ import UIKit
 @MainActor
 @Suite(.serialized)
 struct CommentComposerRegressionTests {
+    private func drawerStack(onApply: @escaping () -> Void) -> CommentReplyStack {
+        let root = CommentReplyRoot(make: { CommentFeedPageController() }, linksCurrent: { true }) { _, _ in
+            onApply()
+        }
+        return .init(content: .init(presentation: CommentZoomPresentation(), root: root, destination: nil,
+                                    ownsKeyboardSafeArea: false, onDismissed: {}),
+                     reducesMotion: true, environment: .init(), parentLink: nil, defersLinks: false,
+                     threadLinks: ContentLinkLifetime())
+    }
+
+    @Test func portraitDrawerCoalescesUpdatesAndEvictsOldVideo() async throws {
+        let host = PortraitCommentsDrawerViewController()
+        let drawer = PortraitCommentsDrawerController()
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        defer { host.teardown() }
+        var mounted: [Int] = []
+        func update(_ revision: Int, key: Int = 1) {
+            host.update(.init(isPresented: true, contentKey: key, interfaceStyle: .dark,
+                              reducesMotion: true, drawerController: drawer, allowsInteractiveDismissal: true,
+                              onRequestBindingDismiss: {}, onDismissed: {}),
+                        stack: drawerStack { mounted.append(revision) })
+        }
+        update(1)
+        let first = try #require(host.children.first as? CommentReplyNavigationController)
+        #expect(first.topViewController is CommentFeedPageController)
+        update(2)
+        update(3)
+        #expect(mounted == [1])
+        for _ in 0..<100 where mounted.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(mounted == [1, 3])
+        #expect(host.children.first === first)
+        drawer.allowsInteractiveDismissal = false
+        update(4, key: 2)
+        #expect(first.parent == nil)
+        #expect(host.children.count == 1 && mounted == [1, 3, 4])
+        #expect(drawer.allowsInteractiveDismissal)
+    }
+
+    @Test func portraitDrawerGuardsScrimAndInvalidatesPendingMounts() throws {
+        let host = PortraitCommentsDrawerViewController()
+        let drawer = PortraitCommentsDrawerController()
+        var requests = 0
+        var revisions: [Int] = []
+        func update(_ revision: Int, key: Int = 1) {
+            host.update(.init(isPresented: true, contentKey: key, interfaceStyle: .light,
+                              reducesMotion: false, drawerController: drawer, allowsInteractiveDismissal: true,
+                              onRequestBindingDismiss: { requests += 1 }, onDismissed: {}),
+                        stack: drawerStack { revisions.append(revision) })
+        }
+        update(1)
+        update(2)
+        update(3, key: 2)
+        drawer.setExpanded(true, animated: false)
+        #expect(revisions == [1, 3])
+        let scrim = try #require(host.view.subviews.compactMap { $0 as? UIButton }.first)
+        drawer.allowsInteractiveDismissal = false
+        #expect(!scrim.isAccessibilityElement)
+        scrim.sendActions(for: .touchUpInside)
+        #expect(requests == 0 && drawer.isPresented)
+        drawer.allowsInteractiveDismissal = true
+        #expect(scrim.isAccessibilityElement)
+        scrim.sendActions(for: .touchUpInside)
+        #expect(requests == 1 && !drawer.isPresented)
+        update(4, key: 2)
+        drawer.allowsInteractiveDismissal = false
+        drawer.dismiss()
+        drawer.dismiss()
+        #expect(requests == 2 && !drawer.isPresented)
+        host.teardown()
+        #expect(host.children.isEmpty)
+    }
+
+    @Test func ordinaryDrawerReopenCancelsPendingNavigation() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let host = CommentDrawerViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { host.teardown(); window.isHidden = true; previous?.makeKey() }
+        let presentation = CommentZoomPresentation()
+        // Let the test window finish its own appearance transition before interrupting the drawer.
+        try await Task.sleep(for: .milliseconds(100))
+        var events: [String] = []
+        func update(_ visible: Bool) {
+            presentation.isPresented = visible
+            host.update(.init(presentation: presentation, isPresented: visible, allowsInteractiveDismissal: true,
+                              reducesMotion: true, interfaceStyle: .light, onPresentationChanged: { _ in },
+                              onDismissed: { events.append("closed") }), stack: visible ? drawerStack {} : nil)
+        }
+        update(true)
+        let first = try #require(host.children.first as? CommentReplyNavigationController)
+        presentation.dismissThenPerform { events.append("stale") }
+        update(false)
+        update(true)
+        #expect(first.parent == nil && host.children.count == 1)
+        presentation.dismissThenPerform { events.append("navigate") }
+        update(false)
+        for _ in 0..<100 where !host.children.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(host.children.isEmpty)
+        #expect(events == ["closed", "navigate"])
+    }
+
+    @Test func portraitDrawerReusesOnlyRootAndRetiresLinks() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let host = PortraitCommentsDrawerViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { host.teardown(); window.isHidden = true; previous?.makeKey() }
+        let drawer = PortraitCommentsDrawerController()
+        let intent = CommentZoomPresentation()
+        let app = AppCoordinator(playbackHookProvider: { nil })
+        let links = ContentLinkLifetime()
+        let response = try dynamicPage([10])
+        let item = try #require(response.replies?.first)
+        let store = CommentThreadStore(requests: .init(getReplies: { _, _ in response }))
+        var opens = 0
+        var dismissals = 0
+        func update(_ visible: Bool, thread: Bool = false) {
+            intent.isPresented = thread
+            let destination = CommentReplyDestination(target: .init(oid: 123, type: 1, root: item),
+                header: .init(isWideLayout: false, anchors: intent.anchors, onBack: {}, onClose: {}), retainedStore: store)
+            let content = CommentReplyContent(presentation: intent, root: .init(config: .init(), linksCurrent: { true }),
+                destination: thread ? destination : nil, ownsKeyboardSafeArea: false, onDismissed: {})
+            let stack = CommentReplyStack(content: content, reducesMotion: true,
+                environment: .init(coordinator: app, openURL: { _ in opens += 1 }), parentLink: nil,
+                defersLinks: false, threadLinks: links)
+            host.update(.init(isPresented: visible, contentKey: 123, interfaceStyle: .light, reducesMotion: true,
+                              drawerController: drawer, allowsInteractiveDismissal: !thread,
+                              onRequestBindingDismiss: {}, onDismissed: { dismissals += 1 }), stack: visible ? stack : nil)
+        }
+        update(true)
+        let nav = try #require(host.children.first as? CommentReplyNavigationController)
+        let page = try #require(nav.topViewController as? CommentFeedPageController)
+        let link = try #require(page.feed.hostEnvironment.openURL)
+        let url = try #require(URL(string: "https://example.org"))
+        link(url)
+        update(false)
+        link(url)
+        for _ in 0..<100 where dismissals == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(dismissals == 1)
+        update(true)
+        #expect(host.children.first === nav && nav.topViewController === page)
+        link(url)
+        page.feed.hostEnvironment.openURL?(url)
+        #expect(opens == 2)
+        update(true, thread: true)
+        for _ in 0..<100 where nav.viewControllers.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        let thread = try #require(nav.topViewController as? CommentThreadPageController)
+        let threadLink = try #require(thread.feed.hostEnvironment.openURL)
+        update(false)
+        update(true)
+        threadLink(url)
+        #expect(opens == 2 && nav.parent == nil)
+        let next = try #require(host.children.first as? CommentReplyNavigationController)
+        #expect(next.viewControllers.count == 1 && !(next.topViewController is CommentThreadPageController))
+    }
+
+    private let dynamicSource = DynamicCommentSession.Source(dynamicID: "42", oid: 123, type: 17)
+
+    private func dynamicPage(_ ids: [Int], end: Bool = false) throws -> CommentResult {
+        let rows = try ids.map { id in
+            try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
+            {"rpid":\(id),"oid":123,"mid":8888,"rcount":0,"like":0,"ctime":1700000000,
+            "member":{"mid":"8888","uname":"Author","avatar":""},"content":{"message":"Body"}}
+            """.utf8))
+        }
+        return CommentResult(replies: rows, page: .init(count: 4, num: nil, size: nil), cursorIsEnd: end)
+    }
+
+    private func configuration(
+        _ draft: SingleDraftCommentComposer,
+        post: @escaping @MainActor (SingleDraftCommentComposer.Post) async -> SingleDraftCommentComposer.Outcome = { _ in .accepted }
+    ) -> CommentFeedPageController.Composer {
+        draft.configuration(bezelAware: false, reduceTransparency: true, animated: false,
+                            isCurrent: { true }, isVisible: { true }, post: post)
+    }
+
+    @Test func singleDraftRetiresEditorButKeepsAdmittedPicturesUntilSourceChanges() throws {
+        let draft = SingleDraftCommentComposer()
+        let reply = try #require(try dynamicPage([42]).replies?.first)
+        draft.open(replyingTo: reply)
+        let editor = configuration(draft).panel
+        editor.onTextChange("draft")
+        let caret = NSRange(location: 2, length: 1)
+        editor.onSelectionChange(caret)
+        let scope = try #require(editor.uploadScope)
+        let batch = try #require(scope.prepare(origin: draft.context))
+        editor.onCollapse()
+        #expect(!draft.isExpanded && scope.admits(batch))
+        let photo = ComposedPicture(imgSrc: "https://example.com/1.png", width: 10, height: 10)
+        editor.onPicturesChange([photo])
+        scope.owner.finish(batch)
+        let launcher = configuration(draft)
+        launcher.expand()
+        editor.onTextChange("obsolete")
+        editor.onSelectionChange(.init(location: 0, length: 0))
+        editor.onCancelReply?()
+        editor.onSend()
+        editor.onCollapse()
+        #expect(draft.isExpanded && !draft.submission.isSending)
+        #expect(draft.text == "draft" && draft.replyTarget?.rpid == 42)
+        #expect(configuration(draft).panel.savedSelection == caret && draft.pictures == [photo])
+        let pending = try #require(scope.prepare(origin: draft.context))
+        draft.resetSource()
+        launcher.expand()
+        editor.onPicturesChange([photo])
+        #expect(!scope.admits(pending) && !draft.isExpanded && draft.pictures.isEmpty)
+        #expect(configuration(draft).panel.savedSelection == nil && draft.replyTarget == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func singleDraftRejectsDuplicateSendAndPreservesNewEdits(accepted: Bool) async throws {
+        let draft = SingleDraftCommentComposer()
+        draft.open()
+        draft.text = " first "
+        var requests: [String] = []
+        let panel = configuration(draft) { request in
+            requests.append(request.message)
+            await Task.yield()
+            draft.text = "new draft"
+            return accepted ? .accepted : .failed("late failure")
+        }.panel
+        panel.onSend()
+        panel.onSend()
+        #expect(draft.submission.isSending)
+        for _ in 0..<100 where draft.submission.isSending { await Task.yield() }
+        #expect(requests == ["first"])
+        #expect(!draft.submission.isSending && draft.isExpanded && draft.error == nil)
+        #expect(draft.text == "new draft" && draft.context.replacementEpoch == 0)
+    }
+
+    @Test func singleDraftClearsOnlyAnAcceptedUnchangedReply() async throws {
+        let draft = SingleDraftCommentComposer()
+        draft.open(replyingTo: try #require(try dynamicPage([27]).replies?.first))
+        draft.text = "message"
+        let old = configuration(draft) { _ in .failed("rejected") }.panel
+        old.onSelectionChange(.init(location: 1, length: 2))
+        old.onSend()
+        for _ in 0..<100 where draft.submission.isSending { await Task.yield() }
+        #expect(draft.error == "rejected" && draft.text == "message" && draft.isExpanded)
+        configuration(draft) { post in
+            #expect(post.target == 27 && post.message == "message")
+            return .accepted
+        }.panel.onSend()
+        for _ in 0..<100 where draft.submission.isSending { await Task.yield() }
+        #expect(!draft.isExpanded && draft.text.isEmpty && draft.replyTarget == nil && draft.error == nil)
+        #expect(draft.context.replacementEpoch == 1 && configuration(draft).panel.savedSelection == nil)
+        #expect(old.uploadScope?.isCurrent() == false)
+        draft.open()
+        draft.text = "old source"
+        configuration(draft) { _ in
+            draft.resetSource()
+            draft.open()
+            draft.text = "other episode"
+            return .accepted
+        }.panel.onSend()
+        for _ in 0..<100 where draft.submission.isSending { await Task.yield() }
+        #expect(draft.context.sourceRevision == 1 && draft.context.replacementEpoch == 0)
+        #expect(draft.isExpanded && draft.text == "other episode")
+    }
+
+    @Test func dynamicPageOwnsLauncherAndDismissesOnlyFromBody() throws {
+        let session = DynamicCommentSession(source: dynamicSource)
+        let page = DynamicCommentPageController(session: session)
+        defer { page.tearDown() }
+        let draft = SingleDraftCommentComposer()
+        let anchors = CommentZoomAnchors()
+        func render(_ width: CGFloat, visible: Bool = true) {
+            page.view.frame = CGRect(x: 0, y: 0, width: width, height: 800)
+            page.apply(.init(session), items: [], composerVisible: visible, environment: .init(), anchors: anchors,
+                       composer: visible ? configuration(draft) : nil, onClose: {})
+            page.view.layoutIfNeeded()
+        }
+        render(390)
+        let dock = try #require(page.dock)
+        let button = try #require(findSubview(in: dock, ofType: UIButton.self))
+        let panel = dock.panel
+        #expect(dock.frame.width == 390 && page.dismissArea.isHidden)
+        page.additionalSafeAreaInsets = .init(top: 0, left: 42, bottom: 0, right: 10)
+        render(390)
+        let safe = page.view.safeAreaLayoutGuide.layoutFrame
+        #expect(dock.frame.minX == safe.minX && dock.frame.maxX == safe.maxX)
+        #expect(page.header?.frame.minX == safe.minX)
+        page.additionalSafeAreaInsets = .zero
+        button.sendActions(for: .touchUpInside)
+        render(1100)
+        #expect(draft.isExpanded && !page.dismissArea.isHidden && page.dock?.panel === panel)
+        #expect(dock.frame.width == ReadableWidth.feed && dock.frame.midX == 550)
+        let header = try #require(page.header)
+        #expect(abs(page.dismissArea.frame.minY - header.frame.maxY) < 1)
+        page.dismissArea.sendActions(for: .touchUpInside)
+        render(390)
+        #expect(!draft.isExpanded && page.dismissArea.isHidden && dock.panel === panel)
+        render(390, visible: false)
+        button.sendActions(for: .touchUpInside)
+        #expect(page.dock == nil && dock.superview == nil && !draft.isExpanded)
+    }
+
+    @Test @MainActor func sharedToastContentFitsAndClearsProgress() throws {
+        let content = ToastContentView()
+        content.configure(.init(text: "Posting", style: .progress))
+        let spinner = try #require(content.arrangedSubviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+        let icon = try #require(content.arrangedSubviews.compactMap { $0 as? UIImageView }.first)
+        #expect(spinner.isAnimating && icon.isHidden)
+        let compact = content.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        content.configure(.init(text: String(repeating: "Something went wrong. ", count: 8), style: .warning))
+        #expect(!spinner.isAnimating && spinner.isHidden)
+        #expect(!icon.isHidden && icon.tintColor == .systemOrange)
+        let wrapped = content.systemLayoutSizeFitting(CGSize(width: 180, height: 0),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        #expect(wrapped.width == 180 && wrapped.height > compact.height)
+        let label = try #require(content.arrangedSubviews.compactMap { $0 as? UILabel }.first)
+        content.configure(nil)
+        #expect(label.text == nil && icon.isHidden && icon.image == nil)
+        content.configure(.init(text: "Loading", style: .progress))
+        content.configure(nil)
+        #expect(!spinner.isAnimating && icon.image == nil)
+    }
+
+    @Test func nativeToastTracksDockAndDoesNotInterceptTaps() throws {
+        let page = CommentFeedPageController()
+        defer { page.tearDown() }
+        page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+        let draft = SingleDraftCommentComposer()
+        let message = ToastMessage(text: "Posting", style: .progress)
+        func apply(_ inset: CGFloat, composer: Bool, toast: ToastMessage?) {
+            page.apply(config: .init(), environment: .init(), header: nil, locating: false,
+                       bottomInset: inset, composer: composer ? configuration(draft) : nil, toast: toast)
+            page.view.layoutIfNeeded()
+        }
+        apply(10, composer: true, toast: message)
+        let dock = try #require(page.dock)
+        let toast = try #require(findSubview(in: page.view, ofType: NativeToastView.self))
+        #expect(!toast.isUserInteractionEnabled && toast.frame.maxY == dock.frame.minY - 10)
+        #expect(findSubview(in: toast, ofType: UIActivityIndicatorView.self)?.isAnimating == true)
+        apply(34, composer: true, toast: message)
+        #expect(toast.frame.maxY == dock.frame.minY - 10)
+        apply(34, composer: false, toast: .init(text: "Done", style: .success))
+        #expect(toast.frame.maxY == 766 && page.dock == nil)
+        #expect(findSubview(in: toast, ofType: UIActivityIndicatorView.self)?.isAnimating == false)
+        apply(0, composer: false, toast: nil)
+        #expect(toast.superview == nil)
+    }
+
+    @MainActor private final class DeferredPage {
+        private let (requests, sender) = AsyncStream<CheckedContinuation<CommentResult, Never>>.makeStream()
+        func load() async -> CommentResult {
+            await withCheckedContinuation { sender.yield($0) }
+        }
+        func next() async throws -> CheckedContinuation<CommentResult, Never> {
+            var iterator = requests.makeAsyncIterator()
+            let pending = await iterator.next()
+            return try #require(pending)
+        }
+    }
+
+    @Test func nativeReplyStackReusesPagesAndRetiresLinks() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let navigation = UINavigationController()
+        let stack = CommentReplyStack.Coordinator()
+        navigation.delegate = stack
+        navigation.setNavigationBarHidden(true, animated: false)
+        let intent = CommentZoomPresentation()
+        let links = ContentLinkLifetime()
+        let app = AppCoordinator(playbackHookProvider: { nil })
+        var events: [String] = []
+        let configuration = CommentReplyZoomConfiguration(reducesMotion: true, ownsKeyboardSafeArea: true,
+            allowsEmbeddedInteractivePop: false, onDismissed: { events.append("dismiss") })
+        let root = CommentReplyRoot(config: .init(), linksCurrent: { true })
+        let environment = CommentFeedEnvironment(coordinator: app, openURL: { _ in events.append("root") })
+        let response = try dynamicPage([1, 2])
+        let store = CommentThreadStore(requests: .init(getReplies: { _, _ in response }))
+        func update(_ item: CommentResult.CommentItem?) {
+            let destination = item.map { item in
+                CommentReplyDestination(target: .init(oid: 123, type: 1, root: item),
+                    header: .init(isWideLayout: false, anchors: intent.anchors, onBack: {}, onClose: {}),
+                    retainedStore: store, openLink: { _, context in
+                        if context.isCurrent() { events.append("thread-\(item.rpid)") }
+                    })
+            }
+            stack.update(navigation: navigation, intent: intent, configuration: configuration, root: root,
+                         destination: destination, environment: environment, parentLink: nil, defersLinks: false,
+                         threadLinks: links)
+        }
+        defer { stack.retire(); window.isHidden = true; previous?.makeKey() }
+        update(nil)
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        let page = try #require(navigation.topViewController as? CommentFeedPageController)
+        let oldRootLink = try #require(page.feed.hostEnvironment.openURL)
+        let external = try #require(URL(string: "https://example.org"))
+        let url = try #require(URL(string: "https://www.bilibili.com/video/av123"))
+        oldRootLink(external)
+        let first = try #require(try dynamicPage([10]).replies?.first)
+        let second = try #require(try dynamicPage([20]).replies?.first)
+        intent.isPresented = true
+        update(first)
+        let thread = try #require(navigation.topViewController as? CommentThreadPageController)
+        #expect(navigation.viewControllers.count == 2 && page.view.accessibilityElementsHidden)
+        let oldLink = try #require(thread.feed.hostEnvironment.openURL)
+        update(first)
+        oldLink(url)
+        update(second)
+        oldLink(url)
+        #expect(navigation.topViewController === thread)
+        let currentLink = try #require(thread.feed.hostEnvironment.openURL)
+        currentLink(url)
+        intent.dismissThenPerform { events.append("after") }
+        currentLink(url)
+        // Even a nonanimated push can still be awaiting didShow when dismissal is requested.
+        for _ in 0..<100 where !events.contains("after") { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(events.contains("after"), "Navigation did not settle: \(events)")
+        update(nil)
+        oldRootLink(external)
+        #expect(navigation.topViewController === page && page.view.isUserInteractionEnabled)
+        #expect(!page.view.accessibilityElementsHidden)
+        let newRootLink = try #require(page.feed.hostEnvironment.openURL)
+        newRootLink(external)
+        stack.retire()
+        newRootLink(external)
+        #expect(events == ["root", "thread-10", "thread-20", "dismiss", "after", "root"])
+    }
+
+    @Test func nativeThreadTracksRepliesAndRetiresOldCallbacks() async throws {
+        let root = try #require(try dynamicPage([10]).replies?.first)
+        let response = try dynamicPage([1, 2, 3, 4])
+        let context = CommentThreadStore.Context(oid: 123, root: root, type: 1)
+        var fetches = 0
+        let store = CommentThreadStore(requests: .init(getReplies: { _, _ in fetches += 1; return response }))
+        let content = CommentThreadContent(thread: store, threadContext: context)
+        let page = CommentThreadPageController()
+        page.update(content, environment: .init())
+        #expect(page.feed.config.headerItems.count == 2 && page.feed.config.skeletonCount == 4)
+        _ = await store.loadMore(in: context)
+        for _ in 0..<100 where page.feed.config.items.count != 4 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(page.feed.config.items.compactMap { $0.comment?.rpid } == [1, 2, 3, 4])
+        let oldRefresh = try #require(page.feed.config.onRefresh)
+        store.removeReply(rpid: 2)
+        for _ in 0..<100 where page.feed.config.items.count != 3 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(page.feed.config.items.compactMap { $0.comment?.rpid } == [1, 3, 4])
+        let next = CommentThreadContent(thread: CommentThreadStore(), threadContext: context)
+        page.update(next, environment: .init())
+        _ = await oldRefresh()
+        #expect(fetches == 1 && content.editor.isRetired && !next.editor.isRetired)
+        #expect(page.feed.config.items.isEmpty && page.feed.config.skeletonCount == 4)
+        page.tearDown()
+        #expect(next.editor.isRetired && !next.navigationAllowsInteraction)
+    }
+
+    @Test func threadNavigationAndEditorLifetimesAreIndependentOfDrafts() throws {
+        let root = try #require(try dynamicPage([10]).replies?.first)
+        let store = CommentThreadStore()
+        let navigation = CommentThreadNavigationSession()
+        let content = CommentThreadContent(thread: store, threadContext: .init(oid: 123, root: root, type: 1),
+                                           navigationSession: navigation)
+        store.commentText = "retained reply"
+        let editor = content.editor
+        editor.focus.request()
+        let first = editor.focus.command?.id
+        editor.focus.dismiss()
+        #expect(!editor.isExpanded && content.navigationAllowsInteraction)
+        editor.focus.request()
+        #expect(editor.isExpanded && first != editor.focus.command?.id)
+        navigation.end()
+        #expect(content.composerConfiguration() == nil && !content.navigationAllowsInteraction)
+        #expect(!editor.isExpanded && store.commentText == "retained reply")
+    }
+
+    @Test func nativeFeedTracksInsetPolicyAndPreferredTextSize() {
+        let page = CommentFeedPageController()
+        defer { page.tearDown() }
+        let env = CommentFeedEnvironment(snapshot: .init(colorScheme: .dark, dynamicTypeSize: .accessibilityExtraLarge))
+        for ignores in [true, false, true] {
+            page.apply(config: .init(ignoresBottomSafeArea: ignores), environment: env,
+                       header: nil, locating: false, bottomInset: 34)
+            #expect(page.feed.additionalSafeAreaInsets.bottom == (ignores ? 34 : 0))
+            #expect(page.feed.overrideUserInterfaceStyle == .dark)
+            #expect(page.feed.traitOverrides.preferredContentSizeCategory == .accessibilityExtraLarge)
+        }
+    }
+
+    @Test func threadPageLoadsOnlyWhileVisibleAndRetargetsWithoutRefetching() async throws {
+        let first = try dynamicPage([1, 2]), second = try dynamicPage([3, 4])
+        let root = try #require(try dynamicPage([10]).replies?.first)
+        let context = CommentThreadStore.Context(oid: 123, root: root, type: 1)
+        var pages = [Int]()
+        let store = CommentThreadStore(requests: .init(getReplies: { _, page in
+            pages.append(page)
+            return page == 1 ? first : second
+        }))
+        let page = CommentFeedPageController()
+        defer { page.tearDown() }
+        func apply(_ target: Int) {
+            page.apply(config: .init(), environment: .init(), header: nil, locating: false,
+                       bottomInset: 0,
+                       thread: .init(store: store, context: context, target: target))
+        }
+        apply(3)
+        await Task.yield()
+        #expect(pages.isEmpty)
+        page.beginAppearanceTransition(true, animated: false)
+        page.endAppearanceTransition()
+        for _ in 0..<100 where page.feed.config.highlightedItemID == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(page.feed.config.highlightedItemID == AnyHashableSendable(3))
+        #expect(page.progress == nil)
+        apply(3)
+        #expect(page.feed.config.scrollToItemID == AnyHashableSendable(3))
+        apply(10)
+        for _ in 0..<100 where page.feed.config.highlightedItemID == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(page.feed.config.highlightedItemID == AnyHashableSendable(10))
+        #expect(pages == [1, 2])
+        page.beginAppearanceTransition(false, animated: false)
+        page.endAppearanceTransition()
+        #expect(page.feed.config.highlightedItemID == nil)
+    }
+
+    @Test func threadLoaderDropsLateResponseAfterExit() async throws {
+        let deferred = DeferredPage(), result = try dynamicPage([1, 2])
+        let root = try #require(try dynamicPage([10]).replies?.first)
+        let store = CommentThreadStore(requests: .init(getReplies: { _, _ in await deferred.load() }))
+        let context = CommentThreadStore.Context(oid: 123, root: root, type: 1)
+        var updates = 0
+        let loader = CommentThreadLoader(.init(store: store, context: context, target: 2)) { updates += 1 }
+        loader.start()
+        let pending = try await deferred.next()
+        loader.stop()
+        pending.resume(returning: result)
+        for _ in 0..<100 where store.isLoading { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!store.isLoading && store.replies.isEmpty)
+        #expect(loader.highlighted == nil && updates == 0)
+    }
+
+    @Test func threadLoaderWaitsForManualRetryAfterFailure() async throws {
+        let result = try dynamicPage([1, 2])
+        let root = try #require(try dynamicPage([10]).replies?.first)
+        var attempts = 0
+        let store = CommentThreadStore(requests: .init(getReplies: { (_, _) async throws(BiliError) -> CommentResult in
+            attempts += 1
+            if attempts == 1 { throw .apiError(code: -1, message: "fixture") }
+            return result
+        }))
+        let context = CommentThreadStore.Context(oid: 123, root: root, type: 1)
+        let loader = CommentThreadLoader(.init(store: store, context: context, target: 2)) {}
+        defer { loader.stop() }
+        loader.start()
+        for _ in 0..<100 where store.loadFeedback.failure == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.loadFeedback.failure == .initial && attempts == 1)
+        let request = try #require(store.prepareRetry(in: context))
+        await store.perform(request)
+        for _ in 0..<100 where loader.highlighted == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(loader.located == 2 && loader.highlighted == 2)
+        #expect(attempts == 2)
+    }
+
+    @Test func dynamicCommentsIgnoreOldSortAndDismissedRequests() async throws {
+        let deferred = DeferredPage()
+        let old = try dynamicPage([1])
+        let latest = try dynamicPage([2])
+        let session = DynamicCommentSession(source: dynamicSource) { _, _, _ in await deferred.load() }
+        let page = DynamicCommentPageController(session: session)
+        let first = try #require(session.start())
+        #expect(session.start() == nil)
+        let firstResponse = try await deferred.next()
+        let sort = try #require(session.refresh(sort: .latest))
+        let sortedResponse = try await deferred.next()
+        sortedResponse.resume(returning: latest)
+        await sort.value
+        firstResponse.resume(returning: old)
+        await first.value
+        #expect(session.comments.map(\.rpid) == [2])
+        #expect(session.sort == .latest)
+        let pending = try #require(session.refresh(sort: .top))
+        let late = try await deferred.next()
+        page.tearDown()
+        late.resume(returning: old)
+        await pending.value
+        #expect(session.comments.map(\.rpid) == [2])
+        #expect(session.sort == .latest && !session.isLoading)
+        #expect(session.refresh() == nil)
+    }
+
+    @Test func dynamicCommentsRetryFailedPageAndRejectOldLineage() async throws {
+        let first = try dynamicPage([1, 1, 2])
+        let last = try dynamicPage([2, 3, 3, 4], end: true)
+        var pages: [Int] = []
+        let session = DynamicCommentSession(source: dynamicSource) { (_, sort, page) async throws(BiliError) -> CommentResult in
+            pages.append(page)
+            if sort == .latest || pages == [1, 2] { throw .apiError(code: -1, message: "fixture") }
+            return page == 1 ? first : last
+        }
+        await session.start()?.value
+        let lineage = try #require(session.lineage)
+        #expect(session.comments.map(\.rpid) == [1, 2])
+        await session.loadNext(lineage: lineage)?.value
+        #expect(session.feedback.failure == .pagination)
+        await session.retry(lineage: lineage)?.value
+        #expect(session.comments.map(\.rpid) == [1, 2, 3, 4])
+        #expect(!session.hasMore && session.feedback.failure == nil)
+        #expect(session.loadNext(lineage: lineage) == nil)
+        await session.refresh(sort: .latest)?.value
+        #expect(session.sort == .top && session.feedback.failure == .refresh)
+        #expect(session.comments.count == 4 && session.lineage == lineage)
+        await session.refresh()?.value
+        session.remove(1, lineage: lineage)
+        #expect(session.loadNext(lineage: lineage) == nil)
+        #expect(session.comments.count == 2 && session.total == 4)
+        session.remove(1, lineage: session.lineage)
+        #expect(session.comments.map(\.rpid) == [2] && session.total == 3)
+        #expect(pages == [1, 2, 2, 1, 1])
+    }
+
+    @Test func dynamicPageShowsUnavailableAndReplacesSkeletonsOnFailure() async {
+        let anchors = CommentZoomAnchors()
+        let missing = DynamicCommentSession(source: nil)
+        let unavailable = DynamicCommentPageController(session: missing)
+        unavailable.apply(.init(missing), items: [], composerVisible: false, environment: .init(), anchors: anchors, onClose: {})
+        #expect(unavailable.children.isEmpty && missing.start() == nil)
+        #expect(unavailable.view.subviews.contains { $0 is UIContentUnavailableView })
+        unavailable.tearDown()
+
+        let session = DynamicCommentSession(source: dynamicSource) { (_, _, _) async throws(BiliError) -> CommentResult in
+            throw .apiError(code: -1, message: "fixture")
+        }
+        let old = DynamicCommentPageController(session: session)
+        let page = DynamicCommentPageController(session: session)
+        old.tearDown()
+        func render() {
+            page.apply(.init(session), items: [], composerVisible: true, environment: .init(), anchors: anchors, onClose: {})
+        }
+        render()
+        #expect(page.feed.parent === page && page.header?.superview === page.view)
+        #expect(anchors.header == nil && anchors.closeControl != nil)
+        #expect(page.feed.config.skeletonCount == 6 && !page.feed.config.hasFooter)
+        await session.start()?.value
+        render()
+        #expect(session.feedback.failure == .initial)
+        #expect(page.feed.config.skeletonCount == 0 && page.feed.config.hasFooter)
+        page.tearDown()
+        #expect(anchors.closeControl == nil)
+    }
+
+    @Test func articleActionsKeepOffsetAndUpdateButtonsOnlyForSameArticle() throws {
+        let model = ArticleReaderViewModel()
+        let controller = UIKitCommentFeedViewController()
+        let cell = UIKitCommentFeedCell()
+        func configure(_ id: Int) throws -> UIScrollView {
+            let url = try #require(URL(string: "https://www.bilibili.com/read/cv\(id)"))
+            let actions = NativeArticleActions(model: model, source: nil, url: url)
+            let item = UIKitCommentFeedItem(id: "article-actions", fingerprint: actions,
+                updateNativeView: { actions.update($0, model: model) }, nativeView: { actions.makeView(model: model) })
+            controller.apply(config: .init(headerItems: [item]), environment: .init(), externalBottomSafeAreaInset: 0)
+            controller.configureNativeCell(cell, for: .header(item.id))
+            cell.frame = CGRect(x: 0, y: 0, width: 180, height: 48)
+            cell.layoutIfNeeded()
+            return try #require(cell.contentView.subviews.first { $0 is UIScrollView } as? UIScrollView)
+        }
+        let bar = try configure(1)
+        let stack = try #require(bar.subviews.first { $0 is UIStackView } as? UIStackView)
+        let like = try #require(stack.arrangedSubviews.first as? UIButton)
+        like.isHighlighted = true
+        #expect(abs(like.alpha - 0.6) < 0.0001)
+        like.isHighlighted = false
+        #expect(like.alpha == 1)
+        bar.contentOffset.x = 24
+        model.liked = true
+        model.likeCount = 42
+        let updated = try configure(1)
+        #expect(updated === bar)
+        #expect(updated.contentOffset.x == 24)
+        #expect(like.accessibilityValue == FormatUtils.viewCount(42))
+        #expect(like.accessibilityTraits.contains(.selected))
+        #expect(stack.arrangedSubviews.count == 4)
+        let other = try configure(2)
+        #expect(other !== bar)
+        #expect(other.contentOffset.x == 0)
+    }
+
+    @Test func commentPollChangesInvalidateFingerprint() throws {
+        func fingerprint(_ title: String, _ count: Int) throws -> UIKitCommentItemFingerprint {
+            let comment = try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
+            {"rpid":1,"oid":123,"mid":8888,"rcount":0,"like":0,"ctime":1700000000,
+            "member":{"mid":"8888","uname":"Author","avatar":""},
+            "content":{"message":"Body","vote":{"id":4,"title":"\(title)","cnt":\(count)}}}
+            """.utf8))
+            return UIKitCommentItemFingerprint(comment)
+        }
+        let old = try fingerprint("Original", 1)
+        let renamed = try fingerprint("New", 1)
+        let updated = try fingerprint("Original", 2)
+        #expect(old != renamed)
+        #expect(old != updated)
+    }
+
+    @Test func nativeFeedDecorationKeepsHeaderFooterAndBoundaryHeights() throws {
+        func block() -> UIView {
+            let view = UIView()
+            view.heightAnchor.constraint(equalToConstant: 40).isActive = true
+            return view
+        }
+        let items = (0...2).map { UIKitCommentFeedItem(id: $0, fingerprint: $0, nativeView: block) }
+        let controller = UIKitCommentFeedViewController()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let scale = scene.screen.scale
+        let pixel = 1 / scale
+        let window = UIWindow(windowScene: scene)
+        controller.apply(config: UIKitCommentFeedConfiguration(
+            headerItems: [items[1]], items: items, nativeFooter: block,
+            highlightedItemID: items[1].id, showsItemDividers: true, dividerLeadingInset: 32, itemSpacing: 10
+        ), environment: CommentFeedEnvironment(snapshot: .init(displayScale: scale)), externalBottomSafeAreaInset: 0)
+        let cell = UIKitCommentFeedCell()
+        func content(_ key: CommentFeedCellKey) throws -> UIView {
+            controller.configureNativeCell(cell, for: key)
+            let config = try #require(cell.contentConfiguration as? NativeCommentChromeConfiguration)
+            let view = config.makeView()
+            window.addSubview(view)
+            let size = view.systemLayoutSizeFitting(CGSize(width: 288, height: 0),
+                withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+            view.frame = CGRect(origin: .zero, size: size)
+            view.layoutIfNeeded()
+            return view
+        }
+        let first = try content(.item(items[0].id))
+        let middle = try content(.item(items[1].id))
+        let last = try content(.item(items[2].id))
+        let header = try content(.header(items[1].id))
+        let footer = try content(.footer)
+        #expect(abs(first.bounds.height - (48 + pixel)) < 0.001)
+        #expect(abs(middle.bounds.height - (56 + pixel)) < 0.001)
+        #expect(last.bounds.height == 48)
+        #expect(header.bounds.height == 40 && footer.bounds.height == 40)
+        let fill = try #require(middle.subviews.first { $0.layer.cornerRadius == AppRadius.control })
+        #expect(fill.frame == CGRect(x: -6, y: 2, width: 300, height: 52))
+        #expect(!fill.isUserInteractionEnabled)
+        let divider = try #require(middle.subviews.first { $0.backgroundColor == .separator })
+        #expect(divider.frame.origin == CGPoint(x: 32, y: 56))
+        #expect(divider.frame.width == 256 && abs(divider.frame.height * scale - 1) < 0.001)
+        controller.configureNativeCell(cell, for: .item(AnyHashableSendable(-1)))
+        #expect(cell.contentConfiguration == nil)
+    }
+
+    @Test func nativeFeedUpdatesChangedContentAndPreviousPageBoundary() throws {
+        let controller = UIKitCommentFeedViewController()
+        func label(_ text: String) -> UILabel {
+            let label = UILabel()
+            label.text = text
+            return label
+        }
+        func item(_ id: Int, _ revision: Int) -> UIKitCommentFeedItem {
+            UIKitCommentFeedItem(id: id, fingerprint: revision, nativeView: { label("Row \(id), revision \(revision)") })
+        }
+        let old = UIKitCommentFeedConfiguration(headerItems: [item(0, 0)], items: [item(1, 0), item(2, 0)],
+            nativeFooter: { label("Loading") }, footerFingerprint: AnyHashableSendable(0), showsItemDividers: true)
+        let new = UIKitCommentFeedConfiguration(headerItems: [item(0, 1)], items: [item(1, 1), item(2, 0), item(3, 0)],
+            nativeFooter: { label("End") }, footerFingerprint: AnyHashableSendable(1), showsItemDividers: true)
+        controller.apply(config: old, environment: .init(), externalBottomSafeAreaInset: 0)
+        let input = CommentFeedSnapshotDiffInput(oldConfig: old, newConfig: new, oldEnv: .init(), newEnv: .init(),
+            oldOrderedIDs: controller.orderedItemIDs, oldItemByID: controller.itemByID, oldHeaderByID: controller.headerByID)
+        controller.apply(config: new, environment: .init(), externalBottomSafeAreaInset: 0)
+        let keys = controller.computeReconfigureKeys(input)
+        #expect(keys.contains(.header(old.headerItems[0].id)))
+        #expect(keys.contains(.item(old.items[0].id)))
+        #expect(keys.contains(.item(old.items[1].id)))
+        #expect(keys.contains(.footer))
+        let comment = try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
+        {"rpid":1,"oid":123,"mid":8888,"rcount":0,"like":0,"ctime":1700000000,
+        "member":{"mid":"8888","uname":"Author","avatar":""},"content":{"message":"Body"}}
+        """.utf8))
+        let row = UIKitCommentFeedItem(comment: comment, nativeRow: { CommentRowView(comment: comment) })
+        let other = UIKitCommentFeedItem(id: row.id, fingerprint: row.fingerprint, nativeView: { label("Placeholder") })
+        #expect(row.needsUpdate(from: other))
+        #expect(!row.needsUpdate(from: row))
+        controller.view.frame = CGRect(x: 0, y: 0, width: 350, height: 600)
+        controller.view.layoutIfNeeded()
+        func display(_ item: UIKitCommentFeedItem) throws -> UICollectionViewCell {
+            controller.apply(config: .init(items: [item]), environment: .init(), externalBottomSafeAreaInset: 0)
+            controller.collectionView.layoutIfNeeded()
+            return try #require(controller.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
+        }
+        let chrome = try display(other)
+        #expect(chrome.contentConfiguration is NativeCommentChromeConfiguration)
+        let commentCell = try display(row)
+        #expect(commentCell.contentConfiguration is NativeCommentCellConfiguration)
+        #expect(commentCell.reuseIdentifier != chrome.reuseIdentifier)
+        #expect(try display(other).contentConfiguration is NativeCommentChromeConfiguration)
+    }
+
     @Test func openingFullCommentListSizesNativeRowsAndFooter() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -25,10 +820,11 @@ struct CommentComposerRegressionTests {
         let fixture = CommentDrawerFixture()
         let root = UIHostingController(rootView: CommentZoomContainer(
             presentation: presentation,
-            destination: { CommentDrawerFixtureView(presentation: presentation, fixture: fixture, comments: comments) },
+            destination: { CommentDrawerFixtureContent(presentation: presentation, fixture: fixture, comments: comments).content },
             onPresentationChanged: { _ in }
         )
-        .padding(.top, 210))
+        .padding(.top, 210)
+        .environment(AppCoordinator(playbackHookProvider: { nil })))
         window.rootViewController = root
         window.makeKeyAndVisible()
         presentation.isPresented = true
@@ -37,7 +833,14 @@ struct CommentComposerRegressionTests {
         let collection = try #require(findSubview(in: window, ofType: UICollectionView.self))
         #expect(collection.numberOfItems(inSection: 0) == 6)
         fixture.isLoading = false
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<150 {
+            if collection.numberOfSections > 1, collection.numberOfItems(inSection: 0) == comments.count,
+               collection.numberOfItems(inSection: 1) == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(collection.numberOfItems(inSection: 0) == comments.count)
+        try #require(collection.numberOfSections > 1)
+        try #require(collection.numberOfItems(inSection: 1) == 1)
         window.layoutIfNeeded()
         collection.layoutIfNeeded()
         let first = IndexPath(item: 0, section: 0)
@@ -52,6 +855,47 @@ struct CommentComposerRegressionTests {
         #expect(footer.bounds.height >= 44)
         more.sendActions(for: .touchUpInside)
         #expect(fixture.moreCount == 1)
+    }
+
+    @Test func hotCommentsCardResizesAndReplacesActions() throws {
+        let view = HotCommentsCardView()
+        func height(_ target: UIView) -> CGFloat {
+            target.systemLayoutSizeFitting(CGSize(width: 248, height: 0), withHorizontalFittingPriority: .required,
+                                         verticalFittingPriority: .fittingSizeLevel).height
+        }
+        view.configure(model: .init(comments: [], total: 1, isLoading: true)) {}
+        let single = height(view)
+        view.configure(model: .init(comments: [], total: 2, isLoading: true)) {}
+        let double = height(view)
+        #expect(single > 44)
+        #expect(double >= single + 28)
+        view.configure(model: .init(comments: [], total: 1, isLoading: true)) {}
+        #expect(height(view) == single)
+        let comments = try #require(try dynamicPage([1, 2, 3]).replies)
+        let model = HotCommentsCardView.Model(comments: comments, total: 3, isLoading: false)
+        #expect(model.previews.map(\.id) == [1, 2])
+        var actions: [Int] = []
+        view.configure(model: model) { actions.append(1) }
+        let button = try #require(findSubview(in: view, ofType: UIButton.self))
+        #expect(button.accessibilityValue?.contains("Author: Body") == true)
+        let loaded = height(view)
+        #expect(loaded >= single + 28)
+        view.configure(model: model) { actions.append(2) }
+        button.sendActions(for: .touchUpInside)
+        view.reset()
+        button.sendActions(for: .touchUpInside)
+        #expect(actions == [2])
+        let cell = UIKitVideoHotCommentsCardCell()
+        cell.configure(model: model) { actions.append(3) }
+        #expect(abs(height(cell.contentView) - loaded) < 1)
+        let embedded = try #require(findSubview(in: cell, ofType: HotCommentsCardView.self))
+        let cellButton = try #require(findSubview(in: embedded, ofType: UIButton.self))
+        cellButton.sendActions(for: .touchUpInside)
+        cell.prepareForReuse()
+        cellButton.sendActions(for: .touchUpInside)
+        #expect(actions == [2, 3])
+        cell.configure(model: .init(comments: [], total: 1, isLoading: true, horizontalInset: 16)) {}
+        #expect(abs(height(cell.contentView) - single) < 1)
     }
 
     @Test func nativeCommentFitsDisclosureBeforeDisplayAndResizesOnExpansion() throws {
@@ -151,6 +995,79 @@ struct CommentComposerRegressionTests {
         #expect(cell.preferredLayoutAttributesFitting(attributes).size == CGSize(width: 350, height: 70))
     }
 
+    @Test func threadPageKeepsFeedAndLimitsComposerDismissalToList() throws {
+        let page = CommentFeedPageController()
+        let draft = SingleDraftCommentComposer()
+        draft.open()
+        let anchors = CommentZoomAnchors()
+        let next = CommentZoomAnchors()
+        var actions: [String] = []
+        page.view.frame = CGRect(x: 0, y: 0, width: 320, height: 600)
+        let feed = page.feed.collectionView
+        page.apply(config: .init(ignoresBottomSafeArea: true), environment: .init(),
+                   header: .thread(.init(isWideLayout: false, anchors: anchors, onBack: { actions.append("old") },
+                                         onClose: { actions.append("close") })),
+                   locating: true, bottomInset: 34, composer: configuration(draft))
+        page.view.layoutIfNeeded()
+        let header = try #require(page.header)
+        let back = try #require(anchors.backControl as? UIButton)
+        let close = try #require(anchors.closeControl as? UIButton)
+        #expect(header.frame.height > 44)
+        let gap = header.frame.maxY - page.feed.view.frame.minY
+        #expect(abs(gap) <= 1 / page.view.traitCollection.displayScale)
+        #expect(page.dismissArea.frame == page.feed.view.frame && !page.dismissArea.isHidden)
+        #expect(page.progress?.isUserInteractionEnabled == false)
+        #expect(page.feed.additionalSafeAreaInsets.bottom == 34)
+        page.dismissArea.sendActions(for: .touchUpInside)
+        #expect(!draft.isExpanded)
+        close.sendActions(for: .touchUpInside)
+        page.apply(config: .init(), environment: .init(),
+                   header: .thread(.init(isWideLayout: true, anchors: next, onBack: { actions.append("back") }, onClose: {})),
+                   locating: false, bottomInset: 0)
+        page.view.layoutIfNeeded()
+        #expect(anchors.header == nil && anchors.closeControl == nil && anchors.backControl == nil)
+        #expect(next.header === header && next.backControl === back && next.closeControl == nil)
+        #expect(close.isHidden && page.progress == nil && page.dismissArea.isHidden)
+        back.sendActions(for: .touchUpInside)
+        page.dismissArea.sendActions(for: .touchUpInside)
+        #expect(actions == ["close", "back"])
+        page.apply(config: .init(), environment: .init(), header: nil, locating: false, bottomInset: 0)
+        page.view.layoutIfNeeded()
+        #expect(next.header == nil && next.backControl == nil && page.header == nil)
+        #expect(page.feed.collectionView === feed && page.feed.view.frame == page.view.bounds)
+        page.tearDown()
+    }
+
+    @Test func nativeHeaderTracksDrawerRegionsAndReplacesHandlers() throws {
+        let header = NativeCommentSheetHeader()
+        let anchors = CommentZoomAnchors()
+        var actions: [String] = []
+        header.update(total: 38, sort: .latest, style: .drawer, anchors: anchors,
+                      cinematic: true, reduceTransparency: true,
+                      onSelect: { _ in actions.append("sort") }, onClose: { actions.append("old") })
+        header.frame = CGRect(x: 0, y: 0, width: 320, height: 72)
+        header.layoutIfNeeded()
+        let close = try #require(anchors.closeControl as? UIButton)
+        let sort = try #require(anchors.sortControl as? CommentSortControl)
+        let count = try #require(findSubview(in: header, ofType: UILabel.self, matching: { $0.text == "38" }))
+        #expect(anchors.isDismissalOrigin(CGPoint(x: 50, y: 10), in: header))
+        for control in [close as UIView, sort] {
+            let rect = control.convert(control.bounds, to: header)
+            #expect(!anchors.isDismissalOrigin(CGPoint(x: rect.midX, y: rect.midY), in: header))
+        }
+        let next = CommentZoomAnchors()
+        header.update(total: 0, sort: nil, style: .portrait(compact: true), anchors: next,
+                      cinematic: false, reduceTransparency: true,
+                      onSelect: nil, onClose: { actions.append("new") })
+        #expect(anchors.header == nil && anchors.closeControl == nil && anchors.sortControl == nil)
+        #expect(next.header == nil && next.closeControl === close)
+        #expect(count.isHidden && sort.isHidden)
+        close.sendActions(for: .touchUpInside)
+        #expect(actions == ["new"])
+        header.detach()
+        #expect(next.closeControl == nil)
+    }
+
     @Test func commentSortHeaderKeepsCloseGlyphCompactAndTappable() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -161,10 +1078,11 @@ struct CommentComposerRegressionTests {
         let anchors = CommentZoomAnchors()
         let header = CommentSheetListHeader(total: 38, sortSelection: .latest, anchors: anchors,
                                            onSelectSort: { _ in }, onClose: { closeCount += 1 })
-        let host = UIHostingController(rootView: VStack(spacing: 0) {
-            header.frame(width: 320)
-            Spacer()
-        })
+        let host = CommentFeedPageController()
+        let draft = SingleDraftCommentComposer()
+        host.apply(config: .init(), environment: .init(), header: .sheet(header), locating: false,
+                   bottomInset: 0, composer: configuration(draft))
+        defer { host.tearDown() }
         window.rootViewController = host
         window.overrideUserInterfaceStyle = .light
         window.makeKeyAndVisible()
@@ -173,7 +1091,6 @@ struct CommentComposerRegressionTests {
 
         let close = try #require(anchors.closeControl as? NativeCommentHeaderButton)
         let sort = try #require(findSubview(in: window, ofType: CommentSortControl.self))
-        record(window, as: "SwiftPili-comment-sort-close.png")
         #expect(close.bounds.size == CGSize(width: 44, height: 44))
         #expect(close.accessibilityLabel == String(localized: "Close comments"))
         let glyph = close.glyphView
@@ -186,6 +1103,17 @@ struct CommentComposerRegressionTests {
         #expect(window.hitTest(CGPoint(x: closeFrame.midX, y: closeFrame.midY), with: nil) === close)
         close.sendActions(for: .touchUpInside)
         #expect(closeCount == 1)
+
+        draft.open()
+        host.apply(config: .init(), environment: .init(), header: .sheet(header), locating: false,
+                   bottomInset: 0, composer: configuration(draft))
+        try await Task.sleep(for: .milliseconds(80))
+        let overlay = try #require(host.presentedViewController as? CommentComposerOverlayController)
+        #expect(overlay.childForStatusBarHidden == nil && overlay.childForStatusBarStyle == nil)
+        #expect(overlay.prefersStatusBarHidden == host.prefersStatusBarHidden)
+        let bodyPoint = host.feed.view.convert(CGPoint(x: 20, y: 30), to: host.view)
+        #expect(host.view.hitTest(bodyPoint, with: nil) === host.dismissArea)
+        #expect(host.view.hitTest(close.convert(CGPoint(x: 22, y: 22), to: host.view), with: nil) === close)
     }
 
     @Test func nativeCommentCellsSizeLongTextAndShowNativeReplies() async throws {
@@ -246,13 +1174,14 @@ struct CommentComposerRegressionTests {
             CGRect(x: 0, y: 0, width: 78, height: 78), CGRect(x: 81, y: 0, width: 78, height: 78),
             CGRect(x: 0, y: 81, width: 78, height: 78), CGRect(x: 81, y: 81, width: 78, height: 78),
         ])
-        let textViews = descendants(of: row, type: UITextView.self)
-        let body = try #require(textViews.first { $0.text.hasPrefix("评论正文") })
-        let preview = try #require(textViews.first { $0.text.contains("楼中楼内容") })
+        let labels = descendants(of: row, type: UILabel.self)
+        let body = try #require(labels.first { $0.text?.hasPrefix("评论正文") == true }?.attributedText)
+        let preview = try #require(labels.first { $0.text?.contains("楼中楼内容") == true })
+        let reply = try #require(preview.attributedText)
         let isRegular = row.traitCollection.horizontalSizeClass == .regular
-        #expect((body.attributedText.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)?.pointSize == (isRegular ? 16 : 15))
-        #expect((preview.attributedText.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)?.pointSize == (isRegular ? 15 : 14))
-        #expect(preview.attributedText.attribute(.attachment, at: "回复作者 ".utf16.count, effectiveRange: nil) is NSTextAttachment)
+        #expect((body.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)?.pointSize == (isRegular ? 16 : 15))
+        #expect((reply.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)?.pointSize == (isRegular ? 15 : 14))
+        #expect(reply.attribute(.attachment, at: "回复作者 ".utf16.count, effectiveRange: nil) is NSTextAttachment)
         let author = try #require(descendants(of: row, type: UILabel.self).first { $0.text == "评论作者" })
         cell.removeFromSuperview()
         controller.view.addSubview(cell)
@@ -264,7 +1193,6 @@ struct CommentComposerRegressionTests {
         let handler = try #require(open.actionHandler)
         #expect(handler(open))
         #expect(openedRpid == 702)
-        record(window, as: "SwiftPili-comment-four-images.png")
         let more = try #require(descendants(of: row, type: UIButton.self).first { $0.title(for: .normal) == String(localized: "View Full Text") && !$0.isHidden })
         more.sendActions(for: .touchUpInside)
         row.layoutIfNeeded()
@@ -288,37 +1216,39 @@ struct CommentComposerRegressionTests {
             + view.subviews.flatMap { descendants(of: $0, type: type) }
     }
 
+    @MainActor private final class Activation { var isCurrent = true }
+
     @Test func replyDraftsKeepTextSelectionAndLateUploadTogether() throws {
         let drafts = CommentComposerDrafts(sessionGeneration: UUID())
         let first = drafts[1]
         let second = drafts[2]
-        var firstActivation = true
-        let firstEditor = first.access(id: first.id, isStored: { true }, isEditorCurrent: { firstActivation })
-        firstEditor.text.wrappedValue = "First reply"
+        let firstActivation = Activation()
+        let firstEditor = first.access(id: first.id, isStored: { true }, isEditorCurrent: { firstActivation.isCurrent })
+        firstEditor.text = "First reply"
         let caret = NSRange(location: 5, length: 0)
-        firstEditor.selection.wrappedValue = caret
+        firstEditor.selection = caret
         let scope = firstEditor.uploadScope
         let batch = try #require(scope.prepare(origin: scope.context))
-        firstActivation = false
+        firstActivation.isCurrent = false
         let secondEditor = second.access(id: second.id, isStored: { true }, isEditorCurrent: { true })
-        #expect(secondEditor.text.wrappedValue.isEmpty)
-        #expect(secondEditor.selection.wrappedValue == nil)
-        #expect(secondEditor.pictures.wrappedValue.isEmpty)
-        secondEditor.text.wrappedValue = "Second reply"
+        #expect(secondEditor.text.isEmpty)
+        #expect(secondEditor.selection == nil)
+        #expect(secondEditor.pictures.isEmpty)
+        secondEditor.text = "Second reply"
 
-        firstEditor.text.wrappedValue = "Stale editor"
-        firstEditor.selection.wrappedValue = nil
+        firstEditor.text = "Stale editor"
+        firstEditor.selection = nil
         #expect(scope.admits(batch))
         let picture = ComposedPicture(imgSrc: "https://example.com/first.png", width: 10, height: 10)
-        firstEditor.pictures.wrappedValue.append(picture)
+        firstEditor.pictures.append(picture)
         scope.owner.finish(batch)
 
         let reopened = drafts[1].access(id: first.id, isStored: { true }, isEditorCurrent: { true })
-        #expect(reopened.text.wrappedValue == "First reply")
-        #expect(reopened.selection.wrappedValue == caret)
-        #expect(reopened.pictures.wrappedValue == [picture])
-        #expect(secondEditor.pictures.wrappedValue.isEmpty)
-        #expect(secondEditor.text.wrappedValue == "Second reply")
+        #expect(reopened.text == "First reply")
+        #expect(reopened.selection == caret)
+        #expect(reopened.pictures == [picture])
+        #expect(secondEditor.pictures.isEmpty)
+        #expect(secondEditor.text == "Second reply")
     }
 
     @Test func newerEditsAndOtherDraftsAreIndependentOfAnEarlierSend() throws {
@@ -339,16 +1269,16 @@ struct CommentComposerRegressionTests {
 
     @Test func retiredDraftAndOldAccountCannotWritePictures() throws {
         let first = CommentComposerDraft()
-        var accountIsCurrent = true
-        let access = first.access(id: first.id, isStored: { accountIsCurrent }, isEditorCurrent: { true })
+        let account = Activation()
+        let access = first.access(id: first.id, isStored: { account.isCurrent }, isEditorCurrent: { true })
         let scope = access.uploadScope
         let batch = try #require(scope.prepare(origin: scope.context))
-        accountIsCurrent = false
+        account.isCurrent = false
         let picture = ComposedPicture(imgSrc: "https://example.com/old.png", width: 10, height: 10)
-        access.pictures.wrappedValue.append(picture)
+        access.pictures.append(picture)
         #expect(first.pictures.isEmpty)
         #expect(!scope.admits(batch))
-        accountIsCurrent = true
+        account.isCurrent = true
         first.renewIdentity()
         #expect(!scope.admits(batch))
         #expect(!access.isEditorCurrent())
@@ -367,6 +1297,91 @@ struct CommentComposerRegressionTests {
         #expect(focus.command != original)
     }
 
+    private func panelConfig(draft: CommentComposerDraft, caret: Int = 1,
+                             deadline: Date? = nil, failure: CommentSendFailure? = nil,
+                             send: @escaping () -> Void = {}, check: @escaping () -> Void = {}) -> CommentComposerPanelConfiguration {
+        let access = draft.access(id: draft.id, isStored: { true }, isEditorCurrent: { true })
+        return CommentComposerPanelConfiguration(
+            text: "same", pictures: [], placeholder: "Comment", replyBanner: nil,
+            isSending: false, sendError: nil, sendFeedback: failure.map { .init(failure: $0) },
+            cooldownDeadline: deadline, focusCommand: nil, autoFocusOnAppear: false,
+            reduceTransparency: true, uploadScope: access.uploadScope, isInteractionCurrent: { true },
+            savedSelection: NSRange(location: caret, length: 0), readPictures: { [] },
+            onTextChange: { access.text = $0 }, onPicturesChange: { _ in },
+            onSelectionChange: { access.selection = $0 }, onCancelReply: nil,
+            onCollapse: {}, onSend: send, onCheckDelivery: check
+        )
+    }
+
+    @Test func panelCooldownFollowsLatestDeadlineWithoutRewritingEditor() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        let panel = CommentComposerPanelView(frame: CGRect(x: 0, y: 0, width: 360, height: 220))
+        window.addSubview(panel)
+        defer { panel.tearDown() }
+        let draft = CommentComposerDraft()
+        let send = try #require(findSubview(in: panel, ofType: UIButton.self) { $0.accessibilityIdentifier == "commentComposer.send" })
+        panel.apply(panelConfig(draft: draft, deadline: .now.addingTimeInterval(0.05)))
+        #expect(!send.isEnabled)
+        panel.apply(panelConfig(draft: draft, deadline: .now.addingTimeInterval(60)))
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(!send.isEnabled)
+        panel.textView.selectedRange = NSRange(location: 2, length: 1)
+        panel.apply(panelConfig(draft: draft, deadline: .now.addingTimeInterval(0.05)))
+        for _ in 0..<100 where !send.isEnabled { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(send.isEnabled)
+        #expect(panel.textView.text == "same")
+        #expect(panel.textView.selectedRange == NSRange(location: 2, length: 1))
+        var checks = 0
+        let check = try #require(findSubview(in: panel, ofType: UIButton.self) { $0.accessibilityIdentifier == "commentComposer.checkDelivery" })
+        panel.apply(panelConfig(draft: draft, failure: .unconfirmed, check: { checks += 1 }))
+        #expect(!send.isEnabled && !check.isHidden)
+        check.sendActions(for: .touchUpInside)
+        panel.apply(panelConfig(draft: draft, failure: .authentication, check: { checks += 1 }))
+        #expect(!send.isEnabled && check.isHidden)
+        check.sendActions(for: .touchUpInside)
+        #expect(checks == 1)
+    }
+
+    @Test func nativeDockReusesPanelOnlyWithinSourceAndAccount() throws {
+        let dock = CommentComposerDockView(frame: CGRect(x: 0, y: 0, width: 300, height: 60))
+        let first = CommentComposerDraft(), second = CommentComposerDraft()
+        var account = UUID(), source = CommentComposerUploadOwner.SourceIdentity(owner: UUID(), sourceRevision: 1)
+        var opens = 0, sends = 0
+        func update(_ draft: CommentComposerDraft, _ caret: Int) {
+            dock.apply(panelConfig(draft: draft, caret: caret, send: { sends += 1 }), source: source,
+                       session: account, expanded: false, horizontal: 16,
+                       style: .light, animated: false, onExpand: { opens += 1 })
+            dock.layoutIfNeeded()
+        }
+        update(first, 1)
+        let original = dock.panel
+        let oldSend = try #require(findSubview(in: original, ofType: UIButton.self) { $0.accessibilityIdentifier == "commentComposer.send" })
+        #expect(original.textView.selectedRange.location == 1)
+        #expect(!dock.point(inside: CGPoint(x: 130, y: 24), with: nil))
+        let launcher = try #require(findSubview(in: dock, ofType: CommentComposerDockView.LauncherView.self))
+        launcher.semanticContentAttribute = .forceRightToLeft
+        update(second, 3)
+        #expect(dock.panel === original)
+        #expect(original.textView.selectedRange.location == 3)
+        #expect(dock.point(inside: CGPoint(x: 40, y: 24), with: nil))
+        let button = try #require(findSubview(in: launcher, ofType: UIButton.self))
+        button.sendActions(for: .touchUpInside)
+        account = UUID()
+        update(second, 3)
+        let replacement = dock.panel
+        #expect(original !== replacement && original.dockSlot == nil)
+        oldSend.sendActions(for: .touchUpInside)
+        #expect(sends == 0)
+        source = .init(owner: source.owner, sourceRevision: 2)
+        update(second, 3)
+        #expect(replacement !== dock.panel)
+        dock.tearDown()
+        button.sendActions(for: .touchUpInside)
+        #expect(opens == 1)
+    }
+
     @Test func panelInsertsAtCaretAndClampsOutOfBoundsRanges() {
         let panel = CommentComposerPanelView()
         var text = "前半后半"
@@ -378,14 +1393,15 @@ struct CommentComposerRegressionTests {
             replyBanner: nil,
             isSending: false,
             sendError: nil,
-            presentedFailure: nil,
-            isCoolingDown: false,
+            sendFeedback: nil,
+            cooldownDeadline: nil,
             focusCommand: nil,
             autoFocusOnAppear: false,
             reduceTransparency: false,
             uploadScope: nil,
             isInteractionCurrent: { true },
             savedSelection: selection,
+            readPictures: { [] },
             onTextChange: { text = $0 },
             onPicturesChange: { _ in },
             onSelectionChange: { selection = $0 },
@@ -394,7 +1410,7 @@ struct CommentComposerRegressionTests {
             onSend: {},
             onCheckDelivery: nil
         ))
-        panel.textView.selectedRange = NSRange(location: 2, length: 0)
+        #expect(panel.textView.selectedRange == selection)
 
         panel.insertAtCaret("[doge]")
         #expect(text == "前半[doge]后半")
@@ -407,6 +1423,46 @@ struct CommentComposerRegressionTests {
 
         #expect(CommentInputTextView.clampedRange(NSRange(location: NSNotFound, length: 0), length: 4) == NSRange(location: 4, length: 0))
         #expect(CommentInputTextView.clampedRange(NSRange(location: 99, length: 5), length: 4) == NSRange(location: 4, length: 0))
+    }
+
+    @Test func floatingKeyboardOnlyMovesTheCoveredCommentColumn() throws {
+        for size in [CGSize(width: 1133, height: 744), CGSize(width: 1194, height: 834),
+                     CGSize(width: 1376, height: 1032)] {
+            let bounds = CGRect(origin: .zero, size: size)
+            let safe = bounds.inset(by: UIEdgeInsets(top: 24, left: 0, bottom: 20, right: 0))
+            let bar = CGRect(x: safe.maxX - 400, y: safe.maxY - 128, width: 380, height: 120)
+            let floating = CGRect(x: bar.minX + 30, y: safe.maxY - 300, width: 320, height: 260)
+            let docked = CGRect(x: 0, y: bounds.maxY - 320, width: bounds.width, height: 320)
+            func bodyInset(_ keyboard: CGRect) throws -> CGFloat {
+                try #require(CommentKeyboardAccessoryPolicy.resolvedKeyboardOverlap(
+                    endFrameInWindow: keyboard, windowBounds: bounds, containerTopSafeArea: safe.minY))
+            }
+            #expect(try bodyInset(docked) == 320)
+            #expect(try bodyInset(floating) == 0)
+            let lift = IPadKeyboardComposerLayout.bottomLift(keyboard: floating, safeBounds: safe, composer: bar)
+            #expect(lift == 300)
+            #expect(bar.maxY - lift + CommentKeyboardAccessoryPolicy.keyboardBottomGap == floating.minY)
+            let otherColumn = floating.offsetBy(dx: -safe.midX, dy: 0)
+            #expect(IPadKeyboardComposerLayout.bottomLift(keyboard: otherColumn, safeBounds: safe, composer: bar) == 0)
+            #expect(try bodyInset(docked.offsetBy(dx: 0, dy: 320)) == 0)
+        }
+    }
+
+    @Test func keyboardHeightBelongsToItsOwnCommentWindow() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let first = UIWindow(windowScene: scene)
+        let second = UIWindow(windowScene: scene)
+        first.bounds = CGRect(x: 0, y: 0, width: 744, height: 1133)
+        second.bounds = CGRect(x: 0, y: 0, width: 507, height: 834)
+        let a = CommentComposerDockSlot()
+        let b = CommentComposerDockSlot()
+        a.recordKeyboardHeight(354, in: first)
+        #expect(a.preferredEmoteKeyboardHeight(for: first) == 354)
+        #expect(a.preferredEmoteKeyboardHeight(for: second) == 292)
+        #expect(b.preferredEmoteKeyboardHeight(for: second) == 292)
+        b.recordKeyboardHeight(276, in: second)
+        #expect(a.preferredEmoteKeyboardHeight(for: first) == 354)
+        #expect(b.preferredEmoteKeyboardHeight(for: second) == 276)
     }
 
     @Test func keyboardAccessoryPolicyResolvesSplitColumnAndFallbackBounds() {
@@ -462,7 +1518,7 @@ struct CommentComposerRegressionTests {
         ) === full)
     }
 
-    @Test func previewDissolvesFromAClippedTileWithACompleteCachedImage() throws {
+    @Test func previewMatchesTileCropWithACompleteImageAndDissolvesWithoutIt() throws {
         let url = try #require(URL(string: "https://i0.hdslb.com/comment-fixture/preview.jpg"))
         let item = ImagePreviewItem(urls: [url], index: 0)
         let tile = CGRect(x: 20, y: 100, width: 120, height: 120)
@@ -471,16 +1527,21 @@ struct CommentComposerRegressionTests {
         let controller = ImagePreviewViewController()
         controller.loadViewIfNeeded()
 
-        func source(usesAspectFill: Bool) -> ImagePreviewSourceSnapshot {
+        func source(usesAspectFill: Bool, hasImage: Bool = true) -> ImagePreviewSourceSnapshot {
             ImagePreviewSourceSnapshot(frameInWindow: tile, visibleFrameInWindow: tile, cornerRadius: 8,
                                        cornerCurve: .continuous, topAligned: false, pixelSize: pixels,
-                                       thumbnailImage: image, sourceUsesAspectFill: usesAspectFill, sourceView: nil)
+                                       thumbnailImage: hasImage ? image : nil, sourceUsesAspectFill: usesAspectFill, sourceView: nil)
         }
-        controller.prepareInitialVisualState(item: item, source: source(usesAspectFill: true))
+        controller.prepareInitialVisualState(item: item, source: source(usesAspectFill: true, hasImage: false))
         #expect(controller.transitionClipView.isHidden)
         #expect(!controller.pagerView.isHidden)
         #expect(controller.pagerView.transform == .identity)
+        controller.prepareInitialVisualState(item: item, source: source(usesAspectFill: true))
+        #expect(controller.transitionClipView.isHidden == UIAccessibility.isReduceMotionEnabled)
+        #expect(controller.pagerView.isHidden != UIAccessibility.isReduceMotionEnabled)
         if !UIAccessibility.isReduceMotionEnabled {
+            #expect(controller.transitionClipView.frame == tile)
+            #expect(controller.transitionImageView.frame == CGRect(x: -60, y: 0, width: 240, height: 120))
             controller.prepareInitialVisualState(item: item, source: source(usesAspectFill: false))
             #expect(!controller.transitionClipView.isHidden)
             #expect(controller.transitionImageView.frame == CGRect(x: 0, y: 30, width: 120, height: 60))
@@ -532,7 +1593,7 @@ struct CommentComposerRegressionTests {
             #expect(viewer.item?.id == item.id)
             #expect(!overlay.isHidden)
             #expect(!tile.isHidden)
-            if !croppedTile, !UIAccessibility.isReduceMotionEnabled {
+            if !UIAccessibility.isReduceMotionEnabled {
                 #expect(!viewer.transitionClipView.isHidden)
                 #expect(viewer.transitionImageView.image != nil)
             }
@@ -542,7 +1603,7 @@ struct CommentComposerRegressionTests {
         defer { viewer.onDidFinishDismissal = finish }
         viewer.dismiss(animated: true)
         #expect(viewer.phase == .dismissing)
-        if croppedTile { #expect(!tile.isHidden) }
+        #expect(tile.isHidden == !UIAccessibility.isReduceMotionEnabled)
         var backdropSamples: [CGFloat] = []
         let trace = FrameTrace {
             guard viewer.phase == .dismissing else { return }
@@ -584,8 +1645,8 @@ struct CommentComposerRegressionTests {
         cell.contentConfiguration = NativeCommentCellConfiguration(
             row: CommentRowView(comment: comment), openURL: { _ in }, openProfile: { _ in }
         )
-        let textView = try #require(findSubview(in: cell, ofType: UITextView.self))
-        let attachment = try #require(textView.textStorage.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)
+        let label = try #require(findSubview(in: cell, ofType: UILabel.self) { $0.text?.contains("这行文字") == true })
+        let attachment = try #require(label.attributedText?.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)
         let placeholder = try #require(attachment.image)
         let bounds = attachment.bounds
         func measuredHeight() -> CGFloat {
@@ -601,7 +1662,7 @@ struct CommentComposerRegressionTests {
         #expect(loaded !== placeholder)
         #expect(alpha(at: .zero, in: loaded) == 0)
         #expect(alpha(at: CGPoint(x: 0.5, y: 0.5), in: loaded) == 255)
-        #expect(textView.textStorage.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment === attachment)
+        #expect(label.attributedText?.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment === attachment)
         #expect(attachment.bounds == bounds)
         #expect(measuredHeight() == before)
     }
@@ -677,10 +1738,12 @@ struct CommentComposerRegressionTests {
         #expect(UnifiedComposerDismissPolicy.shouldCollapseOnKeyboardHide(
             isExpanded: true, isSending: false, isPresentingAuxiliarySheet: dockSlot.isPresentingModalPicker
         ))
-        dockSlot.isPresentingModalPicker = true
+        dockSlot.beginModalPicker()
         #expect(!UnifiedComposerDismissPolicy.shouldCollapseOnKeyboardHide(
             isExpanded: true, isSending: false, isPresentingAuxiliarySheet: dockSlot.isPresentingModalPicker
         ))
+        dockSlot.endModalPicker()
+        #expect(!dockSlot.isPresentingModalPicker)
     }
 
     private func findSubview<V: UIView>(in view: UIView, ofType type: V.Type, matching: (V) -> Bool = { _ in true }) -> V? {
@@ -702,38 +1765,224 @@ struct CommentComposerRegressionTests {
         #expect(!session.isActive)
         #expect(exitCount == 1)
     }
+
+    @Test func commentFeedPaginationSortAndExpandNeverOverlapOrStall() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let controller = UIKitCommentFeedViewController()
+        defer {
+            controller.tearDown()
+            window.isHidden = true
+            previous?.makeKey()
+        }
+
+        func makeComment(id: Int) throws -> CommentResult.CommentItem {
+            let lines = (id % 5 == 0)
+                ? String(repeating: "这是一条非常长的测试评论用来触发折叠和展开全文功能以及多行换行计算。\\n", count: 9)
+                : String(repeating: "测试评论内容 \(id) ", count: 1 + (id % 7) * 3)
+            let repliesJSON: String
+            if id % 3 == 0 {
+                repliesJSON = """
+                ,"replies":[
+                  {"rpid":\(id * 100 + 1),"oid":123,"mid":1001,"rcount":0,"like":2,"ctime":1700000001,
+                   "member":{"mid":"1001","uname":"回复用户A","avatar":""},"content":{"message":"这是第一条楼中楼回复，内容稍微长一点测试两行换行。"}},
+                  {"rpid":\(id * 100 + 2),"oid":123,"mid":1002,"rcount":0,"like":5,"ctime":1700000002,
+                   "member":{"mid":"1002","uname":"回复用户B","avatar":""},"content":{"message":"第二条楼中楼回复"}}
+                ]
+                """
+            } else {
+                repliesJSON = ""
+            }
+            let picturesJSON: String
+            switch id % 4 {
+            case 1:
+                picturesJSON = #","pictures":[{"img_src":"https://i0.hdslb.com/bfs/new_dyn/test1.jpg","img_width":1080,"img_height":1920}]"#
+            case 2:
+                picturesJSON = #","pictures":[{"img_src":"https://i0.hdslb.com/bfs/new_dyn/test2.jpg","img_width":1920,"img_height":1080}]"#
+            case 3:
+                picturesJSON = #","pictures":[{"img_src":"https://i0.hdslb.com/bfs/new_dyn/test3a.jpg","img_width":800,"img_height":800},{"img_src":"https://i0.hdslb.com/bfs/new_dyn/test3b.jpg","img_width":800,"img_height":800}]"#
+            default:
+                picturesJSON = ""
+            }
+            let rcount = (id % 3 == 0) ? 12 : 0
+            let json = """
+            {"rpid":\(id),"oid":123,"mid":8888,"rcount":\(rcount),"like":\(id),"ctime":1700000000,
+             "member":{"mid":"8888","uname":"用户\(id)","avatar":""},
+             "content":{"message":"\(lines)"\(picturesJSON)}\(repliesJSON)}
+            """
+            return try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data(json.utf8))
+        }
+
+        func makeItems(range: ClosedRange<Int>) throws -> [UIKitCommentFeedItem] {
+            try range.map { id in
+                let comment = try makeComment(id: id)
+                return UIKitCommentFeedItem(comment: comment, nativeRow: {
+                    CommentRowView(comment: comment, bypassContentFilter: true, onViewThread: { _ in })
+                })
+            }
+        }
+
+        func findVisibleMediaGrids(in view: UIView) -> [UIKitDynamicDrawGridView] {
+            var result: [UIKitDynamicDrawGridView] = []
+            if let grid = view as? UIKitDynamicDrawGridView, !grid.isHidden {
+                result.append(grid)
+            }
+            for sub in view.subviews where !sub.isHidden {
+                result.append(contentsOf: findVisibleMediaGrids(in: sub))
+            }
+            return result
+        }
+
+        func assertNoOverlaps(_ collection: UICollectionView, context: String) {
+            collection.layoutIfNeeded()
+            let sorted = collection.visibleCells.sorted { $0.frame.minY < $1.frame.minY }
+            #expect(!sorted.isEmpty, "Visible cells empty at \(context)")
+            for i in 0..<sorted.count {
+                let cell = sorted[i]
+                #expect(cell.frame.height > 10, "Tiny/zero cell height \(cell.frame) at \(context)")
+                for grid in findVisibleMediaGrids(in: cell) {
+                    let frameInCell = grid.convert(grid.bounds, to: cell)
+                    #expect(
+                        frameInCell.height > 40,
+                        "Media grid collapsed at \(context): \(frameInCell) inside cell \(cell.frame)"
+                    )
+                    #expect(
+                        frameInCell.minY >= 24,
+                        "Media grid escaped upward over header/previous comment at \(context): \(frameInCell) inside cell \(cell.frame)"
+                    )
+                    #expect(
+                        frameInCell.maxY <= cell.bounds.height + 1.0,
+                        "Media grid overflowed cell bottom at \(context): \(frameInCell) inside cell \(cell.frame)"
+                    )
+                }
+                if i + 1 < sorted.count {
+                    let next = sorted[i + 1]
+                    #expect(
+                        cell.frame.maxY <= next.frame.minY + 1.0,
+                        "OVERLAP at \(context): cell[\(i)]=\(cell.frame) overlaps cell[\(i + 1)]=\(next.frame)"
+                    )
+                }
+            }
+        }
+
+        var paginationHits: [Int] = []
+        let footerMaker: @MainActor () -> UIView = {
+            CommentLoadFeedbackView(feedback: .init(), isLoading: false, isEmpty: false, hasMore: true, retry: {}).makeView()
+        }
+
+        // 1. Start with skeletons (mimics real VideoDetail drawer open before load finishes)
+        controller.apply(config: UIKitCommentFeedConfiguration(
+            items: [], skeletonCount: 6, showsItemDividers: true, dividerLeadingInset: 48
+        ), environment: CommentFeedEnvironment(), externalBottomSafeAreaInset: 0)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+
+        // 2. Load page 1 (20 items) replacing skeletons
+        let page1 = try makeItems(range: 1...20)
+        controller.apply(config: UIKitCommentFeedConfiguration(
+            items: page1, nativeFooter: footerMaker, footerFingerprint: AnyHashableSendable(1),
+            skeletonCount: 0, showsItemDividers: true, dividerLeadingInset: 48,
+            onWillDisplayItemAt: { paginationHits.append($0) }
+        ), environment: CommentFeedEnvironment(), externalBottomSafeAreaInset: 0)
+        try await Task.sleep(for: .milliseconds(80))
+        let collection = controller.collectionView
+        assertNoOverlaps(collection, context: "page1-top")
+        let contentHeight1 = collection.contentSize.height
+        #expect(contentHeight1 > 500)
+
+        // 3. Scroll down through page 1 and verify pagination fires
+        for idx in [5, 10, 15, 19] {
+            collection.scrollToItem(at: IndexPath(item: idx, section: 0), at: .bottom, animated: false)
+            collection.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(30))
+            assertNoOverlaps(collection, context: "page1-scroll-\(idx)")
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(!paginationHits.isEmpty, "Pagination must fire near bottom of page 1")
+
+        // 4. Append page 2 (items 1...40)
+        let page2 = try makeItems(range: 1...40)
+        controller.apply(config: UIKitCommentFeedConfiguration(
+            items: page2, nativeFooter: footerMaker, footerFingerprint: AnyHashableSendable(2),
+            skeletonCount: 0, showsItemDividers: true, dividerLeadingInset: 48,
+            onWillDisplayItemAt: { paginationHits.append($0) }
+        ), environment: CommentFeedEnvironment(), externalBottomSafeAreaInset: 0)
+        try await Task.sleep(for: .milliseconds(80))
+        assertNoOverlaps(collection, context: "page2-after-append")
+        let contentHeight2 = collection.contentSize.height
+        #expect(contentHeight2 > contentHeight1 + 500, "contentSize must grow after appending page 2")
+
+        // Scroll into page 2 and verify no overlap and pagination fires again
+        let hitsBeforePage2Bottom = paginationHits.count
+        for idx in [25, 32, 39] {
+            collection.scrollToItem(at: IndexPath(item: idx, section: 0), at: .bottom, animated: false)
+            collection.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(30))
+            assertNoOverlaps(collection, context: "page2-scroll-\(idx)")
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(paginationHits.count > hitsBeforePage2Bottom, "Pagination must fire near bottom of page 2")
+
+        // 5. Switch sort (replace with completely new IDs 101...120)
+        let latestPage = try makeItems(range: 101...120)
+        controller.apply(config: UIKitCommentFeedConfiguration(
+            items: latestPage, nativeFooter: footerMaker, footerFingerprint: AnyHashableSendable(3),
+            skeletonCount: 0, showsItemDividers: true, dividerLeadingInset: 48,
+            onWillDisplayItemAt: { paginationHits.append($0) }
+        ), environment: CommentFeedEnvironment(), externalBottomSafeAreaInset: 0)
+        try await Task.sleep(for: .milliseconds(80))
+        assertNoOverlaps(collection, context: "sort-switch")
+        #expect(collection.contentOffset.y <= -collection.adjustedContentInset.top + 2, "Must reset scroll to top on sort switch")
+
+        // 6. Tap "View Full Text" on a truncated comment and verify cells reflow with zero overlap
+        collection.scrollToItem(at: IndexPath(item: 4, section: 0), at: .top, animated: false)
+        collection.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(40))
+        if let moreButton = findSubview(in: collection, ofType: UIButton.self, matching: {
+            $0.title(for: .normal) == String(localized: "View Full Text") && !$0.isHidden
+        }) {
+            moreButton.sendActions(for: .touchUpInside)
+            try await Task.sleep(for: .milliseconds(120))
+            assertNoOverlaps(collection, context: "after-expand-full-text")
+        }
+    }
 }
 
 
+@MainActor
 @Observable
 private final class CommentDrawerFixture {
+    let replyPresentation = CommentZoomPresentation()
     var isLoading = true
     var moreCount = 0
 }
 
-private struct CommentDrawerFixtureView: View {
+@MainActor
+private struct CommentDrawerFixtureContent {
     let presentation: CommentZoomPresentation
     let fixture: CommentDrawerFixture
     let comments: [CommentResult.CommentItem]
 
-    var body: some View {
+    var content: CommentReplyContent {
         let rows: [UIKitCommentFeedItem] = fixture.isLoading ? [] : comments.map { comment in
             UIKitCommentFeedItem(comment: comment, nativeRow: {
                 CommentRowView(comment: comment, bypassContentFilter: true)
             })
         }
         let footer: @MainActor @Sendable () -> UIView = { makeFooter() }
-        return VStack(spacing: 0) {
-            CommentSheetListHeader(total: comments.count, sortSelection: .latest, anchors: presentation.anchors,
-                                   onSelectSort: { _ in }, onClose: { presentation.isPresented = false })
-            UIKitCommentFeedCollectionView(
-                items: rows,
-                nativeFooter: fixture.isLoading ? nil : footer,
-                skeletonCount: fixture.isLoading ? 6 : 0,
-                showsItemDividers: true,
-                dividerLeadingInset: 48
-            )
-        }
+        let header = CommentSheetListHeader(total: comments.count, sortSelection: .latest, anchors: presentation.anchors,
+                                            onSelectSort: { _ in }, onClose: { presentation.isPresented = false }, style: .drawer)
+        let config = UIKitCommentFeedConfiguration(
+            items: rows, nativeFooter: fixture.isLoading ? nil : footer,
+            skeletonCount: fixture.isLoading ? 6 : 0, showsItemDividers: true, dividerLeadingInset: 48
+        )
+        return .init(presentation: fixture.replyPresentation,
+                     root: .init(config: config, header: header, linksCurrent: { true }),
+                     destination: nil, onDismissed: {})
     }
 
     private func makeFooter() -> UIView {

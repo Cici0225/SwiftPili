@@ -99,6 +99,7 @@
 "History" = "历史记录";
 "Home" = "首页";
 "Homepage Layout" = "首页布局";
+"Show Large First Video Card" = "首页首条视频显示大卡片";
 "Layout" = "布局";
 "Import" = "导入";
 "Import Cookies" = "导入 Cookie";
@@ -282,6 +283,11 @@
 "Removed from Watch Later" = "已从稍后再看移除";
 "Watch Later failed: %@" = "稍后再看操作失败：%@";
 "When Playback Ends" = "播放结束时";
+"Playback Speed Options" = "倍速选项";
+"Minimum Speed" = "最低倍速";
+"Maximum Speed" = "最高倍速";
+"Show Reverse Playback" = "显示倒放选项";
+"Reverse Playback" = "倒放";
 "Wi-Fi Quality" = "Wi-Fi 画质";
 "Write a comment..." = "发条友善的评论…";
 "Zoom to Fill" = "裁剪填充";
@@ -2352,3 +2358,10 @@
 "Deleted moments cannot be recovered." = "删除后将无法恢复。";
 "Locating comment…" = "正在定位评论…";
 "Target reply is unavailable" = "目标回复已不可见";
+"Crop Avatar" = "裁切头像";
+"Choose" = "选取";
+"Check Visibility" = "检测可见性";
+"Comment tools are unavailable. Enable them in Settings to check visibility." = "评论工具不可用，请在设置中启用后再检测可见性。";
+"Checking comment visibility…" = "正在检测评论可见性…";
+"Visibility check failed" = "可见性检测失败";
+"Reply posted, couldn't refresh list" = "回复已发送，列表刷新失败";

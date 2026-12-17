@@ -3,12 +3,12 @@ import UIKit
 
 enum UIKitFeedLayoutMetrics {
     static let horizontalInset: CGFloat = AppSpacing.inset
-    static let topInset: CGFloat = 14
-    static let subBarTopInset: CGFloat = 12
+    static let topInset: CGFloat = AppSpacing.m
+    static let subBarTopInset: CGFloat = AppSpacing.s
     static let bottomInset: CGFloat = AppSpacing.xl
     static let gridColumnSpacing: CGFloat = AppSpacing.column
     static let gridRowSpacing: CGFloat = AppSpacing.row
-    static let listRowSpacing: CGFloat = 18
+    static let listRowSpacing: CGFloat = AppSpacing.l
     static let sectionSpacing: CGFloat = AppSpacing.section
     static let hairlineAlpha: CGFloat = 0.065
     static let hairlineWidth: CGFloat = 0.5
@@ -126,7 +126,7 @@ final class UIKitCoverBoxView: UIView {
             imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UIKitCoverBoxView, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (self: UIKitCoverBoxView, _) in
             self.applyHairlineBorder()
         }
         applyHairlineBorder()
@@ -215,10 +215,10 @@ final class UIKitCoverBoxView: UIView {
     }
 
     private func applyHairlineBorder() {
-        if showsHairlineBorder {
+        if showsHairlineBorder && traitCollection.accessibilityContrast == .high {
             layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
             layer.borderColor = UIColor.label
-                .withAlphaComponent(UIKitFeedLayoutMetrics.hairlineAlpha)
+                .withAlphaComponent(0.35)
                 .resolvedColor(with: traitCollection)
                 .cgColor
         } else {

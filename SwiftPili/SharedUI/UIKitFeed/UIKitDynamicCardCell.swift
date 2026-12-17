@@ -1,5 +1,24 @@
 import UIKit
 
+extension DynamicFeedResult.DynamicItem {
+    var pollConfiguration: UIKitVoteCardView.Configuration? {
+        guard let vote = modules?.moduleDynamic?.additional?.vote, let id = vote.voteId else { return nil }
+        return .init(id: id, title: vote.desc, joinNum: vote.joinNum, endTime: vote.endTime,
+                     choiceCount: vote.choiceCnt, ownerID: idStr)
+    }
+
+    // Both the outer snapshot and the card's body cache must notice changes in quoted polls.
+    var pollConfigurations: [UIKitVoteCardView.Configuration] {
+        var result: [UIKitVoteCardView.Configuration] = []
+        var source: Self? = self
+        while let current = source {
+            if let poll = current.pollConfiguration { result.append(poll) }
+            source = current.orig?.item
+        }
+        return result
+    }
+}
+
 @MainActor
 final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     struct Actions {
@@ -103,6 +122,7 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         let drawCount: Int
         let opusPicCount: Int
         let origID: String?
+        let polls: [UIKitVoteCardView.Configuration]
         let footerText: String?
         let hasOpenPost: Bool
     }
@@ -252,6 +272,7 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
             drawCount: item.modules?.moduleDynamic?.major?.draw?.items?.count ?? 0,
             opusPicCount: item.modules?.moduleDynamic?.major?.opus?.pics?.count ?? 0,
             origID: item.orig?.item.id,
+            polls: item.pollConfigurations,
             footerText: model.showsDetailMetaFooter ? item.modules?.moduleAuthor?.detailMetaFooterText : nil,
             hasOpenPost: resolvedOpenPost != nil
         )

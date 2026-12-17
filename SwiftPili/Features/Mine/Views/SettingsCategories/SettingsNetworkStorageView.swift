@@ -1,237 +1,54 @@
-import SwiftUI
+import Foundation
 
-struct SettingsNetworkStorageView: View {
-    @AppMotion private var motion
-    private let experiments = ExperimentalSettingsStore.shared
-
-    @State private var hardwareDecode = PlayerPlaybackPreferences.hardwareDecodeEnabled
-    @State private var preferredCodec = PlayerPlaybackPreferences.preferredCodec
-    @State private var preloadStrategy = PlayerPlaybackPreferences.preloadStrategy
-    @State private var smartCDNEnabled = SmartCDNSelector.isEnabled
-    @State private var currentCDNLabel = CDNService.current.label
-    @State private var cacheSize = "…"
-    @State private var showClearConfirm = false
-    @State private var toast: ToastMessage?
-    @State private var toastDismissTask: Task<Void, Never>?
-
-    @AppStorage(MultiConnectionFeatureGate.defaultsKey) private var multiConnectionEnabled = false
-    @AppStorage(MultiConnectionFeatureGate.cellularDefaultsKey) private var multiConnectionCellularEnabled = false
-    @AppStorage(DownloadNetworkPolicy.cellularSettingsKey) private var downloadOverCellular = true
-    @AppStorage(DownloadNetworkPolicy.multiConnectionSettingsKey) private var multiConnectionDownloads = true
-    @AppStorage(CacheManager.sizeLimitKey) private var cacheLimitMB = 500
-
-    var body: some View {
-        configuredList
-            .onAppear(perform: reloadNetworkState)
-            .onDisappear { toastDismissTask?.cancel() }
-            .task { await refreshCacheSize() }
-            .overlay(alignment: .bottom) { toastOverlay }
-    }
-
-    private var configuredList: some View {
-        List {
-            Group {
-                networkAndDeliverySection
-                decodingAndEngineSection
-                downloadsAndStorageSection
-            }
-            .listRowBackground(AppFill.card)
+extension SettingsCategoryController {
+    func networkSections() -> [SettingsFormSection] {
+        typealias Prefs = PlayerPlaybackPreferences
+        let parallel = UserDefaults.standard.bool(forKey: MultiConnectionFeatureGate.defaultsKey)
+        let update: (Bool) -> Void = { enabled in
+            PlayerViewModel.shared.refreshMultiConnectionQuiet()
+            if enabled { AppNoticeCenter.shared.show(String(localized: "Applies to the next video"), style: .success) }
         }
-        .readableFormWidth(.ambientBrowse)
-        .accentContentBoundary()
-        .navigationTitle(SettingsCategory.networkStorage.titleKey)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var toastOverlay: some View {
-        ZStack {
-            if let toast {
-                ToastView(message: toast)
-                    .padding(.bottom, 24)
-            }
-        }
-        .animation(motion.feedbackAnimation(normal: .spring(duration: 0.3)), value: toast)
-    }
-
-    private func reloadNetworkState() {
-        hardwareDecode = PlayerPlaybackPreferences.hardwareDecodeEnabled
-        preferredCodec = PlayerPlaybackPreferences.preferredCodec
-        preloadStrategy = PlayerPlaybackPreferences.preloadStrategy
-        smartCDNEnabled = SmartCDNSelector.isEnabled
-        currentCDNLabel = CDNService.current.label
-    }
-
-    private func refreshCacheSize() async {
-        let bytes = await CacheManager.currentDiskUsage()
-        cacheSize = CacheManager.format(bytes)
-    }
-
-    private func showNextVideoNotice() {
-        toastDismissTask?.cancel()
-        toast = ToastMessage(text: String(localized: "Applies to the next video"), style: .success)
-        toastDismissTask = Task {
-            try? await Task.sleep(for: .seconds(2.5))
-            guard !Task.isCancelled else { return }
-            toast = nil
-        }
-    }
-}
-
-private extension SettingsNetworkStorageView {
-    var networkAndDeliverySection: some View {
-        Section("Network & Delivery") {
-            NavigationLink {
-                CDNSettingsView()
-            } label: {
-                LabeledContent {
-                    if smartCDNEnabled {
-                        Text("Smart CDN")
-                    } else {
-                        Text(currentCDNLabel)
-                    }
-                } label: {
-                    settingsLabel("CDN Settings", symbol: "server.rack")
-                }
-            }
-
-            Picker(selection: Binding(
-                get: { preloadStrategy },
-                set: { newValue in
-                    preloadStrategy = newValue
-                    PlayerPlaybackPreferences.preloadStrategy = newValue
-                }
-            )) {
-                ForEach(PlayerPlaybackPreferences.PreloadStrategy.allCases, id: \.self) { strategy in
-                    Text(strategy.label).tag(strategy)
-                }
-            } label: {
-                settingsLabel("Preload Strategy", symbol: "arrow.down.circle.dotted")
-            }
-
-            Toggle(isOn: Binding(
-                get: { multiConnectionEnabled },
-                set: { newValue in
-                    multiConnectionEnabled = newValue
-                    PlayerViewModel.shared.refreshMultiConnectionQuiet()
-                    if newValue { showNextVideoNotice() }
-                }
-            )) {
-                settingsLabel("Parallel Connections", symbol: "arrow.triangle.branch")
-            }
-
-            Toggle(isOn: Binding(
-                get: { multiConnectionCellularEnabled },
-                set: { newValue in
-                    multiConnectionCellularEnabled = newValue
-                    PlayerViewModel.shared.refreshMultiConnectionQuiet()
-                    if newValue { showNextVideoNotice() }
-                }
-            )) {
-                settingsLabel("Use on Cellular", symbol: "antenna.radiowaves.left.and.right")
-            }
-            .disabled(!multiConnectionEnabled)
-        }
-    }
-
-    var decodingAndEngineSection: some View {
-        Section("Decoding & Engine") {
-            Toggle(isOn: Binding(
-                get: { hardwareDecode },
-                set: { newValue in
-                    hardwareDecode = newValue
-                    PlayerPlaybackPreferences.hardwareDecodeEnabled = newValue
-                }
-            )) {
-                settingsLabel("Hardware Decoding", symbol: "cpu")
-            }
-
-            Picker(selection: Binding(
-                get: { preferredCodec },
-                set: { newValue in
-                    preferredCodec = newValue
-                    PlayerPlaybackPreferences.preferredCodec = newValue
-                }
-            )) {
-                ForEach(VideoCodecPreference.allCases, id: \.self) { codec in
-                    Text(codec.label).tag(codec)
-                }
-            } label: {
-                settingsLabel("Preferred Codec", symbol: "film")
-            }
-
-            Toggle(isOn: Binding(
-                get: { experiments.decoderPrewarmEnabled },
-                set: { _ = experiments.setDecoderPrewarmEnabled($0) }
-            )) {
-                settingsLabel("Prewarm Decoder", symbol: "bolt.badge.clock")
-            }
-        }
-    }
-
-    var downloadsAndStorageSection: some View {
-        Section("Downloads & Storage") {
-            Toggle(isOn: $multiConnectionDownloads) {
-                settingsLabel("Multi-Connection Downloads", symbol: "arrow.triangle.branch")
-            }
-
-            Toggle(isOn: $downloadOverCellular) {
-                settingsLabel("Download over Cellular", symbol: "arrow.down.circle")
-            }
-
-            LabeledContent {
-                Text(cacheSize)
-                    .monospacedDigit()
-            } label: {
-                settingsLabel("Cached Data", symbol: "internaldrive")
-            }
-
-            Picker(selection: $cacheLimitMB) {
-                Text("100 MB").tag(100)
-                Text("250 MB").tag(250)
-                Text("500 MB").tag(500)
-                Text("1 GB").tag(1024)
-                Text("Unlimited").tag(0)
-            } label: {
-                settingsLabel("Max Cache Size", symbol: "gauge.with.needle")
-            }
-            .onChange(of: cacheLimitMB) {
+        let network = SettingsFormSection(String(localized: "Network & Delivery"), [
+            .init(String(localized: "CDN Settings"), "server.rack",
+                  value: SmartCDNSelector.isEnabled ? String(localized: "Smart CDN") : CDNService.current.label, .link(.cdn)),
+            .menu(String(localized: "Preload Strategy"), "arrow.down.circle.dotted", values: Prefs.PreloadStrategy.allCases,
+                  selected: Prefs.preloadStrategy, label: \.label) { Prefs.preloadStrategy = $0 },
+            .preference(String(localized: "Parallel Connections"), "arrow.triangle.branch",
+                        key: MultiConnectionFeatureGate.defaultsKey, changed: update),
+            .preference(String(localized: "Use on Cellular"), "antenna.radiowaves.left.and.right",
+                        key: MultiConnectionFeatureGate.cellularDefaultsKey, enabled: parallel, changed: update),
+        ])
+        let decoding = SettingsFormSection(String(localized: "Decoding & Engine"), [
+            .init(String(localized: "Hardware Decoding"), "cpu", .toggle(Prefs.hardwareDecodeEnabled) { Prefs.hardwareDecodeEnabled = $0 }),
+            .menu(String(localized: "Preferred Codec"), "film", values: VideoCodecPreference.allCases,
+                  selected: Prefs.preferredCodec, label: \.label) { Prefs.preferredCodec = $0 },
+            .init(String(localized: "Prewarm Decoder"), "bolt.badge.clock", .toggle(experiments.decoderPrewarmEnabled) { [experiments] in
+                _ = experiments.setDecoderPrewarmEnabled($0)
+            }),
+        ])
+        let limit = UserDefaults.standard.object(forKey: CacheManager.sizeLimitKey) as? Int ?? 500
+        let storage = SettingsFormSection(String(localized: "Downloads & Storage"), [
+            .preference(String(localized: "Multi-Connection Downloads"), "arrow.triangle.branch",
+                        key: DownloadNetworkPolicy.multiConnectionSettingsKey, fallback: true),
+            .preference(String(localized: "Download over Cellular"), "arrow.down.circle",
+                        key: DownloadNetworkPolicy.cellularSettingsKey, fallback: true),
+            .init(String(localized: "Cached Data"), "internaldrive", value: cacheSize, .text),
+            .menu(String(localized: "Max Cache Size"), "gauge.with.needle", values: [100, 250, 500, 1024, 0],
+                  selected: limit, label: Self.cacheLabel) {
+                UserDefaults.standard.set($0, forKey: CacheManager.sizeLimitKey)
                 CacheManager.apply()
-            }
-
-            clearCacheButton
-        }
+            },
+            .init(String(localized: "Clear Cache"), "trash", enabled: !clearingCache,
+                  .destructive { [weak self] in self?.confirmCacheClear() }),
+        ])
+        return [network, decoding, storage]
     }
 
-    var clearCacheButton: some View {
-        Button(role: .destructive) {
-            showClearConfirm = true
-        } label: {
-            Label {
-                Text("Clear Cache")
-                    .foregroundStyle(.red)
-            } icon: {
-                SettingsIcon(symbol: "trash", tint: .red)
-            }
-        }
-        .confirmationDialog(
-            "Clear all cached images and data?",
-            isPresented: $showClearConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("Clear Cache", role: .destructive) {
-                Task {
-                    await CacheManager.clearAll()
-                    await refreshCacheSize()
-                }
-            }
-        }
-    }
-
-    func settingsLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
-        Label {
-            Text(title)
-        } icon: {
-            SettingsIcon(symbol: symbol)
+    static func cacheLabel(_ megabytes: Int) -> String {
+        switch megabytes {
+        case 0: String(localized: "Unlimited")
+        case 1024: String(localized: "1 GB")
+        default: "\(megabytes) MB"
         }
     }
 }

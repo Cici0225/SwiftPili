@@ -1,20 +1,11 @@
 import CoreSpotlight
-import SwiftUI
 import SwiftData
+import UIKit
 
-@main
-struct SwiftPiliApp: App {
-    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    private let modelContainer: ModelContainer?
-    private let isRunningUnitTests: Bool
-
-    init() {
-        let runningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-        self.isRunningUnitTests = runningTests
-        guard !runningTests else {
-            self.modelContainer = nil
-            return
-        }
+@MainActor
+private enum AppStorageBootstrap {
+    static let container: ModelContainer? = {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
         ExperimentalSettingsStore.shared.bootstrap()
         ExperimentalDiagnosticsRuntime.applyPolicy()
         BuvidManager.ensureBuvid()
@@ -22,23 +13,78 @@ struct SwiftPiliApp: App {
         DownloadExportCoordinator.shared.configure(native: NativeMediaExportBackend())
         PlayerPlaybackPreferences.clearDebugOnlyPlaybackExperiments()
         do {
-            modelContainer = try AppStorageContainer.makeModelContainer()
+            return try AppStorageContainer.makeModelContainer()
         } catch {
             fatalError("Failed to create the model container: \(error)")
         }
+    }()
+}
+
+final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private var session: AppSceneSession?
+    private var rootShell: RootShellController?
+    private var probe: AppSceneWindowView?
+
+    func scene(_ scene: UIScene, willConnectTo sceneSession: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let window = DivisionTrackingWindow(windowScene: scene)
+        window.startTrackingDivision()
+        self.window = window
+        guard let container = AppStorageBootstrap.container else {
+            window.rootViewController = UIViewController()
+            window.makeKeyAndVisible()
+            return
+        }
+        let session = AppSceneSession(currentAccount: { AccountManager.shared.identityRevision })
+        self.session = session
+        let root = AppKeyboardCommandController(session: session)
+        let shell = RootShellController(modelContainer: container, session: session)
+        self.rootShell = shell
+        root.addChild(shell)
+        shell.view.frame = root.view.bounds
+        shell.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        root.view.addSubview(shell.view)
+        shell.didMove(toParent: root)
+        let probe = AppSceneWindowView(session: session) {
+            AppProcessBootstrap.runIfNeeded(modelContainer: container)
+            #if DEBUG
+            SeekHarness.startIfRequested(coordinator: session.coordinator)
+            #endif
+        }
+        self.probe = probe
+        root.view.addSubview(probe)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        self.scene(scene, openURLContexts: connectionOptions.urlContexts)
+        for activity in connectionOptions.userActivities {
+            self.scene(scene, continue: activity)
+        }
     }
 
-    var body: some Scene {
-        WindowGroup {
-            if isRunningUnitTests {
-                Color.clear
-            } else if let modelContainer {
-                AppSceneRootView(modelContainer: modelContainer)
-            }
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        guard scene === window?.windowScene, let session else { return }
+        for context in contexts {
+            session.openSceneURL(context.url, account: AccountManager.shared.identityRevision)
         }
-        .commands {
-            AppKeyboardCommands()
-        }
+    }
+
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        guard scene === window?.windowScene, let session,
+              [CSSearchableItemActionType, HandoffActivityManager.activityType, NSUserActivityTypeBrowsingWeb]
+                .contains(userActivity.activityType) else { return }
+        HandoffActivityManager.handleContinueUserActivity(userActivity, coordinator: session.coordinator)
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        guard scene === window?.windowScene else { return }
+        rootShell?.detach()
+        rootShell = nil
+        probe?.stop()
+        probe = nil
+        session = nil
+        window = nil
     }
 }
 
@@ -70,46 +116,5 @@ private enum AppProcessBootstrap {
             await BuvidManager.syncServerBuvid()
             await BuvidManager.activateBuvid()
         }
-    }
-}
-
-private struct AppSceneRootView: View {
-    let modelContainer: ModelContainer
-    @State private var sceneID = UUID()
-    @State private var coordinator = AppCoordinator()
-    @State private var noticeCenter = AppNoticeCenter()
-
-    var body: some View {
-        RootView()
-            .id(AccountManager.shared.identityRevision)
-            .environment(\.appSceneID, sceneID)
-            .environment(coordinator)
-            .environment(noticeCenter)
-            .environment(\.appNoticeCenter, noticeCenter)
-            .environment(\.authManager, AuthManager.shared)
-            .environment(\.accountManager, AccountManager.shared)
-            .environment(\.accentStore, AccentStore.shared)
-            .environment(\.blocklistManager, BlocklistManager.shared)
-            .environment(\.downloadManager, DownloadManager.shared)
-            .modelContainer(modelContainer)
-            .onChange(of: AccountManager.shared.identityRevision) { _, _ in
-                HomeFeedSnapshotStore.shared.clear()
-                coordinator.resetForAccountChange()
-            }
-            .task {
-                AppProcessBootstrap.runIfNeeded(modelContainer: modelContainer)
-            }
-            .task(id: AccountManager.shared.identityRevision) {
-                await BlocklistManager.shared.loadIfNeeded()
-            }
-            .onContinueUserActivity(CSSearchableItemActionType) { activity in
-                HandoffActivityManager.handleContinueUserActivity(activity, coordinator: coordinator)
-            }
-            .onContinueUserActivity(HandoffActivityManager.activityType) { activity in
-                HandoffActivityManager.handleContinueUserActivity(activity, coordinator: coordinator)
-            }
-            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
-                HandoffActivityManager.handleContinueUserActivity(activity, coordinator: coordinator)
-            }
     }
 }

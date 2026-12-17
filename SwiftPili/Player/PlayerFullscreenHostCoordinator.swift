@@ -1,9 +1,9 @@
-import SwiftUI
 import UIKit
 
 @MainActor
 final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenPresentation {
     private var context: PlayerScreenPresentationContext
+    let sceneID: UUID?
     private weak var navigation: AppCoordinator?
     private weak var liveRoom: LiveRoomViewModel?
     private var receipt: PlayerPresentationReceipt?
@@ -35,11 +35,13 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
     init(
         context: PlayerScreenPresentationContext,
         navigation: AppCoordinator,
-        liveRoom: LiveRoomViewModel?
+        liveRoom: LiveRoomViewModel?,
+        sceneID: UUID?
     ) {
         self.context = context
         self.navigation = navigation
         self.liveRoom = liveRoom
+        self.sceneID = sceneID
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -92,6 +94,7 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
 
     var routeIsActive: Bool {
         navigation?.isActivePlayerRoute(context.route, position: context.position) == true
+            && PlayerViewModel.shared.routeOwnership.ownsScene(sceneID)
     }
 
     private var isCurrent: Bool {
@@ -1027,44 +1030,5 @@ extension PlayerFullscreenHostCoordinator: UIViewControllerTransitioningDelegate
         forDismissed _: UIViewController
     ) -> (any UIViewControllerAnimatedTransitioning)? {
         PlayerFullscreenDismissAnimator()
-    }
-}
-
-// MARK: - Mount
-
-struct PlayerFullscreenHostMount: UIViewControllerRepresentable {
-    let presentationContext: PlayerScreenPresentationContext
-    let navigation: AppCoordinator
-    let liveRoom: LiveRoomViewModel?
-    let isFullscreen: Bool
-
-    func makeUIViewController(context _: Context) -> PlayerFullscreenHostCoordinator {
-        PlayerFullscreenHostCoordinator(
-            context: presentationContext, navigation: navigation, liveRoom: liveRoom
-        )
-    }
-
-    func updateUIViewController(_ coordinator: PlayerFullscreenHostCoordinator, context _: Context) {
-        coordinator.update(context: presentationContext)
-        coordinator.reconcile()
-    }
-
-    static func dismantleUIViewController(_ controller: PlayerFullscreenHostCoordinator, coordinator _: Void) {
-        controller.tearDown()
-    }
-}
-
-struct PlayerFullscreenHost: View {
-    let context: PlayerScreenPresentationContext
-    let navigation: AppCoordinator
-    var liveRoom: LiveRoomViewModel?
-
-    var body: some View {
-        PlayerFullscreenHostMount(
-            presentationContext: context, navigation: navigation,
-            liveRoom: liveRoom, isFullscreen: PlayerViewModel.shared.isFullscreen
-        )
-        .frame(width: 0, height: 0)
-        .allowsHitTesting(false)
     }
 }

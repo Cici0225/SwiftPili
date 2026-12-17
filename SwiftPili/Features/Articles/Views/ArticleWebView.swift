@@ -1,14 +1,27 @@
-import SwiftUI
+import UIKit
 import WebKit
 
-struct ArticleWebView: UIViewRepresentable {
-    let url: URL
+@MainActor
+final class ArticleWebController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+    let initialURL: URL
+    private let account = BlocklistManager.AccountSource.capture()
+    private var loadTask: Task<Void, Never>?
+    private(set) var webView: WKWebView?
+    var onOpenNativeLink: (@MainActor (URL) -> Void)?
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(initialURL: url)
+    init(url: URL) {
+        initialURL = url
+        super.init(nibName: nil, bundle: nil)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func matches(_ url: URL) -> Bool {
+        initialURL == url && account == BlocklistManager.AccountSource.capture()
+    }
+
+    override func loadView() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let readerCSS = """
@@ -30,94 +43,69 @@ struct ArticleWebView: UIViewRepresentable {
             WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
-        context.coordinator.webView = webView
-        let openURL = context.environment.openURL
-        context.coordinator.onOpenNativeLink = { openURL($0) }
+        self.webView = webView
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        view = webView
 
         let store = config.websiteDataStore.httpCookieStore
-        let targetURL = url
-        let coordinator = context.coordinator
-        Task { @MainActor in
+        loadTask = Task { [weak self, weak webView, initialURL] in
+            guard !Task.isCancelled, self?.matches(initialURL) == true else { return }
             for cookie in InAppWebView.bilibiliAuthCookies() {
+                guard !Task.isCancelled else { return }
                 await store.setCookie(cookie)
             }
-            guard coordinator.webView === webView else { return }
-            webView.load(URLRequest(url: targetURL))
+            guard !Task.isCancelled, let webView, self?.webView === webView,
+                  self?.matches(initialURL) == true else { return }
+            webView.load(URLRequest(url: initialURL))
         }
-        return webView
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        let openURL = context.environment.openURL
-        context.coordinator.onOpenNativeLink = { openURL($0) }
+    func tearDown() {
+        loadTask?.cancel()
+        loadTask = nil
+        onOpenNativeLink = nil
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
+        webView = nil
     }
 
-    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-        coordinator.webView = nil
-        uiView.stopLoading()
-        uiView.navigationDelegate = nil
-        uiView.uiDelegate = nil
+    enum Destination { case native, web, blocked }
+
+    func destination(for url: URL, activated: Bool, newWindow: Bool = false) -> Destination {
+        let scheme = url.scheme?.lowercased()
+        if scheme == "bilibili" {
+            return activated && BiliURLParser.parse(url) != nil ? .native : .blocked
+        }
+        guard BiliLinkHostPolicy.isSupportedScheme(scheme) else {
+            return !newWindow && scheme == "about" ? .web : .blocked
+        }
+        guard activated, BiliLinkSanitizer.sanitize(url) != BiliLinkSanitizer.sanitize(initialURL) else { return .web }
+        if BiliLinkHostPolicy.isShortener(url.host) { return .native }
+        guard let route = BiliURLParser.parse(url) else { return .web }
+        if case .inAppWeb = route { return .web }
+        return .native
     }
 
-    @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        let initialURL: URL
-        var onOpenNativeLink: (@MainActor (URL) -> Void)?
-        weak var webView: WKWebView?
-
-        init(initialURL: URL) {
-            self.initialURL = initialURL
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard self.webView === webView, matches(initialURL), let url = action.request.url else { return .cancel }
+        switch destination(for: url, activated: action.navigationType == .linkActivated) {
+        case .native: onOpenNativeLink?(url); return .cancel
+        case .blocked: return .cancel
+        case .web: return .allow
         }
+    }
 
-        private func shouldInterceptNativeLink(_ targetURL: URL) -> Bool {
-            if targetURL.scheme?.lowercased() == "bilibili" {
-                return BiliURLParser.parse(targetURL) != nil
-            }
-            guard BiliLinkHostPolicy.isSupportedScheme(targetURL.scheme),
-                  BiliLinkSanitizer.sanitize(targetURL) != BiliLinkSanitizer.sanitize(initialURL) else {
-                return false
-            }
-            if BiliLinkHostPolicy.isShortener(targetURL.host) { return true }
-            guard let route = BiliURLParser.parse(targetURL) else { return false }
-            if case .inAppWeb = route { return false }
-            return true
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard self.webView === webView, matches(initialURL), action.targetFrame == nil,
+              let url = action.request.url else { return nil }
+        switch destination(for: url, activated: action.navigationType == .linkActivated, newWindow: true) {
+        case .native: onOpenNativeLink?(url)
+        case .web: webView.load(action.request)
+        case .blocked: break
         }
-
-        func webView(
-            _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction
-        ) async -> WKNavigationActionPolicy {
-            guard let targetURL = navigationAction.request.url else { return .cancel }
-            if navigationAction.navigationType == .linkActivated,
-               shouldInterceptNativeLink(targetURL) {
-                onOpenNativeLink?(targetURL)
-                return .cancel
-            }
-            if let scheme = targetURL.scheme?.lowercased(),
-               scheme != "http", scheme != "https", scheme != "about" {
-                return .cancel
-            }
-            return .allow
-        }
-
-        func webView(
-            _ webView: WKWebView,
-            createWebViewWith configuration: WKWebViewConfiguration,
-            for navigationAction: WKNavigationAction,
-            windowFeatures: WKWindowFeatures
-        ) -> WKWebView? {
-            guard navigationAction.targetFrame == nil,
-                  let targetURL = navigationAction.request.url else { return nil }
-            if navigationAction.navigationType == .linkActivated,
-               shouldInterceptNativeLink(targetURL) {
-                onOpenNativeLink?(targetURL)
-                return nil
-            }
-            guard BiliLinkHostPolicy.isSupportedScheme(targetURL.scheme) else { return nil }
-            webView.load(navigationAction.request)
-            return nil
-        }
+        return nil
     }
 }

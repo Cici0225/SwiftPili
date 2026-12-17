@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 struct MineLibraryCardItem: Identifiable, Equatable {
@@ -10,6 +9,7 @@ struct MineLibraryCardItem: Identifiable, Equatable {
     let footer: UIKitRowVideoCell.FooterMode
     let watchProgress: Double?
     let isSelectable: Bool
+    let selectionMark: Bool?
     let isUnavailable: Bool
     let statusBadge: String?
     let statusBadgeStyle: UIKitRowVideoCell.StatusBadgeStyle
@@ -29,6 +29,7 @@ struct MineLibraryCardItem: Identifiable, Equatable {
         footer: UIKitRowVideoCell.FooterMode = .none,
         watchProgress: Double? = nil,
         isSelectable: Bool = true,
+        selectionMark: Bool? = nil,
         isUnavailable: Bool? = nil,
         statusBadge: String? = nil,
         statusBadgeStyle: UIKitRowVideoCell.StatusBadgeStyle = .neutral,
@@ -47,6 +48,7 @@ struct MineLibraryCardItem: Identifiable, Equatable {
         self.footer = footer
         self.watchProgress = watchProgress
         self.isSelectable = isSelectable
+        self.selectionMark = selectionMark
         self.isUnavailable = isUnavailable ?? !isSelectable
         self.statusBadge = statusBadge
         self.statusBadgeStyle = statusBadgeStyle
@@ -100,39 +102,24 @@ struct MineLibrarySectionedFeedConfig {
     let onSwipeDelete: ((MineRowID) -> Void)?
 }
 
-struct MineLibrarySectionedFeedView: View {
-    let sections: [MineLibraryRowSection]
-    var placeholderCount: Int = 0
-    var placeholderLabel: String = ""
-    var footerState: MineFeedFooterState = .none
-    var onRefresh: (@MainActor () async -> Bool)?
-    var onNearEndAppear: (() -> Void)?
-    var onFooterAction: (() -> Void)?
-    let onSelectItem: (MineRowID) -> Void
-    var makeTrailingMenu: ((MineRowID, UIView?) -> UIMenu?)?
-    var makeContextMenu: ((MineRowID) -> UIMenu?)?
-    var onSwipeDelete: ((MineRowID) -> Void)?
+extension MineLibraryCardItem {
+    func contentWidth(in column: CGFloat) -> CGFloat {
+        selectionMark == nil ? column : max(1, column - 36)
+    }
 
-    var body: some View {
-        let coverPresentation = CoverPresentationStore.shared.presentation
-        let config = MineLibrarySectionedFeedConfig(
-            sections: sections,
-            placeholderCount: placeholderCount,
-            placeholderLabel: placeholderLabel,
-            footerState: footerState,
-            coverPresentation: coverPresentation,
-            onNearEndAppear: onNearEndAppear,
-            onFooterAction: onFooterAction,
-            onSelectItem: onSelectItem,
-            makeTrailingMenu: makeTrailingMenu,
-            makeContextMenu: makeContextMenu,
-            onSwipeDelete: onSwipeDelete
-        )
-        UIKitCollectionHost(
-            onRefresh: onRefresh,
-            makeController: { MineLibraryRowFeedController() },
-            updateController: { controller in controller.updateSectioned(config) }
-        )
+    @MainActor
+    func configureSelection(on cell: UIKitRowVideoCell) {
+        cell.accessibilityTraits = .button
+        guard let selectionMark else {
+            cell.accessories = []
+            return
+        }
+        let icon = UIImageView(image: UIImage(systemName: selectionMark ? "checkmark.circle.fill" : "circle"))
+        icon.preferredSymbolConfiguration = .init(textStyle: .title3)
+        icon.tintColor = isSelectable ? (selectionMark ? .biliAccent : .secondaryLabel) : .tertiaryLabel
+        cell.accessories = [.customView(configuration: .init(customView: icon, placement: .leading()))]
+        if selectionMark { cell.accessibilityTraits.insert(.selected) }
+        if !isSelectable { cell.accessibilityTraits.insert(.notEnabled) }
     }
 }
 
@@ -151,6 +138,41 @@ private struct MineRowRegistrations {
     let skeleton: UICollectionView.CellRegistration<UIKitRowSkeletonCell, Int>
     let header: UICollectionView.SupplementaryRegistration<UIKitFeedSectionHeaderView>
     let footer: UICollectionView.SupplementaryRegistration<MineFeedFooterView>
+}
+
+struct LibraryRowDivision {
+    let frame: CGRect
+    let gap: CGFloat
+    let columns: Int?
+
+    /// Use the same column as the rows when a narrow window falls back to one side.
+    func controlsFrame(rtl: Bool) -> CGRect {
+        guard columns == 2 else { return frame }
+        let width = (frame.width - gap) / 2
+        return CGRect(x: rtl ? frame.maxX - width : frame.minX, y: frame.minY,
+                      width: width, height: frame.height)
+    }
+
+    static func resolve(safe: CGRect, contentWidth: CGFloat, division: CGRect?, gap: CGFloat,
+                        minimumCard: CGFloat = 240) -> Self {
+        let centered = CGRect(x: safe.midX - contentWidth / 2, y: safe.minY, width: contentWidth, height: safe.height)
+        guard let division, division.height > division.width,
+              division.maxY > centered.minY, division.minY < centered.maxY,
+              division.maxX > centered.minX, division.minX < centered.maxX else {
+            return Self(frame: centered, gap: gap, columns: nil)
+        }
+        let gutter = max(gap, division.width)
+        let width = contentWidth - 2 * abs(division.midX - safe.midX)
+        if width >= 2 * minimumCard + gutter {
+            let frame = CGRect(x: division.midX - width / 2, y: safe.minY, width: width, height: safe.height)
+            return Self(frame: frame, gap: gutter, columns: 2)
+        }
+        let left = division.minX - centered.minX
+        let right = centered.maxX - division.maxX
+        let singleWidth = max(1, max(left, right) - gap / 2)
+        let x = left >= right ? centered.minX : centered.maxX - singleWidth
+        return Self(frame: CGRect(x: x, y: safe.minY, width: singleWidth, height: safe.height), gap: gap, columns: 1)
+    }
 }
 
 @MainActor
@@ -193,24 +215,37 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
         return (contentWidth, horizontalInset)
     }
 
+    private func rowLayout(width: CGFloat) -> LibraryRowDivision {
+        let safe = CGRect(x: 0, y: 0, width: width, height: collectionView.bounds.height)
+        return LibraryRowDivision.resolve(safe: safe, contentWidth: Self.resolvedInsets(for: width).contentWidth,
+                                          division: divisionSpan,
+                                          gap: UIKitFeedLayoutMetrics.gridColumnSpacing,
+                                          minimumCard: traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 320 : 240)
+    }
+
     override var layoutHorizontalInset: CGFloat {
         let width = isViewLoaded && collectionView.bounds.width > 1
             ? collectionView.bounds.width
                 - collectionView.safeAreaInsets.left
                 - collectionView.safeAreaInsets.right
             : FeedWidth.fullContainerSeed
-        return Self.resolvedInsets(for: width).horizontalInset
+        guard isViewLoaded, width > 1 else { return Self.resolvedInsets(for: width).horizontalInset }
+        return (width - rowLayout(width: width).frame.width) / 2
+    }
+
+    private var currentRows: LibraryRowDivision {
+        rowLayout(width: collectionView.safeAreaLayoutGuide.layoutFrame.width)
     }
 
     private var activeColumnCount: Int {
-        max(1, FeedColumnPolicy.columnCount(.videoRow, availableWidth: currentContentWidth))
+        currentRows.columns ?? max(1, adaptiveColumns(.videoRow, width: currentContentWidth))
     }
 
     private var activeColumnWidth: CGFloat {
         FeedColumnPolicy.columnWidth(
             availableWidth: currentContentWidth,
             count: activeColumnCount,
-            spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
+            spacing: currentRows.gap
         )
     }
 
@@ -218,7 +253,8 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
         UICollectionViewCompositionalLayout { [weak self] sectionIndex, environment in
             guard let self, sectionIndex < currentSections.count else { return nil }
             let effectiveWidth = environment.container.effectiveContentSize.width
-            let metrics = Self.resolvedInsets(for: effectiveWidth)
+            let rows = rowLayout(width: effectiveWidth)
+            let frame = rows.frame
             let sectionKey = currentSections[sectionIndex]
             let isSkeleton = sectionKey == .skeletons
             let hasHeader: Bool = switch sectionKey {
@@ -227,9 +263,10 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
             }
             let isLastItemSection = !isSkeleton && sectionIndex == currentSections.count - 1
             let hasFooter = isLastItemSection && footerState != .none
-            return makeRowSection(
-                contentWidth: metrics.contentWidth,
-                horizontalInset: metrics.horizontalInset,
+            let section = makeRowSection(
+                rows: rows,
+                contentWidth: frame.width,
+                horizontalInset: frame.minX,
                 layoutEnvironment: environment,
                 isSkeleton: isSkeleton,
                 hasHeader: hasHeader,
@@ -237,6 +274,10 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
                 isFirstSection: sectionIndex == 0,
                 isLastSection: sectionIndex == currentSections.count - 1
             )
+            let rtl = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            section.contentInsets.leading = rtl ? effectiveWidth - frame.maxX : frame.minX
+            section.contentInsets.trailing = rtl ? frame.minX : effectiveWidth - frame.maxX
+            return section
         }
     }
 
@@ -248,7 +289,7 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
     }
 
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
-        let oldCols = FeedColumnPolicy.columnCount(.videoRow, availableWidth: oldWidth)
+        let oldCols = adaptiveColumns(.videoRow, width: oldWidth)
         let widthChanged = abs(newWidth - lastReconfiguredWidth) > 1.5
         guard oldCols != activeColumnCount || widthChanged else { return }
 
@@ -479,6 +520,7 @@ private extension MineLibraryRowFeedController {
             } else {
                 menu = nil
             }
+            item.configureSelection(on: cell)
             cell.configure(UIKitRowVideoCell.Model(
                 style: .library,
                 title: item.title,
@@ -493,7 +535,7 @@ private extension MineLibraryRowFeedController {
                 trailingMenu: menu,
                 trailingMenuAccessibilityLabel: item.trailingMenuAccessibilityLabel,
                 isTrailingMenuEnabled: item.isTrailingMenuEnabled,
-                columnWidth: activeColumnWidth,
+                columnWidth: item.contentWidth(in: activeColumnWidth),
                 coverPresentation: coverPresentation
             ))
         }
@@ -560,6 +602,7 @@ private extension MineLibraryRowFeedController {
     }
 
     func makeRowSection(
+        rows: LibraryRowDivision,
         contentWidth: CGFloat,
         horizontalInset: CGFloat,
         layoutEnvironment: any NSCollectionLayoutEnvironment,
@@ -569,7 +612,7 @@ private extension MineLibraryRowFeedController {
         isFirstSection: Bool,
         isLastSection: Bool
     ) -> NSCollectionLayoutSection {
-        let count = max(1, FeedColumnPolicy.columnCount(.videoRow, availableWidth: contentWidth))
+        let count = rows.columns ?? max(1, adaptiveColumns(.videoRow, width: contentWidth))
         let topInset = isFirstSection ? UIKitFeedLayoutMetrics.topInset : AppSpacing.xs
         let bottomInset = isLastSection ? UIKitFeedLayoutMetrics.bottomInset : AppSpacing.s
 
@@ -598,7 +641,7 @@ private extension MineLibraryRowFeedController {
         let colWidth = FeedColumnPolicy.columnWidth(
             availableWidth: contentWidth,
             count: count,
-            spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
+            spacing: rows.gap
         )
         let isRegular = layoutEnvironment.traitCollection.horizontalSizeClass == .regular
         let coverHeight = coverPresentation.height(
@@ -620,7 +663,7 @@ private extension MineLibraryRowFeedController {
             repeatingSubitem: item,
             count: count
         )
-        group.interItemSpacing = .fixed(UIKitFeedLayoutMetrics.gridColumnSpacing)
+        group.interItemSpacing = .fixed(rows.gap)
 
         let section = NSCollectionLayoutSection(group: group)
         section.interGroupSpacing = UIKitFeedLayoutMetrics.listRowSpacing
@@ -747,7 +790,7 @@ private extension MineLibraryRowFeedController {
         guard let item = rowItem(at: indexPath) else { return nil }
         let isRegular = traitCollection.horizontalSizeClass == .regular
         let coverWidth = LibraryRowMetrics.coverWidth(
-            columnWidth: activeColumnWidth,
+            columnWidth: item.contentWidth(in: activeColumnWidth),
             isRegularWidth: isRegular
         )
         return UIKitCoverPipeline.request(

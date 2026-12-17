@@ -159,6 +159,7 @@ extension PlayerViewModel {
                 self.pushNowPlayingPlayback()
 
             case .buffering:
+                guard self.reversePlayback == nil else { return }
                 if self.playbackIntent == .playing, !self.audioSessionInterrupted {
                     self.beginBackgroundPlaybackRestoration(reason: "buffering")
                 }
@@ -169,6 +170,7 @@ extension PlayerViewModel {
                 self.syncDanmakuTransport()
 
             case .bufferFinished:
+                guard self.reversePlayback == nil else { return }
                 if self.streamRecoveryOwnsWork, self.streamRecovery?.requestID == nil { return }
                 guard !self.terminalOpenFailure else {
                     self.updateIsPlaying(transportRunning: false)
@@ -187,6 +189,7 @@ extension PlayerViewModel {
                 self.syncDanmakuTransport()
 
             case .paused:
+                guard self.reversePlayback == nil else { return }
                 self.cancelLiveStabilityReset()
                 self.updateIsPlaying(transportRunning: false)
                 self.publishBufferedTime(
@@ -277,7 +280,7 @@ extension PlayerViewModel {
         }
 
         backend.onTickWithGeneration = { [weak self] currentTime, totalTime, generation, traceToken in
-            guard let self else { return }
+            guard let self, self.reversePlayback == nil else { return }
             guard ObjectIdentifier(self.backend) == callbackBackendIdentity,
                   generation == self.backend.runtimeGeneration else { return }
             if self.streamRecoveryOwnsWork, self.streamRecovery?.requestID == nil { return }

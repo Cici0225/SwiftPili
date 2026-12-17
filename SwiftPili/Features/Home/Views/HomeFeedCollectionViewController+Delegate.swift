@@ -100,7 +100,7 @@ extension HomeFeedCollectionViewController {
         return UITargetedPreview(view: previewView, parameters: parameters)
     }
 
-    private func itemIdentifier(at indexPath: IndexPath) -> HomeFeedItemIdentifier? {
+    func itemIdentifier(at indexPath: IndexPath) -> HomeFeedItemIdentifier? {
         guard let cellKey = dataSource?.itemIdentifier(for: indexPath) else { return nil }
         switch cellKey {
         case .hero(let id), .gridCard(let id), .rowCard(let id):
@@ -140,8 +140,11 @@ extension HomeFeedCollectionViewController: UICollectionViewDataSourcePrefetchin
                 display: coverPresentation.display
             )
             let drawnBox = HomeHeroLayoutMetrics.coverBoxSize(
-                containerWidth: currentContentWidth,
+                containerWidth: feedWidth,
                 isWide: heroUsesWideRow,
+                divided: divided,
+                gutter: margins.spacing,
+                paneWidth: coverPane(feedWidth),
                 presentation: heroPresentation
             )
             return UIKitCoverPipeline.request(
@@ -154,7 +157,7 @@ extension HomeFeedCollectionViewController: UICollectionViewDataSourcePrefetchin
             guard let item = itemByID[id] else { return nil }
             return UIKitCoverPipeline.request(
                 sources: item.sources,
-                drawnBox: coverPresentation.size(width: max(1, activeColumnWidth)),
+                drawnBox: coverPresentation.size(width: max(1, activeColumnWidth(indexPath))),
                 presentation: coverPresentation,
                 scale: traitCollection.displayScale
             )
@@ -162,7 +165,7 @@ extension HomeFeedCollectionViewController: UICollectionViewDataSourcePrefetchin
             guard let item = itemByID[id] else { return nil }
             let isRegular = traitCollection.horizontalSizeClass == .regular
             let coverWidth = RowCardMetrics.coverWidth(
-                columnWidth: activeColumnWidth,
+                columnWidth: activeColumnWidth(indexPath),
                 isRegularWidth: isRegular
             )
             return UIKitCoverPipeline.request(

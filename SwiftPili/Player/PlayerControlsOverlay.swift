@@ -1,26 +1,8 @@
 import SwiftUI
+import UIKit
 
-struct PlayerControlsScrim: View {
-    var body: some View {
-        LinearGradient(
-            stops: [
-                .init(color: .black.opacity(0.46), location: 0),
-                .init(color: .black.opacity(0.12), location: 0.14),
-                .init(color: .clear, location: 0.30),
-                .init(color: .clear, location: 0.54),
-                .init(color: .black.opacity(0.18), location: 0.72),
-                .init(color: .black.opacity(0.38), location: 0.86),
-                .init(color: .black.opacity(0.56), location: 1),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
-struct PlayerControlsOverlay: View {
+@MainActor
+struct PlayerControlsInput {
     let player: PlayerViewModel
     let owner: String
     let isCurrentOwner: Bool
@@ -45,104 +27,82 @@ struct PlayerControlsOverlay: View {
     var onOpenVideoEnhancementDrawer: ((PlayerVideoEnhancementPresentation) -> Void)? = nil
     var onOpenEqualizerDrawer: ((PlayerEqualizerDrawerRequest) -> Void)? = nil
 
-    var body: some View {
-        ZStack {
-            PlayerControlsScrim()
-
-            VStack(spacing: 0) {
-                PlayerTopControlBar(
-                    player: player, screenLease: screenLease,
-                    presentationReceipt: presentationReceipt, fullscreenHostIdentity: fullscreenHostIdentity,
-                    liveQualityControl: liveQualityControl,
-                    pageNavigationActions: pageNavigationActions,
-                    showsAnimeOptions: showsAnimeOptions,
-                    chromeInsets: chromeInsets,
-                    danmakuPanelPresented: $danmakuPanelPresented,
-                    subtitlePanelPresented: $subtitlePanelPresented,
-                    showSponsorBlock: $showSponsorBlock,
-                    playlistPanelPresented: $playlistPanelPresented,
-                    onOpenComments: onOpenComments,
-                    onOpenVideoEnhancementDrawer: onOpenVideoEnhancementDrawer,
-                    onOpenEqualizerDrawer: onOpenEqualizerDrawer
-                )
-                Spacer()
-                if transportPlacement == .playerBottomEdge, !suppressTransportRow {
-                    PlayerBottomControlBar(
-                        player: player,
-                        owner: owner,
-                        isCurrentOwner: isCurrentOwner,
-                        gestureDisplay: gestureDisplay,
-                        chromeInsets: chromeInsets,
-                        containerHeight: containerHeight,
-                        suppressScrubPreview: suppressScrubPreview,
-                        controlAnimation: controlAnimation
-                    )
-                }
-            }
-            .padding(.bottom, player.isFullscreen ? 8 : 0)
-        }
-        .ignoresSafeArea(.keyboard, edges: .all)
-        .transition(.opacity)
+    func topInput(sceneID: UUID?, enabled: Binding<Bool>, panels: PlayerMorePanelController) -> PlayerTopControlsInput {
+        PlayerTopControlsInput(
+            player: player,
+            screenLease: screenLease,
+            presentationReceipt: presentationReceipt,
+            fullscreenHostIdentity: fullscreenHostIdentity,
+            liveQualityControl: liveQualityControl,
+            pageNavigationActions: pageNavigationActions,
+            showsAnimeOptions: showsAnimeOptions,
+            chromeInsets: chromeInsets,
+            danmakuPanelPresented: $danmakuPanelPresented,
+            subtitlePanelPresented: $subtitlePanelPresented,
+            showSponsorBlock: $showSponsorBlock,
+            playlistPanelPresented: $playlistPanelPresented,
+            onOpenComments: onOpenComments,
+            onOpenVideoEnhancementDrawer: onOpenVideoEnhancementDrawer,
+            onOpenEqualizerDrawer: onOpenEqualizerDrawer,
+            danmakuEnabled: enabled, appSceneID: sceneID, morePanels: panels
+        )
     }
 }
 
-struct PlayerLandscapeSideDrawerHost<Content: View>: View {
-    let chromeInsets: PlayerChromeInsets
-    let reduceMotion: Bool
-    let controlAnimation: Animation?
-    let onDismiss: () -> Void
-    @ViewBuilder let content: () -> Content
+struct PlayerControlsDisplay {
+    var sceneID: UUID?
+    var active: Bool
+    var scale: CGFloat
+    var accent: UIColor
+    var motion: AppMotionPreferences
+    var accessibilityEnabled: Bool
+    var localeIdentifier: String
+    var enabled: Bool = true
+}
 
-    @State private var dragOffset: CGSize = .zero
+extension PlayerControlsDisplay {
+    @MainActor
+    init(_ env: AppServiceEnvironment, motion: AppMotionPreferences = .current) {
+        let resolvedMotion = AppMotionPreferences(
+            reduceMotion: env.effectiveReduceMotion || motion.reduceMotion,
+            prefersCrossFade: motion.prefersCrossFade)
+        self.init(sceneID: env.appSceneID, active: env.scenePhase == .active, scale: env.displayScale,
+                  accent: env.resolve(Color.biliAccent), motion: resolvedMotion,
+                  accessibilityEnabled: env.accessibilityEnabled, localeIdentifier: env.locale.identifier,
+                  enabled: env.isEnabled)
+    }
+}
 
-    var body: some View {
-        ZStack(alignment: .trailing) {
-            Color.black.opacity(0.001)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation(controlAnimation) {
-                        onDismiss()
-                    }
-                }
+struct PlayerDrawerDrag {
+    var translation: CGSize = .zero
 
-            drawerPanel
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .zIndex(3)
+    var offset: CGSize {
+        CGSize(width: max(0, translation.width), height: max(0, translation.height))
     }
 
-    private var drawerPanel: some View {
-        content()
-            .offset(
-                x: max(0, dragOffset.width),
-                y: max(0, dragOffset.height)
-            )
-            .gesture(dismissDragGesture)
-            .padding(.top, max(10, chromeInsets.top + 8))
-            .padding(.trailing, 12 + chromeInsets.horizontal)
-            .padding(.bottom, max(10, chromeInsets.bottom + 10))
+    func shouldDismiss(predicted: CGSize) -> Bool {
+        translation.height > 44 || translation.width > 44 || predicted.height > 110 || predicted.width > 110
     }
 
-    private var dismissDragGesture: some Gesture {
-        DragGesture(minimumDistance: 16)
-            .onChanged { value in
-                dragOffset = value.translation
-            }
-            .onEnded { value in
-                let dx = value.translation.width
-                let dy = value.translation.height
-                let predictedDx = value.predictedEndTranslation.width
-                let predictedDy = value.predictedEndTranslation.height
-                if dy > 44 || dx > 44 || predictedDy > 110 || predictedDx > 110 {
-                    withAnimation(controlAnimation) {
-                        onDismiss()
-                    }
-                } else {
-                    withAnimation(reduceMotion ? nil : .spring(duration: 0.24)) {
-                        dragOffset = .zero
-                    }
-                }
-            }
+    func shouldDismiss(velocity: CGPoint) -> Bool {
+        let rate = UIScrollView.DecelerationRate.normal.rawValue
+        let projection = rate / (1 - rate) / 1000
+        return shouldDismiss(predicted: CGSize(width: translation.width + velocity.x * projection,
+                                              height: translation.height + velocity.y * projection))
     }
+}
+
+final class PlayerDrawerBackdropView: UIView {
+    var onDismiss: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // Keep the view itself opaque to hit testing even with a nearly clear fill.
+        backgroundColor = UIColor.black.withAlphaComponent(0.001)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(dismiss)))
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc func dismiss() { onDismiss?() }
 }

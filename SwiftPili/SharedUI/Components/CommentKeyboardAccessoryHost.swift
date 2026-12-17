@@ -1,5 +1,4 @@
 import QuartzCore
-import SwiftUI
 import UIKit
 
 /// Pure animation & geometry helpers for the keyboard-locked UIKit comment composer overlay.
@@ -72,7 +71,7 @@ enum CommentKeyboardAccessoryPolicy {
     }
 }
 
-/// Shared UIKit dock slot owned by `CommentComposerMorphContainer` so `CommentComposerPanelView`
+/// Shared UIKit dock slot owned by `CommentComposerDockView` so `CommentComposerPanelView`
 /// and `CommentEmotePanelView` are hosted directly inside a dedicated pure-UIKit
 /// `CommentComposerOverlayController` with zero nested SwiftUI `UIHostingController` fighting.
 @MainActor
@@ -80,17 +79,14 @@ final class CommentComposerDockSlot {
     weak var panel: CommentComposerPanelView?
     fileprivate weak var coordinator: CommentKeyboardAccessoryPresenter.AnchorView?
 
-    private static var sharedPortraitKeyboardHeight: CGFloat?
-    private static var sharedLandscapeKeyboardHeight: CGFloat?
-
-    var portraitKeyboardHeight: CGFloat?
-    var landscapeKeyboardHeight: CGFloat?
+    private weak var measuredWindow: UIWindow?
+    private var portraitKeyboardHeight: CGFloat?
+    private var landscapeKeyboardHeight: CGFloat?
 
     var onKeyboardWillHide: (() -> Void)?
 
-    var isPresentingModalPicker: Bool {
-        coordinator?.overlayController?.mode == .modalPicker
-    }
+    // The overlay can detach while the system picker owns the keyboard.
+    private(set) var isPresentingModalPicker = false
 
     var isShowingEmotePanel: Bool {
         if case .emote = coordinator?.overlayController?.mode { return true }
@@ -115,10 +111,12 @@ final class CommentComposerDockSlot {
     }
 
     func beginModalPicker() {
+        isPresentingModalPicker = true
         coordinator?.overlayController?.beginModalPicker()
     }
 
     func endModalPicker(resumeKeyboard: Bool = true) {
+        isPresentingModalPicker = false
         coordinator?.overlayController?.endModalPicker(resumeKeyboard: resumeKeyboard)
     }
 
@@ -136,67 +134,30 @@ final class CommentComposerDockSlot {
 
     func preferredEmoteKeyboardHeight(for window: UIWindow?) -> CGFloat {
         let isLandscape = (window?.bounds.width ?? 0) > (window?.bounds.height ?? 1)
-        if isLandscape, let recorded = landscapeKeyboardHeight ?? Self.sharedLandscapeKeyboardHeight {
-            return recorded
-        }
-        if !isLandscape, let recorded = portraitKeyboardHeight ?? Self.sharedPortraitKeyboardHeight {
-            return recorded
+        if let window, measuredWindow === window {
+            let recorded = isLandscape ? landscapeKeyboardHeight : portraitKeyboardHeight
+            if let recorded, recorded <= window.bounds.height * 0.65 { return recorded }
         }
         return isLandscape ? 216 : 292
     }
 
     func recordKeyboardHeight(_ height: CGFloat, in window: UIWindow) {
         guard height >= 140, height <= window.bounds.height * 0.65 else { return }
+        if measuredWindow !== window {
+            measuredWindow = window
+            landscapeKeyboardHeight = nil
+            portraitKeyboardHeight = nil
+        }
         if window.bounds.width > window.bounds.height {
             landscapeKeyboardHeight = height
-            Self.sharedLandscapeKeyboardHeight = height
         } else {
             portraitKeyboardHeight = height
-            Self.sharedPortraitKeyboardHeight = height
         }
     }
 }
 
-private struct CommentComposerDockSlotKey: EnvironmentKey {
-    static let defaultValue: CommentComposerDockSlot? = nil
-}
-
-extension EnvironmentValues {
-    var commentComposerDockSlot: CommentComposerDockSlot? {
-        get { self[CommentComposerDockSlotKey.self] }
-        set { self[CommentComposerDockSlotKey.self] = newValue }
-    }
-}
-
-/// Thin SwiftUI anchor that measures the host column span and drives the dedicated pure-UIKit
-/// `CommentComposerOverlayController`.
-struct CommentKeyboardAccessoryPresenter: UIViewRepresentable {
-    let isPresented: Bool
-    let maxWidth: CGFloat
-    let dockSlot: CommentComposerDockSlot
-    var keyboardBackdropColor: UIColor?
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeUIView(context: Context) -> AnchorView {
-        let view = AnchorView(dockSlot: dockSlot)
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
-        view.isAccessibilityElement = false
-        view.accessibilityElementsHidden = true
-        return view
-    }
-
-    func updateUIView(_ view: AnchorView, context: Context) {
-        view.backdropColor = keyboardBackdropColor
-        view.preferredInterfaceStyle = colorScheme == .dark ? .dark : .light
-        view.update(isPresented: isPresented, maxWidth: maxWidth)
-    }
-
-    static func dismantleUIView(_ view: AnchorView, coordinator: ()) {
-        view.tearDown()
-    }
-
+/// Measures the current column and presents the keyboard overlay in the same window.
+enum CommentKeyboardAccessoryPresenter {
     @MainActor
     final class AnchorView: UIView {
         let dockSlot: CommentComposerDockSlot
@@ -211,6 +172,8 @@ struct CommentKeyboardAccessoryPresenter: UIViewRepresentable {
         init(dockSlot: CommentComposerDockSlot) {
             self.dockSlot = dockSlot
             super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            accessibilityElementsHidden = true
             dockSlot.coordinator = self
         }
 
@@ -428,8 +391,13 @@ final class CommentComposerOverlayController: UIViewController {
     private var transitionGeneration: UInt64 = 0
     private nonisolated(unsafe) var keyboardTokens: [NSObjectProtocol] = []
 
-    override var childForStatusBarStyle: UIViewController? { presentingViewController }
-    override var childForStatusBarHidden: UIViewController? { presentingViewController }
+    // The presenter is not a child: UIKit would follow its presentation back to this overlay.
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        presentingViewController?.preferredStatusBarStyle ?? .default
+    }
+    override var prefersStatusBarHidden: Bool {
+        presentingViewController?.prefersStatusBarHidden ?? false
+    }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         presentingViewController?.supportedInterfaceOrientations ?? .all
     }
@@ -455,6 +423,7 @@ final class CommentComposerOverlayController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
+        view.keyboardLayoutGuide.followsUndockedKeyboard = traitCollection.userInterfaceIdiom == .pad
 
         scrimView.backgroundColor = .clear
         scrimView.translatesAutoresizingMaskIntoConstraints = false
@@ -503,6 +472,10 @@ final class CommentComposerOverlayController: UIViewController {
            columnWidthConstraint.constant < CommentKeyboardAccessoryPolicy.minimumColumnWidth {
             columnWidthConstraint.constant = view.bounds.width
         }
+        guard case .keyboard(height: 0) = mode, view.keyboardLayoutGuide.followsUndockedKeyboard,
+              let panelBottomConstraint else { return }
+        let target = -(panelInset(dockedHeight: 0) + CommentKeyboardAccessoryPolicy.keyboardBottomGap)
+        if abs(panelBottomConstraint.constant - target) > 0.5 { panelBottomConstraint.constant = target }
     }
 
     func setKeyboardBackdropColor(_ color: UIColor?) {
@@ -628,7 +601,7 @@ final class CommentComposerOverlayController: UIViewController {
         panel.transform = .identity
         panel.fulfillFocusIfReady()
 
-        if let window = view.window,
+        if let window = view.window, window.isKeyWindow,
            let cachedEndFrame = lastKnownKeyboardEndFrameInScreen {
             let endInWindow = window.convert(cachedEndFrame, from: window.screen.coordinateSpace)
             if let overlap = CommentKeyboardAccessoryPolicy.resolvedKeyboardOverlap(
@@ -880,6 +853,15 @@ final class CommentComposerOverlayController: UIViewController {
 
     // MARK: - Layout Helpers
 
+    private func panelInset(dockedHeight: CGFloat) -> CGFloat {
+        let safeBottom = view.safeAreaInsets.bottom
+        guard dockedHeight == 0, view.keyboardLayoutGuide.followsUndockedKeyboard,
+              let panel = mountedPanel else { return max(safeBottom, dockedHeight) }
+        return safeBottom + IPadKeyboardComposerLayout.bottomLift(
+            keyboard: view.keyboardLayoutGuide.layoutFrame, safeBounds: view.safeAreaLayoutGuide.layoutFrame,
+            composer: panel.convert(panel.bounds, to: view))
+    }
+
     private func revealPanel(forKeyboardHeight height: CGFloat, duration: TimeInterval, curve: Int?) {
         guard let panel = mountedPanel, let panelBottomConstraint else { return }
         cancelFallback()
@@ -887,7 +869,7 @@ final class CommentComposerOverlayController: UIViewController {
         mode = .keyboard(height: height)
 
         let inset = max(height, view.safeAreaInsets.bottom)
-        panelBottomConstraint.constant = -(inset + CommentKeyboardAccessoryPolicy.keyboardBottomGap)
+        panelBottomConstraint.constant = -(panelInset(dockedHeight: height) + CommentKeyboardAccessoryPolicy.keyboardBottomGap)
         setBackdropHeight(inset)
         panel.isHidden = false
         panel.isUserInteractionEnabled = true
@@ -927,10 +909,10 @@ final class CommentComposerOverlayController: UIViewController {
     ) {
         guard let panelBottomConstraint else { return }
         let inset = max(height, view.safeAreaInsets.bottom)
-        let target = -(inset + CommentKeyboardAccessoryPolicy.keyboardBottomGap)
+        let target = -(panelInset(dockedHeight: height) + CommentKeyboardAccessoryPolicy.keyboardBottomGap)
+        setBackdropHeight(inset)
         guard abs(panelBottomConstraint.constant - target) > 0.5 else { return }
         panelBottomConstraint.constant = target
-        setBackdropHeight(inset)
         if animated, !UIAccessibility.isReduceMotionEnabled {
             let options = CommentKeyboardAccessoryPolicy.animationOptions(fromCurveRawValue: curve)
             UIView.animate(withDuration: duration, delay: 0, options: options) {
@@ -958,14 +940,14 @@ final class CommentComposerOverlayController: UIViewController {
     // MARK: - Keyboard Observation
 
     private func handleKeyboardFrame(screenEndFrame: CGRect?, duration: Double?, curve: Int?) {
-        if let screenEndFrame {
-            lastKnownKeyboardEndFrameInScreen = screenEndFrame
-        }
-        guard let window = view.window,
+        // Keyboard notifications are process-wide, including inactive scenes.
+        guard let window = viewIfLoaded?.window, window.isKeyWindow,
+              mountedPanel?.textView.isFirstResponder == true,
               let screenEndFrame,
               mode != .hidden,
               mode != .modalPicker else { return }
         if case .emote = mode { return }
+        lastKnownKeyboardEndFrameInScreen = screenEndFrame
 
         let endInWindow = window.convert(screenEndFrame, from: window.screen.coordinateSpace)
         guard let overlap = CommentKeyboardAccessoryPolicy.resolvedKeyboardOverlap(

@@ -1,7 +1,6 @@
 import AVFoundation
 import Foundation
 import Observation
-import SwiftUI
 import UIKit
 
 // MARK: - Single-Flight Coalesced Seek Queue
@@ -515,7 +514,7 @@ final class GIFLivePreviewPlayerController {
     }
 }
 
-// MARK: - AVPlayerLayer UIViewRepresentable
+// MARK: - AVPlayerLayer container
 
 final class GIFLiveVideoContainerView: UIView {
     override class var layerClass: AnyClass {
@@ -540,33 +539,5 @@ final class GIFLiveVideoContainerView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-}
-
-struct GIFLiveVideoLayerView: UIViewRepresentable {
-    let player: AVPlayer
-
-    func makeUIView(context: Context) -> GIFLiveVideoContainerView {
-        let view = GIFLiveVideoContainerView()
-        view.playerLayer.player = player
-        view.playerLayer.videoGravity = .resizeAspect
-        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        view.setContentHuggingPriority(.defaultLow, for: .vertical)
-        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        return view
-    }
-
-    func updateUIView(_ uiView: GIFLiveVideoContainerView, context: Context) {
-        if uiView.playerLayer.player !== player {
-            uiView.playerLayer.player = player
-        }
-        if uiView.playerLayer.videoGravity != .resizeAspect {
-            uiView.playerLayer.videoGravity = .resizeAspect
-        }
-    }
-
-    static func dismantleUIView(_ uiView: GIFLiveVideoContainerView, coordinator: ()) {
-        uiView.playerLayer.player = nil
     }
 }

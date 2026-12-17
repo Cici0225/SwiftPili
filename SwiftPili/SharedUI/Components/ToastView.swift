@@ -20,31 +20,26 @@ struct ToastView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        HStack(spacing: 8) {
-            switch message.style {
-            case .success:
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-            case .warning:
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-            case .error:
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.red)
-            case .progress:
-                ProgressView()
-                    .controlSize(.small)
-            }
-
-            Text(message.text)
-                .font(.subheadline.weight(.medium))
-                .lineLimit(2)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .toastCapsuleSurface(reduceTransparency: reduceTransparency)
-        .transition(motion.transition(normal: .move(edge: .bottom).combined(with: .opacity)))
+        ToastContent(message: message)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .toastCapsuleSurface(reduceTransparency: reduceTransparency)
+            .transition(motion.transition(normal: .move(edge: .bottom).combined(with: .opacity)))
     }
+}
+
+private struct ToastContent: UIViewRepresentable {
+    let message: ToastMessage
+
+    func makeUIView(context: Context) -> ToastContentView { ToastContentView() }
+    func updateUIView(_ view: ToastContentView, context: Context) { view.configure(message) }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ToastContentView, context: Context) -> CGSize? {
+        let natural = uiView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        guard let width = proposal.width, width > 0, width < natural.width else { return natural }
+        return uiView.systemLayoutSizeFitting(CGSize(width: width, height: 0),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+    }
+    static func dismantleUIView(_ view: ToastContentView, coordinator: ()) { view.configure(nil) }
 }
 
 private extension View {
@@ -144,7 +139,7 @@ final class AppNoticeCenter {
         alertHostID = nil
     }
 
-    fileprivate func registerHost(_ id: UUID, view: UIView) {
+    func registerHost(_ id: UUID, view: UIView) {
         hosts.removeAll { $0.view == nil || $0.id == id }
         hosts.append(WeakNoticeHost(id: id, view: view))
         if (alert != nil && alertHostID == nil) || (message != nil && messageHostID == nil) {
@@ -160,7 +155,7 @@ final class AppNoticeCenter {
         }
     }
 
-    fileprivate func unregisterHost(_ id: UUID) {
+    func unregisterHost(_ id: UUID) {
         hosts.removeAll { $0.view == nil || $0.id == id }
         if alertHostID == id || messageHostID == id {
             scheduleMainRunloopTurn { [weak self] in

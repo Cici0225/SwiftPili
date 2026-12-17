@@ -27,6 +27,41 @@ final class PlayerRouteOwnershipCoordinator {
 
     var surfaceAuthority = PlayerSurfaceAuthority()
     var activeSurfaceLease: PlayerSurfaceLease?
+    // Two views can share one lease while a navigation transition replaces a stage.
+    // Keep mount order separate from the renderer's token so cancellation can reveal the prior view.
+    private struct Mount {
+        let id: UUID
+        let owner: PlayerOwnerLease
+        let role: PlayerSurfaceRole
+    }
+    private var mounts: [Mount] = []
+
+    @discardableResult
+    func mount(_ id: UUID, owner: PlayerOwnerLease, role: PlayerSurfaceRole) -> PlayerSurfaceLease? {
+        if let existing = mounts.first(where: { $0.id == id }),
+           existing.owner == owner, existing.role == role { return nil }
+        let retiring = unmount(id)
+        mounts.append(.init(id: id, owner: owner, role: role))
+        return retiring
+    }
+
+    func ownsMount(_ id: UUID, owner: PlayerOwnerLease, role: PlayerSurfaceRole) -> Bool {
+        mounts.last(where: { $0.owner == owner && $0.role == role })?.id == id
+    }
+
+    func hasMount(for lease: PlayerSurfaceLease) -> Bool {
+        mounts.contains { $0.owner == lease.ownerLease && $0.role == lease.role }
+    }
+
+    @discardableResult
+    func unmount(_ id: UUID) -> PlayerSurfaceLease? {
+        guard let index = mounts.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = mounts.remove(at: index)
+        guard let lease = activeSurfaceLease, lease.ownerLease == removed.owner, lease.role == removed.role,
+              !hasMount(for: lease)
+        else { return nil }
+        return lease
+    }
     var deferredPiPOwnerExit = DeferredPiPOwnerExit()
     var playerGeneration = 0
     var inlineReturnTarget: PlayerInlineReturnTarget?

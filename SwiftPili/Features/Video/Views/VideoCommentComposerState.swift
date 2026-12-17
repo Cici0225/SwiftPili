@@ -1,5 +1,5 @@
 import Observation
-import SwiftUI
+import Foundation
 
 @MainActor
 @Observable
@@ -23,7 +23,6 @@ final class VideoCommentComposerState {
         var sendCooldown: CommentSendCooldown { drafts.sendCooldown }
 
         func acknowledgeDeliveryCheck() { draft.acknowledgeDeliveryCheck() }
-        var hasDraft: Bool { draft.hasContent || target != nil }
     }
 
     fileprivate struct DraftSource: Hashable {
@@ -125,27 +124,6 @@ final class VideoCommentComposerState {
         )
     }
 
-    func textBinding(
-        for captured: Capture,
-        isCurrentModelAndVideo: @escaping @MainActor () -> Bool
-    ) -> Binding<String> {
-        draftAccess(for: captured, isCurrentModelAndVideo: isCurrentModelAndVideo).text
-    }
-
-    func picturesBinding(
-        for captured: Capture,
-        isCurrentModelAndVideo: @escaping @MainActor () -> Bool
-    ) -> Binding<[ComposedPicture]> {
-        draftAccess(for: captured, isCurrentModelAndVideo: isCurrentModelAndVideo).pictures
-    }
-
-    func uploadScope(
-        for captured: Capture,
-        isCurrentModelAndVideo: @escaping @MainActor () -> Bool
-    ) -> CommentComposerUploadScope {
-        draftAccess(for: captured, isCurrentModelAndVideo: isCurrentModelAndVideo).uploadScope
-    }
-
     private func setReplyTarget(_ target: CommentResult.CommentItem?, aid: Int? = nil) {
         let old = selection
         let session = AuthManager.shared.sessionGeneration
@@ -161,27 +139,19 @@ final class VideoCommentComposerState {
 
     func beginReply(
         to target: CommentResult.CommentItem,
-        aid: Int,
-        motion: AppMotionPreferences
+        aid: Int
     ) {
-        if presentation.isExpanded {
-            withAnimation(motion.animation(normal: CollapsibleComposer.composerExpandAnimation)) {
-                setReplyTarget(target, aid: aid)
-            }
-        } else {
-            setReplyTarget(target, aid: aid)
-        }
+        setReplyTarget(target, aid: aid)
         PlayerLog.log(
             "[Composer] reply target set rpid=\(target.rpid) "
             + "aid=\(aid)"
         )
-        open(motion: motion)
+        open()
     }
 
     func cancelReply(
         captured: Capture,
-        isCurrentModelAndVideo: () -> Bool,
-        motion: AppMotionPreferences
+        isCurrentModelAndVideo: () -> Bool
     ) {
         guard isCurrent(captured, isCurrentModelAndVideo: isCurrentModelAndVideo) else { return }
         PlayerLog.log(
@@ -189,39 +159,30 @@ final class VideoCommentComposerState {
             + "was rpid=\(captured.target?.rpid ?? 0)"
         )
         let shouldCollapse = !captured.draft.hasContent && !captured.drafts[nil].hasContent
-        withAnimation(motion.animation(normal: CollapsibleComposer.composerCollapseAnimation)) {
-            setReplyTarget(nil)
-        }
-        if shouldCollapse { collapse(motion: motion) }
+        setReplyTarget(nil)
+        if shouldCollapse { collapse() }
     }
 
-    func open(motion: AppMotionPreferences) {
+    func open() {
         guard !presentation.isExpanded else {
             focus.request()
             return
         }
         PlayerLog.log("[Composer] expanding from launcher")
-        // `CommentComposerMorphContainer` owns the expand spring transition on `presentedExpanded`.
-        // Setting `isExpanded` directly avoids double-nesting two staggered animations.
         presentation.isExpanded = true
         focus.request()
     }
 
-    func collapse(motion: AppMotionPreferences) {
+    func collapse() {
         focus.dismiss()
         guard presentation.isExpanded else { return }
         PlayerLog.log("[Composer] collapsing to launcher")
-        // `CommentComposerMorphContainer` owns the collapse spring transition on `presentedExpanded`.
         presentation.isExpanded = false
     }
 
     func collapseImmediatelyIfSourceCleared(_ source: VideoDetailViewModel.CommentSource?) {
         guard source == nil, presentation.isExpanded else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            presentation.isExpanded = false
-        }
+        collapse()
     }
 
     func clearDraft(in model: VideoDetailViewModel) {
@@ -241,7 +202,6 @@ final class VideoCommentComposerState {
         requestedVideoID: VideoID,
         isCurrentModelAndVideo: @escaping @MainActor () -> Bool,
         isEditorVisible: @escaping @MainActor () -> Bool = { true },
-        motion: AppMotionPreferences,
         onReveal: @escaping @MainActor (
             _ postedRpid: Int,
             _ target: CommentResult.CommentItem?,
@@ -281,7 +241,7 @@ final class VideoCommentComposerState {
             draft.renewIdentity()
             if wasSelected { self.setReplyTarget(nil) }
             if shouldReveal {
-                self.collapse(motion: motion)
+                self.collapse()
                 onReveal(postedRpid, target, model, canReveal)
             }
         }

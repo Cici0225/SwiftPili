@@ -1250,13 +1250,7 @@ final class VideoDetailViewModel {
             invalidateRetainedScreenData()
         }
         cacheCompletedScreenData()
-        if let lease = playerLease,
-           PlayerViewModel.shared.endOwnerPlayback(lease: lease) == .leaseRetained {
-            return
-        }
-        if let lease = playerLease {
-            InteractiveVideoController.shared.clearBranchSwitchHandler(matching: lease)
-        }
+        guard VideoRouteLifecycle.releasePlayback(lease: playerLease) else { return }
         retireRetainedPlayback(reason: "screen-disappear")
         playerLease = nil
         if let token = startupTraceToken {
@@ -1541,19 +1535,32 @@ final class VideoDetailViewModel {
         return try? await UserAPI.getFavorites(mid: mid).list
     }
 
+    private func actionStillCurrent(aid: Int) -> @MainActor () -> Bool {
+        let session = AuthManager.shared.sessionGeneration
+        let account = AccountManager.shared.identityRevision
+        return { [weak self] in
+            !Task.isCancelled && self?.videoInfo?.aid == aid &&
+                session == AuthManager.shared.sessionGeneration && account == AccountManager.shared.identityRevision
+        }
+    }
+
     func loadFavFolders() async {
         guard let aid = videoInfo?.aid else { return }
+        let current = actionStillCurrent(aid: aid)
         Self.lastLoadedFavAid = aid
         let mid = AuthManager.shared.dedeUserID.flatMap(Int.init)
         async let metadataTask = Self.fetchOptionalFavoriteFolders(mid: mid)
         do {
-            favFolders = try await VideoAPI.getFavFolders(aid: aid)
+            let folders = try await VideoAPI.getFavFolders(aid: aid)
+            guard current() else { return }
+            favFolders = folders
             PlayerLog.log("[VideoDetailVM] fav folders: \(favFolders.map { "\($0.id) \"\($0.title)\" fav=\($0.containsVideo)" })")
         } catch {
+            guard current() else { return }
             favFolders = []
             PlayerLog.log("[VideoDetailVM] load fav folders failed: \(error)")
         }
-        if let metaList = await metadataTask {
+        if let metaList = await metadataTask, current() {
             let mapped = Dictionary(uniqueKeysWithValues: metaList.map { ($0.id, $0) })
             favFolderMetadataByID = mapped
             Self.lastLoadedFavFolderMetadata = mapped
@@ -1562,6 +1569,7 @@ final class VideoDetailViewModel {
 
     func applyFavorite(selectedIds: Set<Int>) async {
         guard let aid = videoInfo?.aid else { return }
+        let stillCurrent = actionStillCurrent(aid: aid)
         let current = Set(favFolders.filter(\.containsVideo).map(\.id))
         let add = selectedIds.subtracting(current)
         let del = current.subtracting(selectedIds)
@@ -1569,6 +1577,7 @@ final class VideoDetailViewModel {
 
         do {
             _ = try await VideoAPI.dealFavorite(aid: aid, addIds: Array(add), delIds: Array(del))
+            guard stillCurrent() else { return }
             let wasFavorited = isFavorited
             isFavorited = !selectedIds.isEmpty
             let favorites = videoInfo?.stat.favorite ?? 0
@@ -1584,12 +1593,15 @@ final class VideoDetailViewModel {
 
     func shareVideo() async {
         guard let aid = videoInfo?.aid else { return }
+        let current = actionStillCurrent(aid: aid)
         do {
             _ = try await VideoAPI.share(aid: aid)
+            guard current() else { return }
             videoInfo?.stat.share += 1
             hasShared = true
         } catch {
             PlayerLog.log("[VideoDetailVM] share failed: \(error)")
+            guard current() else { return }
             hasShared = true
         }
     }

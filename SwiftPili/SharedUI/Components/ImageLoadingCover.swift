@@ -26,60 +26,24 @@ extension KFImageProtocol {
         ground: Color = .imagePlaceholderOpaque,
         shorterSide: CGFloat? = nil,
         tint: Color? = nil,
-        showsIndicator: Bool? = nil,
-        isHidden: Binding<Bool>? = nil
+        showsIndicator: Bool = false
     ) -> some View {
-        let resolvedShowsIndicator = showsIndicator ?? (isHidden != nil)
-        if !resolvedShowsIndicator, ground == .clear, isHidden == nil {
+        if !showsIndicator, ground == .clear {
             onFailureView {
                 FailedCover(shape: shape, ground: ground, shorterSide: shorterSide, tint: tint)
             }
         } else {
             placeholder {
-                if let isHidden {
-                    ImageLoadingCoverGate(
-                        isHidden: isHidden,
-                        content: LoadingCover(
-                            shape: shape,
-                            ground: ground,
-                            shorterSide: shorterSide,
-                            tint: tint,
-                            showsIndicator: resolvedShowsIndicator
-                        )
-                    )
-                } else {
-                    LoadingCover(
-                        shape: shape,
-                        ground: ground,
-                        shorterSide: shorterSide,
-                        tint: tint,
-                        showsIndicator: resolvedShowsIndicator
-                    )
-                }
+                LoadingCover(shape: shape, ground: ground, shorterSide: shorterSide,
+                             tint: tint, showsIndicator: showsIndicator)
             }
             .onFailureView {
-                if let isHidden {
-                    ImageLoadingCoverGate(
-                        isHidden: isHidden,
-                        content: FailedCover(shape: shape, ground: ground, shorterSide: shorterSide, tint: tint)
-                    )
-                } else {
-                    FailedCover(shape: shape, ground: ground, shorterSide: shorterSide, tint: tint)
-                }
+                FailedCover(shape: shape, ground: ground, shorterSide: shorterSide, tint: tint)
             }
             .background {
                 if ground != .clear { shape.ground(ground) }
             }
         }
-    }
-}
-
-private struct ImageLoadingCoverGate<Content: View>: View {
-    @Binding var isHidden: Bool
-    let content: Content
-
-    var body: some View {
-        if !isHidden { content }
     }
 }
 
@@ -113,7 +77,7 @@ enum ImageLoadingIndicatorPolicy {
     }
 }
 
-struct LoadingCover: View {
+private struct LoadingCover: View {
     let shape: ImageCoverShape
     var ground: Color = .imagePlaceholderOpaque
     var shorterSide: CGFloat?
@@ -168,7 +132,7 @@ struct LoadingCover: View {
     }
 }
 
-struct FailedCover: View {
+private struct FailedCover: View {
     let shape: ImageCoverShape
     var ground: Color = .imagePlaceholderOpaque
     var shorterSide: CGFloat?

@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import SwiftUI
 
 enum CommentSendFailure: Equatable, Sendable {
     case offline
@@ -99,12 +98,25 @@ struct CommentComposerDraftID: Hashable, Sendable {
 @MainActor
 struct CommentComposerDraftAccess {
     let id: CommentComposerDraftID
-    let text: Binding<String>
-    let pictures: Binding<[ComposedPicture]>
-    let selection: Binding<NSRange?>
+    fileprivate let draft: CommentComposerDraft
     // Editor writes are tied to one activation. An admitted upload may outlive it.
     let isEditorCurrent: () -> Bool
     let uploadScope: CommentComposerUploadScope
+
+    var text: String {
+        get { uploadScope.isCurrent() ? draft.text : "" }
+        nonmutating set { if isEditorCurrent() { draft.updateText(newValue) } }
+    }
+
+    var pictures: [ComposedPicture] {
+        get { uploadScope.isCurrent() ? draft.pictures : [] }
+        nonmutating set { if uploadScope.isCurrent() { draft.updatePictures(newValue) } }
+    }
+
+    var selection: NSRange? {
+        get { uploadScope.isCurrent() ? draft.selection : nil }
+        nonmutating set { if isEditorCurrent() { draft.selection = newValue } }
+    }
 }
 
 @MainActor
@@ -121,7 +133,7 @@ final class CommentComposerDraft {
     private(set) var sendFeedback: SendFeedback?
     // Preserve the duplicate-post guard even if the draft is edited after an ambiguous receipt.
     private(set) var needsDeliveryCheck = false
-    @ObservationIgnored private var selection: NSRange?
+    @ObservationIgnored fileprivate var selection: NSRange?
     var submission = CommentComposerSubmission()
     let upload = CommentComposerUploadOwner()
     @ObservationIgnored var sendTask: Task<Void, Never>?
@@ -194,19 +206,7 @@ final class CommentComposerDraft {
         let canEdit: @MainActor () -> Bool = { isDraftCurrent() && isEditorCurrent() }
         return CommentComposerDraftAccess(
             id: capturedID,
-            text: Binding(
-                get: { isDraftCurrent() ? self.text : "" },
-                set: { if canEdit() { self.updateText($0) } }
-            ),
-            // The upload task captures this binding and can outlive the selected reply target.
-            pictures: Binding(
-                get: { isDraftCurrent() ? self.pictures : [] },
-                set: { if isDraftCurrent() { self.updatePictures($0) } }
-            ),
-            selection: Binding(
-                get: { isDraftCurrent() ? self.selection : nil },
-                set: { if canEdit(), self.selection != $0 { self.selection = $0 } }
-            ),
+            draft: self,
             isEditorCurrent: canEdit,
             uploadScope: CommentComposerUploadScope(
                 owner: upload,

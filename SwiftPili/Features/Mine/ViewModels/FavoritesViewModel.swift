@@ -32,6 +32,7 @@ final class FavoritesViewModel {
     private(set) var collectedHasMore = false
     private(set) var loadError: String?
     private(set) var collectedLoadError: String?
+    private(set) var needsLogin = false
     private(set) var isMutating = false
     var errorText: String?
     var notice: ToastMessage?
@@ -49,22 +50,32 @@ final class FavoritesViewModel {
     private var collectedPage = 1
     private var searchPage = 1
     private var searchGeneration: UInt64 = 0
+    @ObservationIgnored private var folderGeneration: UInt64 = 0
     @ObservationIgnored private var previewTasks: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var authManager: AuthManager
     @ObservationIgnored private var accountManager: AccountManager
+    private let ownerLookup: (@MainActor () async throws -> Int)?
 
     init(
         authManager: AuthManager = .shared,
-        accountManager: AccountManager = .shared
+        accountManager: AccountManager = .shared,
+        resolveOwner: (@MainActor () async throws -> Int)? = nil
     ) {
         self.authManager = authManager
         self.accountManager = accountManager
+        self.ownerLookup = resolveOwner
     }
 
     func bind(authManager: AuthManager, accountManager: AccountManager) {
         self.authManager = authManager
         self.accountManager = accountManager
+    }
+
+    private func resolveOwner() async throws -> Int {
+        if let ownerLookup { return try await ownerLookup() }
+        let session = LibraryReadSession.current(auth: authManager, accounts: accountManager)
+        return try await session.favoriteOwner()
     }
 
     var activeFolders: [FavoriteFolderResult.FavoriteFolder] {
@@ -154,6 +165,14 @@ final class FavoritesViewModel {
         await refreshActiveTab()
     }
 
+    func stopLoading() {
+        folderGeneration &+= 1
+        searchGeneration &+= 1
+        searchTask?.cancel()
+        searchTask = nil
+        resetPreviewState(clearCache: true)
+    }
+
     func resetPreviewState(clearCache: Bool) {
         previewGeneration &+= 1
         previewTasks.values.forEach { $0.cancel() }
@@ -167,18 +186,28 @@ final class FavoritesViewModel {
     }
 
     func reload() async {
+        await reloadFolders { mid in try await UserAPI.getFavorites(mid: mid).list ?? [] }
+    }
+
+    func reloadFolders(fetch: (Int) async throws -> [FavoriteFolderResult.FavoriteFolder]) async {
+        folderGeneration &+= 1
+        let generation = folderGeneration
         let revision = accountManager.identityRevision
-        let mid = Int(authManager.dedeUserID ?? "0") ?? 0
         loadError = nil
         do {
-            let result = try await UserAPI.getFavorites(mid: mid)
-            guard accountManager.identityRevision == revision else { return }
-            folders = result.list ?? []
+            let mid = try await resolveOwner()
+            guard !Task.isCancelled, folderGeneration == generation, accountManager.identityRevision == revision else { return }
+            let result = try await fetch(mid)
+            guard !Task.isCancelled, folderGeneration == generation, accountManager.identityRevision == revision else { return }
+            needsLogin = false
+            folders = result
             prunePreviewCaches()
         } catch {
-            guard !Task.isCancelled,
+            guard !Task.isCancelled, folderGeneration == generation,
                   accountManager.identityRevision == revision,
-                  !error.isCancellation else { return }
+                  !BiliAPIRetryPolicy.isCancellation(error) else { return }
+            needsLogin = LibraryReadSession.requiresLogin(error)
+            if needsLogin { return }
             loadError = error.localizedDescription
             PlayerLog.log("[FavoritesView] failed: \(error)")
         }
@@ -186,17 +215,15 @@ final class FavoritesViewModel {
 
     func reloadCollected() async {
         let revision = accountManager.identityRevision
-        let mid = Int(authManager.dedeUserID ?? "0") ?? 0
-        guard mid > 0 else {
-            hasLoadedCollected = true
-            return
-        }
         isLoadingCollected = true
         collectedLoadError = nil
         defer { isLoadingCollected = false }
         do {
+            let mid = try await resolveOwner()
+            guard !Task.isCancelled, accountManager.identityRevision == revision else { return }
             let result = try await UserAPI.getCollectedFavoriteFolders(upMid: mid, pn: 1, ps: 20)
             guard !Task.isCancelled, accountManager.identityRevision == revision else { return }
+            needsLogin = false
             collectedFolders = result.list ?? []
             collectedPage = 1
             collectedHasMore = result.hasMore ?? false
@@ -205,7 +232,9 @@ final class FavoritesViewModel {
         } catch {
             guard !Task.isCancelled,
                   accountManager.identityRevision == revision,
-                  !error.isCancellation else { return }
+                  !BiliAPIRetryPolicy.isCancellation(error) else { return }
+            needsLogin = LibraryReadSession.requiresLogin(error)
+            if needsLogin { return }
             collectedLoadError = error.localizedDescription
             PlayerLog.log("[FavoritesView] collected failed: \(error)")
         }
@@ -216,12 +245,12 @@ final class FavoritesViewModel {
               collectedHasMore,
               !isLoadingCollected else { return }
         let revision = accountManager.identityRevision
-        let mid = Int(authManager.dedeUserID ?? "0") ?? 0
-        guard mid > 0 else { return }
         let nextPage = collectedPage + 1
         isLoadingCollected = true
         defer { isLoadingCollected = false }
         do {
+            let mid = try await resolveOwner()
+            guard !Task.isCancelled, accountManager.identityRevision == revision else { return }
             let result = try await UserAPI.getCollectedFavoriteFolders(upMid: mid, pn: nextPage, ps: 20)
             guard !Task.isCancelled, accountManager.identityRevision == revision else { return }
             let incoming = result.list ?? []
@@ -235,7 +264,8 @@ final class FavoritesViewModel {
         } catch {
             guard !Task.isCancelled,
                   accountManager.identityRevision == revision,
-                  !error.isCancellation else { return }
+                  !BiliAPIRetryPolicy.isCancellation(error) else { return }
+            if LibraryReadSession.requiresLogin(error) { needsLogin = true; return }
             PlayerLog.log("[FavoritesView] collected page \(nextPage) failed: \(error)")
         }
     }
@@ -296,21 +326,7 @@ final class FavoritesViewModel {
 
     // MARK: - Folder Mutations
 
-    func createFolder(name rawName: String, intro rawIntro: String = "", isPrivate: Bool) {
-        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let intro = rawIntro.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !isMutating else { return }
-        isMutating = true
-        Task {
-            defer { isMutating = false }
-            do {
-                try await UserAPI.createFavoriteFolder(title: name, intro: intro, isPrivate: isPrivate)
-            } catch {
-                errorText = error.localizedDescription
-            }
-            await reload()
-        }
-    }
+    var folderAccountRevision: UInt64 { accountManager.identityRevision }
 
     func performCreateFolder(
         title rawTitle: String,
@@ -319,10 +335,12 @@ final class FavoritesViewModel {
     ) async throws {
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let intro = rawIntro.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
+        guard !title.isEmpty, !isMutating else { throw CancellationError() }
+        let revision = folderAccountRevision
         isMutating = true
         defer { isMutating = false }
         try await UserAPI.createFavoriteFolder(title: title, intro: intro, isPrivate: isPrivate)
+        guard revision == folderAccountRevision else { throw CancellationError() }
         await reload()
     }
 
@@ -334,7 +352,8 @@ final class FavoritesViewModel {
     ) async throws {
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let intro = rawIntro.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
+        guard !title.isEmpty, !isMutating else { throw CancellationError() }
+        let revision = folderAccountRevision
         let effectivePrivate = folder.isDefault ? folder.isPrivate : isPrivate
         isMutating = true
         defer { isMutating = false }
@@ -344,21 +363,51 @@ final class FavoritesViewModel {
             intro: intro,
             isPrivate: effectivePrivate
         )
+        guard revision == folderAccountRevision else { throw CancellationError() }
+        await reload()
+    }
+
+    func performSortFolders(
+        ids: [Int],
+        save: ([Int]) async throws -> Void = { try await UserAPI.sortFavoriteFolders(orderedIds: $0) }
+    ) async throws {
+        guard !isMutating, ids.count == folders.count, Set(ids) == Set(folders.map(\.id)) else {
+            throw CancellationError()
+        }
+        let revision = folderAccountRevision
+        isMutating = true
+        defer { isMutating = false }
+        try await save(ids)
+        guard revision == folderAccountRevision else { throw CancellationError() }
+        let current = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+        guard Set(ids) == Set(current.keys) else { return await reload() }
+        folderGeneration &+= 1
+        folders = ids.compactMap { current[$0] }
+    }
+
+    func performDeleteFolder(_ folder: FavoriteFolderResult.FavoriteFolder) async throws {
+        guard !isMutating, !folder.isDefault else { throw CancellationError() }
+        let revision = folderAccountRevision
+        isMutating = true
+        defer { isMutating = false }
+        try await UserAPI.deleteFavoriteFolder(mediaId: folder.id)
+        guard revision == folderAccountRevision else { throw CancellationError() }
+        folders.removeAll { $0.id == folder.id }
+        removeCachedPreview(for: folder.id)
         await reload()
     }
 
     func deleteFolder(_ folder: FavoriteFolderResult.FavoriteFolder) {
         guard !isMutating, !folder.isDefault else { return }
-        isMutating = true
+        let revision = folderAccountRevision
         Task {
-            defer { isMutating = false }
+            guard revision == folderAccountRevision else { return }
             do {
-                try await UserAPI.deleteFavoriteFolder(mediaId: folder.id)
-                removeCachedPreview(for: folder.id)
+                try await performDeleteFolder(folder)
             } catch {
+                guard revision == folderAccountRevision, !BiliAPIRetryPolicy.isCancellation(error) else { return }
                 errorText = error.localizedDescription
             }
-            await reload()
         }
     }
 
@@ -492,6 +541,7 @@ final class FavoritesViewModel {
                   accountManager.identityRevision == revision,
                   searchGeneration == generation,
                   !error.isCancellation else { return }
+            if LibraryReadSession.requiresLogin(error) { needsLogin = true; return }
             searchError = error.localizedDescription
             PlayerLog.log("[FavoritesSearch] page \(nextPage) failed: \(error)")
         }
@@ -512,6 +562,7 @@ final class FavoritesViewModel {
         }
         guard let mediaID = defaultFolderID else {
             searchResults = []
+            searchError = loadError
             searchHasMore = false
             hasCompletedSearch = true
             return
@@ -538,6 +589,7 @@ final class FavoritesViewModel {
                   accountManager.identityRevision == revision,
                   searchGeneration == generation,
                   !error.isCancellation else { return }
+            if LibraryReadSession.requiresLogin(error) { needsLogin = true; return }
             searchError = error.localizedDescription
             hasCompletedSearch = true
             PlayerLog.log("[FavoritesSearch] query failed: \(error)")

@@ -1,134 +1,4 @@
-import SwiftUI
 import UIKit
-
-struct HomeFeedCollectionView<Item: Identifiable>: View {
-    let items: [Item]
-    var sections: [VideoFeedSection<Item>]?
-    var preconvertedSections: [HomeFeedSectionData]? = nil
-    var contentRevision: UInt64? = nil
-    let title: (Item) -> String
-    let sources: (Item) -> VideoCoverSources
-    let duration: (Item) -> Int
-    let ownerName: (Item) -> String
-    let viewCount: (Item) -> Int
-    var rank: (Item) -> Int? = { _ in nil }
-    let routeTarget: (Item) -> VideoRouteTarget?
-    var ownerMid: (Item) -> Int? = { _ in nil }
-    var ownerFace: (Item) -> String? = { _ in nil }
-    var fixedLayoutMode: HomeLayoutMode?
-    var placeholderCount = 0
-    var placeholderLabel = ""
-    var heroBadge: String = String(localized: "Recommend")
-    var topInset: CGFloat = UIKitFeedLayoutMetrics.topInset
-    var isActive = true
-    var isHomeTabSelected = true
-    var scrollToTopTick = 0
-    var onRefresh: @MainActor () async -> Bool = { false }
-    let onLastAppear: () -> Void
-    let onSelectVideo: (VideoRouteTarget) -> Void
-
-    @AppStorage(HomeLayoutMode.storageKey) private var layoutRaw = HomeLayoutMode.grid.rawValue
-
-    private var effectiveLayoutMode: HomeLayoutMode {
-        fixedLayoutMode ?? (HomeLayoutMode(rawValue: layoutRaw) ?? .grid)
-    }
-
-    var body: some View {
-        let coverPresentation = CoverPresentationStore.shared.presentation
-        let config = HomeFeedConfiguration(
-            sections: preconvertedSections ?? convertedSections,
-            contentRevision: contentRevision,
-            layoutMode: effectiveLayoutMode,
-            coverPresentation: coverPresentation,
-            placeholderCount: placeholderCount,
-            placeholderLabel: placeholderLabel,
-            heroBadge: heroBadge,
-            topInset: topInset,
-            isActive: isActive,
-            isHomeTabSelected: isHomeTabSelected,
-            scrollToTopTick: scrollToTopTick,
-            onRefresh: onRefresh,
-            onLastAppear: onLastAppear,
-            onSelectVideo: onSelectVideo
-        )
-        UIKitCollectionHost(
-            isActive: isActive,
-            isTabSelected: isHomeTabSelected,
-            scrollToTopTick: scrollToTopTick,
-            onRefresh: onRefresh,
-            makeController: { HomeFeedCollectionViewController() },
-            updateController: { controller in controller.update(config) }
-        )
-    }
-
-    private var convertedSections: [HomeFeedSectionData] {
-        if let sections {
-            return sections.compactMap { section in
-                let mapped = section.items.map(convertItem)
-                guard !mapped.isEmpty else { return nil }
-                return HomeFeedSectionData(id: section.id, items: mapped)
-            }
-        }
-        guard !items.isEmpty else { return [] }
-        return [HomeFeedSectionData(id: 0, items: items.map(convertItem))]
-    }
-
-    private func convertItem(_ item: Item) -> HomeFeedItemData {
-        HomeFeedItemData(
-            id: HomeFeedItemIdentifier(item.id),
-            title: title(item),
-            sources: sources(item),
-            duration: duration(item),
-            ownerName: ownerName(item),
-            viewCount: viewCount(item),
-            rank: rank(item),
-            routeTarget: routeTarget(item),
-            ownerMid: ownerMid(item),
-            ownerFace: ownerFace(item)
-        )
-    }
-}
-
-extension HomeFeedCollectionView where Item == HomeFeedItemData {
-    init(
-        preconvertedSections: [HomeFeedSectionData],
-        contentRevision: UInt64,
-        fixedLayoutMode: HomeLayoutMode? = nil,
-        placeholderCount: Int = 0,
-        placeholderLabel: String = "",
-        heroBadge: String = String(localized: "Recommend"),
-        topInset: CGFloat = UIKitFeedLayoutMetrics.topInset,
-        isActive: Bool = true,
-        isHomeTabSelected: Bool = true,
-        scrollToTopTick: Int = 0,
-        onRefresh: @escaping @MainActor () async -> Bool = { false },
-        onLastAppear: @escaping () -> Void,
-        onSelectVideo: @escaping (VideoRouteTarget) -> Void
-    ) {
-        items = []
-        sections = nil
-        self.preconvertedSections = preconvertedSections
-        self.contentRevision = contentRevision
-        title = \.title
-        sources = \.sources
-        duration = \.duration
-        ownerName = \.ownerName
-        viewCount = \.viewCount
-        rank = \.rank
-        routeTarget = \.routeTarget
-        self.fixedLayoutMode = fixedLayoutMode
-        self.placeholderCount = placeholderCount
-        self.placeholderLabel = placeholderLabel
-        self.heroBadge = heroBadge
-        self.topInset = topInset
-        self.isActive = isActive
-        self.isHomeTabSelected = isHomeTabSelected
-        self.scrollToTopTick = scrollToTopTick
-        self.onRefresh = onRefresh
-        self.onLastAppear = onLastAppear
-        self.onSelectVideo = onSelectVideo
-    }
-}
 
 @MainActor
 final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController {
@@ -149,6 +19,7 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
     var hasGridEditorialNotes = false
 
     var layoutMode: HomeLayoutMode = .grid
+    var showsHero = true
     var coverPresentation = CoverPresentation(aspect: .current, display: .current)
     var placeholderCount = 0
     var placeholderLabel = ""
@@ -159,31 +30,100 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
     var onSelectVideo: (VideoRouteTarget) -> Void = { _ in }
 
     private var geometryTask: Task<Void, Never>?
+    private struct ReadingAnchor {
+        let id: HomeFeedItemIdentifier
+        let fraction: CGFloat
+    }
+    private var pendingAnchor: ReadingAnchor?
+
+    private func captureReadingPosition() {
+        guard pendingAnchor == nil, isViewLoaded, !refreshControl.isRefreshing,
+              !collectionView.isTracking, !collectionView.isDecelerating else { return }
+        let top = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
+        guard top > 1 else { return }
+        for path in collectionView.indexPathsForVisibleItems.sorted() {
+            guard let frame = collectionView.cellForItem(at: path)?.frame,
+                  frame.height > 0, frame.maxY > top, let id = itemIdentifier(at: path) else { continue }
+            pendingAnchor = ReadingAnchor(id: id, fraction: max(0, (top - frame.minY) / frame.height))
+            return
+        }
+    }
+
+    private func restoreReadingPosition() {
+        guard let anchor = pendingAnchor else { return }
+        pendingAnchor = nil
+        guard !collectionView.isTracking, !collectionView.isDecelerating, !refreshControl.isRefreshing,
+              let source = dataSource, itemByID[anchor.id] != nil else { return }
+        let key: HomeFeedCellKey = showsHero && orderedItemIDs.first == anchor.id
+            ? .hero(anchor.id) : (layoutMode == .grid ? .gridCard(anchor.id) : .rowCard(anchor.id))
+        guard let path = source.indexPath(for: key) else { return }
+        UIView.performWithoutAnimation {
+            collectionView.layoutIfNeeded()
+            guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
+            let top = -collectionView.adjustedContentInset.top
+            let bottom = collectionView.contentSize.height + collectionView.adjustedContentInset.bottom - collectionView.bounds.height
+            collectionView.contentOffset.y = max(top, min(bottom, frame.minY + frame.height * anchor.fraction + top))
+        }
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let safeWidth = view.safeAreaLayoutGuide.layoutFrame.width
+        if abs(safeWidth - layoutHorizontalInset * 2 - currentContentWidth) > 0.5 {
+            captureReadingPosition()
+        }
+    }
+
+    private(set) var margins = HomeFeedMargins(width: 0, division: nil)
+    var divided: Bool { margins.divided }
+    var feedWidth: CGFloat { margins.homeWidth(currentContentWidth) }
+    var rtl: Bool { collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft }
+    func coverPane(_ width: CGFloat) -> CGFloat? {
+        divided ? margins.homePane(width: width, leading: false, rtl: rtl) : nil
+    }
+    var leadingInset: CGFloat {
+        UIKitFeedLayoutMetrics.horizontalInset + (divided ? 0 : (rtl ? margins.right : margins.left))
+    }
+    var trailingInset: CGFloat {
+        UIKitFeedLayoutMetrics.horizontalInset + (divided ? 0 : (rtl ? margins.left : margins.right))
+    }
 
     func columns(for width: CGFloat) -> Int {
-        guard layoutMode == .grid else {
-            return FeedColumnPolicy.columnCount(.videoRow, availableWidth: width)
+        let accessibility = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        if layoutMode == .grid && !divided && !accessibility {
+            return FeedColumnPolicy.homeGridColumns(width: width, regularWidth: traitCollection.horizontalSizeClass == .regular,
+                                                    accessibility: accessibility)
         }
-        return FeedColumnPolicy.homeGridColumns(
-            width: width, isPad: traitCollection.userInterfaceIdiom == .pad,
-            accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        )
+        if divided && margins.columnWidth(width: margins.contentWidth(width), count: 4) < 160 { return 2 }
+        return FeedColumnPolicy.homeColumns(layoutMode == .grid ? .videoGrid : .videoRow,
+                                            width: width, divided: divided, accessibility: accessibility)
     }
 
-    var activeColumnCount: Int {
-        columns(for: currentContentWidth)
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let next = HomeFeedMargins(in: collectionView, width: currentContentWidth, inset: UIKitFeedLayoutMetrics.horizontalInset)
+        guard margins != next else { return }
+        captureReadingPosition()
+        margins = next
+        prefetchCoordinator.cancelAll()
+        collectionView.collectionViewLayout.invalidateLayout()
+        scheduleGeometryReconfigure()
     }
 
-    var activeColumnWidth: CGFloat {
-        FeedColumnPolicy.columnWidth(
-            availableWidth: currentContentWidth,
-            count: activeColumnCount,
-            spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
-        )
+    var activeColumnCount: Int { columns(for: feedWidth) }
+
+    func activeColumnWidth(_ path: IndexPath) -> CGFloat {
+        margins.homeColumn(width: feedWidth, count: activeColumnCount, item: path.item, rtl: rtl)
     }
 
     var heroUsesWideRow: Bool {
-        FeedColumnPolicy.columnCount(.videoGrid, availableWidth: currentContentWidth) >= 3
+        usesWideHero(width: feedWidth)
+    }
+
+    func usesWideHero(width: CGFloat) -> Bool {
+        if divided { return true }
+        return !traitCollection.preferredContentSizeCategory.isAccessibilityCategory &&
+            FeedColumnPolicy.columnCount(.videoGrid, availableWidth: width) >= 3
     }
 
     override func makeCollectionLayout() -> UICollectionViewLayout {
@@ -198,8 +138,8 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
     }
 
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
-        let oldColumns = columns(for: oldWidth)
-        let oldHeroWide = FeedColumnPolicy.columnCount(.videoGrid, availableWidth: oldWidth) >= 3
+        let oldColumns = columns(for: margins.homeWidth(oldWidth))
+        let oldHeroWide = usesWideHero(width: margins.homeWidth(oldWidth))
         let columnsChanged = oldColumns != activeColumnCount
         let heroChanged = oldHeroWide != heroUsesWideRow
         let widthChanged = abs(newWidth - lastReconfiguredWidth) > 1.5
@@ -211,6 +151,7 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
     }
 
     override func traitsDidChange() {
+        captureReadingPosition()
         scheduleGeometryReconfigure()
     }
 
@@ -225,7 +166,7 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
         } else {
             sectionsChanged = config.sections != rawSections
         }
-        let layoutChanged = config.layoutMode != layoutMode
+        let layoutChanged = config.layoutMode != layoutMode || config.showsHero != showsHero
         let presentationChanged = config.coverPresentation != coverPresentation
         let placeholderChanged = config.placeholderCount != placeholderCount
             || config.placeholderLabel != placeholderLabel
@@ -243,10 +184,12 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
         let previousOrderedCount = orderedItemIDs.count
 
         if sectionsChanged {
+            if rawSections.first?.id != config.sections.first?.id { pendingAnchor = nil }
             rawSections = config.sections
         }
         lastContentRevision = config.contentRevision
         layoutMode = config.layoutMode
+        showsHero = config.showsHero
         coverPresentation = config.coverPresentation
         placeholderCount = config.placeholderCount
         placeholderLabel = config.placeholderLabel
@@ -311,6 +254,7 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
     override func tearDown() {
         geometryTask?.cancel()
         geometryTask = nil
+        pendingAnchor = nil
         super.tearDown()
     }
 
@@ -326,14 +270,14 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
             return Set(orderedItemIDs)
         }
         if !sectionsChanged {
-            if badgeChanged, let first = orderedItemIDs.first {
+            if showsHero, badgeChanged, let first = orderedItemIDs.first {
                 return [first]
             }
             return []
         }
         var toReconfigure = Set<HomeFeedItemIdentifier>()
         for id in orderedItemIDs {
-            let isHero = id == orderedItemIDs.first
+            let isHero = showsHero && id == orderedItemIDs.first
             if let prev = previousItems[id], let current = itemByID[id], prev != current {
                 toReconfigure.insert(id)
             } else if badgeChanged && isHero && previousItems[id] != nil {
@@ -352,6 +296,7 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
                 reconfigureItemIDs: Set(orderedItemIDs),
                 reconfigureSkeletons: orderedItemIDs.isEmpty && placeholderCount > 0
             )
+            restoreReadingPosition()
         }
     }
 }

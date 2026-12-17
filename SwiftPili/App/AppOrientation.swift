@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 import os
 
@@ -19,7 +18,13 @@ final class AppOrientation: Sendable {
     }
 }
 
-final class AppDelegate: NSObject, UIApplicationDelegate {
+@main
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        AppKeyboardCommandController.installMenus(in: builder)
+    }
+
     func application(
         _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?

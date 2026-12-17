@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 struct VideoDetailCommentRowActions {
@@ -11,7 +10,9 @@ struct VideoDetailCommentRowActions {
     var onCommentCountChanged: (() -> Void)? = nil
 }
 
-struct VideoCommentHeaderFingerprint: Hashable, Sendable {
+private struct VideoCommentHeaderFingerprint: Hashable, Sendable {
+    let requestedID: VideoID
+    let cinematic: Bool
     let replyCount: Int?
     let commentsClosed: Bool
     let commentSort: CommentSort
@@ -19,10 +20,69 @@ struct VideoCommentHeaderFingerprint: Hashable, Sendable {
     let sourceGeneration: UInt64?
 }
 
-struct VideoUnavailableFingerprint: Hashable, Sendable {
+private struct VideoUnavailableFingerprint: Hashable, Sendable {
+    let requestedID: VideoID
+    let title: String
     let message: String
     let symbolName: String
     let isRetryable: Bool
+}
+
+// Wide video and season panels share the same in-feed controls. Compact
+// overlays keep their separate header with the dismissal and zoom anchors.
+@MainActor
+enum DetailCommentChrome {
+    static func header(
+        total: Int, selection: CommentSort?, cinematic: Bool, isSeason: Bool,
+        onSelect: @escaping (CommentSort) -> Void
+    ) -> UIView {
+        let heading = CommentSectionHeading.makeView(total: total)
+        if let title = heading.arrangedSubviews.first as? UILabel, isSeason {
+            title.font = UIKitFeedFont.font(for: .sectionTitle, weight: .semibold, traitCollection: title.traitCollection)
+        }
+        if let count = heading.arrangedSubviews.last as? UILabel {
+            count.font = UIKitFeedFont.systemFont(
+                textStyle: .caption, weight: .medium, monospacedDigit: true, traitCollection: count.traitCollection
+            )
+        }
+        let stack = UIStackView(arrangedSubviews: [heading, UIView()])
+        stack.alignment = .center
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = .init(top: isSeason ? 12 : 4, leading: 0, bottom: isSeason ? 8 : 4, trailing: 0)
+        if isSeason { stack.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true }
+        if let selection {
+            let control = CommentSortControl()
+            control.update(selection, cinematic: cinematic, onSelect: onSelect)
+            control.setContentHuggingPriority(.required, for: .horizontal)
+            control.setContentCompressionResistancePriority(.required, for: .horizontal)
+            stack.setCustomSpacing(8, after: heading)
+            stack.addArrangedSubview(control)
+        }
+        return stack
+    }
+
+    static func unavailable(
+        title: String, message: String, symbol: String, retryable: Bool, onRetry: @escaping () -> Void
+    ) -> UIView {
+        var config = UIContentUnavailableConfiguration.empty()
+        config.background = .clear()
+        config.image = UIImage(systemName: symbol)
+        config.text = title
+        config.textProperties.numberOfLines = 0
+        config.secondaryText = message
+        config.secondaryTextProperties.numberOfLines = 0
+        if retryable {
+            config.button = .filled()
+            config.button.title = String(localized: "Retry")
+            config.button.baseBackgroundColor = .biliAccent
+            config.buttonProperties.primaryAction = UIAction { _ in onRetry() }
+        }
+        let stack = UIStackView(arrangedSubviews: [UIContentUnavailableView(configuration: config)])
+        stack.axis = .vertical
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = .init(top: 24, leading: 0, bottom: 0, trailing: 0)
+        return stack
+    }
 }
 
 private struct VideoCommentRowFingerprint: Hashable, Sendable {
@@ -37,6 +97,7 @@ private struct VideoCommentRowFingerprint: Hashable, Sendable {
 private enum VideoCommentFooterFingerprint: Hashable, Sendable {
     case unavailable(VideoUnavailableFingerprint)
     case closed(topPadding: CGFloat)
+    case filteredEmpty(topPadding: CGFloat)
     case feedback(
         hasLoaded: Bool,
         failureCode: Int?,
@@ -131,33 +192,35 @@ private enum VideoCommentVisibleFilterCache {
     }
 }
 
-struct VideoDetailCommentList: View {
+@MainActor
+struct VideoDetailCommentList {
     let model: VideoDetailViewModel
     let requestedID: VideoID
     let highlightedRpid: Int?
     let scrollToRpid: Int?
-    let headerView: AnyView?
-    let headerFingerprint: VideoCommentHeaderFingerprint?
+    let showsHeader: Bool
     let showsInitialVideoSkeletons: Bool
     let closedTopPadding: CGFloat
     let bottomClearance: CGFloat
     let showsScrollIndicators: Bool
     let actions: VideoDetailCommentRowActions
-    let unavailableView: AnyView?
-    let unavailableFingerprint: VideoUnavailableFingerprint?
+    let onRetryUnavailable: (() -> Void)?
     let onRefresh: @MainActor () async -> Bool
     let onScrollOffsetChange: ((CGFloat) -> Void)?
 
-    var body: some View {
-        let receipt = model.commentListReceipt
-        let receiptSource = receipt?.source
-        let commentLinkIsCurrent: @MainActor @Sendable () -> Bool = {
+    func linkValidator() -> @MainActor @Sendable () -> Bool {
+        let receiptSource = model.commentListReceipt?.source
+        return {
             actions.isRouteActive()
                 && actions.currentVideoID() == requestedID
                 && receiptSource != nil
                 && model.hasCommentSource(for: requestedID)
                 && model.currentCommentSource == receiptSource
         }
+    }
+
+    func configuration(cinematic: Bool) -> UIKitCommentFeedConfiguration {
+        let receipt = model.commentListReceipt
         let currentComments = model.comments
         let filterStore = LocalContentFilterStore.shared
         let aiEngine = CommentAIFilterEngine.shared
@@ -181,10 +244,9 @@ struct VideoDetailCommentList: View {
             aiEngine: aiEngine
         )
         let footer = resolvedFooter(receipt: receipt, visibleCount: visibleComments.count)
-        UIKitCommentFeedCollectionView(
-            headerItems: headerItems,
+        return UIKitCommentFeedConfiguration(
+            headerItems: headerItems(cinematic: cinematic),
             items: commentItems(visibleComments, receipt: receipt),
-            footerContent: footer.content,
             nativeFooter: footer.native,
             footerFingerprint: footer.fingerprint,
             skeletonCount: resolvedSkeletonCount,
@@ -195,7 +257,7 @@ struct VideoDetailCommentList: View {
             itemSpacing: AppSpacing.l,
             headerSpacing: AppSpacing.l,
             horizontalInset: AppSpacing.l,
-            topInset: headerView != nil ? AppSpacing.s : AppSpacing.l,
+            topInset: showsHeader && model.videoInfo != nil ? AppSpacing.s : AppSpacing.l,
             maxContentWidth: nil,
             bottomClearance: bottomClearance,
             ignoresBottomSafeArea: false,
@@ -213,16 +275,32 @@ struct VideoDetailCommentList: View {
                 )
             }
         )
-        .contentLinks(presentsFeedback: false, handlesURLs: true, isCurrent: commentLinkIsCurrent)
     }
 
-    private var headerItems: [UIKitCommentFeedItem] {
-        guard let headerView, let headerFingerprint else { return [] }
+    private func headerItems(cinematic: Bool) -> [UIKitCommentFeedItem] {
+        guard showsHeader, let info = model.videoInfo else { return [] }
+        let source = model.currentCommentSource
+        let fingerprint = VideoCommentHeaderFingerprint(
+            requestedID: requestedID, cinematic: cinematic,
+            replyCount: info.stat.reply, commentsClosed: model.commentsClosed,
+            commentSort: model.commentSort, sourceAid: source?.aid, sourceGeneration: source?.generation
+        )
         return [
             UIKitCommentFeedItem(
                 id: "video-comment-header",
-                fingerprint: headerFingerprint,
-                content: { headerView }
+                fingerprint: fingerprint,
+                nativeView: {
+                    DetailCommentChrome.header(
+                        total: fingerprint.replyCount ?? 0,
+                        selection: fingerprint.commentsClosed ? nil : fingerprint.commentSort,
+                        cinematic: fingerprint.cinematic, isSeason: false
+                    ) { sort in
+                        guard actions.isRouteActive(), actions.currentVideoID() == requestedID,
+                              model.hasCommentSource(for: requestedID), model.currentCommentSource == source,
+                              let request = model.prepareCommentSort(sort, from: source) else { return }
+                        Task { await model.performCommentRequest(request) }
+                    }
+                }
             )
         ]
     }
@@ -233,7 +311,7 @@ struct VideoDetailCommentList: View {
 
     private var isEmptyInitialCommentLoad: Bool {
         if model.videoInfo == nil {
-            return showsInitialVideoSkeletons && unavailableView == nil
+            return showsInitialVideoSkeletons && unavailable == nil
         }
         return !model.commentsClosed
             && model.comments.isEmpty
@@ -273,26 +351,46 @@ struct VideoDetailCommentList: View {
         }
     }
 
+    private var unavailable: VideoUnavailableFingerprint? {
+        guard onRetryUnavailable != nil, model.videoInfo == nil, !model.isLoading, let message = model.error else { return nil }
+        return VideoUnavailableFingerprint(
+            requestedID: requestedID,
+            title: model.unavailability == nil ? String(localized: "Couldn't Load") : String(localized: "Unavailable"),
+            message: message, symbolName: model.unavailability?.symbolName ?? "exclamationmark.triangle",
+            isRetryable: model.unavailability?.isRetryable ?? true
+        )
+    }
+
     private func resolvedFooter(
         receipt: VideoDetailViewModel.CommentListReceipt?,
         visibleCount: Int
-    ) -> (content: AnyView?, native: (@MainActor () -> UIView)?, fingerprint: AnyHashableSendable?) {
-        if let unavailableView, let unavailableFingerprint, model.videoInfo == nil {
-            return (
-                unavailableView, nil,
-                AnyHashableSendable(VideoCommentFooterFingerprint.unavailable(unavailableFingerprint))
-            )
+    ) -> (native: (@MainActor () -> UIView)?, fingerprint: AnyHashableSendable?) {
+        if let state = unavailable {
+            return ({
+                DetailCommentChrome.unavailable(
+                    title: state.title, message: state.message, symbol: state.symbolName, retryable: state.isRetryable
+                ) {
+                    guard actions.isRouteActive(), actions.currentVideoID() == requestedID, unavailable == state else { return }
+                    onRetryUnavailable?()
+                }
+            }, AnyHashableSendable(VideoCommentFooterFingerprint.unavailable(state)))
         }
-        guard model.videoInfo != nil else { return (nil, nil, nil) }
+        guard model.videoInfo != nil else { return (nil, nil) }
         if model.commentsClosed {
-            return (nil, { CommentLoadFeedbackView.closed(top: closedTopPadding + 18) }, AnyHashableSendable(VideoCommentFooterFingerprint.closed(topPadding: closedTopPadding)))
+            return ({ CommentLoadFeedbackView.closed(top: closedTopPadding + 18) }, AnyHashableSendable(VideoCommentFooterFingerprint.closed(topPadding: closedTopPadding)))
         }
-        if isEmptyInitialCommentLoad { return (nil, nil, nil) }
+        if isEmptyInitialCommentLoad { return (nil, nil) }
         let source = model.currentCommentSource
         let isLoading = model.isLoadingComments || model.commentsAwaitingInitialResponse
         let hasMore = model.commentsHaveMore
         if !isLoading, model.commentFeedback.failure == nil, !model.comments.isEmpty, !hasMore {
-            return (nil, nil, nil)
+            if visibleCount == 0 {
+                return (
+                    { CommentLoadFeedbackView.closed("No visible comments", symbol: "line.3.horizontal.decrease.circle", top: closedTopPadding + 18) },
+                    AnyHashableSendable(VideoCommentFooterFingerprint.filteredEmpty(topPadding: closedTopPadding))
+                )
+            }
+            return (nil, nil)
         }
         let needsShortListMoreButton = hasMore && receipt != nil && visibleCount < 5 && !model.comments.isEmpty
         let feedbackView = CommentLoadFeedbackView(
@@ -322,7 +420,7 @@ struct VideoDetailCommentList: View {
             sourceGeneration: source?.generation,
             receiptLineage: receipt?.lineage
         )
-        return (nil, { feedbackView.makeView() }, AnyHashableSendable(fingerprint))
+        return ({ feedbackView.makeView() }, AnyHashableSendable(fingerprint))
     }
 
     private func triggerPagination(

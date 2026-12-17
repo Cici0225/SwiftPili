@@ -1,0 +1,975 @@
+import Observation
+import SwiftData
+import SwiftUI
+import Testing
+import UIKit
+@testable import SwiftPili
+
+@MainActor @Observable
+private final class SceneTestAccount {
+    var revision: UInt64 = 1
+}
+
+@MainActor
+struct AppSceneSessionTests {
+    @Test func routeEnvironmentKeepsWindowAndLinkOverridesLocal() throws {
+        let store = try ModelContainer(for: SearchHistoryItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let origin = ContentLinkLifetime()
+        let sceneID = UUID()
+        var root = AppServiceEnvironment()
+        root.appSceneID = sceneID
+        root.modelContext = store.mainContext
+        root.contentLinkContext = origin.capture()
+        root.applyUIKitTraits(UITraitCollection(horizontalSizeClass: .regular))
+        var detail = root
+        detail.appSurface = .cinematic
+        detail.contentLinkContext = nil
+        detail.applyUIKitTraits(UITraitCollection(horizontalSizeClass: .compact))
+        #expect(root.horizontalSizeClass == .regular && detail.horizontalSizeClass == .compact)
+        #expect(root.contentLinkContext?.presentationID == origin.id)
+        #expect(root.appSurface == .standard)
+        #expect(detail.modelContext === store.mainContext)
+        #expect(detail.appSceneID == sceneID)
+        let other = AppServiceEnvironment()
+        #expect(other.appSceneID == nil && other.contentLinkContext == nil)
+    }
+
+    @Test func nativeTabsDistinguishProgrammaticSelectionAndRetireOldController() throws {
+        let scene = session()
+        scene.attach(account: 1)
+        let sessions = ShellTabSessions()
+        let first = ShellTabController()
+        let replacement = ShellTabController()
+        let store = try ModelContainer(for: SearchHistoryItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        var env = AppServiceEnvironment()
+        env.modelContext = store.mainContext
+        env.horizontalSizeClass = .compact
+        func update(_ tabs: ShellTabController) {
+            tabs.update(session: scene, account: 1, showsSidebar: false, sessions: sessions,
+                        environment: env, motion: .current, bottom: 0)
+        }
+        defer { first.detach(); replacement.detach(); scene.detach() }
+        update(first)
+        scene.coordinator.select(.tab(.search))
+        let tick = scene.coordinator.scrollToTopTick
+        update(first)
+        let search = try #require(first.selectedTab)
+        #expect(NativeTabCatalog.selection(for: search) == .tab(.search))
+        update(first)
+        #expect(scene.coordinator.scrollToTopTick == tick)
+        first.tabBarController(first, didSelectTab: search, previousTab: search)
+        #expect(scene.coordinator.scrollToTopTick == tick + 1)
+        update(replacement)
+        let active = sessions.stack(.tab(.search))
+        first.detach()
+        first.tabBarController(first, didSelectTab: search, previousTab: search)
+        #expect(sessions.owner === replacement && sessions.stack(.tab(.search)) === active)
+        #expect(scene.coordinator.scrollToTopTick == tick + 1)
+    }
+
+    @Test(arguments: [AppTab.home, .dynamics, .live, .mine, .search])
+    func compactSidebarRestoresRootNavigationBarAfterPop(tab: AppTab) throws {
+        let store = try ModelContainer(for: SearchHistoryItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        var environment = AppServiceEnvironment()
+        environment.modelContext = store.mainContext
+        environment.horizontalSizeClass = .compact
+        let scene = session()
+        let driver = SidebarStackDriver()
+        let nav = UINavigationController()
+        let history = MineHistorySession()
+        let downloads = DownloadsRouteState()
+        let selection = SidebarSelection.tab(tab)
+        scene.attach(account: 1)
+        defer { driver.detach(); scene.detach() }
+        scene.coordinator.select(selection)
+        func bind(_ path: [Route]) {
+            scene.coordinator.updateShellStack(path, for: selection, hidingDetail: false)
+            driver.bind(nav, session: scene, tab: tab, history: history,
+                        request: scene.shellPathRequest(for: selection, account: 1), path: path,
+                        environment: environment, motion: .current, bottom: 0, downloads: downloads)
+        }
+
+        bind([])
+        let root = try #require(nav.topViewController)
+        #expect(nav.isNavigationBarHidden)
+
+        bind([.myBangumi])
+        #expect(nav.viewControllers.count == 2 && nav.viewControllers.first === root)
+        #expect(!nav.isNavigationBarHidden)
+
+        bind([])
+        #expect(nav.viewControllers.count == 1 && nav.topViewController === root)
+        #expect(nav.isNavigationBarHidden)
+    }
+
+    @Test func wideMinePreservesNativeSettingsAndReadableColumn() throws {
+        let scene = session()
+        let driver = SidebarStackDriver()
+        let nav = UINavigationController()
+        let history = MineHistorySession()
+        let downloads = DownloadsRouteState()
+        let selection = SidebarSelection.tab(.mine)
+        scene.attach(account: 1)
+        defer { driver.detach(); scene.detach() }
+        scene.coordinator.select(selection)
+        func bind(_ inset: CGFloat) {
+            driver.bind(nav, session: scene, tab: .mine, history: history,
+                        request: scene.shellPathRequest(for: selection, account: 1), path: [],
+                        environment: .init(), motion: .current, bottom: inset, downloads: downloads)
+        }
+        bind(0)
+        let root = try #require(nav.viewControllers.first)
+        let mine = try #require(root.children.first as? MinePageController)
+        root.view.frame = CGRect(x: 0, y: 0, width: ReadableWidth.form + 200, height: 900)
+        root.view.layoutIfNeeded()
+        #expect(mine.view.frame.width == ReadableWidth.form)
+        #expect(mine.view.frame.minX == 100)
+        let settings = UIViewController()
+        nav.pushViewController(settings, animated: false)
+        bind(80)
+        #expect(nav.topViewController === settings)
+        nav.popViewController(animated: false)
+        #expect(nav.topViewController === root && scene.coordinator.stack(for: .mine).isEmpty)
+        #expect(mine.libraryNavigationOwner === root)
+    }
+
+    @Test func nativeSidebarPreservesRootAndCommitsOnlyFinishedPops() throws {
+        let scene = session()
+        let driver = SidebarStackDriver()
+        let nav = UINavigationController()
+        let row = try #require(SidebarDestination.myContent.first { $0.root == .myBangumi })
+        let selection = SidebarSelection.row(row)
+        scene.attach(account: 1)
+        defer { driver.detach(); scene.detach() }
+        scene.coordinator.select(selection)
+        let stack: [Route] = [.favoriteDetail(42, "Test")]
+        scene.coordinator.updateShellStack(stack, for: selection, hidingDetail: false)
+        func bind() {
+            let request = scene.shellPathRequest(for: selection, account: 1)
+            driver.bind(nav, session: scene, row: row, request: request,
+                        path: NavigationProjection.contentStack(from: request.origin),
+                        environment: .init(), motion: .current, bottom: 0, downloads: DownloadsRouteState())
+        }
+        bind()
+        let root = try #require(nav.viewControllers.first)
+        let detail = try #require(nav.topViewController)
+        bind()
+        #expect(nav.viewControllers.count == 2 && nav.viewControllers.first === root)
+        #expect(nav.topViewController === detail)
+        nav.delegate = nil
+        nav.setViewControllers([root], animated: false)
+        driver.navigationController(nav, willShow: root, animated: true)
+        nav.setViewControllers([root, detail], animated: false)
+        driver.navigationController(nav, didShow: detail, animated: true)
+        #expect(scene.coordinator.sidebarRowStack(for: row) == stack)
+        nav.setViewControllers([root], animated: false)
+        driver.navigationController(nav, willShow: root, animated: true)
+        driver.navigationController(nav, didShow: root, animated: true)
+        #expect(scene.coordinator.sidebarRowStack(for: row).isEmpty)
+        bind()
+        #expect(nav.viewControllers.count == 1 && nav.topViewController === root)
+    }
+
+    @Test func nativeSidebarRejectsRetiredReturn() throws {
+        let scene = session()
+        let driver = SidebarStackDriver()
+        let nav = UINavigationController()
+        let row = try #require(SidebarDestination.myContent.first { $0.root == .myBangumi })
+        let selection = SidebarSelection.row(row)
+        scene.attach(account: 1)
+        defer { driver.detach(); scene.detach() }
+        scene.coordinator.select(selection)
+        let path: [Route] = [.favoriteDetail(42, "Test")]
+        scene.coordinator.updateShellStack(path, for: selection, hidingDetail: false)
+        driver.bind(nav, session: scene, row: row, request: scene.shellPathRequest(for: selection, account: 1),
+                    path: path, environment: .init(), motion: .current, bottom: 0, downloads: DownloadsRouteState())
+        let root = try #require(nav.viewControllers.first)
+        let detail = try #require(nav.topViewController)
+        nav.delegate = nil
+        nav.setViewControllers([root], animated: false)
+        driver.navigationController(nav, willShow: root, animated: true)
+        scene.coordinator.select(.tab(.home))
+        driver.navigationController(nav, didShow: root, animated: true)
+        #expect(scene.coordinator.sidebarRowStack(for: row) == path)
+        #expect(nav.topViewController === detail)
+    }
+
+    @Test func pushedPagesPreserveInputAndRetireLibraryChildren() throws {
+        let nav = AppCoordinator(playbackHookProvider: { nil })
+        let store = try ModelContainer(for: SearchHistoryItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        var env = AppServiceEnvironment()
+        env.modelContext = store.mainContext
+        func input(_ destination: NativeRouteDestination, bottom: CGFloat = 34) -> NativeRouteInput {
+            .init(destination: destination, coordinator: nav, environment: env, motion: .current,
+                  bottomInset: bottom, scrollTick: 3, covers: CoverPresentationStore.shared.presentation)
+        }
+        let search = input(.search(.article, "initial"))
+        let page = search.makePage()
+        defer { page.detach() }
+        page.apply(search, initial: true)
+        let bar = try #require(page.controller.navigationItem.titleView as? UISearchBar)
+        #expect(bar.text == "initial")
+        bar.text = "draft"
+        page.apply(input(search.destination, bottom: 86))
+        #expect(bar.text == "draft")
+        let chat = input(.chat(1, "test", nil))
+        #expect(chat.host.keyboardDismissMode == .interactive)
+        let library = input(.library(.myBangumi))
+        let host = library.makePage()
+        host.apply(library, initial: true)
+        let child = try #require(host.controller.children.first as? MyBangumiPageController)
+        host.apply(input(library.destination, bottom: 86))
+        #expect(child.parent === host.controller)
+        host.detach()
+        host.apply(library)
+        #expect(child.parent == nil && host.controller.children.isEmpty)
+    }
+
+    @Test func shellOverlaysTransferMiniAndPassThroughEmptySpace() throws {
+        let scene = session()
+        let root = ShellOverlayController()
+        let detail = ShellOverlayController()
+        let coverLinks = ContentLinkLifetime()
+        func bind(_ controller: ShellOverlayController, showingDetail: Bool) {
+            let isRoot = controller === root
+            let mini = MiniPlayerStageView.Configuration.shell(
+                top: 52, bottom: isRoot ? 68 : 20, margin: isRoot ? 12 : 16, covered: false,
+                sceneID: scene.id, environment: .init(), motion: .current)
+            controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+            controller.bind(session: scene, links: (isRoot ? scene.rootLinks : coverLinks).capture(),
+                            mini: isRoot && showingDetail ? nil : mini, noticePadding: isRoot ? 54 : 0,
+                            undoPadding: isRoot ? 74 : nil, blocked: isRoot && showingDetail,
+                            reduceTransparency: false, reduceMotion: true)
+            controller.view.layoutIfNeeded()
+        }
+        bind(root, showingDetail: false)
+        let first = try #require(root.view.subviews.compactMap { $0 as? MiniPlayerStageView }.first)
+        let undo = try #require(root.view.subviews.compactMap { $0 as? ContentFilterUndoToastHost }.first)
+        bind(root, showingDetail: false)
+        #expect(root.children.count == 1 && root.view.subviews.last === root.children.first?.view)
+        #expect(first.superview === root.view && first.frame == root.view.bounds)
+        #expect(root.view.hitTest(CGPoint(x: 60, y: 160), with: nil) == nil)
+        bind(root, showingDetail: true)
+        bind(detail, showingDetail: true)
+        #expect(first.superview == nil && !undo.isUserInteractionEnabled)
+        #expect(detail.view.subviews.contains { $0 is MiniPlayerStageView })
+        #expect(!detail.view.subviews.contains { $0 is ContentFilterUndoToastHost })
+        detail.detach()
+        bind(root, showingDetail: false)
+        #expect(undo.isUserInteractionEnabled && root.view.subviews.last === root.children.first?.view)
+        root.detach()
+        root.detach()
+        #expect(root.children.isEmpty && root.view.subviews.isEmpty && detail.view.subviews.isEmpty)
+    }
+
+    @Test func tabFactoriesKeepNativeControllersAndRetireOnce() throws {
+        let nav = AppCoordinator(playbackHookProvider: { nil })
+        let store = try ModelContainer(for: SearchHistoryItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        var env = AppServiceEnvironment()
+        env.modelContext = store.mainContext
+        for tab in AppTab.allCases {
+            let input = ShellRootInput(coordinator: nav, environment: env, history: MineHistorySession(),
+                                       motion: .current, bottomInset: 52, tab: tab, selected: false, scrollTick: 3)
+            let page = input.makePage()
+            switch tab {
+            case .home: #expect(page.controller is HomePageController)
+            case .dynamics: #expect(page.controller is DynamicsPageController)
+            case .live: #expect(page.controller is LiveListPageController)
+            case .mine: #expect(page.controller is MinePageController)
+            case .search: #expect(page.controller is SearchPageController)
+            }
+            #expect(input.host.keyboardDismissMode == (tab == .search ? .interactive : .onDrag))
+            #expect(!input.host.isTabSelected && input.host.bottomSafeAreaInset == 52)
+            let original = page.controller
+            page.apply(input, initial: true)
+            page.apply(input)
+            #expect(page.controller === original)
+            page.detach()
+            page.detach()
+            page.apply(input)
+        }
+    }
+
+    @Test func divisionChangesInvalidateOnlyTheirOwnWindowWithoutResizing() {
+        let frame = CGRect(x: 0, y: 0, width: 835, height: 669)
+        let window = DivisionTrackingWindow(frame: frame)
+        let sibling = UIWindow(frame: frame)
+        let receiver = UIView(frame: frame)
+        let other = UIView(frame: frame)
+        window.addSubview(receiver)
+        sibling.addSubview(other)
+        receiver.updateTraitsIfNeeded()
+        other.updateTraitsIfNeeded()
+        var changes = 0
+        var otherChanges = 0
+        receiver.trackDivisionLayout { changes += 1 }
+        other.trackDivisionLayout { otherChanges += 1 }
+        let book = CGRect(x: 397, y: 0, width: 40, height: 669)
+        let tabletop = CGRect(x: 0, y: 315, width: 835, height: 40)
+        func publish(_ division: CGRect?) {
+            window.publishDivisionChange(division)
+            window.updateTraitsIfNeeded()
+            receiver.updateTraitsIfNeeded()
+            other.updateTraitsIfNeeded()
+        }
+        publish(nil)
+        #expect(changes == 0)
+        publish(book)
+        #expect(changes == 1)
+        publish(book)
+        #expect(changes == 1)
+        publish(book.offsetBy(dx: 20, dy: 0))
+        publish(tabletop)
+        publish(nil)
+        #expect(changes == 4)
+        #expect(otherChanges == 0)
+        #expect(receiver.bounds.size == frame.size)
+    }
+
+    @Test func divisionTracksFoldRotationAndFlatteningInOneLayoutPass() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = DivisionTrackingWindow(windowScene: scene)
+        let root = UIViewController()
+        var division: CGRect?
+        window.startTrackingDivision { _ in division }
+        window.rootViewController = root
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        let size = root.view.bounds.size
+        var changes: [CGRect?] = []
+        root.view.trackDivisionLayout { changes.append(division) }
+        func layout() {
+            window.updateConstraintsIfNeeded()
+            window.layoutIfNeeded()
+            window.updateTraitsIfNeeded()
+            root.view.updateTraitsIfNeeded()
+        }
+        let vertical = CGRect(x: size.width / 2 - 20, y: 0, width: 40, height: size.height)
+        let horizontal = CGRect(x: 0, y: size.height / 2 - 20, width: size.width, height: 40)
+        division = vertical
+        window.setNeedsUpdateConstraints()
+        layout()
+        #expect(changes == [vertical])
+        division = horizontal
+        window.setNeedsLayout()
+        layout()
+        window.setNeedsLayout()
+        layout()
+        #expect(changes == [vertical, horizontal])
+        division = nil
+        window.setNeedsUpdateConstraints()
+        layout()
+        #expect(changes == [vertical, horizontal, nil])
+        #expect(root.view.bounds.size == size)
+    }
+
+    @Test func changingWindowsWithDifferentFirstDivisionsInvalidatesTheMovedView() {
+        let frame = CGRect(x: 0, y: 0, width: 835, height: 669)
+        let first = DivisionTrackingWindow(frame: frame)
+        let second = DivisionTrackingWindow(frame: frame)
+        first.publishDivisionChange(CGRect(x: 397, y: 0, width: 40, height: 669))
+        second.publishDivisionChange(CGRect(x: 0, y: 315, width: 835, height: 40))
+        first.updateTraitsIfNeeded()
+        second.updateTraitsIfNeeded()
+        let receiver = UIView(frame: frame)
+        first.addSubview(receiver)
+        receiver.updateTraitsIfNeeded()
+        var changed = false
+        receiver.trackDivisionLayout { changed = true }
+        second.addSubview(receiver)
+        receiver.updateTraitsIfNeeded()
+        #expect(changed)
+        #expect(receiver.window === second)
+    }
+
+    @Test func appearanceUpdatesOnlyAttachedWindows() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("dark", forKey: AppearanceMode.storageKey)
+        let first = UIWindow(frame: .zero)
+        let second = UIWindow(frame: .zero)
+        let probe = AppSceneWindowView(session: session(), defaults: defaults)
+        first.addSubview(probe)
+        second.addSubview(AppSceneWindowView(session: session(), defaults: defaults))
+        #expect(first.overrideUserInterfaceStyle == .dark)
+        #expect(second.overrideUserInterfaceStyle == .dark)
+        defaults.set("light", forKey: AppearanceMode.storageKey)
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+        probe.stop()
+        for _ in 0..<100 where second.overrideUserInterfaceStyle != .light { await Task.yield() }
+        #expect(first.overrideUserInterfaceStyle == .dark)
+        #expect(second.overrideUserInterfaceStyle == .light)
+        defaults.set("system", forKey: AppearanceMode.storageKey)
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+        for _ in 0..<100 where second.overrideUserInterfaceStyle != .unspecified { await Task.yield() }
+        #expect(second.overrideUserInterfaceStyle == .unspecified)
+    }
+
+    @Test func commentSeekRejectsOtherWindowsAndInvalidTimes() throws {
+        let scene = session()
+        let url = try #require(URL(string: "swiftpili://seek/14.5"))
+        #expect(scene.commentSeekTarget(url, playerScene: scene.id, duration: 30) == 14.5)
+        #expect(scene.commentSeekTarget(url, playerScene: UUID(), duration: 30) == nil)
+        #expect(scene.commentSeekTarget(url, playerScene: scene.id, duration: 14.5) == nil)
+        for value in ["-1", "nan", "inf", "1e90"] {
+            let invalid = try #require(URL(string: "swiftpili://seek/\(value)"))
+            #expect(scene.commentSeekTarget(invalid, playerScene: scene.id, duration: 30) == nil)
+        }
+    }
+
+    @Test func shellReturnRejectsOldTabsAndReplacedPaths() {
+        let scene = session()
+        scene.attach(account: 1)
+        defer { scene.detach() }
+        let nav = scene.coordinator
+        nav.navigate(to: .history)
+        let first = scene.shellPathRequest(for: .tab(.home), account: 1)
+        nav.select(.tab(.mine))
+        #expect(!scene.applyShellReturn([], request: first))
+        nav.select(.tab(.home))
+        nav.navigate(to: .userSpace(8))
+        nav.goBack()
+        #expect(!scene.applyShellReturn([], request: first))
+        let current = scene.shellPathRequest(for: .tab(.home), account: 1)
+        #expect(!scene.applyShellReturn([.favorites], request: current))
+        #expect(nav.stack(for: .home) == [.history])
+        #expect(scene.applyShellReturn([], request: current))
+        #expect(nav.stack(for: .home).isEmpty)
+    }
+
+    @Test func detailSubscriptionFollowsWindowAndRetiresQueuedChanges() async {
+        let scene = session()
+        let probe = AppSceneWindowView(session: scene)
+        scene.attach(account: 1, probe: probe)
+        scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
+        scene.coordinator.navigate(to: .articleReader(41))
+        let detail = scene.detailPresentation
+        for _ in 0..<100 where !detail.isVisible { await Task.yield() }
+        #expect(detail.isVisible && detail.navigation == scene.coordinator.detailNavigation)
+        scene.coordinator.navigate(to: .userSpace(19))
+        scene.updateShellWidth(.compact, probe: probe, supportsSidebar: true)
+        await Task.yield()
+        #expect(detail.usesDetailCover == false)
+        #expect(detail.navigation == nil && !detail.projectionHeld)
+        scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
+        #expect(detail.isVisible)
+        scene.coordinator.navigate(to: .articleReader(42))
+        scene.updateAccount(2)
+        await Task.yield()
+        #expect(!detail.isVisible && detail.navigation == nil)
+        scene.coordinator.navigate(to: .articleReader(43))
+        scene.detach(probe: probe)
+        await Task.yield()
+        #expect(detail.usesDetailCover == nil)
+        #expect(!detail.isVisible && !detail.projectionHeld)
+    }
+
+    private let intents = AppIntentNavigationBridge()
+    private let login = FullscreenLoginHandoff()
+
+    private func session(inspect: @escaping (AppCoordinator) -> Void = { _ in },
+                         refresh: @escaping (Bool) async -> Void = { _ in },
+                         load: @escaping () async -> Void = {}, clear: @escaping () -> Void = {}) -> AppSceneSession {
+        AppSceneSession(coordinator: AppCoordinator(playbackHookProvider: { nil }), intents: intents,
+                        login: login, inspect: inspect, refresh: refresh, loadBlocklist: load, clearHome: clear)
+    }
+
+    @Test func accountObservationRetiresWithItsWindow() async {
+        let account = SceneTestAccount()
+        var clears = 0
+        let scene = AppSceneSession(
+            coordinator: AppCoordinator(playbackHookProvider: { nil }), intents: intents, login: login,
+            inspect: { _ in }, refresh: { _ in }, loadBlocklist: {},
+            clearHome: { clears += 1 }, currentAccount: { account.revision }
+        )
+        scene.attach(account: account.revision)
+        #expect(scene.acceptsShellUpdate(account: 1))
+        scene.coordinator.navigate(to: .history)
+        account.revision = 2
+        #expect(!scene.acceptsShellUpdate(account: 1))
+        for _ in 0..<100 where clears == 0 { await Task.yield() }
+        #expect(clears == 1 && scene.coordinator.stack(for: .home).isEmpty)
+        #expect(scene.acceptsShellUpdate(account: 2))
+        #expect(!scene.acceptsShellUpdate(account: 1))
+        account.revision = 3
+        scene.detach()
+        #expect(!scene.acceptsShellUpdate(account: 3))
+        await Task.yield()
+        #expect(clears == 1)
+        scene.attach(account: account.revision)
+        defer { scene.detach() }
+        #expect(clears == 2)
+        scene.coordinator.navigate(to: .history)
+        await Task.yield()
+        #expect(clears == 2 && scene.coordinator.stack(for: .home) == [.history])
+    }
+
+    @Test func inactiveWindowsLeaveIntentPendingUntilActivation() async throws {
+        var inspected = 0
+        let first = session(inspect: { _ in inspected += 1 })
+        let second = session()
+        defer { first.detach(); second.detach() }
+        first.attach(account: 1)
+        second.attach(account: 1)
+        first.setActivity(active: true, key: false)
+        second.setActivity(active: false, key: true)
+        intents.enqueue(try #require(URL(string: "swiftpili://favorites")))
+        await Task.yield()
+        #expect(intents.pendingURL != nil && inspected == 0)
+        first.setActivity(active: true, key: true)
+        first.setActivity(active: true, key: true)
+        #expect(first.coordinator.stack(for: .home) == [.favorites])
+        #expect(second.coordinator.stack(for: .home).isEmpty)
+        #expect(inspected == 1 && intents.pendingURL == nil)
+        first.setActivity(active: false, key: false)
+        second.setActivity(active: true, key: true)
+        intents.enqueue(try #require(URL(string: "swiftpili://history")))
+        for _ in 0..<100 where intents.pendingURL != nil { await Task.yield() }
+        #expect(second.coordinator.stack(for: .home) == [.history])
+    }
+
+    @Test func loginReturnsToItsOriginatingWindow() async {
+        let first = session(), second = session()
+        defer { first.detach(); second.detach() }
+        first.attach(account: 1)
+        second.attach(account: 1)
+        first.setActivity(active: true, key: true)
+        login.arm(sceneID: second.id)
+        login.release()
+        for _ in 0..<5 { await Task.yield() }
+        #expect(first.coordinator.loginPresentation == nil && login.isReady)
+        second.setActivity(active: true, key: false)
+        #expect(second.coordinator.loginPresentation != nil && !login.isReady)
+        second.detach()
+        login.arm(sceneID: second.id)
+        login.release()
+        await Task.yield()
+        #expect(login.isReady)
+    }
+
+    @Test func navigationCommandsOnlyAffectTheFocusedWindow() {
+        let first = session(), second = session()
+        defer { first.detach(); second.detach() }
+        first.attach(account: 1)
+        second.attach(account: 1)
+        first.setActivity(active: true, key: true)
+        second.setActivity(active: true, key: false)
+        #expect(!second.handleNavigationCommand(.selectTab(3)))
+        #expect(first.handleNavigationCommand(.selectTab(3)))
+        #expect(first.coordinator.selectedTab == .live && second.coordinator.selectedTab == .home)
+        #expect(!first.handleNavigationCommand(.togglePlayPause))
+        first.setActivity(active: false, key: true)
+        #expect(!first.handleNavigationCommand(.openSearch))
+        second.setActivity(active: true, key: true)
+        #expect(second.handleNavigationCommand(.openSearch))
+        #expect(!first.coordinator.consumeSearchFocus())
+        #expect(second.coordinator.consumeSearchFocus())
+        #expect(!second.coordinator.consumeSearchFocus())
+        second.detach()
+        #expect(!second.handleNavigationCommand(.navigateBack))
+    }
+
+    @Test func delayedSearchFocusExpiresWhenTheRouteOrAccountChanges() {
+        let scene = session()
+        scene.attach(account: 1)
+        defer { scene.detach() }
+        scene.setActivity(active: true, key: true)
+        #expect(scene.handleNavigationCommand(.selectTab(5)))
+        scene.coordinator.navigate(to: .history)
+        scene.coordinator.goBack()
+        #expect(!scene.coordinator.consumeSearchFocus())
+        #expect(scene.handleNavigationCommand(.openSearch))
+        scene.updateAccount(2)
+        scene.coordinator.select(.tab(.search))
+        #expect(!scene.coordinator.consumeSearchFocus())
+    }
+
+    @Test func sidebarProfilePreservesTheAvatarAndRetiresTheOldAction() throws {
+        let button = NavigationProfileButton(.sidebar)
+        var taps = 0
+        button.configure(title: "First", url: nil) { taps += 10 }
+        button.configure(title: String(repeating: "Author ", count: 10), url: nil) { taps += 1 }
+        let avatar = try #require(button.subviews.first { $0 is UIImageView && $0.layer.cornerRadius == 28 })
+        let title = try #require(button.subviews.compactMap { $0 as? UILabel }.first { $0.text == button.accessibilityLabel })
+        for rtl in [false, true] {
+            button.semanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
+            button.frame = CGRect(x: 0, y: 0, width: 180, height: button.intrinsicContentSize.height)
+            button.setNeedsLayout()
+            button.layoutIfNeeded()
+            #expect(avatar.frame.size == CGSize(width: 56, height: 56))
+            #expect(avatar.frame.minX == (rtl ? 124 : 0))
+            #expect(title.frame.width == 112 && !avatar.frame.intersects(title.frame))
+            #expect(button.bounds.contains(title.frame))
+        }
+        button.sendActions(for: .touchUpInside)
+        button.reset()
+        button.sendActions(for: .touchUpInside)
+        #expect(taps == 1 && button.accessibilityLabel == nil)
+    }
+
+    @Test func invalidatedCoverStopsBlockingRootBeforeDismissal() {
+        let scene = session()
+        scene.attach(account: 1)
+        defer { scene.detach() }
+        let root = ContentLinkLifetime()
+        let cover = ContentLinkLifetime()
+        let previous = cover.capture()
+        scene.rootDidAppear(root.capture())
+        scene.coverDidAppear(previous)
+        #expect(!scene.acceptsLink(root.capture(), account: 1))
+        cover.invalidate()
+        #expect(!scene.acceptsLink(previous, account: 1))
+        #expect(scene.acceptsLink(root.capture(), account: 1))
+        #expect(!scene.acceptsLink(root.capture(), account: 2))
+    }
+
+    @Test func retiringOldCoverPreservesCurrentLinkRequest() throws {
+        let scene = session()
+        scene.attach(account: 1)
+        defer { scene.detach(); scene.coordinator.contentLinks.cancel() }
+        let root = ContentLinkLifetime(), old = ContentLinkLifetime(), next = ContentLinkLifetime()
+        let retired = old.capture()
+        scene.rootDidAppear(root.capture())
+        scene.coverDidAppear(retired)
+        scene.coverDidAppear(next.capture())
+        #expect(!scene.acceptsLink(retired, account: 1))
+        #expect(!scene.acceptsLink(root.capture(), account: 1))
+        let url = try #require(URL(string: "https://b23.tv/AbCdEfG"))
+        try #require(BiliURLParser.localResult(url) == nil)
+        scene.openPresentedURL(url, account: 1, context: next.capture())
+        let pending = try #require(scene.coordinator.contentLinks.presentation?.id)
+        let other = session()
+        other.attach(account: 1)
+        defer { other.detach() }
+        let otherRoot = ContentLinkLifetime()
+        other.rootDidAppear(otherRoot.capture())
+        scene.openPresentedURL(url, account: 1, context: otherRoot.capture())
+        scene.openPresentedURL(url, account: 1, context: root.capture())
+        scene.openPresentedURL(url, account: 2, context: next.capture())
+        #expect(scene.coordinator.contentLinks.presentation?.id == pending)
+        scene.retireLinks(old)
+        scene.coordinator.openContentURL(url, context: retired)
+        #expect(scene.coordinator.contentLinks.presentation?.id == pending)
+        #expect(scene.acceptsLink(next.capture(), account: 1))
+        #expect(!scene.acceptsLink(next.capture(), account: 2))
+        scene.retireLinks(next)
+        #expect(scene.coordinator.contentLinks.presentation == nil)
+        #expect(scene.acceptsLink(root.capture(), account: 1))
+    }
+
+    @Test func contentIntentWaitsForCurrentRoot() throws {
+        let scene = session()
+        defer { scene.detach() }
+        let url = try #require(URL(string: "https://www.bilibili.com/unknown-page"))
+        try #require(BiliURLParser.parse(url) == nil)
+        scene.attach(account: 1)
+        intents.enqueue(url)
+        scene.setActivity(active: true, key: true)
+        #expect(intents.pendingURL == url)
+        let lifetime = ContentLinkLifetime()
+        let stale = lifetime.capture()
+        lifetime.invalidate()
+        scene.rootDidAppear(stale)
+        #expect(intents.pendingURL == url)
+        scene.rootDidAppear(lifetime.capture())
+        #expect(intents.pendingURL == nil)
+        #expect(scene.coordinator.rootLinkContext?.isCurrent() == true)
+        scene.coordinator.contentLinks.cancel()
+    }
+
+    @Test func replacementWindowWaitsForItsOwnFirstActivation() {
+        var inspections = 0
+        let scene = session(inspect: { _ in inspections += 1 })
+        let old = AppSceneWindowView(session: scene)
+        let next = AppSceneWindowView(session: scene)
+        defer { next.stop() }
+        scene.attach(account: 1, probe: old)
+        scene.setActivity(active: true, key: true, probe: old)
+        scene.attach(account: 2, probe: next)
+        old.stop()
+        scene.setActivity(active: true, key: false, probe: next)
+        #expect(inspections == 1)
+        scene.setActivity(active: true, key: true, probe: next)
+        scene.setActivity(active: true, key: true, probe: next)
+        #expect(inspections == 2)
+    }
+
+    @Test func sceneURLSynchronizesAccountBeforeNavigationAndInvalidatesEarlyLinks() async throws {
+        let account = SceneTestAccount()
+        let scene = AppSceneSession(
+            coordinator: AppCoordinator(playbackHookProvider: { nil }), intents: intents, login: login,
+            inspect: { _ in }, refresh: { _ in }, loadBlocklist: {},
+            clearHome: {}, currentAccount: { account.revision }
+        )
+        defer { scene.detach() }
+        let history = try #require(URL(string: "swiftpili://history"))
+        let early = scene.rootLinks.capture()
+        scene.openSceneURL(history, account: 1)
+        scene.attach(account: 1)
+        #expect(early.isCurrent() && scene.coordinator.stack(for: .home) == [.history])
+        account.revision = 2
+        scene.openSceneURL(history, account: 2)
+        scene.openSceneURL(try #require(URL(string: "swiftpili://downloads")), account: 1)
+        #expect(!early.isCurrent() && scene.acceptsShellUpdate(account: 2))
+        await Task.yield()
+        #expect(scene.coordinator.stack(for: .home) == [.history])
+    }
+
+    @Test func rootLinksSurviveProbeReplacementAndExpireAcrossAccounts() {
+        let scene = session()
+        let old = AppSceneWindowView(session: scene)
+        let current = AppSceneWindowView(session: scene)
+        scene.attach(account: 1, probe: old)
+        scene.mountRootLinks(from: old)
+        let first = scene.rootLinks.capture()
+        #expect(scene.acceptsLink(first, account: 1))
+        scene.attach(account: 1, probe: current)
+        scene.mountRootLinks(from: current)
+        old.stop()
+        #expect(scene.acceptsLink(first, account: 1))
+        scene.updateAccount(2)
+        let second = scene.rootLinks.capture()
+        #expect(!first.isCurrent() && scene.acceptsLink(second, account: 2))
+        scene.mountRootLinks(from: old)
+        #expect(scene.acceptsLink(second, account: 2))
+        current.stop()
+        #expect(!second.isCurrent() && scene.coordinator.rootLinkContext == nil)
+    }
+
+    @Test func replacementProbeRejectsStaleDetachAndNotifications() throws {
+        let scene = session()
+        let old = AppSceneWindowView(session: scene), new = AppSceneWindowView(session: scene)
+        scene.attach(account: 1, probe: old)
+        scene.attach(account: 1, probe: new)
+        old.stop()
+        defer { new.stop() }
+        intents.enqueue(try #require(URL(string: "swiftpili://history")))
+        scene.setActivity(active: true, key: true, probe: old)
+        #expect(intents.pendingURL != nil)
+        scene.setActivity(active: true, key: true, probe: new)
+        #expect(scene.coordinator.stack(for: .home) == [.history])
+    }
+
+    @Test func accountChangeResetsOnceAndQueuesFreshUnreadWork() async {
+        var refreshed: [Bool] = []
+        var resets = 0
+        var loads = 0
+        var release: CheckedContinuation<Void, Never>?
+        let scene = session(refresh: { force in
+            refreshed.append(force)
+            if refreshed.count == 1 { await withCheckedContinuation { release = $0 } }
+        }, load: { loads += 1 }, clear: { resets += 1 })
+        defer { scene.detach() }
+        scene.attach(account: 1)
+        scene.setActivity(active: true, key: true)
+        for _ in 0..<100 where release == nil || loads == 0 { await Task.yield() }
+        scene.coordinator.navigate(to: .history)
+        scene.updateAccount(2)
+        scene.updateAccount(2)
+        #expect(scene.coordinator.stack(for: .home).isEmpty && resets == 1)
+        #expect(refreshed == [true])
+        release?.resume()
+        for _ in 0..<100 where refreshed.count < 2 || loads < 2 { await Task.yield() }
+        #expect(refreshed == [true, true] && loads == 2)
+        scene.setActivity(active: false, key: false)
+        scene.setActivity(active: true, key: true)
+        for _ in 0..<100 where refreshed.count < 3 { await Task.yield() }
+        #expect(refreshed == [true, true, false])
+    }
+
+    @Test func shellSelectionRejectsRetiredWindowsAndAccounts() {
+        let scene = session()
+        let old = AppSceneWindowView(session: scene)
+        let next = AppSceneWindowView(session: scene)
+        scene.attach(account: 1, probe: old)
+        scene.updateShellWidth(.compact, probe: old, supportsSidebar: true)
+        let stale = scene.detailPresentation.shellRevision
+        scene.attach(account: 1, probe: next)
+        defer { next.stop() }
+        old.stop()
+        scene.selectShell(.tab(.search), account: 1, sidebar: false, shellRevision: stale)
+        #expect(scene.coordinator.shellSelection == .tab(.home))
+        scene.updateAccount(2)
+        let current = scene.detailPresentation.shellRevision
+        scene.selectShell(.tab(.search), account: 1, sidebar: false, shellRevision: current)
+        #expect(scene.coordinator.shellSelection == .tab(.home))
+        scene.selectShell(.tab(.mine), account: 2, sidebar: false, shellRevision: current)
+        #expect(scene.coordinator.shellSelection == .tab(.mine))
+    }
+
+    @Test(arguments: [false, true])
+    func inactiveFavoritesReturnToTheirSidebarRowAfterExpanding(popDetail: Bool) throws {
+        let scene = session()
+        let sibling = session()
+        let probe = AppSceneWindowView(session: scene)
+        let otherProbe = AppSceneWindowView(session: sibling)
+        scene.attach(account: 1, probe: probe)
+        sibling.attach(account: 1, probe: otherProbe)
+        defer { probe.stop(); otherProbe.stop() }
+        let row = try #require(SidebarDestination.myContent.first { $0.root == .favorites })
+        let detail = Route.favoriteDetail(42, "First")
+        let otherPath: [Route] = [.favorites, .favoriteDetail(99, "Other")]
+        sibling.updateShellWidth(.compact, probe: otherProbe, supportsSidebar: true)
+        sibling.coordinator.select(.tab(.mine))
+        sibling.coordinator.updateShellStack(otherPath, for: .tab(.mine), hidingDetail: false)
+        let otherReturn = sibling.shellPathRequest(for: .tab(.mine), account: 1)
+
+        scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
+        scene.coordinator.select(.row(row))
+        scene.coordinator.updateShellStack([detail], for: .row(row), hidingDetail: false)
+        scene.updateShellWidth(.compact, probe: probe, supportsSidebar: true)
+        #expect(scene.coordinator.stack(for: .mine) == [.favorites, detail])
+        let compactReturn = scene.shellPathRequest(for: .tab(.mine), account: 1)
+        if popDetail { #expect(scene.applyShellReturn([.favorites], request: compactReturn)) }
+        scene.selectShell(.tab(.home), account: 1, sidebar: false, shellRevision: scene.detailPresentation.shellRevision)
+        scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
+        #expect(scene.coordinator.shellSelection == .tab(.home))
+        #expect(scene.coordinator.stack(for: .mine).isEmpty)
+        #expect(!scene.applyShellReturn([], request: compactReturn))
+        scene.selectShell(.row(row), account: 1, sidebar: true, shellRevision: scene.detailPresentation.shellRevision)
+        #expect(scene.coordinator.shellSelection == .row(row))
+        let expected: [Route] = popDetail ? [] : [detail]
+        #expect(scene.coordinator.sidebarRowStack(for: row) == expected)
+
+        #expect(!sibling.shellLayout(fallbackRegularWidth: true).sidebar)
+        #expect(sibling.coordinator.shellSelection == .tab(.mine))
+        #expect(sibling.coordinator.stack(for: .mine) == otherPath)
+        #expect(sibling.applyShellReturn([.favorites], request: otherReturn))
+        #expect(scene.coordinator.sidebarRowStack(for: row) == expected)
+    }
+
+    @Test func expandingKeepsIndependentBackgroundFavoritesPaths() throws {
+        let scene = session()
+        let probe = AppSceneWindowView(session: scene)
+        scene.attach(account: 1, probe: probe)
+        defer { probe.stop() }
+        let row = try #require(SidebarDestination.myContent.first { $0.root == .favorites })
+        let wide: [Route] = [.favoriteDetail(42, "Sidebar")]
+        let narrow: [Route] = [.favorites, .favoriteDetail(17, "Tab")]
+        scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
+        scene.coordinator.updateShellStack(wide, for: .row(row), hidingDetail: false)
+        scene.updateShellWidth(.compact, probe: probe, supportsSidebar: true)
+        scene.coordinator.updateShellStack(narrow, for: .tab(.mine), hidingDetail: false)
+        scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
+        #expect(scene.coordinator.shellSelection == .tab(.home))
+        #expect(scene.coordinator.sidebarRowStack(for: row) == wide)
+        #expect(scene.coordinator.stack(for: .mine) == narrow)
+    }
+
+    @Test func phoneWidthChangesKeepCurrentPathAndPendingPop() {
+        let scene = session()
+        let probe = AppSceneWindowView(session: scene)
+        scene.attach(account: 1, probe: probe)
+        defer { probe.stop() }
+        scene.updateShellWidth(.compact, probe: probe, supportsSidebar: false)
+        let selection = SidebarSelection.tab(.mine)
+        scene.coordinator.select(selection)
+        let path: [Route] = [.favorites, .userSpace(12)]
+        scene.coordinator.updateShellStack(path, for: selection, hidingDetail: false)
+        let pending = scene.shellPathRequest(for: selection, account: 1)
+        let links = scene.coordinator.contentLinkNavigationRevision
+        let revision = scene.detailPresentation.shellRevision
+        for width in [UIUserInterfaceSizeClass.regular, .compact, .regular] {
+            scene.updateShellWidth(width, probe: probe, supportsSidebar: false)
+            #expect(scene.coordinator.shellSelection == selection)
+            #expect(scene.coordinator.stack(for: .mine) == path)
+            #expect(scene.detailPresentation.shellRevision == revision)
+            #expect(scene.coordinator.contentLinkNavigationRevision == links)
+        }
+        #expect(scene.applyShellReturn([.favorites], request: pending))
+        #expect(scene.coordinator.stack(for: .mine) == [.favorites])
+    }
+
+    @Test func verticalBarUsesLocalTraitsAndFreesBottomSpace() {
+        #expect(ShellNavigationPolicy.minimizesTabs(idiom: .phone, width: .compact, verticalBar: false))
+        #expect(!ShellNavigationPolicy.minimizesTabs(idiom: .phone, width: .compact, verticalBar: true))
+        #expect(!ShellNavigationPolicy.minimizesTabs(idiom: .phone, width: .regular, verticalBar: false))
+        #expect(!ShellNavigationPolicy.minimizesTabs(idiom: .pad, width: .compact, verticalBar: false))
+        let bottom = AppSceneSession.ShellLayout(sidebar: false)
+        let side = AppSceneSession.ShellLayout(sidebar: false, verticalBar: true)
+        #expect(side.noticePadding < bottom.noticePadding)
+        #expect(side.miniPlayerBottom(hasBottomChrome: false) < bottom.miniPlayerBottom(hasBottomChrome: false))
+        #expect(side.undoToastBottom(hasBottomChrome: true) > side.undoToastBottom(hasBottomChrome: false))
+    }
+
+    @Test func sidebarWidthChangesPreserveRoutesAndIgnoreRetiredWindows() throws {
+        let scene = session()
+        let old = AppSceneWindowView(session: scene)
+        let current = AppSceneWindowView(session: scene)
+        scene.attach(account: 1, probe: old)
+        defer { current.stop() }
+        let coordinator = scene.coordinator
+        let row = try #require(SidebarDestination.myContent.first)
+        coordinator.select(.row(row))
+        coordinator.updateShellStack([.userSpace(12)], for: .row(row), hidingDetail: false)
+        scene.updateShellWidth(.regular, probe: old, supportsSidebar: true)
+        scene.attach(account: 1, probe: current)
+        old.stop()
+        let revision = coordinator.contentLinkNavigationRevision
+        scene.updateShellWidth(.compact, probe: old, supportsSidebar: true)
+        scene.updateShellWidth(.unspecified, probe: current, supportsSidebar: true)
+        #expect(coordinator.shellSelection == .row(row) && coordinator.contentLinkNavigationRevision == revision)
+        let beforeFold = scene.shellPathRequest(for: .tab(row.parentTab), account: 1)
+        let wide = scene.shellLayout(fallbackRegularWidth: false)
+        let wideRevision = scene.detailPresentation.shellRevision
+        #expect(wide.sidebar && wide.miniPlayerBottom(hasBottomChrome: true) == 20)
+        #expect(wide.undoToastBottom(hasBottomChrome: true) == 24)
+        scene.updateShellWidth(.compact, probe: current, supportsSidebar: true)
+        let narrow = scene.shellLayout(fallbackRegularWidth: true)
+        #expect(!narrow.sidebar && narrow.noticePadding == 54)
+        #expect(narrow.miniPlayerBottom(hasBottomChrome: false) == 68)
+        #expect(narrow.miniPlayerBottom(hasBottomChrome: true) == 120)
+        #expect(narrow.undoToastBottom(hasBottomChrome: false) == 74)
+        #expect(narrow.undoToastBottom(hasBottomChrome: true) == 128)
+        scene.selectShell(.tab(.search), account: 1, sidebar: wide.sidebar, shellRevision: wideRevision)
+        scene.selectShell(.row(row), account: 1, sidebar: narrow.sidebar, shellRevision: scene.detailPresentation.shellRevision)
+        #expect(coordinator.shellSelection == .tab(row.parentTab))
+        #expect(!scene.applyShellReturn([], request: beforeFold))
+        #expect(coordinator.stack(for: row.parentTab) == [row.root, .userSpace(12)])
+        let folded = coordinator.contentLinkNavigationRevision
+        #expect(folded != revision)
+        scene.updateShellWidth(.compact, probe: current, supportsSidebar: true)
+        #expect(coordinator.contentLinkNavigationRevision == folded)
+        scene.updateShellWidth(.regular, probe: current, supportsSidebar: true)
+        scene.selectShell(.tab(.search), account: 1, sidebar: true, shellRevision: wideRevision)
+        #expect(coordinator.shellSelection == .row(row))
+        #expect(coordinator.shellStack(for: .row(row), hidingDetail: false) == [.userSpace(12)])
+    }
+
+    @Test func shellPositionsUseTheOriginatingStack() throws {
+        let nav = AppCoordinator(playbackHookProvider: { nil })
+        let row = try #require(SidebarDestination.myContent.first)
+        let route = Route.liveRoom(123)
+        nav.updateShellStack([route], for: .tab(.home), hidingDetail: false)
+        nav.updateShellStack([.userSpace(12), route], for: .row(row), hidingDetail: false)
+        nav.select(.row(row))
+        #expect(nav.playerRoutePosition(for: route, in: .tab(.home)) == .init(tab: .home, sidebarID: nil, depth: 0))
+        #expect(nav.playerRoutePosition(for: route, in: .row(row)) == .init(tab: row.parentTab, sidebarID: row.id, depth: 2))
+    }
+
+    @Test func shellProjectionProtectsCoveredStacksAndReselectsIndependently() throws {
+        let coordinator = AppCoordinator(playbackHookProvider: { nil })
+        let row = try #require(SidebarDestination.myContent.first)
+        for selection in [SidebarSelection.tab(.home), .row(row)] {
+            coordinator.select(selection)
+            #expect(coordinator.shellSelection == selection)
+            let path: [Route] = [.userSpace(12), .articleReader(42)]
+            coordinator.updateShellStack(path, for: selection, hidingDetail: false)
+            #expect(coordinator.shellStack(for: selection, hidingDetail: true) == [.userSpace(12)])
+            coordinator.updateShellStack([], for: selection, hidingDetail: true)
+            #expect(coordinator.shellStack(for: selection, hidingDetail: false) == path)
+            coordinator.select(selection)
+            #expect(coordinator.shellStack(for: selection, hidingDetail: false).isEmpty)
+            let previous = coordinator.scrollToTopTick
+            coordinator.select(selection)
+            #expect(coordinator.scrollToTopTick == previous + 1)
+        }
+    }
+}

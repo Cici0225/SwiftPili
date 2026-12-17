@@ -1,5 +1,4 @@
 import Observation
-import SwiftUI
 import UIKit
 
 // MARK: - 4-Second Undo Capsule Toast State Center
@@ -55,7 +54,7 @@ final class ContentFilterUndoToastCenter {
         )
         currentToast = item
         undoHandler = onUndo
-        activeHostID = resolveActiveHostID()
+        refreshHosts()
 
         let toastID = item.id
         dismissTask = Task { @MainActor [weak self] in
@@ -84,27 +83,25 @@ final class ContentFilterUndoToastCenter {
         dismissTask = nil
         undoHandler = nil
         currentToast = nil
-        activeHostID = nil
+        refreshHosts()
     }
 
-    fileprivate func registerHost(_ id: UUID, view: UIView) {
-        hosts.removeAll { $0.view == nil || $0.id == id }
-        hosts.append(WeakUndoToastHost(id: id, view: view))
-        if currentToast != nil, activeHostID == nil {
-            Task { @MainActor [weak self] in
-                guard let self, self.currentToast != nil, self.activeHostID == nil else { return }
-                self.activeHostID = self.resolveActiveHostID()
-            }
-        }
+    fileprivate func registerHost(_ host: ContentFilterUndoToastHost) {
+        hosts.removeAll { $0.view == nil || $0.view === host }
+        hosts.append(WeakUndoToastHost(host))
+        if currentToast != nil { refreshHosts() }
     }
 
-    fileprivate func unregisterHost(_ id: UUID) {
-        hosts.removeAll { $0.view == nil || $0.id == id }
-        if activeHostID == id {
-            Task { @MainActor [weak self] in
-                guard let self, self.activeHostID == id else { return }
-                self.activeHostID = self.resolveActiveHostID()
-            }
+    fileprivate func unregisterHost(_ host: ContentFilterUndoToastHost) {
+        hosts.removeAll { $0.view == nil || $0.view === host }
+        if activeHostID == host.id { refreshHosts() }
+    }
+
+    private func refreshHosts() {
+        let active = currentToast == nil ? nil : resolveActiveHostID()
+        if activeHostID != active { activeHostID = active }
+        for host in hosts {
+            host.view?.display(host.id == active ? currentToast : nil, animated: currentToast == nil || host.id == active)
         }
     }
 
@@ -130,16 +127,16 @@ final class ContentFilterUndoToastCenter {
     }
 }
 
-// MARK: - Weak UIKit Host Probe
+// MARK: - UIKit host selection
 
 @MainActor
 private final class WeakUndoToastHost {
     let id: UUID
-    weak var view: UIView?
+    weak var view: ContentFilterUndoToastHost?
 
-    init(id: UUID, view: UIView) {
-        self.id = id
-        self.view = view
+    init(_ host: ContentFilterUndoToastHost) {
+        id = host.id
+        view = host
     }
 
     var isEligible: Bool {
@@ -173,170 +170,263 @@ private final class WeakUndoToastHost {
     }
 }
 
-private struct UndoToastHostProbe: UIViewRepresentable {
-    let onAttach: @MainActor (UIView) -> Void
-    let onDetach: @MainActor () -> Void
+// MARK: - Native overlay
 
-    func makeUIView(context: Context) -> ProbeView {
-        let view = ProbeView()
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
-        view.isAccessibilityElement = false
-        view.accessibilityElementsHidden = true
-        view.onAttach = onAttach
-        view.onDetach = onDetach
-        return view
-    }
+@MainActor
+final class ContentFilterUndoToastHost: UIView {
+    let id = UUID()
+    private let centerStore: ContentFilterUndoToastCenter
+    private var capsule: ContentFilterUndoCapsule?
+    private var bottomPadding: CGFloat = 16
+    private var reduceTransparency = false
+    private var reduceMotion = false
+    private var retired = false
 
-    func updateUIView(_ uiView: ProbeView, context: Context) {
-        uiView.onAttach = onAttach
-        uiView.onDetach = onDetach
-    }
-
-    static func dismantleUIView(_ uiView: ProbeView, coordinator: ()) {
-        let onDetach = uiView.onDetach
-        uiView.onAttach = nil
-        uiView.onDetach = nil
-        onDetach?()
-    }
-
-    @MainActor
-    final class ProbeView: UIView {
-        var onAttach: (@MainActor (UIView) -> Void)?
-        var onDetach: (@MainActor () -> Void)?
-
-        override var intrinsicContentSize: CGSize { .zero }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window != nil {
-                onAttach?(self)
-            } else {
-                onDetach?()
-            }
+    init(center: ContentFilterUndoToastCenter) {
+        centerStore = center
+        super.init(frame: .zero)
+        isAccessibilityElement = false
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self]) {
+            (host: ContentFilterUndoToastHost, _) in
+            host.updateStyle()
         }
     }
-}
 
-// MARK: - Capsule Toast View
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
-struct ContentFilterUndoToastView: View {
-    let toast: ContentFilterUndoToastCenter.ToastItem
-    let onUndo: () -> Void
-    let onDismiss: () -> Void
-
-    @AppMotion private var motion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: toast.systemImage)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-
-            Text(toast.message)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-
-            Spacer(minLength: 4)
-
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onUndo()
-            } label: {
-                Text(toast.undoLabel)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.biliAccent)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color.biliAccent.opacity(0.14), in: Capsule())
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(toast.undoLabel))
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
-        .frame(maxWidth: 420)
-        .undoToastCapsuleSurface(reduceTransparency: reduceTransparency)
-        .gesture(
-            DragGesture(minimumDistance: 12)
-                .onEnded { value in
-                    if value.translation.height > 18 {
-                        onDismiss()
-                    }
-                }
-        )
-        .transition(motion.transition(normal: .move(edge: .bottom).combined(with: .opacity)))
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func undoToastCapsuleSurface(reduceTransparency: Bool) -> some View {
-        if !reduceTransparency, #available(iOS 26.0, *) {
-            glassEffect(.regular.interactive(), in: Capsule())
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard !retired else { return }
+        if window != nil {
+            centerStore.registerHost(self)
         } else {
-            background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+            detach()
         }
+    }
+
+    func dismantle() {
+        guard !retired else { return }
+        retired = true
+        detach()
+    }
+
+    private func detach() {
+        centerStore.unregisterHost(self)
+        display(nil, animated: false)
+        // Dismissing capsules are no longer tracked by capsule.
+        for view in subviews where view is ContentFilterUndoCapsule {
+            view.removeFromSuperview()
+        }
+    }
+
+    func configure(bottomPadding: CGFloat, reduceTransparency: Bool, reduceMotion: Bool) {
+        self.bottomPadding = bottomPadding
+        self.reduceTransparency = reduceTransparency
+        self.reduceMotion = reduceMotion
+        updateStyle()
+    }
+
+    private func updateStyle() {
+        capsule?.applyStyle(reduced: reduceTransparency)
+        setNeedsLayout()
+    }
+
+    fileprivate func display(_ item: ContentFilterUndoToastCenter.ToastItem?, animated: Bool) {
+        guard capsule?.item.id != item?.id else { return }
+        if let old = capsule {
+            capsule = nil
+            old.isUserInteractionEnabled = false
+            old.accessibilityElementsHidden = true
+            if animated && item == nil {
+                transition(old, showing: false)
+            } else {
+                old.removeFromSuperview()
+            }
+        }
+        guard let item, !retired else { return }
+        let next = ContentFilterUndoCapsule(item: item)
+        next.onUndo = { [weak self] in
+            guard let self, self.isCurrent(item.id) else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self.centerStore.performUndo()
+        }
+        next.onDismiss = { [weak self] in
+            guard let self, self.isCurrent(item.id) else { return }
+            self.centerStore.dismiss(id: item.id)
+        }
+        capsule = next
+        addSubview(next)
+        updateStyle()
+        layoutIfNeeded()
+        if animated { transition(next, showing: true) }
+    }
+
+    private func isCurrent(_ itemID: UUID) -> Bool {
+        capsule?.item.id == itemID && centerStore.activeHostID == id && centerStore.currentToast?.id == itemID
+    }
+
+    private func transition(_ view: UIView, showing: Bool) {
+        let offset = CGAffineTransform(translationX: 0, y: reduceMotion ? 0 : view.bounds.height + bottomPadding)
+        if showing {
+            view.alpha = 0
+            view.transform = offset
+        }
+        UIView.animate(withDuration: reduceMotion ? 0.18 : 0.28, delay: 0, usingSpringWithDamping: 0.9,
+                       initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            view.alpha = showing ? 1 : 0
+            view.transform = showing ? .identity : offset
+        } completion: { _ in
+            if !showing { view.removeFromSuperview() }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let capsule else { return }
+        let width = min(420, max(0, bounds.width - 2 * AppSpacing.l))
+        guard width > 0 else { capsule.isHidden = true; return }
+        capsule.isHidden = false
+        let height = ceil(capsule.systemLayoutSizeFitting(
+            CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        ).height)
+        capsule.bounds.size = CGSize(width: width, height: height)
+        capsule.center = CGPoint(x: bounds.midX, y: bounds.maxY - bottomPadding - height / 2)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
     }
 }
 
-// MARK: - Overlay Modifier
+@MainActor
+final class ContentFilterUndoCapsule: UIView {
+    let item: ContentFilterUndoToastCenter.ToastItem
+    var onUndo: (() -> Void)?
+    var onDismiss: (() -> Void)?
+    private let surface = UIVisualEffectView()
+    private let icon = UIImageView()
+    private let message = UILabel()
+    private let undo = UIButton(type: .system)
+    private let row = UIStackView()
+    private var cornerRadius: CGFloat {
+        let radius = min(bounds.width, bounds.height) / 2
+        return traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? min(24, radius) : radius
+    }
 
-private struct ContentFilterUndoToastOverlayModifier: ViewModifier {
-    let bottomPadding: CGFloat
-    @State private var hostID = UUID()
-    @AppMotion private var motion
+    init(item: ContentFilterUndoToastCenter.ToastItem) {
+        self.item = item
+        super.init(frame: .zero)
+        surface.isUserInteractionEnabled = false
+        surface.clipsToBounds = true
+        addSubview(surface)
+        icon.image = UIImage(systemName: item.systemImage)
+        icon.tintColor = .secondaryLabel
+        icon.isAccessibilityElement = false
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        message.text = item.message
+        message.adjustsFontForContentSizeCategory = true
+        message.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        undo.isAccessibilityElement = true
+        undo.accessibilityTraits.insert(.button)
+        undo.accessibilityLabel = item.undoLabel
+        undo.addAction(UIAction { [weak self] _ in self?.onUndo?() }, for: .primaryActionTriggered)
+        undo.setContentHuggingPriority(.required, for: .horizontal)
+        undo.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        row.spacing = 12
+        row.alignment = .center
+        row.addArrangedSubview(icon)
+        row.addArrangedSubview(message)
+        row.addArrangedSubview(undo)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+        ])
+        accessibilityElements = [message, undo]
+        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(panned(_:))))
+    }
 
-    private var center: ContentFilterUndoToastCenter { ContentFilterUndoToastCenter.shared }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
-    private var visibleToast: ContentFilterUndoToastCenter.ToastItem? {
-        guard let toast = center.currentToast else { return nil }
-        if let activeID = center.activeHostID {
-            return activeID == hostID ? toast : nil
+    func applyStyle(reduced: Bool) {
+        let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        row.axis = large ? .vertical : .horizontal
+        icon.isHidden = large
+        row.setCustomSpacing(large ? 8 : 28, after: message)
+        message.numberOfLines = large ? 0 : 2
+        message.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+            for: .systemFont(ofSize: 15, weight: .medium), compatibleWith: traitCollection
+        )
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .subheadline)
+            .applying(UIImage.SymbolConfiguration(weight: .semibold))
+        var config = UIButton.Configuration.filled()
+        config.title = item.undoLabel
+        config.cornerStyle = .capsule
+        config.baseForegroundColor = .biliAccent
+        config.baseBackgroundColor = UIColor.biliAccent.withAlphaComponent(0.14)
+        config.contentInsets = .init(top: 6, leading: 12, bottom: 6, trailing: 12)
+        config.titleLineBreakMode = .byWordWrapping
+        config.titleTextAttributesTransformer = .init { input in
+            var output = input
+            output.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .semibold))
+            return output
         }
-        return toast
+        undo.configuration = config
+        if #available(iOS 26.0, *) {
+            surface.cornerConfiguration = large ? .corners(radius: .fixed(24)) : .capsule()
+        }
+        if !reduced, #available(iOS 26.0, *) {
+            if !(surface.effect is UIGlassEffect) {
+                let glass = UIGlassEffect(style: .regular)
+                glass.isInteractive = true
+                surface.effect = glass
+            }
+            surface.backgroundColor = .clear
+            surface.layer.borderWidth = 0
+            layer.shadowOpacity = 0
+        } else {
+            if reduced { surface.effect = nil }
+            else if surface.effect == nil { surface.effect = UIBlurEffect(style: .regular) }
+            surface.backgroundColor = reduced ? .secondarySystemBackground : .clear
+            surface.layer.borderColor = UIColor.label.withAlphaComponent(0.10).resolvedColor(with: traitCollection).cgColor
+            surface.layer.borderWidth = 0.5
+            layer.shadowOpacity = 0.16
+            layer.shadowRadius = 12
+            layer.shadowOffset = CGSize(width: 0, height: 4)
+        }
+        setNeedsLayout()
     }
 
-    func body(content: Content) -> some View {
-        let toast = visibleToast
-        content
-            .background {
-                UndoToastHostProbe(
-                    onAttach: { center.registerHost(hostID, view: $0) },
-                    onDetach: { center.unregisterHost(hostID) }
-                )
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-            .overlay(alignment: .bottom) {
-                Group {
-                    if let toast {
-                        ContentFilterUndoToastView(
-                            toast: toast,
-                            onUndo: { center.performUndo() },
-                            onDismiss: { center.dismiss(id: toast.id) }
-                        )
-                        .padding(.horizontal, AppSpacing.l)
-                        .padding(.bottom, bottomPadding)
-                    }
-                }
-                .animation(motion.feedbackAnimation(normal: .spring(duration: 0.28)), value: toast)
-            }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        surface.frame = bounds
+        if #unavailable(iOS 26.0) { surface.layer.cornerRadius = cornerRadius }
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).cgPath
     }
-}
 
-extension View {
-    func contentFilterUndoToastOverlay(bottomPadding: CGFloat = 16) -> some View {
-        modifier(ContentFilterUndoToastOverlayModifier(bottomPadding: bottomPadding))
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).contains(point)
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        guard isUserInteractionEnabled, let onDismiss else { return false }
+        onDismiss()
+        return true
+    }
+
+    @objc private func panned(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .ended { endDrag(translation: gesture.translation(in: self)) }
+    }
+
+    func endDrag(translation: CGPoint) {
+        if translation.y > 18 { onDismiss?() }
     }
 }
 

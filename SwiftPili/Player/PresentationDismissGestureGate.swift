@@ -1,30 +1,12 @@
-import SwiftUI
 import UIKit
 #if DEBUG
 import OSLog
 #endif
 
-struct PresentationDismissGestureGate: UIViewRepresentable {
+enum PresentationDismissGestureGate {
     enum Policy: Equatable {
         case playerTouch
         case videoDetailBrowsing
-    }
-
-    let isHeld: Bool
-    var policy: Policy = .playerTouch
-
-    func makeUIView(context: Context) -> ProbeView {
-        let view = ProbeView()
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ view: ProbeView, context: Context) {
-        view.setHeld(isHeld, policy: policy)
-    }
-
-    static func dismantleUIView(_ view: ProbeView, coordinator: ()) {
-        view.setHeld(false, policy: view.policy)
     }
 
     @MainActor
@@ -210,12 +192,6 @@ struct PresentationDismissGestureGate: UIViewRepresentable {
             }
             #endif
         }
-    }
-}
-
-extension View {
-    func preventsVideoDetailContentDismissal(isActive: Bool) -> some View {
-        background(PresentationDismissGestureGate(isHeld: isActive, policy: .videoDetailBrowsing))
     }
 }
 

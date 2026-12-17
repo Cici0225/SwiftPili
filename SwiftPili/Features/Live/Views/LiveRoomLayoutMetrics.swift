@@ -65,45 +65,6 @@ extension LivePortraitSafeAreaLayout {
     }
 }
 
-struct LiveKeyboardFrameTracker: ViewModifier {
-    @Binding var frame: CGRect?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        content
-            .onReceive(
-                NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)
-            ) { notification in
-                let anim = reduceMotion ? nil : KeyboardAnimation.animation(from: notification)
-                guard let value = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else {
-                    withAnimation(anim) { frame = nil }
-                    return
-                }
-                let rect = value.cgRectValue
-                let screenBounds = AppWindowMetrics.current?.windowScene?.screen.bounds ?? .zero
-                let isOffscreen = rect.width <= 0
-                    || rect.height <= 0
-                    || (screenBounds.height > 0 && rect.minY >= screenBounds.maxY - 1)
-                let nextFrame: CGRect? = isOffscreen ? nil : rect
-                if frame != nextFrame {
-                    withAnimation(anim) {
-                        frame = nextFrame
-                    }
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
-                if frame != nil {
-                    withAnimation(reduceMotion ? nil : KeyboardAnimation.current) {
-                        frame = nil
-                    }
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
-                frame = nil
-            }
-    }
-}
-
 struct LiveHostChromeExtent: Equatable, Sendable {
     let top: CGFloat
     let bottom: CGFloat
@@ -144,19 +105,6 @@ struct LivePortraitKeyboardLayout: Equatable, Sendable {
         let overlapBottom = min(containerFrame.maxY, keyboardFrame.maxY)
         let keyboardOverlap = max(0, overlapBottom - overlapTop)
         return max(physical, keyboardOverlap)
-    }
-}
-
-struct ImmersiveChromeFade: ViewModifier {
-    let isActive: Bool
-    let animation: Animation?
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(isActive ? 1 : 0)
-            .allowsHitTesting(isActive)
-            .accessibilityHidden(!isActive)
-            .animation(animation, value: isActive)
     }
 }
 
@@ -251,77 +199,6 @@ struct LivePortraitHostLayout: Equatable, Sendable {
             return Self(showsArea: false, showsPopularity: true, showsQualityLabel: false)
         }
         return Self(showsArea: true, showsPopularity: true, showsQualityLabel: true)
-    }
-}
-
-struct LiveAreaBreadcrumb: View {
-    let parentAreaName: String
-    let areaName: String
-    let textStyle: AnyShapeStyle
-    let separatorStyle: AnyShapeStyle
-
-    private var levels: [String] {
-        [parentAreaName, areaName].filter { !$0.isEmpty }
-    }
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(Array(levels.enumerated()), id: \.offset) { index, level in
-                if index > 0 {
-                    Image(systemName: "chevron.compact.right")
-                        .imageScale(.small)
-                        .foregroundStyle(separatorStyle)
-                        .accessibilityHidden(true)
-                }
-                Text(level)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-        }
-        .foregroundStyle(textStyle)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(levels.joined(separator: ", ")))
-    }
-}
-
-struct LiveStatusBadge: View {
-    let text: String
-    let color: Color
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(color)
-                .frame(width: 5, height: 5)
-                .accessibilityHidden(true)
-            Text(text)
-                .lineLimit(1)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-struct LivePortraitInputBarHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-struct LivePortraitTransportHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-struct LivePortraitHeaderHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
     }
 }
 

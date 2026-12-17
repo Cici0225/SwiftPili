@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 enum CommentSort: String, CaseIterable {
@@ -7,24 +6,6 @@ enum CommentSort: String, CaseIterable {
     var apiValue: Int { self == .top ? 1 : 0 }
     var label: String {
         self == .top ? String(localized: "Top") : String(localized: "Latest")
-    }
-}
-
-/// SwiftUI surfaces use the UIKit control without changing the comment sort pill's design.
-struct CommentSortBar: UIViewRepresentable {
-    let selection: CommentSort
-    let onSelect: (CommentSort) -> Void
-
-    @Environment(\.appSurface) private var surface
-
-    func makeUIView(context: Context) -> CommentSortControl { CommentSortControl() }
-
-    func updateUIView(_ view: CommentSortControl, context: Context) {
-        view.update(selection, cinematic: surface == .cinematic, onSelect: onSelect)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: CommentSortControl, context: Context) -> CGSize? {
-        uiView.intrinsicContentSize
     }
 }
 

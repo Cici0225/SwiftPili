@@ -71,16 +71,11 @@ enum UGCSeasonInlineSelectionPolicy {
     }
 }
 
+@MainActor
 extension VideoDetailView {
     func claimPlayerLeaseIfNeeded() -> PlayerOwnerLease? {
-        guard isActiveVideoRoute else { return nil }
-        if let existing = viewModel.playerLease, player.isCurrentOwner(existing) {
-            return existing
-        }
-        player.endForeignOwnerForRouteActivation(incomingOwner: screenOwner)
-        let lease = player.claimOwnerLease(owner: screenOwner)
-        viewModel.adoptPlayerLease(lease)
-        return lease
+        guard !Task.isCancelled, isActiveVideoRoute else { return nil }
+        return lifecycle.claimPlayback()
     }
 
     var hasOwnedVideoDetailQueue: Bool {
@@ -93,28 +88,18 @@ extension VideoDetailView {
         }
     }
 
-    func dismissVideoScopedSheetsForInlineSwitch() {
-        downloadRequestSerial &+= 1
-        guard let sheet = activeSheet else { return }
-        switch sheet {
-        case .playlist:
-            break
-        case .report, .favorite, .music, .download, .batchDownload, .share, .parts, .ugcSeason, .aiSummary:
-            activeSheet = nil
-        }
-    }
 
     func applyActiveInlineTarget(_ nextTarget: VideoRouteTarget, animated: Bool = false) {
         let normalized = nextTarget.withoutZoom
         if animated {
             withAnimation(motion.feedbackAnimation(normal: .easeInOut(duration: 0.22))) {
-                activePlaylistTarget = normalized
+                lifecycle.activePlaylistTarget = normalized
             }
         } else {
             var tx = Transaction()
             tx.disablesAnimations = true
             withTransaction(tx) {
-                activePlaylistTarget = normalized
+                lifecycle.activePlaylistTarget = normalized
             }
         }
         coordinator.updateInlineVideoTarget(
@@ -124,10 +109,63 @@ extension VideoDetailView {
         )
     }
 
-    private func livePlayerRouteTarget(
+
+    func activateIfNeeded(settlesNavigationAdmission: Bool) async {
+        await lifecycle.activate(
+            base: target,
+            coordinator: coordinator,
+            position: routePosition,
+            settlesNavigationAdmission: settlesNavigationAdmission,
+            applyTarget: { applyActiveInlineTarget($0) },
+            initializeFeed: { ensureImmersiveFeedSessionInitialized(preferredCid: $0) }
+        ) {
+            syncImmersiveViewportReducerMetrics()
+            prewarmAdjacentImmersiveCovers()
+            installPlaylistSelectionHandlerIfNeeded()
+            syncInlinePortraitImmersiveBinding()
+            syncPortraitFullscreenContext()
+            syncImmersiveEpisodeNavigationCallbacks()
+            applyModeDPortraitFullscreenIfNeeded()
+            if showsInRoutePortraitImmersive {
+                triggerImmersiveRefillIfNeeded(forceSmallPool: true)
+            }
+            await handlePendingCommentNavigationIfNeeded()
+        }
+    }
+}
+
+extension VideoRouteLifecycle {
+    static func releasePlayback(lease: PlayerOwnerLease?) -> Bool {
+        guard let lease else { return true }
+        switch PlayerViewModel.shared.endOwnerPlayback(lease: lease) {
+        case .leaseRetained:
+            return false
+        case .ownershipEnded:
+            InteractiveVideoController.shared.clearBranchSwitchHandler(matching: lease)
+            return true
+        }
+    }
+
+    fileprivate func prepareForInlineSwitch() {
+        downloadRequestSerial &+= 1
+        partsPage.dismissVideoActions()
+        batchDownload = nil
+        commentLinkLifetime.invalidate()
+        commentPresentation.cancelPendingAction()
+        commentTargetRpid = nil
+        composer.collapse()
+        replyPresentation.cancelPendingAction()
+        replyPresentation.isPresented = false
+        showThread = nil
+        composer.replyCommentSource = nil
+        replyPresentation.anchors.sourceProvider = nil
+    }
+
+    fileprivate func livePlayerRouteTarget(
         forAid aid: Int,
         cid: Int?
     ) -> (target: VideoRouteTarget, preferredCid: Int?) {
+        let player = PlayerViewModel.shared
         if let queueItem = player.playbackQueue?.matchingItem(aid: aid, cid: cid, source: .ugc)
             ?? player.playbackQueue?.items.first(where: { $0.aid == aid && $0.source == .ugc }) {
             let target = inlinePlaylistTarget(for: queueItem)
@@ -156,111 +194,7 @@ extension VideoDetailView {
         return (target, (cid ?? 0) > 0 ? cid : nil)
     }
 
-    func activateIfNeeded(settlesNavigationAdmission: Bool) async {
-        let navigationTargetID = routeVideoID
-        defer {
-            if settlesNavigationAdmission {
-                if isActiveVideoRoute {
-                    coordinator.settleVideoNavigation(navigationTargetID)
-                } else {
-                    coordinator.cancelVideoNavigation(navigationTargetID)
-                }
-            }
-        }
-        guard isActiveVideoRoute, let lease = claimPlayerLeaseIfNeeded() else {
-            if !isActiveVideoRoute {
-                PlayerLog.log("[Navigation] historical VOD route activation ignored")
-            }
-            return
-        }
-        var livePreferredCid: Int?
-        if player.isCurrentOwner(lease),
-           player.mode == .vod,
-           player.currentSource == .ugc,
-           let liveAid = player.currentAid,
-           liveAid > 0,
-           player.currentURL != nil,
-           !player.currentPlaybackTerminalState.isTerminal,
-           player.error == nil,
-           player.unavailability == nil,
-           !player.terminalOpenFailure {
-            let liveCid = player.currentCid
-            if viewModel.videoInfo?.aid != liveAid {
-                let resolved = livePlayerRouteTarget(forAid: liveAid, cid: liveCid)
-                if resolved.target.videoID != videoID {
-                    applyActiveInlineTarget(resolved.target)
-                }
-                livePreferredCid = resolved.preferredCid
-            } else if let liveCid, liveCid > 0 {
-                livePreferredCid = liveCid
-            }
-        } else if let activeQueue = player.activePlaylistQueue,
-                  let activeItem = activeQueue.currentItem,
-                  player.currentAid == activeItem.aid,
-                  activeItem.originScreenRoute != .video(videoID) {
-            applyActiveInlineTarget(inlinePlaylistTarget(for: activeItem))
-        }
-        let requestedID = videoID
-        let preferredCid: Int? = livePreferredCid ?? {
-            guard let queue = player.playbackQueue,
-                  let activeItem = queue.currentItem,
-                  activeItem.originScreenRoute == .video(requestedID) else { return nil }
-            return activeItem.preferredCid(in: queue)
-        }()
-        ensureImmersiveFeedSessionInitialized(preferredCid: preferredCid)
-        _ = await viewModel.load(
-            id: requestedID,
-            preferredCid: preferredCid,
-            owner: screenOwner,
-            lease: lease,
-            initialAspectRatioHint: activeTarget.preview.aspectRatioHint
-        )
-        PlaylistQueueLauncher.shared.adoptLoadedFirstVideoIfArmed(
-            videoInfo: viewModel.videoInfo,
-            currentCid: viewModel.currentCid,
-            lease: lease,
-            player: player
-        )
-        immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
-        immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
-        syncImmersiveViewportReducerMetrics()
-        prewarmAdjacentImmersiveCovers()
-        installPlaylistSelectionHandlerIfNeeded()
-        syncInlinePortraitImmersiveBinding()
-        syncPortraitFullscreenContext()
-        syncImmersiveEpisodeNavigationCallbacks()
-        applyModeDPortraitFullscreenIfNeeded()
-        if showsInRoutePortraitImmersive {
-            triggerImmersiveRefillIfNeeded(forceSmallPool: true)
-        }
-        await handlePendingCommentNavigationIfNeeded()
-    }
-
-    func installPlaylistSelectionHandlerIfNeeded() {
-        guard isActiveVideoRoute,
-              let lease = viewModel.playerLease,
-              player.isCurrentOwner(lease),
-              hasOwnedVideoDetailQueue else {
-            return
-        }
-        player.liveQueueItemSelectionHandler = { item in
-            guard isActiveVideoRoute,
-                  let currentLease = viewModel.playerLease,
-                  player.isCurrentOwner(currentLease),
-                  !player.isMiniPlayerActive else {
-                return false
-            }
-            switchToPlaylistItemInline(item, lease: currentLease)
-            return true
-        }
-    }
-
-    func clearPlaylistSelectionHandlerIfOwned() {
-        guard let lease = viewModel.playerLease, player.isCurrentOwner(lease) else { return }
-        player.liveQueueItemSelectionHandler = nil
-    }
-
-    private func inlinePlaylistTarget(for item: PlaybackQueueItem) -> VideoRouteTarget {
+    fileprivate func inlinePlaylistTarget(for item: PlaybackQueueItem) -> VideoRouteTarget {
         let base = item.playlistRouteTarget
         let resolvedPortrait = base.preview.isPortraitHint ?? item.isPortraitHint
         let resolvedAspect = base.preview.aspectRatioHint ?? item.aspectRatioHint
@@ -282,7 +216,127 @@ extension VideoDetailView {
         )
     }
 
+    fileprivate func activate(
+        base: VideoRouteTarget,
+        coordinator: AppCoordinator,
+        position: PlayerRoutePosition?,
+        settlesNavigationAdmission: Bool,
+        applyTarget: (VideoRouteTarget) -> Void,
+        initializeFeed: (Int?) -> Void,
+        didActivate: () async -> Void
+    ) async {
+        func isActive() -> Bool {
+            hostActive && coordinator.isActivePlayerRoute(.video(base.videoID), position: position)
+        }
+        defer {
+            if settlesNavigationAdmission {
+                if isActive() {
+                    coordinator.settleVideoNavigation(base.videoID)
+                } else {
+                    coordinator.cancelVideoNavigation(base.videoID)
+                }
+            }
+        }
+        var target: VideoRouteTarget { activePlaylistTarget ?? base }
+        guard !Task.isCancelled else { return }
+        guard isActive() else {
+            PlayerLog.log("[Navigation] historical VOD route activation ignored")
+            return
+        }
+        let lease = claimPlayback()
+        let player = PlayerViewModel.shared
+        var livePreferredCid: Int?
+        if player.isCurrentOwner(lease),
+           player.mode == .vod,
+           player.currentSource == .ugc,
+           let liveAid = player.currentAid,
+           liveAid > 0,
+           player.currentURL != nil,
+           !player.currentPlaybackTerminalState.isTerminal,
+           player.error == nil,
+           player.unavailability == nil,
+           !player.terminalOpenFailure {
+            let liveCid = player.currentCid
+            if viewModel.videoInfo?.aid != liveAid {
+                let resolved = livePlayerRouteTarget(forAid: liveAid, cid: liveCid)
+                if resolved.target.videoID != target.videoID {
+                    applyTarget(resolved.target)
+                }
+                livePreferredCid = resolved.preferredCid
+            } else if let liveCid, liveCid > 0 {
+                livePreferredCid = liveCid
+            }
+        } else if let activeQueue = player.activePlaylistQueue,
+                  let activeItem = activeQueue.currentItem,
+                  player.currentAid == activeItem.aid,
+                  activeItem.originScreenRoute != .video(target.videoID) {
+            applyTarget(inlinePlaylistTarget(for: activeItem))
+        }
+        let requestedID = target.videoID
+        let preferredCid: Int? = livePreferredCid ?? {
+            guard let queue = player.playbackQueue,
+                  let activeItem = queue.currentItem,
+                  activeItem.originScreenRoute == .video(requestedID) else { return nil }
+            return activeItem.preferredCid(in: queue)
+        }()
+        initializeFeed(preferredCid)
+        _ = await viewModel.load(
+            id: requestedID,
+            preferredCid: preferredCid,
+            owner: screenOwner,
+            lease: lease,
+            initialAspectRatioHint: target.preview.aspectRatioHint
+        )
+        guard !Task.isCancelled, isActive(), target.videoID == requestedID,
+              viewModel.playerLease == lease, player.isCurrentOwner(lease) else { return }
+        PlaylistQueueLauncher.shared.adoptLoadedFirstVideoIfArmed(
+            videoInfo: viewModel.videoInfo,
+            currentCid: viewModel.currentCid,
+            lease: lease,
+            player: player
+        )
+        immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
+        immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
+        await didActivate()
+    }
+}
+
+@MainActor
+extension VideoDetailView {
+
+    func installPlaylistSelectionHandlerIfNeeded() {
+        guard isActiveVideoRoute,
+              let lease = viewModel.playerLease,
+              player.isCurrentOwner(lease),
+              hasOwnedVideoDetailQueue else {
+            return
+        }
+        player.liveQueueItemSelectionHandler = { item in
+            guard isActiveVideoRoute,
+                  viewModel.playerLease == lease,
+                  player.isCurrentOwner(lease),
+                  hasOwnedVideoDetailQueue,
+                  !player.isMiniPlayerActive else {
+                return false
+            }
+            switchToPlaylistItemInline(item, lease: lease)
+            return true
+        }
+    }
+
+    func clearPlaylistSelectionHandlerIfOwned() {
+        guard let lease = viewModel.playerLease, player.isCurrentOwner(lease) else { return }
+        player.liveQueueItemSelectionHandler = nil
+    }
+
+
+    private func canApplyPlaybackUpdate(_ id: VideoID, lease: PlayerOwnerLease) -> Bool {
+        !Task.isCancelled && isActiveVideoRoute && videoID == id
+            && viewModel.playerLease == lease && player.isCurrentOwner(lease)
+    }
+
     func switchToPlaylistItemInline(_ item: PlaybackQueueItem, lease: PlayerOwnerLease) {
+        guard canApplyPlaybackUpdate(videoID, lease: lease) else { return }
         if let info = viewModel.videoInfo, info.aid == item.aid {
             if item.cid == viewModel.currentCid {
                 if player.playbackTerminalState == .ended {
@@ -293,9 +347,13 @@ extension VideoDetailView {
                 return
             }
             if let targetPage = info.pages?.first(where: { $0.cid == item.cid }) {
+                let requestedID = videoID
                 Task { @MainActor in
+                    guard canApplyPlaybackUpdate(requestedID, lease: lease) else { return }
                     viewModel.showToast(String(localized: "Playing P\(targetPage.page)…"), style: .progress)
                     await viewModel.switchPage(targetPage)
+                    guard canApplyPlaybackUpdate(requestedID, lease: lease),
+                          viewModel.currentCid == targetPage.cid else { return }
                     installPlaylistSelectionHandlerIfNeeded()
                     syncPortraitFullscreenContext()
                     syncImmersiveEpisodeNavigationCallbacks()
@@ -304,24 +362,18 @@ extension VideoDetailView {
             }
         }
 
-        dismissVideoScopedSheetsForInlineSwitch()
-        composer.collapse(motion: motion)
-        replyPresentation.cancelPendingAction()
-        replyPresentation.isPresented = false
-        showThread = nil
-        composer.replyCommentSource = nil
-        replyPresentation.anchors.sourceProvider = nil
+        lifecycle.prepareForInlineSwitch()
 
-        let nextTarget = inlinePlaylistTarget(for: item)
+        let nextTarget = lifecycle.inlinePlaylistTarget(for: item)
         let preferredCid = item.preferredCid(in: player.playbackQueue)
-        userCollapsedImmersiveVideoID = nil
+        lifecycle.userCollapsedImmersiveVideoID = nil
         applyActiveInlineTarget(nextTarget)
         resetCompactInlineScrollToTopForNewVideo()
-        immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
+        lifecycle.immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
         syncImmersiveViewportReducerMetrics()
         syncPortraitFullscreenContext()
         Task { @MainActor in
-            guard isActiveVideoRoute, player.isCurrentOwner(lease) else { return }
+            guard canApplyPlaybackUpdate(nextTarget.videoID, lease: lease) else { return }
             _ = await viewModel.load(
                 id: nextTarget.videoID,
                 preferredCid: preferredCid,
@@ -329,14 +381,12 @@ extension VideoDetailView {
                 lease: lease,
                 initialAspectRatioHint: nextTarget.preview.aspectRatioHint
             )
-            guard isActiveVideoRoute,
-                  player.isCurrentOwner(lease),
-                  videoID == nextTarget.videoID else { return }
+            guard canApplyPlaybackUpdate(nextTarget.videoID, lease: lease) else { return }
             installPlaylistSelectionHandlerIfNeeded()
             syncInlinePortraitImmersiveBinding()
             syncPortraitFullscreenContext()
             syncImmersiveEpisodeNavigationCallbacks()
-            immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
+            lifecycle.immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
             syncImmersiveViewportReducerMetrics()
             prewarmAdjacentImmersiveCovers()
         }
@@ -356,9 +406,14 @@ extension VideoDetailView {
             season: season
         ) {
         case .switchPart(let page):
+            guard let lease = viewModel.playerLease else { return }
+            let requestedID = videoID
             Task { @MainActor in
+                guard canApplyPlaybackUpdate(requestedID, lease: lease) else { return }
                 viewModel.showToast(String(localized: "Playing P\(page.page)…"), style: .progress)
                 await viewModel.switchPage(page)
+                guard canApplyPlaybackUpdate(requestedID, lease: lease),
+                      viewModel.currentCid == page.cid else { return }
                 installPlaylistSelectionHandlerIfNeeded()
                 syncPortraitFullscreenContext()
                 syncImmersiveEpisodeNavigationCallbacks()
@@ -379,17 +434,11 @@ extension VideoDetailView {
             if player.activePlaylistQueue == nil {
                 PlaylistQueueLauncher.shared.cancel()
             }
-            dismissVideoScopedSheetsForInlineSwitch()
-            composer.collapse(motion: motion)
-            replyPresentation.cancelPendingAction()
-            replyPresentation.isPresented = false
-            showThread = nil
-            composer.replyCommentSource = nil
-            replyPresentation.anchors.sourceProvider = nil
+            lifecycle.prepareForInlineSwitch()
 
-            isRouteTransitionSettled = true
-            userCollapsedImmersiveVideoID = nil
-            if isPortraitImmersiveStageActive {
+            lifecycle.isRouteTransitionSettled = true
+            lifecycle.userCollapsedImmersiveVideoID = nil
+            if lifecycle.isPortraitImmersiveStageActive {
                 applyActiveInlineTarget(nextTarget)
                 resetCompactInlineScrollToTopForNewVideo()
             } else {
@@ -405,9 +454,9 @@ extension VideoDetailView {
                 player.setPlaybackQueue(synced, liveNavigationHandler: player.liveQueueNavigationHandler)
             }
             if player.activePlaylistQueue != nil {
-                immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
+                lifecycle.immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
             } else {
-                immersiveFeedSession.reset(
+                lifecycle.immersiveFeedSession.reset(
                     initialTarget: nextTarget,
                     preferredCid: preferredCid,
                     activeQueue: nil
@@ -417,7 +466,7 @@ extension VideoDetailView {
             syncPortraitFullscreenContext()
 
             Task { @MainActor in
-                guard isActiveVideoRoute, player.isCurrentOwner(lease) else { return }
+                guard canApplyPlaybackUpdate(nextTarget.videoID, lease: lease) else { return }
                 _ = await viewModel.load(
                     id: nextTarget.videoID,
                     preferredCid: preferredCid,
@@ -425,9 +474,7 @@ extension VideoDetailView {
                     lease: lease,
                     initialAspectRatioHint: nextTarget.preview.aspectRatioHint
                 )
-                guard isActiveVideoRoute,
-                      player.isCurrentOwner(lease),
-                      videoID == nextTarget.videoID else { return }
+                guard canApplyPlaybackUpdate(nextTarget.videoID, lease: lease) else { return }
                 let resolvedCid = viewModel.currentCid ?? episode.cid
                 if let synced = UGCSeasonInlineSelectionPolicy.syncedSeasonQueue(
                     existingQueue: player.playbackQueue,
@@ -444,8 +491,8 @@ extension VideoDetailView {
                 syncInlinePortraitImmersiveBinding()
                 syncPortraitFullscreenContext()
                 syncImmersiveEpisodeNavigationCallbacks()
-                immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
-                immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
+                lifecycle.immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
+                lifecycle.immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
                 syncImmersiveViewportReducerMetrics()
                 prewarmAdjacentImmersiveCovers()
             }
@@ -467,7 +514,7 @@ extension VideoDetailView {
             return
         }
         installPlaylistSelectionHandlerIfNeeded()
-        immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
+        lifecycle.immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
         syncImmersiveViewportReducerMetrics()
 
         let liveCid = player.currentCid
@@ -481,25 +528,19 @@ extension VideoDetailView {
             return
         }
 
-        let resolved = livePlayerRouteTarget(forAid: liveAid, cid: liveCid)
+        let resolved = lifecycle.livePlayerRouteTarget(forAid: liveAid, cid: liveCid)
         if viewModel.isLoading, videoID == resolved.target.videoID {
             return
         }
 
-        dismissVideoScopedSheetsForInlineSwitch()
-        composer.collapse(motion: motion)
-        replyPresentation.cancelPendingAction()
-        replyPresentation.isPresented = false
-        showThread = nil
-        composer.replyCommentSource = nil
-        replyPresentation.anchors.sourceProvider = nil
+        lifecycle.prepareForInlineSwitch()
 
-        userCollapsedImmersiveVideoID = nil
+        lifecycle.userCollapsedImmersiveVideoID = nil
         applyActiveInlineTarget(resolved.target)
         resetCompactInlineScrollToTopForNewVideo()
         syncPortraitFullscreenContext()
         Task { @MainActor in
-            guard isActiveVideoRoute, player.isCurrentOwner(lease) else { return }
+            guard canApplyPlaybackUpdate(resolved.target.videoID, lease: lease) else { return }
             _ = await viewModel.load(
                 id: resolved.target.videoID,
                 preferredCid: resolved.preferredCid,
@@ -507,14 +548,12 @@ extension VideoDetailView {
                 lease: lease,
                 initialAspectRatioHint: resolved.target.preview.aspectRatioHint
             )
-            guard isActiveVideoRoute,
-                  player.isCurrentOwner(lease),
-                  videoID == resolved.target.videoID else { return }
+            guard canApplyPlaybackUpdate(resolved.target.videoID, lease: lease) else { return }
             installPlaylistSelectionHandlerIfNeeded()
             syncInlinePortraitImmersiveBinding()
             syncPortraitFullscreenContext()
             syncImmersiveEpisodeNavigationCallbacks()
-            immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
+            lifecycle.immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
             syncImmersiveViewportReducerMetrics()
             prewarmAdjacentImmersiveCovers()
         }
@@ -524,16 +563,17 @@ extension VideoDetailView {
         let model = viewModel
         let requestedID = videoID
         let sourceGeneration = model.commentSourceGeneration
-        guard isActiveVideoRoute,
+        guard !Task.isCancelled, isActiveVideoRoute,
               let request = coordinator.pendingCommentNavigation,
               request.anchor.videoID == requestedID,
               model.videoInfo != nil else { return }
 
         while model.commentsAwaitingInitialResponse,
+              coordinator.pendingCommentNavigation == request,
               viewModel === model, videoID == requestedID,
               model.commentSourceGeneration == sourceGeneration,
               isActiveVideoRoute, !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(50))
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
         }
         guard !Task.isCancelled, isActiveVideoRoute, viewModel === model,
               videoID == requestedID, model.commentSourceGeneration == sourceGeneration,
@@ -541,60 +581,58 @@ extension VideoDetailView {
               coordinator.consumeCommentNavigation(request, for: requestedID) else { return }
 
         openComments()
+        let session = lifecycle.commentLinkLifetime.capture()
         let anchor = request.anchor
         let rootRpid = anchor.rootRpid ?? anchor.rpid
         let showedLocatingToast = !model.comments.contains(where: { $0.rpid == rootRpid })
         if showedLocatingToast {
             model.showToast(String(localized: "Locating comment…"), style: .progress)
         }
+        let locatingID = showedLocatingToast ? model.toast?.id : nil
         let location = await model.locateComment(rpid: rootRpid)
-        guard !Task.isCancelled, isActiveVideoRoute, viewModel === model,
+        if let locatingID, model.toast?.id == locatingID { model.toast = nil }
+        guard !Task.isCancelled, session.isCurrent(), isActiveVideoRoute, viewModel === model,
               videoID == requestedID, model.commentSourceGeneration == sourceGeneration,
               model.hasCommentSource(for: requestedID),
-              model.isCurrentCommentLocation(location) else {
-            if showedLocatingToast, model.toast?.style == .progress { model.toast = nil }
-            return
-        }
+              model.isCurrentCommentLocation(location) else { return }
         guard case .found(let intent) = location,
               let root = model.comments.first(where: { $0.rpid == rootRpid }) else {
             model.showToast(String(localized: "Comment is unavailable"), style: .error)
             return
         }
-        if showedLocatingToast, model.toast?.style == .progress { model.toast = nil }
         if anchor.isNestedReply {
             openCommentThread(CommentThreadTarget(
                 oid: intent.receipt.source.aid, type: 1, root: root, highlightRpid: anchor.rpid
             ))
         } else {
-            commentTargetRpid = anchor.rpid
+            lifecycle.commentTargetRpid = anchor.rpid
         }
     }
 
     func resetCompactInlineScrollToTopForNewVideo() {
-        suppressCompactScrollWritebackUntil = CACurrentMediaTime() + 0.35
-        pageOffsetStore.offsets[0] = 0
+        lifecycle.suppressCompactScrollWritebackUntil = CACurrentMediaTime() + 0.35
+        lifecycle.pageOffsetStore.offsets[0] = 0
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
-            inlineScrollOffset = 0
-            detailScrollToTopTick &+= 1
+            lifecycle.inlineScrollOffset = 0
+            lifecycle.detailScrollToTopTick &+= 1
         }
     }
 
     func handleCompactDetailScroll(_ rawOffset: CGFloat) {
+        guard isActiveVideoRoute, !isWideLayout, !isKeyboardDocked else { return }
         let offset = rawOffset.isFinite ? rawOffset : 0
-        if CACurrentMediaTime() < suppressCompactScrollWritebackUntil {
+        if CACurrentMediaTime() < lifecycle.suppressCompactScrollWritebackUntil {
             if abs(offset) <= 2 {
-                suppressCompactScrollWritebackUntil = 0
+                lifecycle.suppressCompactScrollWritebackUntil = 0
             } else {
                 return
             }
         }
         recordPageOffsets([0: offset])
-        guard isActiveVideoRoute,
-              !isWideLayout,
-              !isPortraitImmersiveStageActive,
-              !commentPresentation.isPresented,
+        guard !lifecycle.isPortraitImmersiveStageActive,
+              !lifecycle.commentPresentation.isPresented,
               !player.isFullscreenPresentationActive else { return }
         syncInlineScrollOffset(from: offset)
     }
@@ -610,35 +648,35 @@ extension VideoDetailView {
             let clamped = max(-maxTravel, min(0, offset))
             target = (clamped * 2).rounded() / 2
         }
-        if abs(inlineScrollOffset - target) >= 0.5 || (target == 0 && inlineScrollOffset != 0) {
-            inlineScrollOffset = target
+        if abs(lifecycle.inlineScrollOffset - target) >= 0.5 || (target == 0 && lifecycle.inlineScrollOffset != 0) {
+            lifecycle.inlineScrollOffset = target
         }
     }
 
     func syncInlineScrollOffsetAfterAspectChange() {
         guard isActiveVideoRoute,
               !isWideLayout,
-              !isPortraitImmersiveStageActive,
-              !commentPresentation.isPresented,
+              !lifecycle.isPortraitImmersiveStageActive,
+              !lifecycle.commentPresentation.isPresented,
               !player.isFullscreenPresentationActive,
-              CACurrentMediaTime() >= suppressCompactScrollWritebackUntil else { return }
-        syncInlineScrollOffset(from: pageOffsetStore.offsets[0] ?? 0)
+              CACurrentMediaTime() >= lifecycle.suppressCompactScrollWritebackUntil else { return }
+        syncInlineScrollOffset(from: lifecycle.pageOffsetStore.offsets[0] ?? 0)
     }
 
     func recordPageOffsets(_ offsets: [Int: CGFloat]) {
-        pageOffsetStore.offsets.merge(offsets) { _, new in new }
-        if commentPresentation.isPresented {
+        lifecycle.pageOffsetStore.offsets.merge(offsets) { _, new in new }
+        if lifecycle.commentPresentation.isPresented {
             updatePlayerCondensation()
         }
     }
 
     func updatePlayerCondensation() {
         guard !isWideLayout,
-              !isPortraitImmersiveStageActive,
+              !lifecycle.isPortraitImmersiveStageActive,
               !player.isFullscreenPresentationActive,
               player.ownerKey == screenOwner else { return }
 
-        if commentPresentation.isPresented {
+        if lifecycle.commentPresentation.isPresented {
             guard !player.inlineCondensed else { return }
             let compact = compactBaseWidth / (16.0 / 9.0)
             guard expandedInlineVideoHeight > compact + 1 else { return }
@@ -653,14 +691,12 @@ extension VideoDetailView {
     }
 
     func updateImmersiveViewportSize(_ size: CGSize) {
+        guard isActiveVideoRoute, !isWideLayout else { return }
         guard size.width.isFinite, size.height.isFinite, size.width > 1, size.height > 1 else { return }
         if DeviceCapability.supportsOrientationLock, player.isFullscreenPresentationActive { return }
-        if player.fullscreenDanmakuComposerPresented || containerMetrics.isKeyboardDocked { return }
-        let windowHeight = WindowMetricsFallback.currentBounds.height
-        if windowHeight > 1, size.height < windowHeight * 0.78 { return }
-        let rounded = CGSize(width: size.width.rounded(), height: size.height.rounded())
-        if immersiveViewportSize != rounded {
-            immersiveViewportSize = rounded
+        if player.fullscreenDanmakuComposerPresented || lifecycle.containerMetrics.isKeyboardDocked { return }
+        if lifecycle.immersiveViewportSize != size {
+            lifecycle.immersiveViewportSize = size
         }
         syncImmersiveViewportReducerMetrics()
     }
@@ -668,28 +704,28 @@ extension VideoDetailView {
     func syncImmersiveViewportReducerMetrics() {
         let stageSize = immersiveStageSize
         guard stageSize.width > 1, stageSize.height > 1 else { return }
-        var next = immersiveFeedSession.reducer
+        var next = lifecycle.immersiveFeedSession.reducer
         next.updateContainerHeight(stageSize.height)
         next.noteCoverResolution(width: stageSize.width, height: stageSize.height)
-        immersiveFeedSession.reducer = next
-        if immersiveDragOffsetBox.y != next.offset {
-            immersiveDragOffsetBox.y = next.offset
+        lifecycle.immersiveFeedSession.reducer = next
+        if lifecycle.immersiveDragOffsetBox.y != next.offset {
+            lifecycle.immersiveDragOffsetBox.y = next.offset
         }
     }
 
     func ensureImmersiveFeedSessionInitialized(preferredCid: Int? = nil) {
-        if !hasInitializedImmersiveSession || immersiveFeedSession.entries.isEmpty {
-            hasInitializedImmersiveSession = true
-            immersiveFeedSession.reset(
+        if !lifecycle.hasInitializedImmersiveSession || lifecycle.immersiveFeedSession.entries.isEmpty {
+            lifecycle.hasInitializedImmersiveSession = true
+            lifecycle.immersiveFeedSession.reset(
                 initialTarget: activeTarget,
                 preferredCid: preferredCid ?? viewModel.currentCid,
                 activeQueue: player.activePlaylistQueue
             )
             if !viewModel.relatedVideos.isEmpty {
-                immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
+                lifecycle.immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
             }
         } else {
-            immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
+            lifecycle.immersiveFeedSession.syncPlaybackQueue(player.activePlaylistQueue)
         }
         syncImmersiveViewportReducerMetrics()
     }
@@ -697,37 +733,69 @@ extension VideoDetailView {
     func syncImmersiveFeedSessionForEntry() {
         ensureImmersiveFeedSessionInitialized(preferredCid: viewModel.currentCid)
         if !viewModel.relatedVideos.isEmpty {
-            immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
+            lifecycle.immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
         }
         syncImmersiveViewportReducerMetrics()
         prewarmAdjacentImmersiveCovers()
     }
 
     func triggerImmersiveRefillIfNeeded(forceSmallPool: Bool = false) {
-        guard isActiveVideoRoute, !immersiveFeedSession.isBackedByPlaybackQueue else { return }
+        guard !Task.isCancelled, isActiveVideoRoute,
+              !lifecycle.immersiveFeedSession.isBackedByPlaybackQueue,
+              let lease = viewModel.playerLease, player.isCurrentOwner(lease) else { return }
         let shouldRefill = forceSmallPool
-            ? immersiveFeedSession.entries.count <= 2
-            : immersiveFeedSession.shouldRefillRecommendations()
+            ? lifecycle.immersiveFeedSession.entries.count <= 2
+            : lifecycle.immersiveFeedSession.shouldRefillRecommendations()
         guard shouldRefill else { return }
-        Task { @MainActor in
-            await immersiveFeedSession.refillRecommendationsIfNeeded()
-            prewarmAdjacentImmersiveCovers()
+        Task { @MainActor [weak lifecycle, coordinator, routePosition, routeVideoID, videoID] in
+            await lifecycle?.refillAndPrewarm(
+                coordinator: coordinator, position: routePosition, base: routeVideoID,
+                requestedID: videoID, lease: lease
+            )
         }
     }
 
     func prewarmAdjacentImmersiveCovers() {
-        let budget = immersiveFeedSession.reducer.coverResolutionBudget
+        guard !Task.isCancelled, isActiveVideoRoute else { return }
+        lifecycle.prewarmAdjacentImmersiveCovers()
+    }
+}
+
+extension VideoRouteLifecycle {
+    fileprivate func refillAndPrewarm(
+        coordinator: AppCoordinator, position: PlayerRoutePosition?, base: VideoID,
+        requestedID: VideoID, lease: PlayerOwnerLease
+    ) async {
+        func isCurrent() -> Bool {
+            !Task.isCancelled && coordinator.isActivePlayerRoute(.video(base), position: position)
+                && (activePlaylistTarget?.videoID ?? base) == requestedID
+                && viewModel.playerLease == lease && PlayerViewModel.shared.isCurrentOwner(lease)
+        }
+        guard isCurrent() else { return }
+        if !immersiveFeedSession.isBackedByPlaybackQueue {
+            await immersiveFeedSession.refillRecommendationsIfNeeded()
+            guard isCurrent() else { return }
+        }
+        prewarmAdjacentImmersiveCovers()
+    }
+
+    fileprivate func prewarmAdjacentImmersiveCovers() {
+        let reducer = immersiveFeedSession.reducer
+        let budget = reducer.coverResolutionBudget
         guard budget.width > 1, budget.height > 1 else { return }
+        let entries = [reducer.nextIndex, reducer.previousIndex].compactMap { index in
+            index.flatMap { immersiveFeedSession.entry(at: $0) }
+        }
+        guard !entries.isEmpty else { return }
+        prewarmCovers(entries, budget: budget)
+    }
+
+    private func prewarmCovers(_ entries: [PortraitImmersiveEntry], budget: CGSize) {
         let scale = AppWindowMetrics.current?.windowScene?.screen.scale ?? 3
         let requestBox = ImagePipelinePolicy.quantizedRequestBox(
             CGSize(width: budget.width.rounded(), height: budget.height.rounded())
         )
-        let candidateIndices = [
-            immersiveFeedSession.reducer.nextIndex,
-            immersiveFeedSession.reducer.previousIndex,
-        ].compactMap { $0 }
-        let urls: [URL] = candidateIndices.compactMap { index in
-            guard let entry = immersiveFeedSession.entry(at: index) else { return nil }
+        let urls: [URL] = entries.compactMap { entry in
             let prefersPortrait: Bool = if let aspect = entry.target.preview.aspectRatioHint {
                 aspect < 0.95
             } else {
@@ -754,6 +822,10 @@ extension VideoDetailView {
         ).start()
     }
 
+}
+
+@MainActor
+extension VideoDetailView {
     func syncInlinePortraitImmersiveBinding() {
         guard isActiveVideoRoute,
               let lease = viewModel.playerLease,
@@ -786,39 +858,39 @@ extension VideoDetailView {
             return false
         }
         if target {
-            guard !isPortraitImmersiveStageActive else { return true }
-            if commentPresentation.isPresented {
+            guard !lifecycle.isPortraitImmersiveStageActive else { return true }
+            if lifecycle.commentPresentation.isPresented {
                 closeComments()
             }
-            userCollapsedImmersiveVideoID = nil
-            immersiveDragOffsetBox.y = 0
+            lifecycle.userCollapsedImmersiveVideoID = nil
+            lifecycle.immersiveDragOffsetBox.y = 0
             player.portraitPureViewEnabled = false
             syncImmersiveFeedSessionForEntry()
             withAnimation(motion.animation(normal: .spring(duration: 0.32, bounce: 0.04))) {
-                isPortraitImmersiveStageActive = true
+                lifecycle.isPortraitImmersiveStageActive = true
                 player.isInlinePortraitImmersiveActive = true
             }
             syncPortraitFullscreenContext()
             triggerImmersiveRefillIfNeeded(forceSmallPool: true)
             return true
         } else {
-            guard isPortraitImmersiveStageActive else { return false }
+            guard lifecycle.isPortraitImmersiveStageActive else { return false }
             collapseFromPortraitImmersiveStage()
             return true
         }
     }
 
     func collapseFromPortraitImmersiveStage() {
-        userCollapsedImmersiveVideoID = videoID
+        lifecycle.userCollapsedImmersiveVideoID = videoID
         player.portraitPureViewEnabled = false
-        immersiveDragOffsetBox.y = 0
+        lifecycle.immersiveDragOffsetBox.y = 0
         let ownsPlayer: Bool = if let lease = viewModel.playerLease {
             player.isCurrentOwner(lease)
         } else {
             false
         }
         withAnimation(motion.animation(normal: .spring(duration: 0.32, bounce: 0.04))) {
-            isPortraitImmersiveStageActive = false
+            lifecycle.isPortraitImmersiveStageActive = false
             if ownsPlayer {
                 player.isInlinePortraitImmersiveActive = false
             }
@@ -827,12 +899,12 @@ extension VideoDetailView {
     }
 
     func collapseToInlineCommentsFromImmersiveStage() {
-        userCollapsedImmersiveVideoID = videoID
+        lifecycle.userCollapsedImmersiveVideoID = videoID
         player.portraitPureViewEnabled = false
-        immersiveDragOffsetBox.y = 0
-        suppressCompactScrollWritebackUntil = 0
-        inlineScrollOffset = 0
-        pageOffsetStore.offsets[0] = 0
+        lifecycle.immersiveDragOffsetBox.y = 0
+        lifecycle.suppressCompactScrollWritebackUntil = 0
+        lifecycle.inlineScrollOffset = 0
+        lifecycle.pageOffsetStore.offsets[0] = 0
         let ownsPlayer: Bool = if let lease = viewModel.playerLease {
             player.isCurrentOwner(lease)
         } else {
@@ -841,7 +913,7 @@ extension VideoDetailView {
         let compact = compactBaseWidth / (16.0 / 9.0)
         let shouldCondense = !isWideLayout && expandedInlineVideoHeight > compact + 1
         withAnimation(motion.animation(normal: .spring(duration: 0.32, bounce: 0.04))) {
-            isPortraitImmersiveStageActive = false
+            lifecycle.isPortraitImmersiveStageActive = false
             if ownsPlayer {
                 player.isInlinePortraitImmersiveActive = false
                 if shouldCondense {
@@ -856,51 +928,69 @@ extension VideoDetailView {
     func beginImmersivePagingDrag() -> Bool {
         guard immersivePagingNeighboursReachable else { return false }
         syncImmersiveViewportReducerMetrics()
-        var next = immersiveFeedSession.reducer
+        var next = lifecycle.immersiveFeedSession.reducer
         let began = next.beginDrag()
-        immersiveFeedSession.reducer = next
+        lifecycle.immersiveFeedSession.reducer = next
         if began {
-            immersiveDragOffsetBox.y = next.offset
+            lifecycle.immersiveDragOffsetBox.y = next.offset
         }
         return began
     }
 
     func updateImmersivePagingDrag(_ translation: CGFloat) {
-        immersiveDragOffsetBox.y = immersiveFeedSession.reducer.dragOffset(for: translation)
+        let offset = lifecycle.immersiveFeedSession.reducer.dragOffset(for: translation)
+        lifecycle.immersiveDragOffsetBox.y = offset
+        UIView.performWithoutAnimation {
+            lifecycle.pagingStage?.positionPages(offset: offset, immersive: true)
+        }
     }
 
     func endImmersivePagingDrag(_ translation: CGFloat, _ predicted: CGFloat) {
-        var next = immersiveFeedSession.reducer
+        var next = lifecycle.immersiveFeedSession.reducer
         guard let settlement = next.endDrag(
             translation: translation,
             predictedEndTranslation: predicted
         ) else { return }
-        motion.settle(normal: .snappy(duration: 0.24)) {
-            immersiveFeedSession.reducer = next
-            immersiveDragOffsetBox.y = next.offset
-        } completion: {
-            completeImmersivePagingSettlement(settlement.token)
-        }
+        settleImmersivePaging(next, token: settlement.token, duration: 0.24)
     }
 
     func cancelImmersivePagingDrag() {
-        var next = immersiveFeedSession.reducer
+        var next = lifecycle.immersiveFeedSession.reducer
         guard let settlement = next.cancelDrag() else { return }
-        motion.settle(normal: .snappy(duration: 0.2)) {
-            immersiveFeedSession.reducer = next
-            immersiveDragOffsetBox.y = next.offset
-        } completion: {
-            completeImmersivePagingSettlement(settlement.token)
+        settleImmersivePaging(next, token: settlement.token, duration: 0.2)
+    }
+
+    private func settleImmersivePaging(_ next: PortraitPagingReducer, token: PortraitPagingToken,
+                                       duration: TimeInterval) {
+        lifecycle.immersiveFeedSession.reducer = next
+        lifecycle.immersiveDragOffsetBox.y = next.offset
+        guard let stage = lifecycle.pagingStage, stage.viewIfLoaded?.window != nil, !motion.reducesGeometry else {
+            completeImmersivePagingSettlement(token)
+            lifecycle.pagingStage?.positionPages(offset: lifecycle.immersiveFeedSession.reducer.offset,
+                                                  immersive: rendersFullBleedImmersiveStage)
+            return
+        }
+        UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: 0.95, initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            stage.positionPages(offset: next.offset, immersive: true)
+        } completion: { [weak stage] _ in
+            guard let stage, lifecycle.pagingStage === stage,
+                  lifecycle.immersiveFeedSession.reducer.settlement(for: token) != nil else { return }
+            completeImmersivePagingSettlement(token)
+            UIView.performWithoutAnimation {
+                stage.positionPages(offset: lifecycle.immersiveFeedSession.reducer.offset,
+                                    immersive: rendersFullBleedImmersiveStage)
+            }
         }
     }
 
     func completeImmersivePagingSettlement(_ token: PortraitPagingToken) {
         let switched = PortraitPagingSettlementDispatcher.complete(
             token: token,
-            getReducer: { immersiveFeedSession.reducer },
-            setReducer: { immersiveFeedSession.reducer = $0 },
+            getReducer: { lifecycle.immersiveFeedSession.reducer },
+            setReducer: { lifecycle.immersiveFeedSession.reducer = $0 },
             itemIDAtIndex: { index in
-                immersiveFeedSession.entry(at: index)
+                lifecycle.immersiveFeedSession.entry(at: index)
             },
             handoff: {
                 guard isActiveVideoRoute,
@@ -916,19 +1006,20 @@ extension VideoDetailView {
                 tx.disablesAnimations = true
                 withTransaction(tx) {
                     player.portraitPureViewEnabled = false
-                    activePlaylistTarget = entry.target
-                    immersiveDragOffsetBox.y = 0
+                    lifecycle.activePlaylistTarget = entry.target
+                    lifecycle.immersiveDragOffsetBox.y = 0
                 }
                 activateImmersivePagedEntry(entry)
             }
         )
         if !switched {
-            immersiveDragOffsetBox.y = immersiveFeedSession.reducer.offset
+            lifecycle.immersiveDragOffsetBox.y = lifecycle.immersiveFeedSession.reducer.offset
         }
     }
 
     func activateImmersivePagedEntry(_ entry: PortraitImmersiveEntry) {
-        if immersiveFeedSession.isBackedByPlaybackQueue, let qid = entry.queueItemID {
+        guard !Task.isCancelled, isActiveVideoRoute else { return }
+        if lifecycle.immersiveFeedSession.isBackedByPlaybackQueue, let qid = entry.queueItemID {
             installPlaylistSelectionHandlerIfNeeded()
             if player.jumpToPlaylistItem(id: qid) {
                 prewarmAdjacentImmersiveCovers()
@@ -936,31 +1027,22 @@ extension VideoDetailView {
             }
         }
 
-        dismissVideoScopedSheetsForInlineSwitch()
-        composer.collapse(motion: motion)
-        replyPresentation.cancelPendingAction()
-        replyPresentation.isPresented = false
-        showThread = nil
-        composer.replyCommentSource = nil
-        replyPresentation.anchors.sourceProvider = nil
+        lifecycle.prepareForInlineSwitch()
 
         applyActiveInlineTarget(entry.target)
-        userCollapsedImmersiveVideoID = nil
-        isRouteTransitionSettled = true
+        lifecycle.userCollapsedImmersiveVideoID = nil
+        lifecycle.isRouteTransitionSettled = true
         resetCompactInlineScrollToTopForNewVideo()
         syncPortraitFullscreenContext()
 
+        guard let lease = claimPlayerLeaseIfNeeded() else { return }
         Task { @MainActor in
-            await loadImmersivePagedEntry(entry)
-            await immersiveFeedSession.refillRecommendationsIfNeeded()
-            prewarmAdjacentImmersiveCovers()
+            await loadImmersivePagedEntry(entry, lease: lease)
         }
     }
 
-    func loadImmersivePagedEntry(_ entry: PortraitImmersiveEntry) async {
-        guard isActiveVideoRoute,
-              let lease = claimPlayerLeaseIfNeeded(),
-              player.isCurrentOwner(lease) else { return }
+    private func loadImmersivePagedEntry(_ entry: PortraitImmersiveEntry, lease: PlayerOwnerLease) async {
+        guard canApplyPlaybackUpdate(entry.target.videoID, lease: lease) else { return }
         _ = await viewModel.load(
             id: entry.target.videoID,
             preferredCid: entry.preferredCid,
@@ -968,30 +1050,31 @@ extension VideoDetailView {
             lease: lease,
             initialAspectRatioHint: entry.target.preview.aspectRatioHint
         )
-        guard isActiveVideoRoute,
-              player.isCurrentOwner(lease),
-              videoID == entry.target.videoID else { return }
+        guard canApplyPlaybackUpdate(entry.target.videoID, lease: lease) else { return }
         installPlaylistSelectionHandlerIfNeeded()
         syncInlinePortraitImmersiveBinding()
         syncPortraitFullscreenContext()
         syncImmersiveEpisodeNavigationCallbacks()
-        immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
-        prewarmAdjacentImmersiveCovers()
+        lifecycle.immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
+        await lifecycle.refillAndPrewarm(
+            coordinator: coordinator, position: routePosition, base: routeVideoID,
+            requestedID: entry.target.videoID, lease: lease
+        )
     }
 
     func applyModeDPortraitFullscreenIfNeeded() {
         guard isActiveVideoRoute,
               !player.isFullscreen,
               !player.isFullscreenPresentationActive,
-              !commentPresentation.isPresented else { return }
+              !lifecycle.commentPresentation.isPresented else { return }
 
         let shouldPromote = PortraitImmersiveStagePolicy.shouldPromoteAfterMetadataLoad(
             mode: PlayerPlaybackPreferences.portraitVideoMode,
             isWideLayout: isWideLayout,
             usesCompactFraming: DeviceCapability.usesCompactPortraitVideoFraming,
-            isAlreadyImmersive: isPortraitImmersiveStageActive,
-            userCollapsedCurrentVideo: userCollapsedImmersiveVideoID == videoID,
-            userHasScrolledInline: abs(inlineScrollOffset) > 4,
+            isAlreadyImmersive: lifecycle.isPortraitImmersiveStageActive,
+            userCollapsedCurrentVideo: lifecycle.userCollapsedImmersiveVideoID == videoID,
+            userHasScrolledInline: abs(lifecycle.inlineScrollOffset) > 4,
             aspectRatio: effectiveInlineAspectRatio,
             isPortraitFallback: metadataPortraitHint || (playerShapeIsCurrent && player.isPortraitContent)
         )
@@ -1002,10 +1085,10 @@ extension VideoDetailView {
         } else if !player.portraitPropagation.hasValidVideoGeometry {
             player.isPortraitContent = true
         }
-        immersiveDragOffsetBox.y = 0
+        lifecycle.immersiveDragOffsetBox.y = 0
         syncImmersiveFeedSessionForEntry()
         withAnimation(motion.animation(normal: .spring(duration: 0.3))) {
-            isPortraitImmersiveStageActive = true
+            lifecycle.isPortraitImmersiveStageActive = true
             if let lease = viewModel.playerLease, player.isCurrentOwner(lease) {
                 player.isInlinePortraitImmersiveActive = true
             }
@@ -1065,21 +1148,15 @@ extension VideoDetailView {
         guard isActiveVideoRoute, let lease = claimPlayerLeaseIfNeeded() else { return }
 
         let resolvedTarget = resolvedRecommendedTarget(nextTarget)
-        dismissVideoScopedSheetsForInlineSwitch()
-        composer.collapse(motion: motion)
-        replyPresentation.cancelPendingAction()
-        replyPresentation.isPresented = false
-        showThread = nil
-        composer.replyCommentSource = nil
-        replyPresentation.anchors.sourceProvider = nil
+        lifecycle.prepareForInlineSwitch()
 
-        isRouteTransitionSettled = true
-        userCollapsedImmersiveVideoID = nil
+        lifecycle.isRouteTransitionSettled = true
+        lifecycle.userCollapsedImmersiveVideoID = nil
         viewModel.initialAspectRatioHint = resolvedTarget.preview.aspectRatioHint
         applyActiveInlineTarget(resolvedTarget)
         resetCompactInlineScrollToTopForNewVideo()
         player.setPlaybackQueue(nil)
-        immersiveFeedSession.reset(
+        lifecycle.immersiveFeedSession.reset(
             initialTarget: resolvedTarget,
             preferredCid: nil,
             activeQueue: nil
@@ -1088,7 +1165,7 @@ extension VideoDetailView {
         syncPortraitFullscreenContext()
 
         Task { @MainActor in
-            guard isActiveVideoRoute, player.isCurrentOwner(lease) else { return }
+            guard canApplyPlaybackUpdate(resolvedTarget.videoID, lease: lease) else { return }
             _ = await viewModel.load(
                 id: resolvedTarget.videoID,
                 preferredCid: nil,
@@ -1096,12 +1173,12 @@ extension VideoDetailView {
                 lease: lease,
                 initialAspectRatioHint: resolvedTarget.preview.aspectRatioHint
             )
-            guard isActiveVideoRoute, player.isCurrentOwner(lease) else { return }
+            guard canApplyPlaybackUpdate(resolvedTarget.videoID, lease: lease) else { return }
             installPlaylistSelectionHandlerIfNeeded()
             syncInlinePortraitImmersiveBinding()
             syncPortraitFullscreenContext()
             syncImmersiveEpisodeNavigationCallbacks()
-            immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
+            lifecycle.immersiveFeedSession.ingestRelatedVideos(viewModel.relatedVideos)
             prewarmAdjacentImmersiveCovers()
         }
     }
@@ -1170,19 +1247,23 @@ extension VideoDetailView {
             context.summaryBadgeText = nil
         }
 
+        let requestedID = videoID
         context.onBackToFeed = {
+            guard canApplyPlaybackUpdate(requestedID, lease: lease) else { return }
             if player.isFullscreen { player.exitFullscreen() }
-            coordinator.goBack()
+            dismissRoute()
         }
         context.onCollapseToDetail = {
-            if isPortraitImmersiveStageActive {
+            guard canApplyPlaybackUpdate(requestedID, lease: lease) else { return }
+            if lifecycle.isPortraitImmersiveStageActive {
                 collapseFromPortraitImmersiveStage()
             } else {
                 player.requestFullscreenTransition(target: false, source: .button)
             }
         }
         context.onSwipeUpToDetailComments = {
-            if isPortraitImmersiveStageActive {
+            guard canApplyPlaybackUpdate(requestedID, lease: lease) else { return }
+            if lifecycle.isPortraitImmersiveStageActive {
                 if viewModel.commentsClosed {
                     collapseFromPortraitImmersiveStage()
                     return
@@ -1195,10 +1276,12 @@ extension VideoDetailView {
                         player.inlineCondensed = true
                     }
                 }
+                let session = lifecycle.commentLinkLifetime.capture()
                 player.requestFullscreenTransition(target: false, source: .button)
                 Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(180))
-                    guard isActiveVideoRoute, !player.isFullscreen else { return }
+                    do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                    guard session.isCurrent(), canApplyPlaybackUpdate(requestedID, lease: lease),
+                          !player.isFullscreen else { return }
                     if !viewModel.commentsClosed {
                         openComments()
                     }
@@ -1255,68 +1338,49 @@ extension VideoDetailView {
             syncPortraitFullscreenContext()
         }
         context.onRecordShare = {
+            guard isActiveVideoRoute, viewModel.playerLease == lease, player.isCurrentOwner(lease) else { return }
             await viewModel.shareVideo()
             syncPortraitFullscreenContext()
         }
-        context.makeShareSheetView = {
-            let payload: VideoSharePayload = if let loadedInfo = viewModel.matchesLoadedVideo(videoID) ? viewModel.videoInfo : nil {
-                VideoSharePayload.from(info: loadedInfo)
-            } else {
-                VideoSharePayload(
-                    bvid: context.bvid,
-                    aid: context.aid,
-                    title: context.title,
-                    uploader: context.upName,
-                    avatarURL: context.upAvatarURL,
-                    coverURL: activeTarget.preview.coverSource.desktopURL,
-                    description: "",
-                    durationSeconds: activeTarget.preview.durationSeconds,
-                    viewCount: 0,
-                    likeCount: context.likeCount,
-                    isPortraitCover: activeTarget.preview.isPortraitHint ?? false
-                )
-            }
-            return AnyView(
-                VideoShareStudioSheet(payload: payload) {
-                    await viewModel.shareVideo()
-                    syncPortraitFullscreenContext()
-                }
-            )
-        }
+        context.sharePayload = info.map(VideoSharePayload.from(info:)) ?? VideoSharePayload(
+            bvid: context.bvid, aid: context.aid, title: context.title, uploader: context.upName,
+            avatarURL: context.upAvatarURL, coverURL: activeTarget.preview.coverSource.desktopURL,
+            description: "", durationSeconds: activeTarget.preview.durationSeconds,
+            viewCount: 0, likeCount: context.likeCount, isPortraitCover: activeTarget.preview.isPortraitHint ?? false
+        )
         context.onRequestLogin = {
             coordinator.presentLogin()
         }
-        context.makeCommentsSheetView = {
-            AnyView(makePortraitFullscreenCommentsSheet())
-        }
-        if info != nil {
-            context.makeDetailsSheetView = {
-                AnyView(makePortraitFullscreenDetailsSheet())
-            }
-        } else {
-            context.makeDetailsSheetView = nil
-        }
+        context.commentsRequest = makePortraitCommentsRequest()
+        context.detailsRequest = info == nil ? nil : makePortraitDetailsRequest(lease: lease)
     }
 
-    func makePortraitFullscreenDetailsSheet() -> PortraitFullscreenDetailsSheet {
+    private func makePortraitDetailsRequest(lease: PlayerOwnerLease) -> PortraitDetailsRequest {
         let model = viewModel
         let coordinator = coordinator
-        return PortraitFullscreenDetailsSheet(
+        let requestedID = videoID
+        let isCurrent: @MainActor () -> Bool = {
+            isActiveVideoRoute && videoID == requestedID && model.playerLease == lease && player.isCurrentOwner(lease)
+        }
+        return PortraitDetailsRequest(
             model: model,
             coordinator: coordinator,
-            isRouteActive: { isActiveVideoRoute },
+            isRouteActive: isCurrent,
             onCollapseToStandardView: {
-                if isPortraitImmersiveStageActive {
+                guard isCurrent() else { return }
+                if lifecycle.isPortraitImmersiveStageActive {
                     collapseFromPortraitImmersiveStage()
                 } else if player.isFullscreen {
                     player.requestFullscreenTransition(target: false, source: .button)
                 }
             },
             onNavigateRoute: { route in
+                guard isCurrent() else { return }
                 if player.isFullscreen { player.exitFullscreen() }
                 coordinator.navigate(to: route)
             },
             onSelectSeasonEpisode: { ep, season, ownerName in
+                guard isCurrent() else { return }
                 switchToSeasonEpisodeInline(ep, season: season, fallbackOwnerName: ownerName)
             },
             onSyncContext: {
@@ -1329,6 +1393,16 @@ extension VideoDetailView {
         guard let lease = viewModel.playerLease,
               player.portraitFullscreenContext?.ownerLease == lease else { return }
         player.portraitFullscreenContext = nil
+    }
+
+    func presentMusic(_ destination: MusicDestination, aid: Int) {
+        guard actionIsCurrent(for: aid)(), lifecycle.partsPage.sheet.root == nil else { return }
+        coordinator.contentLinks.cancel()
+        let page = MusicDetailPageController(destination: destination, coordinator: coordinator)
+        let close = lifecycle.partsPage.closeAction(page)
+        page.update(destination: destination, covers: CoverPresentationStore.shared.presentation,
+                    onNavigateAway: close, dismiss: close)
+        lifecycle.partsPage.presentAction(page, detents: [.medium(), .large()]) { page.tearDown() }
     }
 
     func offerDownload(_ info: VideoInfo) {
@@ -1356,41 +1430,108 @@ extension VideoDetailView {
         if !isImmediate {
             viewModel.showToast(String(localized: "Preparing…"), style: .progress)
         }
-        downloadRequestSerial &+= 1
-        let serial = downloadRequestSerial
+        lifecycle.downloadRequestSerial &+= 1
+        let serial = lifecycle.downloadRequestSerial
+        let current = actionIsCurrent(for: info.aid)
         Task {
+            guard !Task.isCancelled, lifecycle.downloadRequestSerial == serial, current() else { return }
             do {
                 let qualities = try await DownloadManager.shared.availableQualities(
                     aid: info.aid, cid: cid
                 )
                 guard !Task.isCancelled,
-                      downloadRequestSerial == serial,
+                      lifecycle.downloadRequestSerial == serial,
+                      current(),
                       viewModel.videoInfo?.aid == info.aid,
                       (viewModel.currentCid ?? viewModel.videoInfo?.cid) == cid
                 else { return }
                 if isMultiPart {
                     let items = BatchDownloadSelectionState.items(from: info)
-                    activeSheet = .batchDownload(BatchDownloadPresentation(
+                    guard lifecycle.partsPage.sheet.root == nil, lifecycle.batchDownload == nil else { return }
+                    lifecycle.batchDownload = BatchRequest(serial: serial, actionRevision: lifecycle.partsPage.actionRevision,
+                        aid: info.aid, cid: cid, presentation: .init(
                         title: info.title,
                         items: items,
                         qualities: qualities,
                         initialSelectedID: "\(info.bvid)_\(cid)"
                     ))
                 } else {
-                    activeSheet = .download(DownloadQualityPresentation(
-                        info: info, cid: cid, qualities: qualities
-                    ))
+                    guard current(), lifecycle.partsPage.sheet.root == nil else { return }
+                    let page = DownloadQualityController(style: .insetGrouped)
+                    let close = lifecycle.partsPage.closeAction(page)
+                    page.update(qualities: qualities, onSelect: { [weak page] quality in
+                        guard let page, lifecycle.partsPage.sheet.root === page else { return }
+                        close()
+                        guard current(), lifecycle.downloadRequestSerial == serial,
+                              (viewModel.currentCid ?? viewModel.videoInfo?.cid) == cid else { return }
+                        startDownload(info, cid: cid, quality: quality)
+                    }, onCancel: close)
+                    lifecycle.partsPage.presentAction(page, detents: [.medium()]) { page.tearDown() }
                 }
             } catch {
-                guard !Task.isCancelled, downloadRequestSerial == serial else { return }
+                guard !Task.isCancelled, lifecycle.downloadRequestSerial == serial, current() else { return }
                 viewModel.showToast(error.localizedDescription, style: .error)
             }
         }
     }
 
+    func actionIsCurrent(for aid: Int) -> @MainActor () -> Bool {
+        let revision = lifecycle.partsPage.actionRevision
+        let session = AuthManager.shared.sessionGeneration
+        let account = AccountManager.shared.identityRevision
+        let requestedID = videoID
+        return { [model = viewModel] in
+            lifecycle.partsPage.actionsEnabled && lifecycle.partsPage.actionRevision == revision &&
+                isActiveVideoRoute && videoID == requestedID && viewModel === model &&
+                model.videoInfo?.aid == aid && model.matchesLoadedVideo(requestedID) &&
+                session == AuthManager.shared.sessionGeneration && account == AccountManager.shared.identityRevision
+        }
+    }
+
+    func presentReport(_ info: VideoInfo) {
+        guard actionIsCurrent(for: info.aid)(), lifecycle.partsPage.sheet.root == nil else { return }
+        let page = VideoActionSheetReportController(aid: info.aid)
+        page.onDone = lifecycle.partsPage.closeAction(page)
+        lifecycle.partsPage.presentAction(page) { page.tearDown() }
+    }
+
+    func presentFavorites(_ info: VideoInfo) {
+        let current = actionIsCurrent(for: info.aid)
+        guard AuthManager.shared.isLoggedIn, lifecycle.partsPage.sheet.root == nil else { return }
+        lifecycle.partsPage.requests.start(.folders, current: current) {
+            guard lifecycle.partsPage.sheet.root == nil else { return }
+            await viewModel.loadFavFolders()
+            guard !Task.isCancelled, current(), lifecycle.partsPage.sheet.root == nil else { return }
+            let folders = viewModel.favFolders
+            let model = VideoActionSheetFolders(folders: folders,
+                selection: Set(folders.filter(\.containsVideo).map(\.id)),
+                aid: info.aid, initialMetadata: viewModel.favFolderMetadataByID)
+            let page = VideoActionSheetFavoritesController(model: model)
+            page.update(reload: nil, onConfirm: { [weak page] selected in
+                guard let page, lifecycle.partsPage.sheet.root === page else { return }
+                lifecycle.partsPage.requests.start(.favorite, current: current) {
+                    guard AuthManager.shared.isLoggedIn else { return }
+                    await viewModel.applyFavorite(selectedIds: selected)
+                }
+            }, dismiss: lifecycle.partsPage.closeAction(page))
+            lifecycle.partsPage.presentAction(page) { page.tearDown() }
+        }
+    }
+
     func prepareShareCard(_ info: VideoInfo) {
-        guard isActiveVideoRoute else { return }
-        activeSheet = .share(VideoSharePayload.from(info: info))
+        let current = actionIsCurrent(for: info.aid)
+        guard current(), lifecycle.partsPage.sheet.root == nil else { return }
+        let payload = VideoSharePayload.from(info: info)
+        let page = VideoShareStudioController(payload: payload)
+        page.update(payload: payload, onShared: { [weak page] in
+            Task { @MainActor [weak page] in
+                guard let page, lifecycle.partsPage.sheet.root === page, current() else { return }
+                await viewModel.shareVideo()
+                guard lifecycle.partsPage.sheet.root === page, current() else { return }
+                syncPortraitFullscreenContext()
+            }
+        }, onClose: lifecycle.partsPage.closeAction(page))
+        lifecycle.partsPage.presentAction(page) { page.stop() }
     }
 
     func startDownload(_ info: VideoInfo, cid: Int, quality: Int) {
@@ -1410,13 +1551,6 @@ extension VideoDetailView {
             )
         }
     }
-}
-
-struct DownloadQualityPresentation: Identifiable {
-    let id = UUID()
-    let info: VideoInfo
-    let cid: Int
-    let qualities: [DownloadQualityOption]
 }
 
 struct PlaylistVideoPart: Equatable, Sendable {
@@ -1954,344 +2088,58 @@ final class PlaylistQueueLauncher {
     }
 }
 
-struct FavoriteFolderSheet: View {
-    let aid: Int?
-    let onReloadFolders: (@MainActor () async -> [FavFolderListResult.FavFolder])?
-    let onConfirm: (Set<Int>) -> Void
+final class DownloadQualityController: UITableViewController {
+    private var qualities: [DownloadQualityOption] = []
+    private var onSelect: ((Int) -> Void)?
+    private var onCancel: (() -> Void)?
 
-    @State private var folders: [FavFolderListResult.FavFolder]
-    @State private var selection: Set<Int>
-    @State private var folderMetaByID: [Int: FavoriteFolderResult.FavoriteFolder]
-    @State private var showCreateFolder = false
-    @State private var newFolderTitle = ""
-    @State private var newFolderIsPrivate = false
-    @State private var isCreatingFolder = false
-    @State private var createError: String?
-    @Environment(\.dismiss) private var dismiss
-
-    init(
-        folders: [FavFolderListResult.FavFolder],
-        selection: Set<Int>,
-        aid: Int? = nil,
-        initialMetadata: [Int: FavoriteFolderResult.FavoriteFolder] = [:],
-        onReloadFolders: (@MainActor () async -> [FavFolderListResult.FavFolder])? = nil,
-        onConfirm: @escaping (Set<Int>) -> Void
-    ) {
-        self.aid = aid
-        self.onReloadFolders = onReloadFolders
-        self.onConfirm = onConfirm
-        _folders = State(initialValue: folders)
-        _selection = State(initialValue: selection)
-        let seedMetadata = initialMetadata.isEmpty
-            ? VideoDetailViewModel.lastLoadedFavFolderMetadata
-            : initialMetadata
-        _folderMetaByID = State(initialValue: seedMetadata)
+    func tearDown() {
+        onSelect = nil
+        onCancel = nil
     }
 
-    private var resolvedAid: Int? {
-        if let aid, aid > 0 { return aid }
-        if let lastAid = VideoDetailViewModel.lastLoadedFavAid, lastAid > 0 { return lastAid }
-        if let currentAid = PlayerViewModel.shared.currentAid, currentAid > 0 { return currentAid }
-        return nil
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = String(localized: "Download Quality")
+        navigationItem.largeTitleDisplayMode = .never
+        navigationItem.leftBarButtonItem = UIBarButtonItem(primaryAction: UIAction(
+            title: String(localized: "Cancel")
+        ) { [weak self] _ in self?.onCancel?() })
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "quality")
     }
 
-    var body: some View {
-        accentedBody.accentContentBoundary()
+    func update(qualities: [DownloadQualityOption], onSelect: @escaping (Int) -> Void, onCancel: @escaping () -> Void) {
+        self.onSelect = onSelect
+        self.onCancel = onCancel
+        guard self.qualities != qualities else { return }
+        self.qualities = qualities
+        if isViewLoaded { tableView.reloadData() }
     }
 
-    private var accentedBody: some View {
-        NavigationStack {
-            folderListContent
-                .navigationTitle("Add to Favorites")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { mainToolbar }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        qualities.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "quality", for: indexPath)
+        let quality = qualities[indexPath.row]
+        var content = UIListContentConfiguration.valueCell()
+        content.text = quality.label
+        if let bytes = quality.estimatedBytes {
+            content.secondaryText = DownloadStoragePolicy.byteLabel(bytes)
+            content.secondaryTextProperties.color = .secondaryLabel
+            content.secondaryTextProperties.font = .monospacedDigitSystemFont(
+                ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .regular
+            )
         }
-        .appAdaptiveSheet(padSizing: .form)
-        .task { await refreshFolderMetadataIfNeeded() }
-        .sheet(isPresented: $showCreateFolder) { createFolderSheet }
+        cell.contentConfiguration = content
+        cell.accessibilityTraits = .button
+        return cell
     }
 
-    private var folderListContent: some View {
-        List {
-            Section {
-                Button {
-                    newFolderTitle = ""
-                    newFolderIsPrivate = false
-                    createError = nil
-                    showCreateFolder = true
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(Color.biliAccent)
-                        Text("New Folder…")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(Color.biliAccent)
-                        Spacer()
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-
-            if folders.isEmpty {
-                Section {
-                    ContentUnavailableView(
-                        "No Folders",
-                        systemImage: "folder.badge.questionmark",
-                        description: Text("Could not load your favorite folders. Check the log for details.")
-                    )
-                    .listRowBackground(Color.clear)
-                }
-            } else {
-                Section {
-                    ForEach(folders) { folder in
-                        folderRow(folder)
-                    }
-                }
-            }
-        }
-    }
-
-    private func folderRow(_ folder: FavFolderListResult.FavFolder) -> some View {
-        let meta = folderMetaByID[folder.id]
-        let isSelected = selection.contains(folder.id)
-        return Button {
-            if isSelected {
-                selection.remove(folder.id)
-            } else {
-                selection.insert(folder.id)
-            }
-        } label: {
-            HStack(spacing: 12) {
-                FolderIconView(size: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(folder.title)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if meta?.isPrivate == true {
-                            Image(systemName: "lock.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        if meta?.isDefault == true {
-                            Text("Default")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Color.biliAccent)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.biliAccent.opacity(0.14), in: Capsule())
-                        }
-                    }
-                    if let count = folder.mediaCount {
-                        Text("\(count) items")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(isSelected ? AnyShapeStyle(.biliAccent) : AnyShapeStyle(.quaternary))
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ToolbarContentBuilder
-    private var mainToolbar: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button("Cancel") { dismiss() }
-        }
-        ToolbarItem(placement: .confirmationAction) {
-            Button("Done") {
-                onConfirm(selection)
-                dismiss()
-            }
-            .fontWeight(.semibold)
-        }
-    }
-
-    private var createFolderSheet: some View {
-        let trimmed = newFolderTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        return NavigationStack {
-            Form {
-                Section {
-                    TextField("Folder Title", text: $newFolderTitle)
-                    Toggle("Private Folder", isOn: $newFolderIsPrivate)
-                }
-            }
-            .navigationTitle("New Folder")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showCreateFolder = false }
-                        .disabled(isCreatingFolder)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if isCreatingFolder {
-                        ProgressView()
-                    } else {
-                        Button("Create") {
-                            Task { await createFolderAndSelect(title: trimmed, isPrivate: newFolderIsPrivate) }
-                        }
-                        .fontWeight(.semibold)
-                        .disabled(trimmed.isEmpty)
-                    }
-                }
-            }
-            .alert(
-                "Operation Failed",
-                isPresented: Binding(
-                    get: { createError != nil },
-                    set: { if !$0 { createError = nil } }
-                )
-            ) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(createError ?? "")
-            }
-        }
-        .accentContentBoundary()
-        .appAdaptiveSheet(padSizing: .form)
-        .interactiveDismissDisabled(isCreatingFolder)
-    }
-
-    private func refreshFolderMetadataIfNeeded() async {
-        let needsMetadata = folderMetaByID.isEmpty
-            || folders.contains { folderMetaByID[$0.id] == nil }
-        guard needsMetadata else { return }
-        if let fetched = await fetchFolderMetadata() {
-            folderMetaByID = fetched
-            VideoDetailViewModel.lastLoadedFavFolderMetadata = fetched
-        }
-    }
-
-    private func fetchFolderMetadata() async -> [Int: FavoriteFolderResult.FavoriteFolder]? {
-        guard let mid = AuthManager.shared.dedeUserID.flatMap(Int.init), mid > 0 else { return nil }
-        guard let list = try? await UserAPI.getFavorites(mid: mid).list else { return nil }
-        return Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
-    }
-
-    private func createFolderAndSelect(title: String, isPrivate: Bool) async {
-        guard !title.isEmpty, !isCreatingFolder else { return }
-        isCreatingFolder = true
-        createError = nil
-        let previousIDs = Set(folders.map(\.id))
-        defer { isCreatingFolder = false }
-
-        do {
-            try await UserAPI.createFavoriteFolder(title: title, isPrivate: isPrivate)
-            let refreshed: [FavFolderListResult.FavFolder]
-            let latestMeta: [Int: FavoriteFolderResult.FavoriteFolder]?
-            if let onReloadFolders {
-                async let metaTask = fetchFolderMetadata()
-                refreshed = await onReloadFolders()
-                latestMeta = await metaTask
-            } else if let targetAid = resolvedAid {
-                async let metaTask = fetchFolderMetadata()
-                refreshed = try await VideoAPI.getFavFolders(aid: targetAid)
-                latestMeta = await metaTask
-            } else {
-                latestMeta = await fetchFolderMetadata()
-                if let meta = latestMeta {
-                    refreshed = meta.values
-                        .sorted { $0.id < $1.id }
-                        .map {
-                            FavFolderListResult.FavFolder(
-                                id: $0.id,
-                                title: $0.title,
-                                mediaCount: $0.mediaCount,
-                                favState: 0
-                            )
-                        }
-                } else {
-                    refreshed = folders
-                }
-            }
-            if let latestMeta {
-                folderMetaByID = latestMeta
-                VideoDetailViewModel.lastLoadedFavFolderMetadata = latestMeta
-            }
-            folders = refreshed
-            let createdFolder = refreshed.first(where: { !previousIDs.contains($0.id) && $0.title == title })
-                ?? refreshed.first(where: { !previousIDs.contains($0.id) })
-                ?? refreshed.first(where: { $0.title == title })
-            if let createdFolder {
-                selection.insert(createdFolder.id)
-            }
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            showCreateFolder = false
-        } catch {
-            guard !Task.isCancelled, !error.isCancellation else { return }
-            createError = error.localizedDescription
-        }
-    }
-}
-
-struct DownloadQualitySheet: View {
-    let qualities: [DownloadQualityOption]
-    let onSelect: (Int) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        accentedBody.accentContentBoundary()
-    }
-
-    @ViewBuilder private var accentedBody: some View {
-        NavigationStack {
-            List {
-                ForEach(qualities, id: \.code) { quality in
-                    Button {
-                        onSelect(quality.code)
-                    } label: {
-                        HStack {
-                            Text(quality.label)
-                            Spacer()
-                            if let bytes = quality.estimatedBytes {
-                                Text(DownloadStoragePolicy.byteLabel(bytes))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .navigationTitle("Download Quality")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-struct VideoReportSheet: View {
-    let aid: Int
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        accentedBody.accentContentBoundary()
-    }
-
-    @ViewBuilder private var accentedBody: some View {
-        NavigationStack {
-            AuthedBiliWebView(url: URL(string: "https://www.bilibili.com/appeal/?avid=\(aid)")!)
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle("Report Video")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { dismiss() }
-                    }
-                }
-        }
-        .appAdaptiveSheet(compactDetents: [.large], padSizing: .page)
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard qualities.indices.contains(indexPath.row) else { return }
+        onSelect?(qualities[indexPath.row].code)
     }
 }

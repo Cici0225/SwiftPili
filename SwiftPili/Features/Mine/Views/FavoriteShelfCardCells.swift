@@ -2,6 +2,8 @@ import UIKit
 
 @MainActor
 final class FavoriteShelfPreviewCell: UICollectionViewCell {
+    static let titleGap: CGFloat = 8
+    static let metaGap: CGFloat = 4
     private let coverBox = UIKitCoverBoxView()
     private let unavailableBadge = UIKitMediaBadgeView(horizontalPadding: 5, verticalPadding: 2)
     private let durationBadge = UIKitDurationBadge(horizontalPadding: 5, verticalPadding: 2)
@@ -25,7 +27,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
         accessibilityTraits = .button
 
         coverBox.translatesAutoresizingMaskIntoConstraints = false
-        coverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: true)
+        coverBox.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: false)
         contentView.addSubview(coverBox)
 
         unavailableBadge.translatesAutoresizingMaskIntoConstraints = false
@@ -67,7 +69,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
             unavailableBadge.trailingAnchor.constraint(lessThanOrEqualTo: coverBox.trailingAnchor, constant: -4),
             durationBadge.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -4),
             durationBadge.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: -4),
-            titleSlotView.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: 5),
+            titleSlotView.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: Self.titleGap),
             titleSlotView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             titleSlotView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             titleH,
@@ -75,7 +77,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
             titleLabel.leadingAnchor.constraint(equalTo: titleSlotView.leadingAnchor),
             titleLabel.trailingAnchor.constraint(equalTo: titleSlotView.trailingAnchor),
             titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: titleSlotView.bottomAnchor),
-            authorLabel.topAnchor.constraint(equalTo: titleSlotView.bottomAnchor, constant: 4),
+            authorLabel.topAnchor.constraint(equalTo: titleSlotView.bottomAnchor, constant: Self.metaGap),
             authorLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             authorLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             authorLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
@@ -110,16 +112,16 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
         titleLabel.font = titleFont
         titleSlotHeightConstraint?.constant = ceil(titleFont.lineHeight * 2)
 
-        let upper = item.upper?.name ?? ""
+        let upper = item.upper?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         authorLabel.isHidden = upper.isEmpty
         authorLabel.text = upper
         authorLabel.font = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
 
         let isPlayable = item.isPlayableVideo
+        accessibilityTraits = isPlayable ? .button : [.button, .notEnabled]
         let dimAlpha: CGFloat = isPlayable ? 1.0 : 0.58
         coverBox.imageView.alpha = dimAlpha
-        titleLabel.alpha = dimAlpha
-        authorLabel.alpha = dimAlpha
+        titleLabel.textColor = isPlayable ? .label : .secondaryLabel
         if isPlayable {
             unavailableBadge.isHidden = true
         } else {
@@ -142,8 +144,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
         super.prepareForReuse()
         coverBox.resetCover()
         coverBox.imageView.alpha = 1.0
-        titleLabel.alpha = 1.0
-        authorLabel.alpha = 1.0
+        titleLabel.textColor = .label
         unavailableBadge.isHidden = true
         titleLabel.text = nil
         authorLabel.text = nil

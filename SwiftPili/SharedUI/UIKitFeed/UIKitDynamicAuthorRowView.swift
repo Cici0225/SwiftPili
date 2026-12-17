@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -238,7 +237,7 @@ final class UIKitDynamicAuthorRowView: UIView {
         followButton.isEnabled = !state.isBusy
         let traits = traitCollection
         let font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .semibold, traitCollection: traits)
-        let accent = UIColor(AccentStore.shared.semanticAccent)
+        let accent = UIColor.biliAccent
         var config = state.isFollowing ? UIButton.Configuration.tinted() : UIButton.Configuration.filled()
         config.cornerStyle = .capsule
         config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)

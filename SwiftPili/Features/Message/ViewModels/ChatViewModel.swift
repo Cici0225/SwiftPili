@@ -25,7 +25,7 @@ struct ChatAccountSource: Hashable, Sendable {
 @Observable
 final class ChatViewModel {
     let talkerId: Int
-    private let source: ChatAccountSource
+    let source: ChatAccountSource
     @ObservationIgnored private let authManager: AuthManager
     @ObservationIgnored private let accountManager: AccountManager
 
@@ -272,6 +272,9 @@ final class ChatViewModel {
         guard isCurrent(request), let latestSeqno, latestSeqno > (acknowledgedSeqno ?? 0) else { return }
         do {
             try await MessageAPI.markSessionRead(talkerId: talkerId, ackSeqno: latestSeqno)
+            if source == .current() {
+                MessageUnreadCenter.shared.acknowledge(talkerID: talkerId, through: latestSeqno)
+            }
             guard isCurrent(request) else { return }
             acknowledgedSeqno = latestSeqno
         } catch {

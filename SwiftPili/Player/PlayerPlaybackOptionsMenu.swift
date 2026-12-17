@@ -1,98 +1,155 @@
-import SwiftUI
 import UIKit
 
-struct PlayerPlaybackOptionsMenu: View {
-    let player: PlayerViewModel
-
-    var body: some View {
-        if player.mode.supportsPlaybackRate {
-            playbackMenu
-        }
-    }
-
-    private var playbackMenu: some View {
-        Menu {
-            if player.mode.usesOnlineVODServices, !player.availableQualities.isEmpty {
-                Menu {
-                    ForEach(player.availableQualities, id: \.id) { quality in
-                        Button { Task { await player.switchQuality(quality.id) } } label: {
-                            HStack {
-                                Text(quality.desc)
-                                if quality.id == player.currentQuality {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
+@MainActor
+enum PlayerPlaybackOptionsMenu {
+    static func playback(player: PlayerViewModel, admit: @escaping @MainActor () -> Bool) -> [UIMenuElement] {
+        guard player.mode.supportsPlaybackRate else { return [] }
+        let speed = PlayerMoreUIMenuBuilder.speedMenu(player: player, showsCurrent: false, actionAdmission: admit)
+        if player.mode == .offline { return speed.children }
+        var items: [UIMenuElement] = []
+        if player.mode.usesOnlineVODServices {
+            if !player.availableQualities.isEmpty {
+                items.append(PlayerMoreUIMenuBuilder.resolutionMenu(player: player, showsCurrent: false,
+                                                                    actionAdmission: admit))
+            }
+            if player.availableAudioTiers.count > 1 {
+                let tiers = player.availableAudioTiers.map { tier in
+                    UIAction(title: tier.label, state: tier == player.playingAudioTier ? .on : .off) { _ in
+                        Task { @MainActor in
+                            guard admit(), player.availableAudioTiers.contains(tier) else { return }
+                            await player.switchAudioQuality(tier)
                         }
                     }
-                } label: {
-                    Label("Resolution", systemImage: "rectangle.on.rectangle")
                 }
+                items.append(UIMenu(title: String(localized: "Audio Quality"), image: UIImage(systemName: "waveform"),
+                                    children: tiers))
             }
+        }
+        items.append(speed)
+        return items
+    }
 
-            if player.mode.usesOnlineVODServices, player.availableAudioTiers.count > 1 {
-                Menu {
-                    ForEach(player.availableAudioTiers, id: \.self) { tier in
-                        Button {
-                            Task { await player.switchAudioQuality(tier) }
-                        } label: {
-                            HStack {
-                                Text(tier.label)
-                                if tier == player.playingAudioTier {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    Label("Audio Quality", systemImage: "waveform")
-                }
+    static func live(_ control: LiveQualityControl, admit: @escaping @MainActor () -> Bool) -> [UIMenuElement] {
+        control.options.map { option in
+            UIAction(title: option.label, state: option.qn == control.current ? .on : .off) { _ in
+                guard admit() else { return }
+                control.select(option.qn)
             }
-
-            if player.mode == .offline {
-                playbackRateOptions
-            } else {
-                Menu {
-                    playbackRateOptions
-                } label: {
-                    Label("Speed", systemImage: "speedometer")
-                }
-            }
-        } label: {
-            playbackMenuLabel
         }
     }
 
-    private var playbackMenuLabel: some View {
-        HStack(spacing: 4) {
-            if player.mode.usesOnlineVODServices, !player.availableQualities.isEmpty {
-                Text(PlayerViewModel.qualityMap[player.currentQuality] ?? "\(player.currentQuality)")
-                    .lineLimit(1)
-            } else if player.mode == .offline {
-                Image(systemName: "speedometer")
-                Text("\(player.playbackRate, specifier: "%.2g")x")
-                    .lineLimit(1)
-            } else {
-                Image(systemName: "slider.horizontal.3")
-            }
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .semibold))
+    static func cast(admit: @escaping @MainActor () -> Bool) -> [UIMenuElement] {
+        let controller = PlayerCastingController.shared
+        var airPlay: String?, dlna: String?
+        switch controller.state {
+        case .castingAirPlay(let name): airPlay = name
+        case .castingDLNA(let device): dlna = device.friendlyName
+        default: break
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .playerChromeCapsule()
+        let air = UIAction(title: String(localized: "AirPlay Video") + (airPlay.map { " (\($0))" } ?? ""),
+                           image: UIImage(systemName: "airplayvideo"), state: airPlay == nil ? .off : .on) { _ in
+            guard admit() else { return }
+            controller.beginAirPlaySelectionAndPresentSystemPicker()
+        }
+        air.accessibilityIdentifier = "player.castQuickAirPlay"
+        let lan = UIAction(title: String(localized: "LAN TV (DLNA)") + (dlna.map { " (\($0))" } ?? ""),
+                           image: UIImage(systemName: "tv"), state: dlna == nil ? .off : .on) { _ in
+            guard admit() else { return }
+            controller.presentPicker()
+        }
+        lan.accessibilityIdentifier = "player.castQuickDLNA"
+        var items: [UIMenuElement] = [air, lan]
+        if controller.isActiveCasting {
+            let end = UIAction(title: String(localized: "End Casting"), image: UIImage(systemName: "xmark.circle"),
+                               attributes: .destructive) { _ in
+                guard admit(), controller.isActiveCasting else { return }
+                controller.requestDisconnectFromUI()
+            }
+            end.accessibilityIdentifier = "player.castQuickEnd"
+            items.append(UIMenu(options: .displayInline, children: [end]))
+        }
+        return items
+    }
+}
+
+@MainActor
+final class PlayerLandscapeStatusView: UIStackView {
+    private static var monitorCount = 0
+    private static var ownsMonitoring = false
+    private let time = UILabel()
+    private let battery = UIImageView()
+    private let percent = UILabel()
+    private var timer: Timer?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        alignment = .center
+        spacing = 3
+        for label in [time, percent] {
+            label.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
+                for: .monospacedDigitSystemFont(ofSize: 13, weight: .medium))
+            label.adjustsFontForContentSizeCategory = true
+            label.textColor = .white.withAlphaComponent(0.9)
+        }
+        battery.tintColor = time.textColor
+        battery.isAccessibilityElement = false
+        addArrangedSubview(time)
+        setCustomSpacing(8, after: time)
+        addArrangedSubview(battery)
+        addArrangedSubview(percent)
+        refresh()
     }
 
-    @ViewBuilder
-    private var playbackRateOptions: some View {
-        ForEach(PlayerMoreSheetPolicy.playbackRates, id: \.self) { rate in
-            Button { player.setRate(Float(rate), flushPipeline: true) } label: {
-                HStack {
-                    Text("\(rate, specifier: "%.2g")x")
-                    if Float(rate) == player.playbackRate {
-                        Image(systemName: "checkmark")
-                    }
-                }
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: CGSize {
+        let textWidth = time.intrinsicContentSize.width + (percent.isHidden ? 0 : percent.intrinsicContentSize.width + 3)
+        return CGSize(width: ceil(textWidth + battery.intrinsicContentSize.width + 8), height: 44)
+    }
+
+    var reservedWidth: CGFloat {
+        let maximum = ("100%" as NSString).size(withAttributes: [.font: percent.font as Any]).width
+        return ceil(time.intrinsicContentSize.width + battery.intrinsicContentSize.width + maximum + 11)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, timer == nil {
+            if Self.monitorCount == 0 {
+                Self.ownsMonitoring = !UIDevice.current.isBatteryMonitoringEnabled
+                if Self.ownsMonitoring { UIDevice.current.isBatteryMonitoringEnabled = true }
             }
+            Self.monitorCount += 1
+            NotificationCenter.default.addObserver(self, selector: #selector(refresh),
+                name: UIDevice.batteryLevelDidChangeNotification, object: nil)
+            timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            }
+            refresh()
+        } else if window == nil, let timer {
+            timer.invalidate()
+            self.timer = nil
+            NotificationCenter.default.removeObserver(self, name: UIDevice.batteryLevelDidChangeNotification, object: nil)
+            Self.monitorCount -= 1
+            if Self.monitorCount == 0, Self.ownsMonitoring { UIDevice.current.isBatteryMonitoringEnabled = false }
         }
+    }
+
+    @objc private func refresh() {
+        update(date: Date(), level: UIDevice.current.batteryLevel)
+    }
+
+    func update(date: Date, level: Float) {
+        time.text = date.formatted(.dateTime.hour().minute())
+        let value = level.isFinite && level >= 0 ? Int(min(1, level) * 100) : nil
+        percent.text = value.map { "\($0)%" }
+        percent.isHidden = value == nil
+        let bucket = ((value ?? 50) + 12) / 25 * 25
+        battery.image = UIImage(systemName: "battery.\(bucket)percent")
+        invalidateIntrinsicContentSize()
+        superview?.setNeedsLayout()
     }
 }
 
@@ -129,52 +186,5 @@ enum DetailDanmakuEntryPolicy {
         isFullscreen: Bool
     ) -> Bool {
         usesOnlineVODServices && danmakuEnabled && !isLoggedIn && isFullscreen
-    }
-}
-
-extension View {
-    func danmakuToggleAccessibility(isOn: Bool) -> some View {
-        accessibilityLabel(Text("Danmaku"))
-            .accessibilityValue(isOn ? Text("On") : Text("Off"))
-    }
-}
-
-struct LandscapeStatusInfo: View {
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            HStack(spacing: 8) {
-                Text(context.date, format: .dateTime.hour().minute())
-                    .monospacedDigit()
-                batteryInfo
-            }
-            .font(.footnote)
-            .fontWeight(.medium)
-            .foregroundStyle(.white.opacity(0.9))
-        }
-        .onAppear {
-            if !UIDevice.current.isBatteryMonitoringEnabled {
-                UIDevice.current.isBatteryMonitoringEnabled = true
-            }
-        }
-    }
-
-    private var batteryInfo: some View {
-        let level = UIDevice.current.batteryLevel
-        let percent = level >= 0 ? Int(level * 100) : nil
-        let symbol: String = switch percent {
-        case .some(..<13): "battery.0percent"
-        case .some(..<38): "battery.25percent"
-        case .some(..<63): "battery.50percent"
-        case .some(..<88): "battery.75percent"
-        case .some: "battery.100percent"
-        case nil: "battery.50percent"
-        }
-        return HStack(spacing: 3) {
-            Image(systemName: symbol)
-            if let percent {
-                Text("\(percent)%")
-                    .monospacedDigit()
-            }
-        }
     }
 }

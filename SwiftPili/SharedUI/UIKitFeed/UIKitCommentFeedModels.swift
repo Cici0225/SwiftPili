@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 struct AnyHashableSendable: Hashable, @unchecked Sendable {
@@ -13,6 +12,13 @@ struct AnyHashableSendable: Hashable, @unchecked Sendable {
     }
 }
 
+extension CommentResult.CommentItem {
+    var pollConfiguration: UIKitVoteCardView.Configuration? {
+        guard let vote = content.vote, let id = vote.id else { return nil }
+        return .init(id: id, title: vote.title, joinNum: vote.cnt, ownerID: String(rpid))
+    }
+}
+
 struct UIKitCommentItemFingerprint: Hashable, Sendable {
     let rpid: Int
     let like: Int
@@ -20,6 +26,7 @@ struct UIKitCommentItemFingerprint: Hashable, Sendable {
     let rcount: Int
     let isPinned: Bool
     let replyPreviewCount: Int
+    let polls: [UIKitVoteCardView.Configuration]
     let message: String
     let upLiked: Bool?
     let extra: AnyHashableSendable?
@@ -34,6 +41,12 @@ struct UIKitCommentItemFingerprint: Hashable, Sendable {
         rcount = comment.rcount
         isPinned = comment.isPinned
         replyPreviewCount = comment.replies?.count ?? 0
+        var configurations = [UIKitVoteCardView.Configuration]()
+        if let poll = comment.pollConfiguration { configurations.append(poll) }
+        for reply in comment.replies ?? [] {
+            if let poll = reply.pollConfiguration { configurations.append(poll) }
+        }
+        polls = configurations
         message = comment.content.displayMessage
         upLiked = comment.upAction?.like
         self.extra = extra
@@ -43,59 +56,31 @@ struct UIKitCommentItemFingerprint: Hashable, Sendable {
 struct UIKitCommentFeedItem: Identifiable {
     let id: AnyHashableSendable
     let fingerprint: AnyHashableSendable
-    let hasExplicitFingerprint: Bool
     let comment: CommentResult.CommentItem?
     let prefetchAvatarPointSize: CGFloat
-    let makeContent: (@MainActor () -> AnyView)?
-    let makeNativeRow: (@MainActor () -> CommentRowView)?
-    let makeNativeView: (@MainActor () -> UIView)?
+    enum Content {
+        case row(@MainActor () -> CommentRowView)
+        case view(@MainActor () -> UIView, update: (@MainActor (UIView) -> Bool)?)
+    }
+    let content: Content
 
-    init<ID: Hashable & Sendable, F: Hashable & Sendable, Content: View>(
-        id: ID,
-        fingerprint: F,
-        hasExplicitFingerprint: Bool = true,
-        comment: CommentResult.CommentItem? = nil,
-        prefetchAvatarPointSize: CGFloat = 36,
-        @ViewBuilder content: @escaping @MainActor () -> Content
-    ) {
-        self.id = AnyHashableSendable(id)
-        self.fingerprint = AnyHashableSendable(fingerprint)
-        self.hasExplicitFingerprint = hasExplicitFingerprint
-        self.comment = comment
-        self.prefetchAvatarPointSize = prefetchAvatarPointSize
-        self.makeContent = { AnyView(content()) }
-        self.makeNativeRow = nil
-        self.makeNativeView = nil
+    func needsUpdate(from previous: Self?) -> Bool {
+        guard let previous, previous.fingerprint == fingerprint else { return true }
+        switch (previous.content, content) {
+        case (.row, .row), (.view, .view): return false
+        default: return true
+        }
     }
 
-    init<Content: View>(
-        comment: CommentResult.CommentItem,
-        extraFingerprint: AnyHashableSendable? = nil,
-        prefetchAvatarPointSize: CGFloat = 36,
-        @ViewBuilder content: @escaping @MainActor () -> Content
-    ) {
-        self.id = AnyHashableSendable(comment.rpid)
-        self.fingerprint = AnyHashableSendable(
-            UIKitCommentItemFingerprint(comment, extra: extraFingerprint)
-        )
-        self.hasExplicitFingerprint = true
-        self.comment = comment
-        self.prefetchAvatarPointSize = prefetchAvatarPointSize
-        self.makeContent = { AnyView(content()) }
-        self.makeNativeRow = nil
-        self.makeNativeView = nil
-    }
     init<ID: Hashable & Sendable, F: Hashable & Sendable>(
-        id: ID, fingerprint: F, nativeView: @escaping @MainActor () -> UIView
+        id: ID, fingerprint: F, updateNativeView: (@MainActor (UIView) -> Bool)? = nil,
+        nativeView: @escaping @MainActor () -> UIView
     ) {
         self.id = AnyHashableSendable(id)
         self.fingerprint = AnyHashableSendable(fingerprint)
-        self.hasExplicitFingerprint = true
         self.comment = nil
         self.prefetchAvatarPointSize = 36
-        self.makeContent = nil
-        self.makeNativeRow = nil
-        self.makeNativeView = nativeView
+        self.content = .view(nativeView, update: updateNativeView)
     }
 
     init(
@@ -104,14 +89,10 @@ struct UIKitCommentFeedItem: Identifiable {
     ) {
         self.id = AnyHashableSendable(comment.rpid)
         self.fingerprint = AnyHashableSendable(UIKitCommentItemFingerprint(comment, extra: extraFingerprint))
-        self.hasExplicitFingerprint = true
         self.comment = comment
         self.prefetchAvatarPointSize = prefetchAvatarPointSize
-        self.makeContent = nil
-        self.makeNativeRow = nativeRow
-        self.makeNativeView = nil
+        self.content = .row(nativeRow)
     }
-
 }
 
 enum UIKitCommentPrefetchExtractor {
@@ -131,7 +112,13 @@ enum UIKitCommentPrefetchExtractor {
         scale: CGFloat
     ) -> [UIKitCoverPipeline.CoverRequest] {
         var requests: [UIKitCoverPipeline.CoverRequest] = []
-        let safeScale = scale > 0 ? scale : 1
+        let safeScale = UIKitCoverPipeline.resolvedDisplayScale(explicit: scale)
+
+        // Prioritize comment media photos before avatars so large inline images warm first.
+        requests += UIKitDynamicDrawGridView.coverRequests(
+            for: CommentRowView.mediaItems(comment),
+            availableWidth: contentWidth, maxWidth: CommentMediaMetrics.maxWidth, commentLayout: true, scale: safeScale
+        )
 
         let authorAvatar = UIKitCoverPipeline.avatarRequest(
             urlString: comment.member.avatar.httpsURL,
@@ -141,11 +128,6 @@ enum UIKitCommentPrefetchExtractor {
         if authorAvatar.url != nil {
             requests.append(authorAvatar)
         }
-
-        requests += UIKitDynamicDrawGridView.coverRequests(
-            for: CommentRowView.mediaItems(comment).map { .init(url: $0.url, pixelSize: $0.pixelSize) },
-            availableWidth: contentWidth, maxWidth: CommentMediaMetrics.maxWidth, commentLayout: true, scale: safeScale
-        )
         return requests
     }
 

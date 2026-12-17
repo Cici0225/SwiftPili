@@ -1,300 +1,250 @@
-import SwiftUI
+import UIKit
 
-// MARK: - Filter Bar
+struct SearchVideoFilterDraft: Equatable {
+    var duration: SearchDuration = .all
+    var time: SearchPublishTime = .all
+    var partition: SearchVideoPartition = .all
 
-struct SearchFilterBar: View {
-    let viewModel: SearchViewModel
-    let onRunRequest: (SearchViewModel.PreparedRequest) -> Void
+    init() {}
 
-    @State private var showVideoFilterSheet = false
-    @State private var selectionPicks = 0
-    @AppMotion private var motion
-
-    private var activeVideoFilterCount: Int {
-        (viewModel.duration != .all ? 1 : 0)
-            + (viewModel.publishTime != .all ? 1 : 0)
-            + (viewModel.partition != .all ? 1 : 0)
+    @MainActor init(_ model: SearchViewModel) {
+        duration = model.duration
+        time = model.publishTime
+        partition = model.partition
     }
 
-    var body: some View {
-        filters
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .bottom) {
-                if hasFilters { Divider().opacity(0.24) }
-            }
-            .appSelectionHaptic(userPicks: selectionPicks)
-            .sheet(isPresented: $showVideoFilterSheet) {
-                SearchVideoFilterSheet(
-                    duration: viewModel.duration,
-                    publishTime: viewModel.publishTime,
-                    partition: viewModel.partition,
-                    onApply: { duration, publishTime, partition in
-                        selectionPicks &+= 1
-                        if let req = viewModel.prepareFilterChange(
-                            duration: duration,
-                            partition: partition,
-                            publishTime: publishTime
-                        ) {
-                            onRunRequest(req)
-                        }
-                    },
-                    onReset: {
-                        selectionPicks &+= 1
-                        if let req = viewModel.resetVideoFilters() {
-                            onRunRequest(req)
-                        }
-                    }
-                )
-                .appStandardSheetSurface()
-                .appAdaptiveSheet(compactDetents: [.medium, .large], padSizing: .form)
-            }
+    var count: Int {
+        (duration == .all ? 0 : 1) + (time == .all ? 0 : 1) + (partition == .all ? 0 : 1)
     }
 
-    private var hasFilters: Bool {
-        switch viewModel.selectedType {
-        case .all, .video, .user, .article: true
-        case .bangumi, .mediaFT, .liveRoom: false
+    @MainActor func apply(to model: SearchViewModel) -> SearchViewModel.PreparedRequest? {
+        model.prepareFilterChange(duration: duration, partition: partition, publishTime: time)
+    }
+}
+
+@MainActor
+final class SearchFilterBar: UIStackView {
+    var onRun: ((SearchViewModel.PreparedRequest?) -> Void)?
+    var onOpen: (() -> Void)?
+    private let order = UIButton(type: .system)
+    private let filter = UIButton(type: .system)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        axis = .horizontal
+        spacing = 8
+        isLayoutMarginsRelativeArrangement = true
+        let inset = UnifiedFilterBarMetrics.horizontalInset
+        directionalLayoutMargins = .init(top: 0, leading: inset, bottom: 0, trailing: inset)
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        for item in [order, spacer, filter] { addArrangedSubview(item) }
+        order.showsMenuAsPrimaryAction = true
+        filter.addAction(UIAction { [weak self] _ in self?.onOpen?() }, for: .touchUpInside)
+        for button in [order, filter] {
+            button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            let height = button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            height.priority = UILayoutPriority(999)
+            height.isActive = true
         }
     }
 
-    @ViewBuilder
-    private var filters: some View {
-        switch viewModel.selectedType {
-        case .all, .video:
-            HStack(spacing: 12) {
-                Menu {
-                    ForEach(SearchVideoOrder.allCases, id: \.self) { option in
-                        Button {
-                            guard option != viewModel.videoOrder else { return }
-                            selectionPicks &+= 1
-                            if let req = viewModel.prepareFilterChange(videoOrder: option) {
-                                onRunRequest(req)
-                            }
-                        } label: {
-                            if option == viewModel.videoOrder {
-                                Label(option.localizedTitle, systemImage: "checkmark")
-                            } else {
-                                Text(option.localizedTitle)
-                            }
-                        }
-                    }
-                } label: {
-                    UnifiedFilterChipLabel(
-                        title: viewModel.videoOrder.localizedTitle,
-                        showsChevron: true,
-                        isSelected: viewModel.videoOrder != .totalrank
-                    )
-                }
-                .buttonStyle(.appControl)
+    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-                Spacer(minLength: 8)
-
-                Button {
-                    showVideoFilterSheet = true
-                } label: {
-                    UnifiedFilterChipLabel(
-                        title: String(localized: "Filters"),
-                        leadingSystemImage: "slider.horizontal.3",
-                        badgeCount: activeVideoFilterCount,
-                        isSelected: activeVideoFilterCount > 0
-                    )
-                }
-                .buttonStyle(.appControl)
-                .accessibilityLabel(Text("Filters"))
+    func configure(_ model: SearchViewModel) {
+        let type = model.selectedType
+        isHidden = false
+        filter.isHidden = type != .video && type != .all
+        switch type {
+        case .video, .all:
+            setOrder(model.videoOrder, defaultValue: .totalrank, title: \.localizedTitle) {
+                model.prepareFilterChange(videoOrder: $0)
             }
-            .padding(.horizontal, UnifiedFilterBarMetrics.horizontalInset)
-            .frame(height: 38)
-
-        case .user:
-            HStack(spacing: 12) {
-                Menu {
-                    ForEach(SearchUserOrder.allCases, id: \.self) { option in
-                        Button {
-                            guard option != viewModel.userOrder else { return }
-                            selectionPicks &+= 1
-                            if let req = viewModel.prepareFilterChange(userOrder: option) {
-                                onRunRequest(req)
-                            }
-                        } label: {
-                            if option == viewModel.userOrder {
-                                Label(option.localizedTitle, systemImage: "checkmark")
-                            } else {
-                                Text(option.localizedTitle)
-                            }
-                        }
-                    }
-                } label: {
-                    UnifiedFilterChipLabel(
-                        title: viewModel.userOrder.localizedTitle,
-                        showsChevron: true,
-                        isSelected: viewModel.userOrder != .defaultOrder
-                    )
-                }
-                .buttonStyle(.appControl)
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, UnifiedFilterBarMetrics.horizontalInset)
-            .frame(height: 38)
-
+            let count = SearchVideoFilterDraft(model).count
+            let label = String(localized: "Filters")
+            filter.configuration = Self.chip(count > 0 ? "\(label) \(count)" : label, icon: "slider.horizontal.3", active: count > 0)
         case .article:
-            HStack(spacing: 12) {
-                Menu {
-                    ForEach(SearchArticleOrder.allCases, id: \.self) { option in
-                        Button {
-                            guard option != viewModel.articleOrder else { return }
-                            selectionPicks &+= 1
-                            if let req = viewModel.prepareFilterChange(articleOrder: option) {
-                                onRunRequest(req)
-                            }
-                        } label: {
-                            if option == viewModel.articleOrder {
-                                Label(option.localizedTitle, systemImage: "checkmark")
-                            } else {
-                                Text(option.localizedTitle)
-                            }
-                        }
-                    }
-                } label: {
-                    UnifiedFilterChipLabel(
-                        title: viewModel.articleOrder.localizedTitle,
-                        showsChevron: true,
-                        isSelected: viewModel.articleOrder != .totalrank
-                    )
-                }
-                .buttonStyle(.appControl)
-
-                Spacer(minLength: 0)
+            setOrder(model.articleOrder, defaultValue: .totalrank, title: \.localizedTitle) {
+                model.prepareFilterChange(articleOrder: $0)
             }
-            .padding(.horizontal, UnifiedFilterBarMetrics.horizontalInset)
-            .frame(height: 38)
-
+        case .user:
+            setOrder(model.userOrder, defaultValue: .defaultOrder, title: \.localizedTitle) {
+                model.prepareFilterChange(userOrder: $0)
+            }
         case .bangumi, .mediaFT, .liveRoom:
-            EmptyView()
+            order.menu = nil
+            isHidden = true
+        }
+    }
+
+    private static func chip(_ title: String, icon: String, active: Bool) -> UIButton.Configuration {
+        var config = UIButton.Configuration.plain()
+        config.title = title
+        config.image = UIImage(systemName: icon)
+        config.preferredSymbolConfigurationForImage = .init(textStyle: .caption2)
+        config.imagePadding = 5
+        config.baseForegroundColor = active ? .biliAccent : .secondaryLabel
+        config.contentInsets = .init(top: 6, leading: 2, bottom: 6, trailing: 2)
+        config.titleTextAttributesTransformer = .init { incoming in
+            var attributes = incoming
+            attributes.font = UIFont.preferredFont(forTextStyle: .footnote)
+            return attributes
+        }
+        return config
+    }
+
+    private func setOrder<T: CaseIterable & Equatable>(
+        _ selected: T, defaultValue: T, title: KeyPath<T, String>,
+        change: @escaping (T) -> SearchViewModel.PreparedRequest?
+    ) {
+        var config = Self.chip(selected[keyPath: title], icon: "chevron.down", active: selected != defaultValue)
+        config.imagePlacement = .trailing
+        order.configuration = config
+        order.menu = UIMenu(children: T.allCases.map { option in
+            UIAction(title: option[keyPath: title], state: option == selected ? .on : .off) { [weak self] _ in
+                guard let self, option != selected else { return }
+                UISelectionFeedbackGenerator().selectionChanged()
+                onRun?(change(option))
+            }
+        })
+    }
+}
+
+@MainActor
+final class SearchVideoFilterController: UIViewController {
+    private(set) var draft: SearchVideoFilterDraft
+    private let apply: (SearchVideoFilterDraft) -> Void
+    private let scroll = UIScrollView()
+    private let sections = UIStackView()
+    private var reset: UIBarButtonItem!
+
+    init(draft: SearchVideoFilterDraft, apply: @escaping (SearchVideoFilterDraft) -> Void) {
+        self.draft = draft
+        self.apply = apply
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = String(localized: "Filters")
+        view.backgroundColor = .systemBackground
+        reset = UIBarButtonItem(title: String(localized: "Reset"), primaryAction: UIAction { [weak self] _ in
+            self?.apply(.init())
+        })
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+            guard let self else { return }
+            apply(draft)
+        })
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        sections.axis = .vertical
+        sections.spacing = 12
+        sections.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(sections)
+        let guide = scroll.contentLayoutGuide
+        let inset = AppSpacing.l
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.topAnchor), scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            sections.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: inset),
+            sections.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -inset),
+            sections.topAnchor.constraint(equalTo: guide.topAnchor, constant: inset),
+            sections.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -inset),
+            sections.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -2 * inset),
+        ])
+        addSection(String(localized: "Filter by duration"), key: \.duration, title: \.localizedTitle)
+        addSection(String(localized: "Filter by publish time"), key: \.time, title: \.localizedTitle)
+        addSection(String(localized: "Filter by partition"), key: \.partition, title: \.localizedTitle)
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: SearchVideoFilterController, _) in
+            page.updateSelection()
+        }
+        updateSelection()
+    }
+
+    private func addSection<T: CaseIterable & Equatable>(_ header: String,
+        key: WritableKeyPath<SearchVideoFilterDraft, T>, title: KeyPath<T, String>) {
+        let label = UILabel()
+        label.font = .preferredFont(forTextStyle: .headline)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
+        label.text = header
+        label.accessibilityTraits.insert(.header)
+        sections.addArrangedSubview(label)
+        let choices = SearchFilterOptions()
+        for option in T.allCases {
+            let button = UIButton(type: .system, primaryAction: UIAction(title: option[keyPath: title]) { [weak self] _ in
+                guard let self else { return }
+                draft[keyPath: key] = option
+                updateSelection()
+            })
+            button.configurationUpdateHandler = { [weak self] button in
+                let selected = self?.draft[keyPath: key] == option
+                var config = selected ? UIButton.Configuration.tinted() : .plain()
+                config.title = option[keyPath: title]
+                config.titleLineBreakMode = .byWordWrapping
+                config.baseForegroundColor = selected ? .biliAccent : .label
+                config.image = selected ? UIImage(systemName: "checkmark") : nil
+                config.imagePadding = 4
+                config.preferredSymbolConfigurationForImage = .init(textStyle: .caption2)
+                let font = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: button.traitCollection)
+                config.titleTextAttributesTransformer = .init { incoming in
+                    var attributes = incoming
+                    attributes.font = font
+                    return attributes
+                }
+                button.configuration = config
+                if selected { button.accessibilityTraits.insert(.selected) }
+                else { button.accessibilityTraits.remove(.selected) }
+            }
+            choices.addSubview(button)
+        }
+        sections.addArrangedSubview(choices)
+    }
+
+    private func updateSelection() {
+        navigationItem.leftBarButtonItem = draft.count == 0 ? nil : reset
+        for case let group as SearchFilterOptions in sections.arrangedSubviews {
+            for case let button as UIButton in group.subviews { button.updateConfiguration() }
+            group.invalidateIntrinsicContentSize()
+            group.setNeedsLayout()
         }
     }
 }
 
-private struct SearchVideoFilterSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var duration: SearchDuration
-    @State private var publishTime: SearchPublishTime
-    @State private var partition: SearchVideoPartition
-
-    let onApply: (SearchDuration, SearchPublishTime, SearchVideoPartition) -> Void
-    let onReset: () -> Void
-
-    init(
-        duration: SearchDuration,
-        publishTime: SearchPublishTime,
-        partition: SearchVideoPartition,
-        onApply: @escaping (SearchDuration, SearchPublishTime, SearchVideoPartition) -> Void,
-        onReset: @escaping () -> Void
-    ) {
-        _duration = State(initialValue: duration)
-        _publishTime = State(initialValue: publishTime)
-        _partition = State(initialValue: partition)
-        self.onApply = onApply
-        self.onReset = onReset
+private final class SearchFilterOptions: UIView {
+    private var measuredWidth: CGFloat = 0
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: arrange(layout: false))
     }
 
-    private var hasNonDefault: Bool {
-        duration != .all || publishTime != .all || partition != .all
-    }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    filterSection(title: String(localized: "Filter by duration")) {
-                        FlowLayout(spacing: 8) {
-                            ForEach(SearchDuration.allCases, id: \.self) { option in
-                                Button {
-                                    duration = option
-                                } label: {
-                                    UnifiedFilterChipLabel(
-                                        title: option.localizedTitle,
-                                        isSelected: duration == option,
-                                        surface: .sheetOption
-                                    )
-                                }
-                                .buttonStyle(.appControl)
-                            }
-                        }
-                    }
-
-                    filterSection(title: String(localized: "Filter by publish time")) {
-                        FlowLayout(spacing: 8) {
-                            ForEach(SearchPublishTime.allCases) { option in
-                                Button {
-                                    publishTime = option
-                                } label: {
-                                    UnifiedFilterChipLabel(
-                                        title: option.localizedTitle,
-                                        isSelected: publishTime == option,
-                                        surface: .sheetOption
-                                    )
-                                }
-                                .buttonStyle(.appControl)
-                            }
-                        }
-                    }
-
-                    filterSection(title: String(localized: "Filter by partition")) {
-                        FlowLayout(spacing: 8) {
-                            ForEach(SearchVideoPartition.allCases) { option in
-                                Button {
-                                    partition = option
-                                } label: {
-                                    UnifiedFilterChipLabel(
-                                        title: option.localizedTitle,
-                                        isSelected: partition == option,
-                                        surface: .sheetOption
-                                    )
-                                }
-                                .buttonStyle(.appControl)
-                            }
-                        }
-                    }
-                }
-                .padding(AppSpacing.l)
-            }
-            .navigationTitle("Filters")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if hasNonDefault {
-                        Button("Reset") {
-                            duration = .all
-                            publishTime = .all
-                            partition = .all
-                            onReset()
-                            dismiss()
-                        }
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        onApply(duration, publishTime, partition)
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                }
-            }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.width != measuredWidth {
+            measuredWidth = bounds.width
+            invalidateIntrinsicContentSize()
         }
+        _ = arrange(layout: true)
     }
 
-    private func filterSection<Content: View>(
-        title: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-            content()
+    private func arrange(layout: Bool) -> CGFloat {
+        let width = max(1, bounds.width)
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
+        for button in subviews {
+            let size = button.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+            let w = min(width, max(44, ceil(size.width))), h = max(44, ceil(size.height))
+            if x > 0 && x + w > width {
+                x = 0
+                y += rowHeight + 8
+                rowHeight = 0
+            }
+            if layout { button.frame = CGRect(x: rtl ? width - x - w : x, y: y, width: w, height: h) }
+            rowHeight = max(rowHeight, h)
+            x += w + 8
         }
+        return y + rowHeight
     }
 }
 

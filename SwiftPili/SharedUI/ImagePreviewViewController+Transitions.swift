@@ -37,7 +37,7 @@ extension ImagePreviewViewController {
         }
     }
 
-    func animateDismiss(item: ImagePreviewItem, destination: ImagePreviewSourceSnapshot?) {
+    func animateDismiss(item: ImagePreviewItem, destination: ImagePreviewSourceSnapshot?, velocity: CGPoint = .zero) {
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         let cell = activePageCell()
         let activeImage = cell?.currentDisplayedImage ?? transitionImageView.image
@@ -46,23 +46,29 @@ extension ImagePreviewViewController {
            destination.isFullyVisible,
            let endImg = destination.openingImageFrame(aspect: aspect, tileSize: rectFromSourceWindow(destination.frameInWindow).size) {
             animateDismissToSource(
-                item: item, destination: destination, activeImage: activeImage, aspect: aspect, endImg: endImg, cell: cell
+                item: item, destination: destination, activeImage: activeImage,
+                aspect: aspect, endImg: endImg, cell: cell, velocity: velocity
             )
         } else {
             animateDismissFallback(item: item, reduceMotion: reduceMotion)
         }
     }
 
-    func cancelInteractiveDrag() {
+    func cancelInteractiveDrag(velocity: CGPoint = .zero) {
         if UIAccessibility.isReduceMotionEnabled {
             pagerView.transform = .identity
             backdropView.alpha = 1
             chromeView.alpha = 1
+            isCancelingDrag = false
             phase = .presented
             return
         }
-        let timing = UISpringTimingParameters(dampingRatio: 0.86, initialVelocity: .zero)
+        let dx = -pagerView.transform.tx
+        let dy = -pagerView.transform.ty
+        let initialVelocity = springVelocity(velocity: velocity, deltaX: dx, deltaY: dy)
+        let timing = UISpringTimingParameters(dampingRatio: 0.86, initialVelocity: initialVelocity)
         let animator = UIViewPropertyAnimator(duration: 0.26, timingParameters: timing)
+        isCancelingDrag = true
         animator.addAnimations {
             self.pagerView.transform = .identity
             self.backdropView.alpha = 1
@@ -70,6 +76,7 @@ extension ImagePreviewViewController {
         }
         animator.addCompletion { [weak self] position in
             guard let self, position == .end, self.phase == .dragging else { return }
+            self.isCancelingDrag = false
             self.phase = .presented
             self.activeAnimator = nil
         }
@@ -104,14 +111,26 @@ private extension ImagePreviewViewController {
         animator.addCompletion { [weak self] position in
             guard let self, position == .end, self.item?.id == item.id else { return }
             self.pagerView.isHidden = false
-            self.transitionClipView.isHidden = true
-            self.transitionImageView.image = nil
+            self.pagerView.layoutIfNeeded()
             self.initialSourceSnapshot = nil
             self.restoreHiddenSourceView()
             self.phase = .presented
             self.activeAnimator = nil
             self.setStatusBarImmersive(true, animated: true)
             UIAccessibility.post(notification: .screenChanged, argument: self.chromeView)
+            if self.activePageCell()?.currentDisplayedImage != nil {
+                self.transitionClipView.isHidden = true
+                self.transitionImageView.image = nil
+            } else {
+                UIView.animate(withDuration: 0.12, delay: 0, options: .curveEaseOut) {
+                    self.transitionClipView.alpha = 0
+                } completion: { _ in
+                    guard self.phase == .presented else { return }
+                    self.transitionClipView.isHidden = true
+                    self.transitionClipView.alpha = 1
+                    self.transitionImageView.image = nil
+                }
+            }
         }
         activeAnimator = animator
         animator.startAnimation()
@@ -143,7 +162,8 @@ private extension ImagePreviewViewController {
         activeImage: UIImage,
         aspect: CGFloat,
         endImg: CGRect,
-        cell: ImagePreviewPageCell?
+        cell: ImagePreviewPageCell?,
+        velocity: CGPoint
     ) {
         let rawStart: CGRect
         if !transitionClipView.isHidden {
@@ -177,7 +197,12 @@ private extension ImagePreviewViewController {
         pagerView.isHidden = true
         pagerView.transform = .identity
 
-        let timing = UISpringTimingParameters(dampingRatio: 0.90, initialVelocity: .zero)
+        let initialVelocity = springVelocity(
+            velocity: velocity,
+            deltaX: destRect.midX - clipFrame.midX,
+            deltaY: destRect.midY - clipFrame.midY
+        )
+        let timing = UISpringTimingParameters(dampingRatio: 0.90, initialVelocity: initialVelocity)
         let animator = UIViewPropertyAnimator(duration: 0.26, timingParameters: timing)
         animator.addAnimations {
             self.transitionClipView.frame = destRect
@@ -235,6 +260,12 @@ private extension ImagePreviewViewController {
             height: fitted.height
         )
         return (clip, CGRect(origin: .zero, size: clip.size))
+    }
+
+    func springVelocity(velocity: CGPoint, deltaX: CGFloat, deltaY: CGFloat) -> CGVector {
+        let vx = abs(deltaX) > 4 ? min(max(velocity.x / deltaX, -6), 6) : 0
+        let vy = abs(deltaY) > 4 ? min(max(velocity.y / deltaY, -6), 6) : 0
+        return CGVector(dx: vx, dy: vy)
     }
 
     func pixelAspect(of pixelSize: CGSize?) -> CGFloat? {

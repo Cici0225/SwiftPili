@@ -3454,10 +3454,75 @@ struct CommentResult: Decodable, Sendable {
     let replies: [CommentItem]?
     let page: CommentPage?
     let topReplies: [CommentItem]?
+    let cursorNextOffset: String?
+    let cursorIsEnd: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case replies, page
+        case replies, page, cursor
         case topReplies = "top_replies"
+    }
+
+    private struct CursorInfo: Decodable {
+        let allCount: Int?
+        let isEnd: Bool?
+        let paginationReply: PaginationReply?
+
+        struct PaginationReply: Decodable {
+            let nextOffset: String?
+
+            enum CodingKeys: String, CodingKey {
+                case nextOffset = "next_offset"
+            }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case allCount = "all_count"
+            case isEnd = "is_end"
+            case paginationReply = "pagination_reply"
+        }
+    }
+
+    private struct LossyCommentItem: Decodable {
+        let item: CommentItem?
+
+        init(from decoder: any Decoder) throws {
+            do {
+                item = try CommentItem(from: decoder)
+            } catch {
+                PlayerLog.log("[CommentDecode] skipped malformed comment: \(error)")
+                item = nil
+            }
+        }
+    }
+
+    init(
+        replies: [CommentItem]? = [],
+        page: CommentPage? = nil,
+        topReplies: [CommentItem]? = nil,
+        cursorNextOffset: String? = nil,
+        cursorIsEnd: Bool? = nil
+    ) {
+        self.replies = replies
+        self.page = page
+        self.topReplies = topReplies
+        self.cursorNextOffset = cursorNextOffset
+        self.cursorIsEnd = cursorIsEnd
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        replies = try container.decodeIfPresent([LossyCommentItem].self, forKey: .replies)?.compactMap(\.item)
+        topReplies = try container.decodeIfPresent([LossyCommentItem].self, forKey: .topReplies)?.compactMap(\.item)
+        let cursor = try? container.decodeIfPresent(CursorInfo.self, forKey: .cursor)
+        cursorNextOffset = cursor?.paginationReply?.nextOffset
+        cursorIsEnd = cursor?.isEnd
+        if let decodedPage = try container.decodeIfPresent(CommentPage.self, forKey: .page) {
+            page = decodedPage
+        } else if let allCount = cursor?.allCount {
+            page = CommentPage(count: allCount, num: 1, size: nil)
+        } else {
+            page = nil
+        }
     }
 
     var repliesWithPinned: [CommentItem] {
@@ -3777,6 +3842,23 @@ struct CommentResult: Decodable, Sendable {
             case rpid, mid, oid, type, content, ctime, like, action, rcount, member, replies
             case replyControl = "reply_control"
             case upAction = "up_action"
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            rpid = try container.decode(Int.self, forKey: .rpid)
+            mid = try container.decode(Int.self, forKey: .mid)
+            oid = try container.decodeIfPresent(Int.self, forKey: .oid)
+            type = try container.decodeIfPresent(Int.self, forKey: .type)
+            content = try container.decode(CommentContent.self, forKey: .content)
+            ctime = try container.decodeIfPresent(Int.self, forKey: .ctime) ?? 0
+            like = try container.decodeIfPresent(Int.self, forKey: .like) ?? 0
+            action = try container.decodeIfPresent(Int.self, forKey: .action)
+            rcount = try container.decodeIfPresent(Int.self, forKey: .rcount) ?? 0
+            member = try container.decode(CommentMember.self, forKey: .member)
+            replies = try container.decodeIfPresent([LossyCommentItem].self, forKey: .replies)?.compactMap(\.item)
+            replyControl = try container.decodeIfPresent(ReplyControl.self, forKey: .replyControl)
+            upAction = try container.decodeIfPresent(UpAction.self, forKey: .upAction)
         }
     }
 

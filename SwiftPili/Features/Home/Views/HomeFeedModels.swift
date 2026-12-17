@@ -86,15 +86,12 @@ struct HomeFeedConfiguration {
     let sections: [HomeFeedSectionData]
     let contentRevision: UInt64?
     let layoutMode: HomeLayoutMode
+    let showsHero: Bool
     let coverPresentation: CoverPresentation
     let placeholderCount: Int
     let placeholderLabel: String
     let heroBadge: String
     let topInset: CGFloat
-    let isActive: Bool
-    let isHomeTabSelected: Bool
-    let scrollToTopTick: Int
-    let onRefresh: @MainActor () async -> Bool
     let onLastAppear: () -> Void
     let onSelectVideo: (VideoRouteTarget) -> Void
 }
@@ -115,18 +112,83 @@ enum HomeFeedCellKey: Hashable, Sendable {
     case skeletonRow(Int)
 }
 
+struct HomeFeedMargins: Equatable {
+    var left: CGFloat = 0
+    var right: CGFloat = 0
+    var divided = false
+    var spacing = AppSpacing.column
+
+    @MainActor
+    init(in view: UIView, width: CGFloat, inset: CGFloat) {
+        let origin = view.bounds.minX + view.safeAreaInsets.left + inset
+        self.init(width: width, division: view.activeVerticalDivision?.offsetBy(dx: -origin, dy: 0))
+    }
+
+    // Coordinates are relative to the safe content area, excluding page margins.
+    init(width: CGFloat, division: CGRect?) {
+        guard let division, division.maxX > 0, division.minX < width else { return }
+        let leftPane = division.minX
+        let rightPane = width - division.maxX
+        let gutter = AppSpacing.column
+        if min(leftPane, rightPane) < 180 {
+            if leftPane < rightPane { left = division.maxX + gutter }
+            else { right = width - division.minX + gutter }
+        } else {
+            // Align equal-width columns around the actual fold, including asymmetric safe areas.
+            let half = min(leftPane, rightPane)
+            left = leftPane - half
+            right = rightPane - half
+            spacing = max(gutter, division.width + AppSpacing.xs)
+            divided = true
+        }
+    }
+
+    func contentWidth(_ width: CGFloat) -> CGFloat { max(1, width - left - right) }
+
+    // The home feed uses the full safe width. Other feeds keep symmetric panes.
+    func homeWidth(_ width: CGFloat) -> CGFloat { divided ? max(1, width) : contentWidth(width) }
+
+    func homePane(width: CGFloat, leading: Bool, rtl: Bool) -> CGFloat {
+        let extra = leading != rtl ? left : right
+        return max(1, (contentWidth(width) - spacing) / 2 + extra)
+    }
+
+    func homeColumn(width: CGFloat, count: Int, item: Int, rtl: Bool) -> CGFloat {
+        guard divided, count == 2 || count == 4 else { return columnWidth(width: width, count: count) }
+        let pane = homePane(width: width, leading: item % count < count / 2, rtl: rtl)
+        return count == 2 ? pane : max(1, (pane - AppSpacing.column) / 2)
+    }
+
+    func columnWidth(width: CGFloat, count: Int) -> CGFloat {
+        if divided && count == 4 {
+            return max(0, (width - spacing - 2 * AppSpacing.column) / 4)
+        }
+        return FeedColumnPolicy.columnWidth(availableWidth: width, count: count, spacing: spacing)
+    }
+}
+
 enum HomeHeroLayoutMetrics {
     static let heroToFeedSpacing: CGFloat = AppSpacing.heroToFeed
-    static let heroWideCoverFraction: CGFloat = 0.62
-    static let heroWideTextFraction: CGFloat = 0.42
+    static func wideCoverFraction(width: CGFloat, divided: Bool, gutter: CGFloat = AppSpacing.column) -> CGFloat {
+        guard width > 0, width.isFinite else { return 0.5 }
+        return divided ? max(0, (width - gutter) / (2 * width)) : 0.58
+    }
+
+    static func textWidth(width: CGFloat, coverWidth: CGFloat, divided: Bool, gutter: CGFloat = AppSpacing.column) -> CGFloat {
+        let gap = divided ? gutter : AppSpacing.heroToFeed
+        return max(1, (width - coverWidth - gap).rounded(.down))
+    }
 
     static func coverBoxSize(
         containerWidth: CGFloat,
         isWide: Bool,
+        divided: Bool = false,
+        gutter: CGFloat = AppSpacing.column,
+        paneWidth: CGFloat? = nil,
         presentation: CoverPresentation
     ) -> CGSize {
         let width: CGFloat = if isWide {
-            max(1, (containerWidth * heroWideCoverFraction).rounded(.down))
+            paneWidth ?? max(1, (containerWidth * wideCoverFraction(width: containerWidth, divided: divided, gutter: gutter)).rounded(.down))
         } else {
             max(1, containerWidth.rounded())
         }

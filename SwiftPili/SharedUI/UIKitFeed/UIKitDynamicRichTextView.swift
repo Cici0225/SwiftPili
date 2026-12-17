@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -234,7 +233,7 @@ private extension UIKitDynamicRichTextView {
         drawGridViews.removeAll()
 
         let resolvedFont = scaledFont(for: configuration.textStyle)
-        let accent = UIColor(AccentStore.shared.semanticAccent)
+        let accent = UIColor.biliAccent
         let width = effectiveWidth
         let textCount = blocks.reduce(0) { count, block in
             if case .text = block { return count + 1 }
@@ -442,7 +441,7 @@ private extension UIKitDynamicRichTextView {
     func refreshTextAttributedStrings() {
         guard let configuration else { return }
         let font = scaledFont(for: configuration.textStyle)
-        let accent = UIColor(AccentStore.shared.semanticAccent)
+        let accent = UIColor.biliAccent
         for block in blocks {
             guard case let .text(segment) = block, let textView = textViews[segment.id] else { continue }
             textView.attributedText = buildAttributed(for: segment, font: font, accent: accent)
@@ -473,7 +472,7 @@ private extension UIKitDynamicRichTextView {
 
     func handleTraitsChanged() {
         guard configuration != nil else { return }
-        let accent = UIColor(AccentStore.shared.semanticAccent)
+        let accent = UIColor.biliAccent
         textViews.values.forEach { $0.linkTextAttributes = [.foregroundColor: accent] }
         styleViewFullTextButton(accent: accent)
         refreshTextAttributedStrings()

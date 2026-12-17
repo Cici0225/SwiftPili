@@ -1,9 +1,365 @@
 import Foundation
+import SwiftData
+import SwiftUI
 import Testing
+import UIKit
 @testable import SwiftPili
 
 @Suite("Route & Navigation Projection")
 struct RouteTests {
+    @MainActor
+    @Test(arguments: [false, true])
+    func nativeRootTabsRoundTripWithSearch(sidebar: Bool) {
+        let tabs = NativeTabCatalog.make(sidebar: sidebar) { _ in UIViewController() }
+        let roots = tabs.filter {
+            if case .tab = NativeTabCatalog.selection(for: $0) { return true }
+            return false
+        }
+        let expected: [SidebarSelection] = [
+            .tab(.home), .tab(.dynamics), .tab(.live), .tab(.mine), .tab(.search)
+        ]
+        let controller = UITabBarController()
+        controller.mode = sidebar ? .tabSidebar : .tabBar
+        controller.setTabs(tabs, animated: false)
+        controller.loadViewIfNeeded()
+        #expect(controller.tabs.count == tabs.count)
+        #expect(roots.count == expected.count)
+        #expect(roots.last is UISearchTab)
+        for (tab, selection) in zip(roots, expected) {
+            #expect(NativeTabCatalog.selection(for: tab) == selection)
+            #expect(NativeTabCatalog.tab(for: selection, in: tabs) === tab)
+        }
+    }
+
+    @MainActor
+    @Test
+    func nativeSidebarGroupRowsRoundTrip() throws {
+        let tabs = NativeTabCatalog.make(sidebar: true) { _ in UIViewController() }
+        let controller = UITabBarController()
+        controller.mode = .tabSidebar
+        controller.setTabs(tabs, animated: false)
+        controller.loadViewIfNeeded()
+        let mine = try #require(NativeTabCatalog.tab(for: .tab(.mine), in: tabs))
+        if #available(iOS 26.0, *) {
+            let group = try #require(mine as? UITabGroup)
+            #expect(group.isSidebarDestination && group.children.count == SidebarDestination.myContent.count)
+        }
+        for row in SidebarDestination.myContent {
+            let tab = try #require(NativeTabCatalog.tab(for: .row(row), in: tabs))
+            #expect(NativeTabCatalog.selection(for: tab) == .row(row))
+            controller.selectedTab = tab
+            #expect(controller.selectedTab === tab)
+        }
+        NativeTabCatalog.select(mine, on: controller)
+        #expect(controller.selectedTab === mine)
+    }
+
+    @MainActor
+    @Test
+    func nativeTabCatalogRejectsUnknownTab() {
+        let tab = UITab(title: "Unknown", image: nil, identifier: "unknown") { _ in UIViewController() }
+        #expect(NativeTabCatalog.selection(for: tab) == nil)
+    }
+
+    #if targetEnvironment(simulator)
+    @MainActor
+    @Test(arguments: [false, true])
+    func sidebarSearchReusesRootAndRejectsCrossTabPop(switchTabDuringPop: Bool) throws {
+        let store = try ModelContainer(for: SearchHistoryItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        var environment = AppServiceEnvironment()
+        environment.modelContext = store.mainContext
+        let coordinator = AppCoordinator(playbackHookProvider: { nil })
+        let scene = AppSceneSession(coordinator: coordinator, intents: AppIntentNavigationBridge(),
+                                    login: FullscreenLoginHandoff(), inspect: { _ in }, refresh: { _ in },
+                                    loadBlocklist: {}, clearHome: {})
+        let driver = SidebarStackDriver()
+        let nav = UINavigationController()
+        let history = MineHistorySession()
+        let downloads = DownloadsRouteState()
+        let selection = SidebarSelection.tab(.search)
+        scene.attach(account: 1)
+        defer { driver.detach(); scene.detach() }
+        coordinator.select(selection)
+
+        func bind() {
+            let request = scene.shellPathRequest(for: selection, account: 1)
+            driver.bind(nav, session: scene, tab: .search, history: history, request: request,
+                        path: NavigationProjection.contentStack(from: request.origin),
+                        environment: environment, motion: .current, bottom: 0, downloads: downloads)
+        }
+
+        bind()
+        let root = try #require(nav.topViewController as? SearchPageController)
+        let path: [Route] = [.userSpace(11), .userSpace(22)]
+        coordinator.navigate(to: path[0])
+        bind()
+        try #require(nav.viewControllers.count == 2)
+        #expect(nav.viewControllers.first === root)
+        let first = try #require(nav.topViewController)
+        coordinator.navigate(to: path[1])
+        bind()
+        try #require(nav.viewControllers.count == 3)
+        #expect(nav.viewControllers.first === root)
+        #expect(nav.viewControllers[1] === first)
+        #expect(nav.topViewController !== first)
+
+        nav.delegate = nil
+        nav.setViewControllers([root, first], animated: false)
+        driver.navigationController(nav, willShow: first, animated: true)
+        if switchTabDuringPop {
+            coordinator.select(.tab(.home))
+            coordinator.navigate(to: .userSpace(33))
+        }
+        driver.navigationController(nav, didShow: first, animated: true)
+        if switchTabDuringPop {
+            #expect(coordinator.stack(for: .search) == path)
+            #expect(coordinator.stack(for: .home) == [.userSpace(33)])
+            return
+        }
+
+        #expect(coordinator.stack(for: .search) == [path[0]])
+        bind()
+        #expect(nav.viewControllers.first === root)
+        #expect(nav.topViewController === first)
+        nav.setViewControllers([root], animated: false)
+        driver.navigationController(nav, willShow: root, animated: true)
+        driver.navigationController(nav, didShow: root, animated: true)
+        #expect(coordinator.stack(for: .search).isEmpty)
+        bind()
+        #expect(nav.viewControllers.count == 1)
+        #expect(nav.topViewController === root)
+    }
+
+    @MainActor
+    @Test("Compact community controllers hide the tab bar and present localized titles")
+    func compactCommunityControllers() throws {
+        let store = try ModelContainer(for: SearchHistoryItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        var environment = AppServiceEnvironment()
+        environment.modelContext = store.mainContext
+        let coordinator = AppCoordinator(playbackHookProvider: { nil })
+        let scene = AppSceneSession(coordinator: coordinator, intents: AppIntentNavigationBridge(),
+                                    login: FullscreenLoginHandoff(), inspect: { _ in }, refresh: { _ in },
+                                    loadBlocklist: {}, clearHome: {})
+        let driver = SidebarStackDriver()
+        let nav = UINavigationController()
+        scene.attach(account: 1)
+        defer { driver.detach(); scene.detach() }
+        let selection = SidebarSelection.tab(.search)
+        coordinator.select(selection)
+        for route in try communityRoutes() { coordinator.navigate(to: route) }
+
+        // Bind off-window and detach before yielding to any page loading tasks.
+        let request = scene.shellPathRequest(for: selection, account: 1)
+        driver.bind(nav, session: scene, tab: .search, history: MineHistorySession(), request: request,
+                    path: request.origin,
+                    environment: environment, motion: .current, bottom: 0, downloads: DownloadsRouteState())
+        let pages = Array(nav.viewControllers.dropFirst())
+        try #require(pages.count == 3)
+        #expect(pages[0] is ArticleReaderPageController)
+        #expect(pages[1] is MomentDetailPageController)
+        #expect(pages[2] is CommentThreadPageController)
+        let titles = [String(localized: "Article"), String(localized: "Moment"), String(localized: "Thread")]
+        for (page, title) in zip(pages, titles) {
+            #expect(page.hidesBottomBarWhenPushed, "Expected hidden tab bar for \(title)")
+            #expect(page.navigationItem.title == title)
+        }
+    }
+    #endif
+
+    @MainActor
+    @Test("Native content destinations preserve route values and the messages parent")
+    func nativeContentRouteMapping() {
+        let id = UUID()
+        let parent = ContentLinkContext(
+            presentationID: id, lifetimeIDs: [id], revisions: [id: 3], isCurrent: { true }
+        )
+        let library: [(Route, LibraryDestination.Page)] = [
+            (.favorites, .favorites),
+            (.myBangumi, .myBangumi),
+            (.history, .history),
+            (.watchLater, .watchLater),
+            (.following(mid: 42), .people(.following, 42)),
+            (.followers(mid: 73), .people(.followers, 73)),
+            (.favoriteDetail(12, "Swift", isSeason: true), .detail(12, "Swift", isSeason: true))
+        ]
+        for (route, expected) in library {
+            guard case .library(let page)? = NativeRouteDestination.content(route, parent: nil) else {
+                Issue.record("Expected a library destination for \(route)")
+                continue
+            }
+            #expect(page == expected)
+        }
+
+        let search = Route.search(.video, keyword: "Metal")
+        guard case .search(.video, "Metal")? = NativeRouteDestination.content(search, parent: nil) else {
+            Issue.record("Expected video search with the original keyword")
+            return
+        }
+        guard case .userSpace(99, _)? = NativeRouteDestination.content(.userSpace(99), parent: nil) else {
+            Issue.record("Expected user space for mid 99")
+            return
+        }
+        guard case .downloads(_)? = NativeRouteDestination.content(.downloads, parent: nil) else {
+            Issue.record("Expected downloads")
+            return
+        }
+        guard case .messages(let context)? = NativeRouteDestination.content(.messages, parent: parent) else {
+            Issue.record("Expected messages")
+            return
+        }
+        #expect(context?.stateKey == parent.stateKey)
+    }
+
+    @MainActor
+    @Test("Detail routes have no native content destination")
+    func nativeContentRejectsDetailRoutes() throws {
+        let routes: [Route] = [
+            .videoDetail(.bvid("BV1test")), .liveRoom(777), .bangumiDetail(42),
+            .offlinePlayer("local"), .chat(talkerId: 99, name: "Swift", face: nil)
+        ]
+        for route in routes + (try communityRoutes()) {
+            #expect(NativeRouteDestination.content(route, parent: nil) == nil, "Unexpected content for \(route)")
+        }
+    }
+
+    @MainActor
+    @Test("Compact stack destinations preserve article, moment and comment thread targets")
+    func nativeCommunityStackMapping() throws {
+        for route in try communityRoutes() {
+            let destination = try #require(NativeRouteDestination.stackPage(route, parent: nil))
+            switch (route, destination) {
+            case (.articleReader(let expected), .article(let id, _)):
+                #expect(id == expected)
+            case (.momentDetail(let expected), .moment(let id)):
+                #expect(id == expected)
+            case (.commentThread(let expected), .thread(let target)):
+                #expect(target == expected)
+            default:
+                Issue.record("Unexpected stack destination for \(route)")
+            }
+        }
+    }
+
+    @MainActor
+    @Test("Compact live and offline routes preserve their factory positions")
+    func nativePlayerStackMappingWithPosition() throws {
+        let position = PlayerRoutePosition(tab: .mine, sidebarID: "sidebar.history", depth: 2)
+        for live in [Route.liveRoom(777), .liveRoom(777, zoom: .init(id: UUID()))] {
+            #expect(NativeRouteDestination.stackPage(live, parent: nil) == nil)
+            guard case let .live(room, origin)? = NativeRouteDestination.stackPage(live, parent: nil, position: position) else {
+                Issue.record("Expected live destination for \(live)")
+                continue
+            }
+            #expect(room == 777)
+            #expect(origin == position)
+        }
+
+        let pager = try #require(OfflinePortraitPagingContext(
+            items: [.init(downloadID: "local", preview: .init(title: "First")),
+                    .init(downloadID: "next", preview: .init(title: "Second"))],
+            selectedID: "next"
+        ))
+        let zoom = RouteZoomSource(id: UUID())
+        let routes: [(Route, OfflinePortraitPagingContext)] = [
+            (.offlinePlayer("local"), .single("local")),
+            (.offlinePlayer("local", zoom: zoom), .single("local")),
+            (.offlinePager(pager), pager),
+            (.offlinePager(pager, zoom: zoom), pager),
+        ]
+        for (route, expected) in routes {
+            #expect(NativeRouteDestination.stackPage(route, parent: nil) == nil)
+            guard case let .offline(context, source)? = NativeRouteDestination.stackPage(route, parent: nil, position: position) else {
+                Issue.record("Expected offline destination for \(route)")
+                continue
+            }
+            #expect(context == expected)
+            #expect(source == position)
+        }
+    }
+
+    @MainActor
+    @Test("Compact bangumi preserves position and history while wide layouts keep it in detail")
+    func bangumiStackMappingAndWideIsolation() {
+        let episode = BangumiHistoryEpisode(
+            id: 73, aid: 101, cid: 202, progress: 125, duration: 1440,
+            account: .init(mid: "303", identityRevision: 4, sessionGeneration: UUID())
+        )
+        let position = PlayerRoutePosition(tab: .mine, sidebarID: "sidebar.history", depth: 2)
+        let zoom = RouteZoomSource(id: UUID())
+        let cases: [(Route, BangumiHistoryEpisode?)] = [
+            (.bangumiDetail(42), nil),
+            (.bangumiDetail(42, zoom: zoom), nil),
+            (.bangumiHistory(42, episode: episode), episode),
+            (.bangumiHistory(42, episode: episode, zoom: zoom), episode),
+        ]
+        for (route, expected) in cases {
+            let stack: [Route] = [.history, .userSpace(10), route]
+
+            #expect(NavigationProjection.compactOccurrences(from: stack, tab: .mine).map(\.route) == stack)
+
+            #expect(NavigationProjection.contentStack(from: stack) == [.history, .userSpace(10)])
+            #expect(NavigationProjection.activeDetailRoute(from: stack) == route)
+            #expect(NativeRouteDestination.content(route, parent: nil) == nil)
+            #expect(NativeRouteDestination.stackPage(route, parent: nil) == nil)
+            guard case let .bangumi(season, history, origin)? = NativeRouteDestination.stackPage(
+                route, parent: nil, position: position
+            ) else {
+                Issue.record("Expected bangumi destination for \(route)")
+                continue
+            }
+            #expect(season == 42)
+            #expect(origin == position)
+            #expect(history == expected)
+            if expected != nil {
+                #expect(history?.resumeLookup == .resume(125))
+            }
+        }
+    }
+
+    @MainActor
+    @Test("Live routes use the compact stack and remain wide detail destinations")
+    func zoomedLiveRouteWideIsolation() {
+        for live in [Route.liveRoom(777), .liveRoom(777, zoom: .init(id: UUID()))] {
+            let stack: [Route] = [.history, live]
+
+            #expect(NavigationProjection.compactOccurrences(from: stack, tab: .mine).map(\.route) == stack)
+
+            #expect(NavigationProjection.contentStack(from: stack) == [.history])
+            #expect(NavigationProjection.activeDetailRoute(from: stack) == live)
+        }
+    }
+
+    @Test("Offline zoom does not leak into wide detail routing")
+    func zoomedOfflineRouteRemainsCompact() {
+        let zoom = RouteZoomSource(id: UUID())
+        for route in [Route.offlinePlayer("local", zoom: zoom), .offlinePager(.single("next"), zoom: zoom)] {
+
+            #expect(NavigationProjection.compactOccurrences(from: [.downloads, route], tab: .mine).map(\.route) == [.downloads, route])
+
+        }
+    }
+
+    @MainActor
+    @Test("A quoted poll refreshes its parent even when both post IDs are unchanged")
+    func quotedPollFingerprint() throws {
+        func item(joined: Int) throws -> DynamicFeedResult.DynamicItem {
+            try JSONDecoder().decode(DynamicFeedResult.DynamicItem.self, from: Data("""
+            {"id_str":"parent","orig":{"id_str":"source","modules":{"module_dynamic":{
+              "additional":{"vote":{"vote_id":42,"desc":"Poll","join_num":\(joined),"end_time":123,"choice_cnt":2}}
+            }}}}
+            """.utf8))
+        }
+        let before = try item(joined: 1)
+        let after = try item(joined: 2)
+        #expect(before.id == after.id)
+        #expect(before.pollConfiguration == nil)
+        #expect(after.pollConfigurations == [.init(id: 42, title: "Poll", joinNum: 2, endTime: 123,
+                                                   choiceCount: 2, ownerID: "source")])
+        #expect(DynamicsItemFingerprint(before) != DynamicsItemFingerprint(after))
+    }
+
     @Test("NavigationProjection.project handles empty, content-only, and mixed stacks")
     func navigationProjectionProject() {
         #expect(NavigationProjection.project([]) == .empty)
@@ -23,12 +379,136 @@ struct RouteTests {
         ))
     }
 
+    private func communityRoutes() throws -> [Route] {
+        let root = try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
+        {"rpid":777,"oid":123,"mid":8888,"rcount":5,"like":10,"ctime":1700000000,
+         "member":{"mid":"8888","uname":"Swift","avatar":""},"content":{"message":"Root"}}
+        """.utf8))
+        return [
+            .articleReader(17), .momentDetail("123"),
+            .commentThread(.init(oid: 123, type: 17, upMid: 8888, highlightRpid: 778, root: root))
+        ]
+    }
+
+    @Test("Compact native details stay in the prefix but stop the iPad content stack")
+    func compactNativeDetailPrefix() throws {
+        let music = try #require(MusicReference(musicID: "123"))
+        let nativeDetails: [Route] = [
+            .chat(talkerId: 99, name: "Swift", face: nil),
+            .musicInfo(MusicDestination(reference: music)),
+            .inAppWeb(URL(string: "https://www.bilibili.com/")!),
+            .offlinePlayer("local", zoom: .init(id: UUID())),
+            .offlinePager(.single("next"))
+        ]
+        for detail in nativeDetails + (try communityRoutes()) {
+            let stack: [Route] = [.history, detail, .userSpace(10)]
+            #expect(NavigationProjection.compactOccurrences(from: stack, tab: .mine).map(\.route) == stack)
+
+            #expect(NavigationProjection.contentStack(from: stack) == [.history])
+        }
+    }
+
+    @MainActor
+    @Test("Compact playback preserves positions and all subsequent routes")
+    func compactPlaybackBoundary() throws {
+        let prefix: [Route] = [.history] + (try communityRoutes())
+        let video = Route.videoDetail(.aid(1))
+        let stack = prefix + [video, .userSpace(10), video]
+        let pages = NavigationProjection.compactOccurrences(from: stack, tab: .mine)
+        #expect(pages.map(\.route) == stack)
+        for index in [prefix.count, prefix.count + 2] {
+            let page = pages[index]
+            guard case let .video(target, position)? = NativeRouteDestination.stackPage(
+                page.route, parent: nil, position: page.position
+            ) else { Issue.record("Missing video page"); return }
+            #expect(Route.videoDetail(target) == video)
+            #expect(position.depth == index)
+            #expect(position.sidebarID == "sidebar.history")
+        }
+    }
+
     @Test("NavigationProjection.contentStack stops at the first detail route")
     func navigationProjectionContentStackPrefix() {
         let video = Route.videoDetail(.aid(1))
         let stack: [Route] = [.history, .userSpace(10), video, .userSpace(20), .liveRoom(99)]
         #expect(NavigationProjection.contentStack(from: stack) == [.history, .userSpace(10)])
         #expect(NavigationProjection.contentStack(from: [video, .userSpace(10)]).isEmpty)
+    }
+
+    @Test("Detail suffix keeps intervening content and absolute depths for repeated videos")
+    func mixedDetailSuffix() {
+        let video = Route.videoDetail(.aid(456))
+        let user = Route.userSpace(99)
+        let stack: [Route] = [.history, .userSpace(10), video, user, video, .favorites]
+        let suffix = Array(NavigationProjection.compactOccurrences(from: stack, tab: .mine).dropFirst(2))
+        #expect(suffix == [
+            DetailRouteOccurrence(route: video, position: PlayerRoutePosition(tab: .mine, sidebarID: "sidebar.history", depth: 2)),
+            DetailRouteOccurrence(route: user, position: PlayerRoutePosition(tab: .mine, sidebarID: "sidebar.history", depth: 3)),
+            DetailRouteOccurrence(route: video, position: PlayerRoutePosition(tab: .mine, sidebarID: "sidebar.history", depth: 4)),
+            DetailRouteOccurrence(route: .favorites, position: PlayerRoutePosition(tab: .mine, sidebarID: "sidebar.history", depth: 5)),
+        ])
+    }
+
+    @MainActor
+    @Test("Detail returns reject stale requests and preserve the content prefix")
+    func detailSuffixReturn() {
+        let coordinator = AppCoordinator(playbackHookProvider: { nil })
+        let scene = AppSceneSession(coordinator: coordinator, intents: AppIntentNavigationBridge(),
+                                    login: FullscreenLoginHandoff(), inspect: { _ in }, refresh: { _ in },
+                                    loadBlocklist: {}, clearHome: {})
+        scene.attach(account: 1)
+        defer { scene.detach() }
+        let selection = SidebarSelection.tab(.search)
+        coordinator.select(selection)
+        let prefix: [Route] = [.userSpace(11), .userSpace(22)]
+        let video = Route.videoDetail(.aid(456))
+        for route in prefix + [video] {
+            coordinator.navigate(to: route)
+        }
+        let stale = scene.shellPathRequest(for: selection, account: 1)
+        coordinator.navigate(to: .userSpace(33))
+        #expect(!scene.applyShellReturn(prefix, request: stale))
+        let current = scene.shellPathRequest(for: selection, account: 1)
+        #expect(current.origin == prefix + [video, .userSpace(33)])
+        #expect(scene.applyShellReturn(prefix, request: current))
+        #expect(scene.shellPathRequest(for: selection, account: 1).origin == prefix)
+    }
+
+    @MainActor
+    @Test("Compact returns validate repeated player positions and preserve community routes")
+    func compactCommunityReturn() throws {
+        let coordinator = AppCoordinator(playbackHookProvider: { nil })
+        let scene = AppSceneSession(coordinator: coordinator, intents: AppIntentNavigationBridge(),
+                                    login: FullscreenLoginHandoff(), inspect: { _ in }, refresh: { _ in },
+                                    loadBlocklist: {}, clearHome: {})
+        scene.attach(account: 1)
+        defer { scene.detach() }
+        let selection = SidebarSelection.tab(.search)
+        coordinator.select(selection)
+        let prefix = try communityRoutes()
+        let video = Route.videoDetail(.aid(456))
+        let stack = prefix + [video, .articleReader(18), video]
+        for route in stack {
+            coordinator.navigate(to: route)
+            if case .videoDetail(let target) = route {
+                coordinator.settleVideoNavigation(target.videoID)
+            }
+        }
+
+        let request = scene.shellPathRequest(for: selection, account: 1)
+        try #require(request.origin == stack)
+        let suffix = Array(NavigationProjection.compactOccurrences(from: stack, tab: .search).dropFirst(prefix.count))
+        try #require(suffix.count == 3)
+        #expect(suffix.map(\.position.depth) == [3, 4, 5])
+        #expect(!scene.applyShellReturn(stack, request: request))
+        #expect(!scene.applyShellReturn([suffix[2].route], request: request))
+        #expect(coordinator.stack(for: .search) == stack)
+        #expect(scene.applyShellReturn(prefix + [suffix[0].route], request: request))
+        #expect(!scene.applyShellReturn(prefix, request: request))
+        let current = scene.shellPathRequest(for: selection, account: 1)
+        #expect(current.origin == prefix + [video])
+        #expect(scene.applyShellReturn(prefix, request: current))
+        #expect(coordinator.stack(for: .search) == prefix)
     }
 
     @Test("NavigationProjection.activeDetailRoute returns tail detail route only")
@@ -102,10 +582,263 @@ struct RouteTests {
         #expect(ShellNavigationPolicy.showsSidebar(isPad: false, isRegularWidth: true) == false)
         #expect(ShellNavigationPolicy.showsSidebar(isPad: false, isRegularWidth: false) == false)
     }
+
+    @Test("Dynamics empty feedback matches the feed selection and has no action")
+    @MainActor
+    func dynamicsEmptyFeedback() throws {
+        let moments = String(localized: "No Moments")
+        let following = String(localized: "Posts from people you follow will appear here.")
+        let cases: [(DynamicFeedSelection, String, String)] = [
+            (.category(.all), moments, following),
+            (.people(authorMID: nil), moments, following),
+            (.people(authorMID: 42), moments, String(localized: "No dynamics from this person yet.")),
+            (.category(.bangumi), String(localized: "No Anime Updates"),
+             String(localized: "Follow some anime and their updates will appear here.")),
+            (.category(.article), String(localized: "No Articles"),
+             String(localized: "Articles from people you follow will appear here.")),
+        ]
+        let traits = UITraitCollection(preferredContentSizeCategory: .large)
+        for (selection, title, detail) in cases {
+            let state = DynamicsEmptyFeedbackState.empty(selection)
+            let config = try #require(state.makeConfiguration(onAction: {}))
+            #expect(config.image != nil)
+            #expect(config.text == title, "Selection: \(selection)")
+            #expect(config.secondaryText == detail, "Selection: \(selection)")
+            #expect(config.button.title == nil)
+            #expect(config.buttonProperties.primaryAction == nil)
+            #expect(state.inlineHeight(for: 320, traits: traits) >= 260)
+        }
+    }
+
+    @Test("Dynamics sign-in invokes its action and errors preserve caller-supplied anime hints")
+    @MainActor
+    func dynamicsSignInAndErrorFeedback() throws {
+        var signIns = 0
+        let signIn = try #require(DynamicsEmptyFeedbackState.signIn.makeConfiguration(onAction: { signIns += 1 }))
+        #expect(signIn.text == String(localized: "Sign In Required"))
+        #expect(signIn.secondaryText == String(localized: "Sign in to view dynamics."))
+        #expect(signIn.button.title == String(localized: "Sign In"))
+        let action = try #require(signIn.buttonProperties.primaryAction)
+        #expect(signIns == 0)
+        UIButton().sendAction(action)
+        #expect(signIns == 1)
+
+        let hint = String(localized: "This usually means the account isn't following any anime yet.")
+        let message = "HTTP 503\n\(hint)"
+        let error = try #require(DynamicsEmptyFeedbackState.error(message).makeConfiguration(onAction: {}))
+        #expect(error.secondaryText == message)
+    }
+
+    @Test("Reusing a dynamics cell for empty and none clears the retry action")
+    @MainActor
+    func dynamicsFeedbackCellReuse() throws {
+        let cell = UICollectionViewCell(frame: CGRect(x: 0, y: 0, width: 320, height: 260))
+        var retries = 0
+        cell.contentConfiguration = DynamicsEmptyFeedbackState.error("HTTP 503").makeConfiguration { retries += 1 }
+        let error = try #require(cell.contentConfiguration as? UIContentUnavailableConfiguration)
+        #expect(error.text == String(localized: "Couldn't Load Feed"))
+        #expect(error.secondaryText == "HTTP 503")
+        #expect(error.button.title == String(localized: "Retry"))
+        let retry = try #require(error.buttonProperties.primaryAction)
+        UIButton().sendAction(retry)
+        #expect(retries == 1)
+
+        cell.contentConfiguration = DynamicsEmptyFeedbackState.empty(.category(.all)).makeConfiguration {}
+        let empty = try #require(cell.contentConfiguration as? UIContentUnavailableConfiguration)
+        #expect(empty.text == String(localized: "No Moments"))
+        #expect(empty.secondaryText == String(localized: "Posts from people you follow will appear here."))
+        #expect(empty.button.title == nil)
+        #expect(empty.buttonProperties.primaryAction == nil)
+        #expect(retries == 1)
+
+        cell.contentConfiguration = DynamicsEmptyFeedbackState.none.makeConfiguration {}
+        #expect(cell.contentConfiguration == nil)
+        #expect(retries == 1)
+    }
+
+    @Test("Dynamics feedback reserves a minimum height and grows for long errors on narrow screens")
+    @MainActor
+    func dynamicsFeedbackInlineHeight() {
+        let traits = UITraitCollection(preferredContentSizeCategory: .large)
+        let narrow: CGFloat = 280
+        #expect(DynamicsEmptyFeedbackState.none.inlineHeight(for: narrow, traits: traits) == 0)
+        #expect(DynamicsEmptyFeedbackState.signIn.inlineHeight(for: narrow, traits: traits) >= 260)
+
+        let short = DynamicsEmptyFeedbackState.error("HTTP 503")
+        let long = DynamicsEmptyFeedbackState.error(String(repeating: "The feed service is temporarily unavailable. ", count: 20))
+        let shortHeight = short.inlineHeight(for: narrow, traits: traits)
+        let narrowHeight = long.inlineHeight(for: narrow, traits: traits)
+        #expect(shortHeight >= 260)
+        #expect(narrowHeight > shortHeight)
+        #expect(narrowHeight > long.inlineHeight(for: 600, traits: traits))
+    }
 }
 
 @Suite("Bilibili Link Parsing & Resolution")
 struct BiliLinkParsingTests {
+    @MainActor
+    @Test func rootToastReplacementReusesHostAndClearsRetiringViews() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        let page = ContentLinkFeedbackController()
+        let notices = AppNoticeCenter()
+        let links = ContentLinkController()
+        let lifetime = ContentLinkLifetime()
+        defer {
+            page.detach()
+            window.isHidden = true
+        }
+        func mount() {
+            page.mountRoot(on: host, notices: notices, links: links,
+                           context: lifetime.capture(), bottomPadding: 0)
+        }
+        func banners() -> [NativeToastView] {
+            page.view.subviews.compactMap { $0 as? NativeToastView }
+        }
+        mount()
+        notices.show("Loading", style: .progress)
+        let id = try #require(notices.messageHostID)
+        mount()
+        let first = try #require(banners().first)
+        for text in ["Second", "Third"] {
+            notices.show(text, style: .success)
+            #expect(notices.messageHostID == id)
+            mount()
+        }
+        #expect(first.superview == nil)
+        #expect(banners().count <= 2)
+        let latest = try #require(banners().last)
+        mount()
+        #expect(banners().last === latest)
+        page.detach()
+        #expect(banners().isEmpty)
+    }
+
+    @MainActor
+    @Test("Link feedback follows the presenting scope and ignores stale cancellation")
+    func scopedLinkFeedback() throws {
+        let controller = ContentLinkController()
+        let parent = ContentLinkLifetime()
+        let child = ContentLinkLifetime()
+        defer { withExtendedLifetime((parent, child)) {} }
+        let origin = parent.capture().joining(child.capture(), presentsFeedback: false)
+        let page = ContentLinkFeedbackController()
+        page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 640)
+        func feedback(_ scope: UUID, padding: CGFloat = 0) -> ContentLinkFeedback {
+            ContentLinkFeedback(controller: controller, scopeID: scope, bottomPadding: padding, reducesMotion: true)
+        }
+        func descendants(_ view: UIView) -> [UIView] {
+            [view] + view.subviews.flatMap(descendants)
+        }
+        func cancelButton() throws -> UIButton {
+            try #require(descendants(page.view).compactMap { $0 as? UIButton }.first)
+        }
+
+        // Cancel both short links synchronously before the resolver gets a main-actor turn.
+        let url = URL(string: "https://b23.tv/AbCdEfG")!
+        defer { controller.cancel() }
+        controller.open(url, context: origin) { _ in Issue.record("Unexpected navigation") }
+        page.update(feedback(child.id))
+        #expect(page.view.subviews.isEmpty)
+        let first = feedback(parent.id)
+        #expect(first.current?.status == .loading)
+        page.update(first)
+        page.view.layoutIfNeeded()
+        let capsule = try #require(page.view.subviews.first)
+        let button = try cancelButton()
+        #expect(capsule.bounds.height >= 40 && capsule.bounds.width <= page.view.bounds.width - 2 * AppSpacing.l)
+        #expect(button.accessibilityLabel == String(localized: "Cancel"))
+        #expect(descendants(capsule).contains { ($0 as? UIActivityIndicatorView)?.isAnimating == true })
+        #expect(page.view.hitTest(CGPoint(x: 10, y: 10), with: nil) == nil)
+        let bottom = capsule.frame.maxY
+        page.update(feedback(parent.id, padding: 54))
+        page.view.layoutIfNeeded()
+        #expect(page.view.subviews.count == 1 && page.view.subviews.first === capsule)
+        #expect(abs(capsule.frame.maxY - (bottom - 54)) < 1)
+
+        controller.open(url, context: origin) { _ in Issue.record("Unexpected navigation") }
+        let replacement = try #require(controller.presentation)
+        #expect(first.current == nil)
+        button.sendActions(for: .primaryActionTriggered)
+        #expect(controller.presentation == replacement)
+        page.update(feedback(parent.id))
+        let newButton = try cancelButton()
+        #expect(newButton !== button)
+        newButton.sendActions(for: .primaryActionTriggered)
+        #expect(controller.presentation == nil)
+        page.update(nil)
+        #expect(page.view.subviews.isEmpty)
+    }
+
+    @MainActor
+    @Test("Link alerts offer retry only for failures and original pages only for web schemes")
+    func contentLinkAlertActions() throws {
+        let page = ContentLinkFeedbackController()
+        var state = ContentLinkController.Presentation(id: UUID(), scopeID: UUID(), status: .loading,
+                                                       pageURL: URL(string: "https://b23.tv/AbCdEfG")!)
+        #expect(page.makeAlert(for: state) == nil)
+        state.status = .failed("Offline")
+        let failure = try #require(page.makeAlert(for: state))
+        #expect(failure.title == String(localized: "Unable to Open Link"))
+        #expect(failure.message == "Offline")
+        #expect(failure.actions.compactMap(\.title) == [
+            String(localized: "Retry"), String(localized: "Open Original Page"), String(localized: "Cancel")
+        ])
+        state.status = .unsupported
+        let web = try #require(page.makeAlert(for: state))
+        #expect(web.title == String(localized: "Link Unavailable"))
+        #expect(web.message == String(localized: "This link cannot be opened in SwiftPili."))
+        #expect(web.actions.compactMap(\.title) == [String(localized: "Open Original Page"), String(localized: "Cancel")])
+        state.pageURL = URL(string: "bilibili://unknown")!
+        let custom = try #require(page.makeAlert(for: state))
+        #expect(custom.actions.count == 1 && custom.actions.first?.style == .cancel)
+    }
+
+    @MainActor
+    @Test("Link alerts wait for other presentations and detach without cancelling a replacement")
+    func contentLinkAlertTransition() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let page = ContentLinkFeedbackController()
+        let controller = ContentLinkController()
+        let lifetime = ContentLinkLifetime()
+        let url = URL(string: "bilibili://unknown-feature/123")!
+        func waitUntil(_ ready: @MainActor () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !ready() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(ready())
+        }
+        func request() {
+            controller.open(url, context: lifetime.capture()) { _ in Issue.record("Unexpected navigation") }
+            page.update(ContentLinkFeedback(controller: controller, scopeID: lifetime.id,
+                                            bottomPadding: 0, reducesMotion: true))
+        }
+        window.rootViewController = page
+        window.isHidden = false
+        defer {
+            page.update(nil)
+            controller.cancel()
+            window.isHidden = true
+        }
+        try await waitUntil { page.viewIfLoaded?.window != nil && page.transitionCoordinator == nil }
+        let blocker = UIAlertController(title: "Other", message: nil, preferredStyle: .alert)
+        page.present(blocker, animated: false)
+        request()
+        request()
+        let replacement = try #require(controller.presentation)
+        #expect(page.presentedViewController === blocker)
+        blocker.dismiss(animated: false)
+        try await waitUntil { page.presentedViewController is UIAlertController && page.presentedViewController !== blocker }
+        let alert = try #require(page.presentedViewController)
+        #expect(alert.title == String(localized: "Link Unavailable"))
+        page.update(nil)
+        try await waitUntil { page.presentedViewController == nil }
+        #expect(controller.presentation == replacement)
+    }
+
     @Test("Video URLs with query parameters resolve natively instead of failing")
     func videoURLsWithQueryParamsResolveNatively() {
         let withQueries = URL(

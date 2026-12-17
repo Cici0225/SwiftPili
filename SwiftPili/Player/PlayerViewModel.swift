@@ -69,7 +69,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     // MARK: - Session State Facade
 
     var isPlaying: Bool {
-        get { session.isPlaying }
+        get { reversePlayback != nil || session.isPlaying }
         set {
             if !newValue { revokeEqualizerMaintenancePermission() }
             session.isPlaying = newValue
@@ -140,8 +140,9 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         set { session.unavailability = newValue }
     }
 
+    var reversePlayback: ReversePlaybackDriver?
     var playbackRate: Float {
-        get { session.playbackRate }
+        get { reversePlayback == nil ? session.playbackRate : -1 }
         set { session.playbackRate = newValue }
     }
 
@@ -780,6 +781,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
                 cancelEndedAutoAdvance()
             }
             if newValue.isTerminal {
+                stopReversePlayback()
                 backgroundExecution.end(reason: "terminal")
                 revokeEqualizerMaintenancePermission()
                 cancelLiveRecoveryTasks(resetAttempts: false)
@@ -930,7 +932,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     }
 
     var canSampleSeekStripClock: Bool {
-        mode.isSeekable && currentURL != nil && !terminalOpenFailure
+        reversePlayback == nil && mode.isSeekable && currentURL != nil && !terminalOpenFailure
             && isPlaying && nativeSeekIsReady && pendingSeekTarget == nil
             && !playbackEnded && nearEndDisplayTime == nil
     }
@@ -1393,12 +1395,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
     var pgcSeasonContext: (sid: Int, type: Int?)?
 
-    var rateBeforeHold: Float? {
-        get { session.rateBeforeHold }
-        set { session.rateBeforeHold = newValue }
-    }
-
-    var isHoldFastForwarding: Bool { rateBeforeHold != nil }
+    var isHoldFastForwarding: Bool { session.rateHold != nil }
 
     var supportsHoldFastForward: Bool {
         mode.supportsPlaybackRate && backendKind.supportsHoldFastForward
@@ -1521,10 +1518,6 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         set { chrome.fullscreenDanmakuComposerPresented = newValue }
     }
 
-    var fullscreenDanmakuSendFailure: String?
-    var fullscreenDanmakuSendFailureDraft: String?
-    var fullscreenDanmakuUnsentDraft: String?
-
     struct FullscreenDanmakuDraftReceipt: Equatable {
         let presentation: PlayerPresentationReceipt
         let accountSession: UUID
@@ -1539,7 +1532,6 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     struct FullscreenDanmakuDraft {
         let receipt: FullscreenDanmakuDraftReceipt
         var text = ""
-        var isDiscarded = false
     }
 
     @ObservationIgnored var fullscreenVODDanmakuDraft: FullscreenDanmakuDraft?
@@ -1674,6 +1666,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     var loadGeneration: Int {
         get { session.loadGeneration }
         set {
+            stopReversePlayback()
             cancelEndedAutoAdvance()
             revokeEqualizerMaintenancePermission()
             session.loadGeneration = newValue
@@ -1683,6 +1676,12 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     var startupTraceToken: StartupTrace.Token?
 
     func play() {
+        if let time = reversePlayback?.displayedTime {
+            stopReversePlayback()
+            resumeAfterReverse(at: time)
+            return
+        }
+        stopReversePlayback()
         backgroundExecution.allowExplicitRequest()
         nativeAudioRepairAttempt = nil
         beginBackgroundPlaybackRestoration(reason: "user-play", explicit: true)
@@ -1833,6 +1832,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
     }
 
     func pause() {
+        let alignReverse = reversePlayback?.displayedTime != nil
         playbackIntent = .pausedByUser
         updateDemandVideoLivenessContext()
         if mode == .vod {
@@ -1841,9 +1841,11 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
             persistOfflineProgressNow()
         }
         suspendPlayback()
+        if alignReverse { seek(to: mediaTime) }
     }
 
     func suspendPlayback() {
+        stopReversePlayback()
         backgroundExecution.end(reason: "transport-suspended")
         revokeEqualizerMaintenancePermission()
         if usesDemandPresentationContinuity,

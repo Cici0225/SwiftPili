@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 struct SearchAllBucketData: Identifiable, Equatable, Sendable {
@@ -157,40 +156,6 @@ enum SearchCellKey: Hashable, Sendable {
     case loadingFooter
 }
 
-struct SearchResultsCollectionView: View {
-    let searchType: SearchType
-    let generation: UInt64
-    var buckets: [SearchAllBucketData] = []
-    let items: [SearchResultItemData]
-    var snapshotRevision: UInt64? = nil
-    let isSearching: Bool
-    var isActive = true
-    var isTabSelected = true
-    var scrollToTopTick = 0
-    let actions: SearchResultsActions
-
-    var body: some View {
-        let config = SearchResultsConfiguration(
-            searchType: searchType,
-            generation: generation,
-            buckets: buckets,
-            items: items,
-            snapshotRevision: snapshotRevision,
-            isSearching: isSearching,
-            coverPresentation: CoverPresentationStore.shared.presentation,
-            actions: actions
-        )
-        UIKitCollectionHost(
-            isActive: isActive,
-            isTabSelected: isTabSelected,
-            scrollToTopTick: scrollToTopTick,
-            keyboardDismissMode: .interactive,
-            makeController: { SearchResultsCollectionViewController() },
-            updateController: { controller in controller.update(config) }
-        )
-    }
-}
-
 @MainActor
 final class SearchResultsCollectionViewController: UIKitBaseCollectionViewController,
     UICollectionViewDataSourcePrefetching {
@@ -216,28 +181,43 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
     var actions: SearchResultsActions?
     var geometryTask: Task<Void, Never>?
 
-    var videoColumnCount: Int {
-        FeedColumnPolicy.columnCount(.videoRow, availableWidth: currentContentWidth)
+    private(set) var resultMargins = HomeFeedMargins(width: 0, division: nil)
+    private var resultWidth: CGFloat { resultMargins.homeWidth(currentContentWidth) }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let next = HomeFeedMargins(in: collectionView, width: currentContentWidth, inset: UIKitFeedLayoutMetrics.horizontalInset)
+        guard next != resultMargins else { return }
+        resultMargins = next
+        prefetchCoordinator.cancelAll()
+        traitsDidChange()
     }
 
-    var videoColumnWidth: CGFloat {
-        FeedColumnPolicy.columnWidth(
-            availableWidth: currentContentWidth,
-            count: videoColumnCount,
-            spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
-        )
+    func resultColumns(_ surface: FeedColumnPolicy.Surface, width: CGFloat) -> Int {
+        if traitCollection.preferredContentSizeCategory.isAccessibilityCategory && !resultMargins.divided { return 1 }
+        if resultMargins.divided {
+            return surface == .liveGrid && resultMargins.contentWidth(width) >= 664 + resultMargins.spacing &&
+                !traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 4 : 2
+        }
+        return FeedColumnPolicy.columnCount(surface, availableWidth: width)
+    }
+
+    var videoColumnCount: Int {
+        resultColumns(.videoRow, width: resultWidth)
+    }
+
+    func videoColumnWidth(_ path: IndexPath) -> CGFloat {
+        resultMargins.homeColumn(width: resultWidth, count: videoColumnCount, item: path.item,
+                                 rtl: collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft)
     }
 
     var liveColumnCount: Int {
-        max(1, FeedColumnPolicy.columnCount(.liveGrid, availableWidth: currentContentWidth))
+        resultColumns(.liveGrid, width: resultWidth)
     }
 
-    var liveColumnWidth: CGFloat {
-        FeedColumnPolicy.columnWidth(
-            availableWidth: currentContentWidth,
-            count: liveColumnCount,
-            spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
-        )
+    func liveColumnWidth(_ path: IndexPath) -> CGFloat {
+        resultMargins.homeColumn(width: resultWidth, count: liveColumnCount, item: path.item,
+                                 rtl: collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft)
     }
 
     override func makeCollectionLayout() -> UICollectionViewLayout {
@@ -249,7 +229,7 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
             let contentWidth = max(1, effectiveWidth - UIKitFeedLayoutMetrics.horizontalInset * 2)
             return layoutSection(
                 for: sections[sectionIndex],
-                contentWidth: contentWidth,
+                contentWidth: resultMargins.homeWidth(contentWidth),
                 traitCollection: environment.traitCollection,
                 isFirst: sectionIndex == 0,
                 isLast: sectionIndex == sections.count - 1
@@ -265,8 +245,8 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
     }
 
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
-        let oldVideoCols = FeedColumnPolicy.columnCount(.videoRow, availableWidth: oldWidth)
-        let oldLiveCols = FeedColumnPolicy.columnCount(.liveGrid, availableWidth: oldWidth)
+        let oldVideoCols = resultColumns(.videoRow, width: oldWidth)
+        let oldLiveCols = resultColumns(.liveGrid, width: oldWidth)
         let widthChanged = abs(newWidth - lastReconfiguredWidth) > 1.5
         guard oldVideoCols != videoColumnCount || oldLiveCols != liveColumnCount || widthChanged else { return }
         prefetchCoordinator.cancelAll()
@@ -275,6 +255,7 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
     }
 
     override func traitsDidChange() {
+        collectionView.collectionViewLayout.invalidateLayout()
         scheduleGeometryReconfigure()
     }
 

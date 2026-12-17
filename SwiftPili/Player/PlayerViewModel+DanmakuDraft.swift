@@ -31,16 +31,15 @@ extension PlayerViewModel {
 
     @discardableResult
     func retainFullscreenDanmakuDraft(_ text: String, receipt: FullscreenDanmakuDraftReceipt) -> Bool {
-        guard isCurrentFullscreenDanmakuDraft(receipt),
-              fullscreenVODDanmakuDraft?.isDiscarded == false else { return false }
+        guard isCurrentFullscreenDanmakuDraft(receipt) else { return false }
         fullscreenVODDanmakuDraft?.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return true
     }
 
     func discardFullscreenDanmakuDraft(receipt: FullscreenDanmakuDraftReceipt) {
         guard isCurrentFullscreenDanmakuDraft(receipt) else { return }
-        fullscreenVODDanmakuDraft?.text = ""
-        fullscreenVODDanmakuDraft?.isDiscarded = true
+        // Invalidate queued sends and late completions as well as clearing the text.
+        retireFullscreenDanmakuDraft()
     }
 
     func handOffFullscreenDanmakuFailure(_ message: String, receipt: FullscreenDanmakuDraftReceipt) {

@@ -129,14 +129,45 @@ final class BangumiViewModel {
     }
 
     var season: PGCSeasonInfo? {
-        didSet { rebuildSeasonCaches() }
+        didSet {
+            followRevision = UUID()
+            followState = nil
+            rebuildSeasonCaches()
+        }
     }
     var selectedEpisodeId: Int?
     var isLoading = false
     var error: String?
-    var isFollowed = false
-    var followStatus: BangumiFollowStatus?
-    var isUpdatingFollow = false
+    typealias FollowAccount = BlocklistManager.AccountSource
+    @ObservationIgnored var followAccount: @MainActor () -> FollowAccount? = { FollowAccount.capture() }
+    private struct FollowState {
+        let account: FollowAccount?
+        var followed = false
+        var status: BangumiFollowStatus?
+        var updating = false
+    }
+    private var followState: FollowState?
+    private var followRevision = UUID()
+    private var currentFollow: FollowState {
+        get {
+            let account = followAccount()
+            if let followState, followState.account == account { return followState }
+            return FollowState(account: account)
+        }
+        set { followState = newValue }
+    }
+    var isFollowed: Bool {
+        get { currentFollow.followed }
+        set { currentFollow.followed = newValue }
+    }
+    var followStatus: BangumiFollowStatus? {
+        get { currentFollow.status }
+        set { currentFollow.status = newValue }
+    }
+    var isUpdatingFollow: Bool {
+        get { currentFollow.updating }
+        set { currentFollow.updating = newValue }
+    }
 
     var showContinueBanner = false
     private(set) var playerLease: PlayerOwnerLease?
@@ -480,6 +511,8 @@ final class BangumiViewModel {
         episodePlaybackRequestSerial &+= 1
         self.seasonId = seasonId
         let departures = routeDepartures
+        followRevision = UUID()
+        followState = nil
         let metadataAccount = BlocklistManager.AccountSource.capture()
         isLoading = true
         error = nil
@@ -509,14 +542,19 @@ final class BangumiViewModel {
             } else {
                 historySelection = nil
             }
+            guard self.seasonId == seasonId else { return }
             season = info
             loadedSeasonId = seasonId
             fetchedSkipSegments = [:]
-            applyUserStatus(info.userStatus)
-            if AuthManager.shared.isLoggedIn, info.userStatus?.follow == nil {
-                let targetSeasonId = seasonId
-                Task { [weak self] in
-                    await self?.refreshFollowStatus(seasonId: targetSeasonId)
+            if let metadataAccount, metadataAccount == followAccount(), info.seasonId == seasonId {
+                applyUserStatus(info.userStatus)
+                if info.userStatus?.follow == nil {
+                    let revision = followRevision
+                    Task { [weak self] in
+                        guard let self, self.followRevision == revision,
+                              self.followAccount() == metadataAccount else { return }
+                        await self.refreshFollowStatus(seasonId: seasonId)
+                    }
                 }
             }
             let cloudProgress = metadataAccount == BlocklistManager.AccountSource.capture()
@@ -712,7 +750,7 @@ final class BangumiViewModel {
 
     func resetCommentsForEpisodeChange() {
         commentSourceRevision &+= 1
-        commentComposer.replaceWithEmptyDraft()
+        commentComposer.resetSource()
         commentAdmission.supersede()
         commentLoadingToken = nil
         comments = []
@@ -1042,6 +1080,9 @@ final class BangumiViewModel {
 
     func revokeLoadForRouteDeparture() {
         routeDepartures &+= 1
+        followRevision = UUID()
+        if isUpdatingFollow { followState = nil }
+        clearTransientFeedback()
         guard isLoading else { return }
         isLoading = false
         if let token = startupTraceToken {
@@ -1274,7 +1315,7 @@ final class BangumiViewModel {
 
     private(set) var commentListSource: CommentListSource?
     private(set) var commentListReceipt: CommentListReceipt?
-    let commentComposer = PGCCommentComposerState()
+    let commentComposer = SingleDraftCommentComposer()
     var commentTotal = 0
     @ObservationIgnored private(set) var commentDeletionRevision: UInt64 = 0
 
@@ -1314,23 +1355,29 @@ final class BangumiViewModel {
         currentEpisodeAid.map { CommentListSource(aid: $0, revision: commentSourceRevision) }
     }
 
-    var composerContext: CommentComposerUploadOwner.Context {
-        .init(
-            owner: commentComposer.identifier,
-            sourceRevision: commentSourceRevision,
-            replacementEpoch: commentComposer.replacementEpoch
-        )
-    }
-
     func admitsComment(_ comment: CommentResult.CommentItem, from source: CommentListSource?) -> Bool {
         guard let source, source.aid == currentEpisodeAid,
               source.revision == commentSourceRevision else { return false }
         return (comment.oid == nil || comment.oid == source.aid) && (comment.type == nil || comment.type == 1)
     }
 
+    var visibleToast: ToastMessage? {
+        toast.flatMap { $0.style == .error ? nil : $0 }
+    }
+
+    func clearTransientFeedback() {
+        dismissContinueBanner()
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        toast = nil
+    }
+
     func showToast(_ text: String, style: ToastMessage.Style) {
         toastDismissTask?.cancel()
+        toastDismissTask = nil
         toast = ToastMessage(text: text, style: style)
+        // The route host consumes errors only after UIKit accepts presentation.
+        guard style != .error else { return }
         toastDismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3.5))
             guard !Task.isCancelled else { return }
@@ -1345,22 +1392,33 @@ final class BangumiViewModel {
         pictures: [ComposedPicture] = []
     ) async -> Int? {
         guard !Task.isCancelled, let aid = currentEpisodeAid else { return nil }
+        let account = AuthManager.shared.sessionGeneration
         let revision = commentSourceRevision
+        let verification = ExperimentalSettingsStore.shared.captureAutoVerification()
         do {
             let result = try await CommentAPI.postComment(
                 oid: aid, message: message, root: root, parent: parent, pictures: pictures
             )
-            guard isCurrentCommentSource(aid: aid, revision: revision) else { return nil }
+            guard account == AuthManager.shared.sessionGeneration,
+                  isCurrentCommentSource(aid: aid, revision: revision) else { return nil }
             guard let rpid = result.rpid else {
                 showToast(String(localized: "Comment was not accepted"), style: .error)
                 return nil
             }
+            CommentVisibilityChecker.verifyAfterPosting(
+                oid: aid,
+                type: 1,
+                rpid: rpid,
+                root: root,
+                verification: verification
+            )
             showToast(String(localized: "Comment posted"), style: .success)
             let source = CommentListSource(aid: aid, revision: revision)
             if let request = prepareCommentRefresh(from: source) {
                 await performCommentRequest(request)
             }
-            guard isCurrentCommentSource(aid: aid, revision: revision) else { return nil }
+            guard account == AuthManager.shared.sessionGeneration,
+                  isCurrentCommentSource(aid: aid, revision: revision) else { return nil }
             if !commentsClosed, commentListReceipt?.source == source,
                let created = result.acceptedTopLevelReply(matching: rpid, root: root, parent: parent),
                comments.insertAcceptedTopLevelCommentIfNeeded(created) {
@@ -1368,7 +1426,7 @@ final class BangumiViewModel {
             }
             return rpid
         } catch {
-            guard isCurrentCommentSource(aid: aid, revision: revision),
+            guard account == AuthManager.shared.sessionGeneration, isCurrentCommentSource(aid: aid, revision: revision),
                   !error.isCancellation else { return nil }
             PlayerLog.log("[BangumiVM] post comment failed: \(error)")
             showToast(String(localized: "Failed to post: \(error.localizedDescription)"), style: .error)
@@ -1412,6 +1470,24 @@ extension BangumiViewModel {
         commentFeedback.started()
         return PreparedCommentRequest(source: receipt.source, sort: receipt.sort, page: page,
                                       mode: .append(receipt), token: token)
+    }
+
+    func startCommentRequest(_ request: PreparedCommentRequest?) {
+        guard let request else { return }
+        Task { [weak self] in await self?.performCommentRequest(request) }
+    }
+
+    func recoverInitialCommentsIfNeeded() {
+        guard !commentsClosed, comments.isEmpty, !isLoadingComments,
+              !commentFeedback.hasLoaded, commentFeedback.failure == nil,
+              let source = currentCommentSource else { return }
+        startCommentRequest(prepareCommentRefresh(from: source))
+    }
+
+    func retryComments(source: CommentListSource?, receipt: CommentListReceipt?) {
+        guard let active = source ?? currentCommentSource, currentCommentSource == active else { return }
+        startCommentRequest(commentFeedback.failure == .pagination
+            ? prepareMoreComments(from: receipt) : prepareCommentRefresh(from: active))
     }
 
     func performCommentRequest(_ request: PreparedCommentRequest) async {
@@ -1510,94 +1586,108 @@ extension BangumiViewModel {
         }
     }
 
+    private struct FollowRequest {
+        let id = UUID()
+        let season: Int
+        let account: FollowAccount
+    }
+
+    private func beginFollowRequest(season: Int) -> FollowRequest? {
+        guard !Task.isCancelled, season > 0, seasonId == season, loadedSeasonId == season,
+              self.season?.seasonId == season, !isUpdatingFollow, let account = followAccount() else { return nil }
+        let request = FollowRequest(season: season, account: account)
+        followRevision = request.id
+        return request
+    }
+
+    private func ownsFollow(_ request: FollowRequest) -> Bool {
+        followRevision == request.id && seasonId == request.season && loadedSeasonId == request.season
+            && season?.seasonId == request.season && followAccount() == request.account
+    }
+
     func refreshFollowStatus(seasonId: Int) async {
-        guard AuthManager.shared.isLoggedIn, seasonId > 0 else { return }
+        guard let request = beginFollowRequest(season: seasonId) else { return }
         do {
             let status = try await PGCAPI.getUserStatus(seasonId: seasonId)
-            guard self.seasonId == seasonId else { return }
+            guard ownsFollow(request), !Task.isCancelled else { return }
             applyUserStatus(status)
         } catch {
+            guard ownsFollow(request), !Task.isCancelled else { return }
             PlayerLog.log("[BangumiVM] getUserStatus(\(seasonId)) failed: \(error)")
         }
     }
 
+    enum FollowAction {
+        case follow, unfollow, status(BangumiFollowStatus)
+
+        @MainActor func send(season: Int) async throws {
+            switch self {
+            case .follow: try await PGCAPI.followSeason(seasonId: season)
+            case .unfollow: try await PGCAPI.unfollowSeason(seasonId: season)
+            case .status(let status): try await PGCAPI.updateFollowStatus(seasonId: season, status: status)
+            }
+        }
+    }
+
     func followCurrentSeason() async {
-        guard AuthManager.shared.isLoggedIn else {
-            AppNoticeCenter.shared.showError(String(localized: "Please sign in first"))
-            return
-        }
-        guard seasonId > 0, !isUpdatingFollow else { return }
-        let targetSeasonId = seasonId
-        let previousFollowed = isFollowed
-        let previousStatus = followStatus
-
-        isUpdatingFollow = true
-        isFollowed = true
-        followStatus = previousStatus ?? .watching
-        defer { isUpdatingFollow = false }
-
-        do {
-            try await PGCAPI.followSeason(seasonId: targetSeasonId)
-            publishFollowSync(seasonId: targetSeasonId, followed: true, status: followStatus)
-            AppNoticeCenter.shared.show(String(localized: "Followed"), style: .success)
-        } catch {
-            isFollowed = previousFollowed
-            followStatus = previousStatus
-            PlayerLog.log("[BangumiVM] followSeason(\(targetSeasonId)) failed: \(error)")
-            AppNoticeCenter.shared.showError(error.localizedDescription)
-        }
+        await changeFollow(.follow)
     }
 
     func unfollowCurrentSeason() async {
-        guard AuthManager.shared.isLoggedIn else { return }
-        guard seasonId > 0, !isUpdatingFollow else { return }
-        let targetSeasonId = seasonId
-        let previousFollowed = isFollowed
-        let previousStatus = followStatus
-
-        isUpdatingFollow = true
-        isFollowed = false
-        followStatus = nil
-        defer { isUpdatingFollow = false }
-
-        do {
-            try await PGCAPI.unfollowSeason(seasonId: targetSeasonId)
-            publishFollowSync(seasonId: targetSeasonId, followed: false, status: nil)
-            AppNoticeCenter.shared.show(String(localized: "Unfollowed"), style: .success)
-        } catch {
-            isFollowed = previousFollowed
-            followStatus = previousStatus
-            PlayerLog.log("[BangumiVM] unfollowSeason(\(targetSeasonId)) failed: \(error)")
-            AppNoticeCenter.shared.showError(error.localizedDescription)
-        }
+        await changeFollow(.unfollow)
     }
 
     func setFollowStatus(_ status: BangumiFollowStatus) async {
-        guard AuthManager.shared.isLoggedIn else {
+        await changeFollow(.status(status))
+    }
+
+    func changeFollow(
+        _ action: FollowAction,
+        send: @MainActor (FollowAction, Int) async throws -> Void = { try await $0.send(season: $1) }
+    ) async {
+        guard !Task.isCancelled else { return }
+        guard followAccount() != nil else {
+            if case .unfollow = action { return }
             AppNoticeCenter.shared.showError(String(localized: "Please sign in first"))
             return
         }
-        guard seasonId > 0, !isUpdatingFollow else { return }
-        let targetSeasonId = seasonId
-        let previousFollowed = isFollowed
-        let previousStatus = followStatus
-
+        guard let request = beginFollowRequest(season: seasonId) else { return }
+        let previous = currentFollow
+        let next: FollowState
+        let message: String
+        switch action {
+        case .follow:
+            next = FollowState(account: request.account, followed: true, status: previous.status ?? .watching)
+            message = String(localized: "Followed")
+        case .unfollow:
+            next = FollowState(account: request.account)
+            message = String(localized: "Unfollowed")
+        case .status(let status):
+            next = FollowState(account: request.account, followed: true, status: status)
+            message = status.label
+        }
+        currentFollow = next
         isUpdatingFollow = true
-        isFollowed = true
-        followStatus = status
-        defer { isUpdatingFollow = false }
-
+        defer {
+            if ownsFollow(request) { isUpdatingFollow = false }
+        }
         do {
-            if !previousFollowed {
-                try await PGCAPI.followSeason(seasonId: targetSeasonId)
+            if case .status = action, !previous.followed {
+                try await send(.follow, request.season)
+                guard ownsFollow(request) else { return }
+                try Task.checkCancellation()
             }
-            try await PGCAPI.updateFollowStatus(seasonId: targetSeasonId, status: status)
-            publishFollowSync(seasonId: targetSeasonId, followed: true, status: status)
-            AppNoticeCenter.shared.show(status.label, style: .success)
+            guard ownsFollow(request) else { return }
+            try await send(action, request.season)
+            guard ownsFollow(request) else { return }
+            try Task.checkCancellation()
+            publishFollowSync(seasonId: request.season, followed: next.followed, status: next.status)
+            guard ownsFollow(request), !Task.isCancelled else { return }
+            AppNoticeCenter.shared.show(message, style: .success)
         } catch {
-            isFollowed = previousFollowed
-            followStatus = previousStatus
-            PlayerLog.log("[BangumiVM] updateFollowStatus(\(targetSeasonId), \(status.rawValue)) failed: \(error)")
+            guard ownsFollow(request) else { return }
+            currentFollow = previous
+            guard ownsFollow(request), !Task.isCancelled else { return }
             AppNoticeCenter.shared.showError(error.localizedDescription)
         }
     }

@@ -5,7 +5,7 @@ extension HomeFeedCollectionViewController {
         let hero: UICollectionView.CellRegistration<HomeHeroFeedCell, HomeFeedItemData>
         let grid: UICollectionView.CellRegistration<UIKitGridVideoCell, HomeFeedItemData>
         let row: UICollectionView.CellRegistration<UIKitRowVideoCell, HomeFeedItemData>
-        let skeletonHero: UICollectionView.CellRegistration<UIKitHeroSkeletonCell, Int>
+        let skeletonHero: UICollectionView.CellRegistration<HomeHeroPlaceholderCell, Int>
         let skeletonGrid: UICollectionView.CellRegistration<UIKitGridSkeletonCell, Int>
         let skeletonRow: UICollectionView.CellRegistration<UIKitRowSkeletonCell, Int>
     }
@@ -15,7 +15,9 @@ extension HomeFeedCollectionViewController {
         let headerReg = UICollectionView.SupplementaryRegistration<UIKitFeedSectionHeaderView>(
             elementKind: UICollectionView.elementKindSectionHeader
         ) { view, _, _ in
-            view.configure(title: String(localized: "Previously loaded recommendations"))
+            view.configure(title: String(localized: "Previously loaded recommendations"),
+                           showsDivider: false, weight: .semibold,
+                           topPadding: AppSpacing.l, bottomPadding: AppSpacing.m)
         }
 
         let source = UICollectionViewDiffableDataSource<HomeFeedSectionKey, HomeFeedCellKey>(
@@ -52,13 +54,16 @@ extension HomeFeedCollectionViewController {
                     item: item,
                     badgeText: resolvedBadge,
                     isWide: heroUsesWideRow,
-                    containerWidth: currentContentWidth,
+                    divided: divided,
+                    containerWidth: feedWidth,
+                    gutter: margins.spacing,
+                    paneWidth: coverPane(feedWidth),
                     coverPresentation: coverPresentation
                 )
             }
         )
         let gridReg = UICollectionView.CellRegistration<UIKitGridVideoCell, HomeFeedItemData>(
-            handler: { [weak self] cell, _, item in
+            handler: { [weak self] cell, path, item in
                 guard let self else { return }
                 cell.configure(UIKitGridVideoCell.Model(
                     title: item.title,
@@ -68,13 +73,13 @@ extension HomeFeedCollectionViewController {
                     viewCount: item.viewCount,
                     achievementBadge: item.achievementBadge,
                     editorialNote: item.editorialNote,
-                    columnWidth: activeColumnWidth,
+                    columnWidth: activeColumnWidth(path),
                     coverPresentation: coverPresentation
                 ))
             }
         )
         let rowReg = UICollectionView.CellRegistration<UIKitRowVideoCell, HomeFeedItemData>(
-            handler: { [weak self] cell, _, item in
+            handler: { [weak self] cell, path, item in
                 guard let self else { return }
                 cell.configure(UIKitRowVideoCell.Model(
                     style: .feed,
@@ -86,7 +91,7 @@ extension HomeFeedCollectionViewController {
                     rank: item.rank,
                     statusBadge: item.achievementBadge,
                     statusBadgeStyle: item.achievementBadge != nil ? .accent : .neutral,
-                    columnWidth: activeColumnWidth,
+                    columnWidth: activeColumnWidth(path),
                     coverPresentation: coverPresentation
                 ))
             }
@@ -103,38 +108,34 @@ extension HomeFeedCollectionViewController {
     }
 
     private struct SkeletonRegistrations {
-        let hero: UICollectionView.CellRegistration<UIKitHeroSkeletonCell, Int>
+        let hero: UICollectionView.CellRegistration<HomeHeroPlaceholderCell, Int>
         let grid: UICollectionView.CellRegistration<UIKitGridSkeletonCell, Int>
         let row: UICollectionView.CellRegistration<UIKitRowSkeletonCell, Int>
     }
 
     private func makeSkeletonRegistrations() -> SkeletonRegistrations {
-        let skHeroReg = UICollectionView.CellRegistration<UIKitHeroSkeletonCell, Int>(
+        let skHeroReg = UICollectionView.CellRegistration<HomeHeroPlaceholderCell, Int>(
             handler: { [weak self] cell, _, _ in
                 guard let self else { return }
-                cell.configure(
-                    containerWidth: currentContentWidth,
-                    wideCoverFraction: HomeHeroLayoutMetrics.heroWideCoverFraction,
-                    isWide: heroUsesWideRow
-                )
+                cell.configure(width: feedWidth, wide: heroUsesWideRow, divided: divided, gap: margins.spacing, paneWidth: coverPane(feedWidth))
             }
         )
         let skGridReg = UICollectionView.CellRegistration<UIKitGridSkeletonCell, Int>(
-            handler: { [weak self] cell, _, index in
+            handler: { [weak self] cell, path, index in
                 guard let self else { return }
                 cell.configure(
-                    columnWidth: activeColumnWidth,
+                    columnWidth: activeColumnWidth(path),
                     coverPresentation: coverPresentation,
                     accessibilityLabel: index == 0 && !placeholderLabel.isEmpty ? placeholderLabel : nil
                 )
             }
         )
         let skRowReg = UICollectionView.CellRegistration<UIKitRowSkeletonCell, Int>(
-            handler: { [weak self] cell, _, index in
+            handler: { [weak self] cell, path, index in
                 guard let self else { return }
                 cell.configure(
                     style: .feed,
-                    columnWidth: activeColumnWidth,
+                    columnWidth: activeColumnWidth(path),
                     coverPresentation: coverPresentation,
                     accessibilityLabel: index == 0 && !placeholderLabel.isEmpty ? placeholderLabel : nil
                 )
@@ -200,7 +201,7 @@ extension HomeFeedCollectionViewController {
             let sectionKey = sections[sectionIndex]
             let isLast = sectionIndex == sections.count - 1
             let effectiveWidth = environment.container.effectiveContentSize.width
-            let contentWidth = max(1, effectiveWidth - UIKitFeedLayoutMetrics.horizontalInset * 2)
+            let contentWidth = margins.homeWidth(effectiveWidth - UIKitFeedLayoutMetrics.horizontalInset * 2)
 
             switch sectionKey {
             case .hero, .skeletonHero:
@@ -225,9 +226,10 @@ extension HomeFeedCollectionViewController {
     }
 
     private func makeHeroLayoutSection(contentWidth: CGFloat) -> NSCollectionLayoutSection {
-        let isWide = FeedColumnPolicy.columnCount(.videoGrid, availableWidth: contentWidth) >= 3
-        let coverFraction = isWide ? HomeHeroLayoutMetrics.heroWideCoverFraction : 1.0
-        let estimatedHeight = max(160, (contentWidth * coverFraction * 9 / 16).rounded())
+        let isWide = usesWideHero(width: contentWidth)
+        let coverFraction = isWide ? HomeHeroLayoutMetrics.wideCoverFraction(width: contentWidth, divided: divided, gutter: margins.spacing) : 1.0
+        let coverWidth = isWide ? (coverPane(contentWidth) ?? contentWidth * coverFraction) : contentWidth
+        let estimatedHeight = max(1, (coverWidth * 9 / 16).rounded())
         let size = NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1.0),
             heightDimension: .estimated(estimatedHeight)
@@ -237,9 +239,9 @@ extension HomeFeedCollectionViewController {
         let section = NSCollectionLayoutSection(group: group)
         section.contentInsets = NSDirectionalEdgeInsets(
             top: topInset,
-            leading: UIKitFeedLayoutMetrics.horizontalInset,
-            bottom: HomeHeroLayoutMetrics.heroToFeedSpacing,
-            trailing: UIKitFeedLayoutMetrics.horizontalInset
+            leading: leadingInset,
+            bottom: isWide ? HomeHeroLayoutMetrics.heroToFeedSpacing : AppSpacing.l,
+            trailing: trailingInset
         )
         return section
     }
@@ -251,13 +253,10 @@ extension HomeFeedCollectionViewController {
         isLast: Bool
     ) -> NSCollectionLayoutSection {
         let count = columns(for: contentWidth)
-        let colWidth = FeedColumnPolicy.columnWidth(
-            availableWidth: contentWidth,
-            count: count,
-            spacing: UIKitFeedLayoutMetrics.gridColumnSpacing
-        )
+        let widths = (0..<count).map { margins.homeColumn(width: contentWidth, count: count, item: $0, rtl: rtl) }
+        let colWidth = widths.max() ?? 1
         let isRegular = traitCollection.horizontalSizeClass == .regular
-        let gridTextHeight: CGFloat = (layoutMode == .grid && hasGridEditorialNotes) ? 102 : 68
+        let gridTextHeight = UIKitGridVideoCell.captionHeight(traits: traitCollection)
         let estimatedHeight: CGFloat = if layoutMode == .grid {
             coverPresentation.height(forWidth: max(1, colWidth)) + gridTextHeight
         } else {
@@ -266,31 +265,45 @@ extension HomeFeedCollectionViewController {
             )
         }
 
+        // A cached estimated height from the expanded display can outlive a fold.
+        // Plain cards have a two-line title slot and one metadata line.
+        let fixedGrid = layoutMode == .grid && !hasGridEditorialNotes
+            && !traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let height = max(60, ceil(estimatedHeight))
+        let splitRow = divided && (count == 4 || count == 2)
         let itemSize = NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
-            heightDimension: .estimated(max(60, estimatedHeight))
+            widthDimension: splitRow ? .absolute(colWidth) : .fractionalWidth(1.0 / CGFloat(count)),
+            heightDimension: fixedGrid ? .absolute(height) : .uniformAcrossSiblings(estimate: height)
         )
-        let item = NSCollectionLayoutItem(layoutSize: itemSize)
         let groupSize = NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1.0),
-            heightDimension: .estimated(max(60, estimatedHeight))
+            heightDimension: fixedGrid ? .absolute(height) : .estimated(height)
         )
-        let group = NSCollectionLayoutGroup.horizontal(
-            layoutSize: groupSize,
-            repeatingSubitem: item,
-            count: count
-        )
-        group.interItemSpacing = .fixed(UIKitFeedLayoutMetrics.gridColumnSpacing)
+        let group: NSCollectionLayoutGroup
+        if splitRow {
+            // Keep all cells siblings so the taller side sets the row height.
+            let items = widths.enumerated().map { index, width in
+                let gap = index == count - 1 ? 0 : (index == count / 2 - 1 ? margins.spacing : AppSpacing.column)
+                let size = NSCollectionLayoutSize(widthDimension: .absolute(width), heightDimension: itemSize.heightDimension)
+                let item = NSCollectionLayoutItem(layoutSize: size)
+                item.edgeSpacing = NSCollectionLayoutEdgeSpacing(leading: nil, top: nil, trailing: .fixed(gap), bottom: nil)
+                return item
+            }
+            group = .horizontal(layoutSize: groupSize, subitems: items)
+        } else {
+            group = .horizontal(layoutSize: groupSize, repeatingSubitem: NSCollectionLayoutItem(layoutSize: itemSize), count: count)
+            group.interItemSpacing = .fixed(margins.spacing)
+        }
 
         let section = NSCollectionLayoutSection(group: group)
         section.interGroupSpacing = layoutMode == .grid
             ? UIKitFeedLayoutMetrics.gridRowSpacing
             : UIKitFeedLayoutMetrics.listRowSpacing
         section.contentInsets = NSDirectionalEdgeInsets(
-            top: 0,
-            leading: UIKitFeedLayoutMetrics.horizontalInset,
+            top: !showsHero && !showsHeader ? topInset : 0,
+            leading: leadingInset,
             bottom: isLast ? UIKitFeedLayoutMetrics.bottomInset : UIKitFeedLayoutMetrics.gridRowSpacing,
-            trailing: UIKitFeedLayoutMetrics.horizontalInset
+            trailing: trailingInset
         )
 
         if showsHeader {
@@ -311,7 +324,8 @@ extension HomeFeedCollectionViewController {
     func rebuildIndexCaches() {
         balancedSections = VideoFeedSection.balanced(
             rawSections,
-            columnCount: activeColumnCount
+            columnCount: activeColumnCount,
+            reserveLeadingHero: showsHero
         )
         var map: [HomeFeedItemIdentifier: HomeFeedItemData] = [:]
         var ordered: [HomeFeedItemIdentifier] = []
@@ -342,8 +356,11 @@ extension HomeFeedCollectionViewController {
 
         if orderedItemIDs.isEmpty {
             if placeholderCount > 0 {
-                snapshot.appendSections([.skeletonHero, .skeletonCards])
-                snapshot.appendItems([.skeletonHero], toSection: .skeletonHero)
+                if showsHero {
+                    snapshot.appendSections([.skeletonHero])
+                    snapshot.appendItems([.skeletonHero], toSection: .skeletonHero)
+                }
+                snapshot.appendSections([.skeletonCards])
                 let count = min(placeholderCount, 6)
                 let cardKeys: [HomeFeedCellKey] = (0..<count).map { index in
                     layoutMode == .grid ? .skeletonGrid(index) : .skeletonRow(index)
@@ -359,14 +376,14 @@ extension HomeFeedCollectionViewController {
             return
         }
 
-        if let leadID = orderedItemIDs.first {
+        if showsHero, let leadID = orderedItemIDs.first {
             snapshot.appendSections([.hero])
             snapshot.appendItems([.hero(leadID)], toSection: .hero)
         }
 
         let firstSectionID = balancedSections.first?.id
         for section in balancedSections {
-            let slice = section.id == firstSectionID
+            let slice = showsHero && section.id == firstSectionID
                 ? Array(section.items.dropFirst())
                 : section.items
             guard !slice.isEmpty else { continue }
@@ -391,7 +408,7 @@ extension HomeFeedCollectionViewController {
         guard !ids.isEmpty else { return }
         let validKeys = Set(snapshot.itemIdentifiers)
         let targets = ids.compactMap { id -> HomeFeedCellKey? in
-            if id == orderedItemIDs.first {
+            if showsHero && id == orderedItemIDs.first {
                 let heroKey = HomeFeedCellKey.hero(id)
                 return validKeys.contains(heroKey) ? heroKey : nil
             }

@@ -518,7 +518,7 @@ final class SpotlightIndexManager {
             String(localized: "Offline"),
             trimmedNonEmpty(video.qualityLabel),
         ].compactMap { $0 }
-        let description = subtitleParts.isEmpty ? String(localized: "Downloaded") : subtitleParts.joined(separator: " · ")
+        let description = subtitleParts.isEmpty ? String(localized: "Downloaded") : subtitleParts.joined(separator: " / ")
 
         let webTarget: SpotlightTarget? = if video.resolvedIsBangumi, let seasonId = video.seasonId, seasonId > 0 {
             .bangumi(seasonId: seasonId, epId: video.epId)
@@ -570,7 +570,7 @@ final class SpotlightIndexManager {
         guard let identifier = uniqueIdentifier(for: target) else { return nil }
         let owner = trimmedNonEmpty(item.owner?.name)
         let watchLaterLabel = String(localized: "Watch Later")
-        let description = [owner, watchLaterLabel].compactMap { $0 }.joined(separator: " · ")
+        let description = [owner, watchLaterLabel].compactMap { $0 }.joined(separator: " / ")
         return IndexRecord(
             uniqueIdentifier: identifier,
             domainIdentifier: Domain.watchLater.rawValue,
@@ -598,7 +598,7 @@ final class SpotlightIndexManager {
 
         let author = trimmedNonEmpty(item.authorName)
         let historyLabel = String(localized: "Watch History")
-        let description = [author, historyLabel].compactMap { $0 }.joined(separator: " · ")
+        let description = [author, historyLabel].compactMap { $0 }.joined(separator: " / ")
         let kind: ContentKind = switch target {
         case .article: .article
         case .user: .user

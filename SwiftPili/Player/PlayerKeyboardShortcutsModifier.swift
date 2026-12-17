@@ -1,5 +1,6 @@
+import Combine
 import Foundation
-import SwiftUI
+import UIKit
 
 /// Pure planned playback effect produced by a hardware keyboard shortcut.
 enum PlayerKeyboardActionEffect: Equatable, Sendable {
@@ -104,92 +105,63 @@ enum PlayerKeyboardShortcutExecutor {
             player.togglePlayPause()
         case .seek(let delta, let target):
             player.seek(to: target)
-            NotificationCenter.default.post(
-                name: PlayerKeyboardShortcutPolicy.keyboardHUDNotification,
-                object: nil,
-                userInfo: [
-                    "kind": "seek",
-                    "delta": Double(delta),
-                    "target": Double(target),
-                ]
-            )
+            PlayerKeyboardHUD.seek(delta: delta, target: target).post()
         case .setFullscreen(let targetFullscreen):
             player.requestFullscreenTransition(target: targetFullscreen, source: .button)
         case .setDanmakuEnabled(let enabled):
             defaults.set(enabled, forKey: DanmakuFeatureGate.defaultsKey)
         case .setUserMute(let muted):
             player.setMute(.userMute, muted)
-            NotificationCenter.default.post(
-                name: PlayerKeyboardShortcutPolicy.keyboardHUDNotification,
-                object: nil,
-                userInfo: [
-                    "kind": "mute",
-                    "isMuted": muted,
-                ]
-            )
+            PlayerKeyboardHUD.mute(muted).post()
         }
 
         return effect
     }
 }
 
-/// Attaches active-player command-bus registration and playback keyboard action handling to `PlayerView`.
-struct PlayerKeyboardShortcutsModifier: ViewModifier {
-    let isActive: Bool
-    private let player: PlayerViewModel
-    private let bus: AppKeyboardCommandBus
+// The surface controls command admission; the existing commands controller owns focus.
+final class PlayerKeyboardBusView: UIView {
+    private let id = UUID()
+    private var bus: AppKeyboardCommandBus?
+    private var player: PlayerViewModel?
+    private var subscription: AnyCancellable?
 
-    @State private var registrationID = UUID()
-
-    init(
-        isActive: Bool,
-        player: PlayerViewModel = .shared,
-        bus: AppKeyboardCommandBus = .shared
-    ) {
-        self.isActive = isActive
-        self.player = player
+    func configure(active: Bool, player: PlayerViewModel, bus: AppKeyboardCommandBus) {
+        guard active else { detach(); return }
+        if self.bus !== bus || self.player !== player { detach() }
         self.bus = bus
+        self.player = player
+        registerIfNeeded()
     }
 
-    func body(content: Content) -> some View {
-        content
-            .onAppear {
-                syncRegistration(isActive)
-            }
-            .onChange(of: isActive) { _, active in
-                syncRegistration(active)
-            }
-            .onDisappear {
-                bus.unregisterActivePlayer(registrationID)
-            }
-            .onReceive(bus.actions) { action in
-                guard action.isPlaybackAction,
-                      PlayerKeyboardShortcutExecutor.canExecutePlaybackAction(
-                        isPlayerActive: isActive,
-                        isTextInputActive: bus.isTextInputActive,
-                        isDanmakuComposerPresented: player.fullscreenDanmakuComposerPresented
-                      ) else {
-                    return
-                }
-                PlayerKeyboardShortcutExecutor.execute(action, on: player)
-            }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { unregister() } else { registerIfNeeded() }
     }
 
-    private func syncRegistration(_ active: Bool) {
-        if active {
-            bus.registerActivePlayer(registrationID)
-        } else {
-            bus.unregisterActivePlayer(registrationID)
+    private func registerIfNeeded() {
+        guard window != nil, subscription == nil, let bus, let player else { return }
+        bus.registerActivePlayer(id)
+        subscription = bus.actions.sink { [weak self, weak bus, weak player] action in
+            guard let self, let bus, let player, self.bus === bus, self.player === player,
+                  self.window != nil, action.isPlaybackAction,
+                  PlayerKeyboardShortcutExecutor.canExecutePlaybackAction(
+                    isPlayerActive: self.subscription != nil, isTextInputActive: bus.isTextInputActive,
+                    isDanmakuComposerPresented: player.fullscreenDanmakuComposerPresented
+                  ) else { return }
+            PlayerKeyboardShortcutExecutor.execute(action, on: player)
         }
     }
-}
 
-extension View {
-    func playerKeyboardShortcuts(
-        isActive: Bool,
-        player: PlayerViewModel = .shared,
-        bus: AppKeyboardCommandBus = .shared
-    ) -> some View {
-        modifier(PlayerKeyboardShortcutsModifier(isActive: isActive, player: player, bus: bus))
+    private func unregister() {
+        subscription?.cancel()
+        subscription = nil
+        bus?.unregisterActivePlayer(id)
+    }
+
+    func detach() {
+        unregister()
+        bus = nil
+        player = nil
     }
 }

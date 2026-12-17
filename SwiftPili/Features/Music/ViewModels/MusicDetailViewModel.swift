@@ -1,71 +1,70 @@
 import Foundation
-import Observation
 
 @MainActor
-@Observable
 final class MusicDetailViewModel {
     let reference: MusicReference
+    private let account = AccountManager.shared.identityRevision
+    private let session = AuthManager.shared.sessionGeneration
+    var isCurrent: Bool {
+        account == AccountManager.shared.identityRevision && session == AuthManager.shared.sessionGeneration
+    }
+    private let fetchDetail: @MainActor (String) async throws -> MusicDetail
+    private let fetchVideos: @MainActor (String) async throws -> [MusicRecommendVideo]
     private(set) var detail: MusicDetail?
     private(set) var recommendedVideos: [MusicRecommendVideo] = []
-    private(set) var isLoading = false
-    private(set) var hasAttemptedLoad = false
     private(set) var failure: String?
-    @ObservationIgnored private var requestID: UUID?
-    @ObservationIgnored private var requestTask: Task<MusicDetail, any Error>?
-    @ObservationIgnored private var recommendTask: Task<Void, Never>?
+    private(set) var loadTask: Task<Void, Never>?
+    private(set) var hasAttemptedLoad = false
+    private var finishedRecommendations = false
+    var onChange: (() -> Void)?
 
-    init(reference: MusicReference) {
+    init(reference: MusicReference,
+         fetchDetail: @escaping @MainActor (String) async throws -> MusicDetail = { try await MusicAPI.detail(musicID: $0) },
+         fetchVideos: @escaping @MainActor (String) async throws -> [MusicRecommendVideo] = {
+             try await MusicAPI.recommendVideos(musicID: $0, pageSize: 12)
+         }) {
         self.reference = reference
+        self.fetchDetail = fetchDetail
+        self.fetchVideos = fetchVideos
     }
 
-    func load() async {
-        guard !Task.isCancelled, !isLoading, detail == nil else { return }
-        let identifier = UUID()
-        requestID = identifier
+    func load() {
+        guard isCurrent, loadTask == nil, !finishedRecommendations else { return }
         hasAttemptedLoad = true
-        isLoading = true
-        failure = nil
         let musicID = reference.musicID
-        let detailTask = Task { try await MusicAPI.detail(musicID: musicID) }
-        requestTask = detailTask
-
-        do {
-            let resolvedDetail = try await withTaskCancellationHandler {
-                try await detailTask.value
-            } onCancel: {
-                detailTask.cancel()
+        failure = nil
+        loadTask = Task { [weak self, fetchDetail, fetchVideos] in
+            guard !Task.isCancelled, self?.isCurrent == true else { return }
+            if self?.detail == nil {
+                do {
+                    let result = try await fetchDetail(musicID)
+                    guard !Task.isCancelled, let self, isCurrent else { return }
+                    detail = result
+                    onChange?()
+                } catch {
+                    guard !Task.isCancelled, let self, isCurrent else { return }
+                    loadTask = nil
+                    if !(error is CancellationError), (error as? BiliError)?.isCancellation != true {
+                        failure = error.localizedDescription
+                    }
+                    onChange?()
+                    return
+                }
             }
-            guard !Task.isCancelled, requestID == identifier else { return }
-            detail = resolvedDetail
-            isLoading = false
-            requestTask = nil
-
-            recommendTask?.cancel()
-            recommendTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                let videos = (try? await MusicAPI.recommendVideos(musicID: musicID, pageSize: 12)) ?? []
-                guard !Task.isCancelled, self.requestID == identifier else { return }
-                self.recommendedVideos = videos
-            }
-        } catch {
-            if requestID == identifier {
-                requestID = nil
-                requestTask = nil
-                isLoading = false
-            }
-            guard !Task.isCancelled,
-                  !(error is CancellationError),
-                  (error as? BiliError)?.isCancellation != true else { return }
-            failure = error.localizedDescription
+            // A return from playback can resume just the interrupted recommendation request.
+            guard !Task.isCancelled, self?.isCurrent == true else { return }
+            let videos = try? await fetchVideos(musicID)
+            guard !Task.isCancelled, let self, isCurrent else { return }
+            loadTask = nil
+            finishedRecommendations = videos != nil
+            recommendedVideos = videos ?? []
+            if !recommendedVideos.isEmpty { onChange?() }
         }
+        if detail == nil { onChange?() }
     }
 
     func cancel() {
-        requestID = nil
-        requestTask?.cancel()
-        requestTask = nil
-        recommendTask?.cancel()
-        recommendTask = nil
-        isLoading = false
+        loadTask?.cancel()
+        loadTask = nil
     }
 }

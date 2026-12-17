@@ -45,15 +45,6 @@ final class CommentZoomAnchors {
     var sourceProvider: (@MainActor () -> UIView?)?
     var crossDissolvesWithoutSource = false
 
-    func setRegion(_ view: UIView, for role: CommentZoomRegion.Role) {
-        switch role {
-        case .header: header = view
-        case .closeControl: closeControl = view
-        case .backControl: backControl = view
-        case .sortControl: sortControl = view
-        }
-    }
-
     var transitionSource: UIView? {
         if let sourceProvider { return sourceProvider() }
         return source
@@ -72,56 +63,25 @@ final class CommentZoomAnchors {
         if let backControl, backControl.window === view.window,
            backControl.convert(backControl.bounds, to: view).contains(point) { return false }
         if let sortControl, sortControl.window === view.window,
-           sortControl.convert(sortControl.bounds, to: view).contains(point) { return false }
+           sortControl.convert(sortControl.bounds.insetBy(dx: -4, dy: -4), to: view).contains(point) { return false }
         return true
     }
 }
 
-struct CommentZoomSource<Content: View>: View {
-    let anchors: CommentZoomAnchors
-    let content: Content
-
-    init(anchors: CommentZoomAnchors, @ViewBuilder content: () -> Content) {
-        self.anchors = anchors
-        self.content = content()
-    }
-
-    var body: some View {
-        content
-    }
-}
-
-struct CommentZoomRegion: UIViewRepresentable {
-    enum Role { case header, closeControl, backControl, sortControl }
-    let anchors: CommentZoomAnchors
-    let role: Role
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        register(view)
-        return view
-    }
-
-    func updateUIView(_ view: UIView, context: Context) { register(view) }
-
-    private func register(_ view: UIView) {
-        anchors.setRegion(view, for: role)
-    }
-}
-
-struct CommentZoomContainer<Destination: View>: View {
+struct CommentZoomContainer: View {
     @State private var hasMountedHost = false
+    @AppMotion private var motion
+    @Environment(\.colorScheme) private var colorScheme
 
     let presentation: CommentZoomPresentation
-    let destination: () -> Destination
+    let destination: () -> CommentReplyContent
     let onPresentationChanged: (Bool) -> Void
     let allowsInteractiveDismissal: Bool
     let onDismissed: () -> Void
 
     init(
         presentation: CommentZoomPresentation,
-        @ViewBuilder destination: @escaping () -> Destination,
+        destination: @escaping () -> CommentReplyContent,
         onPresentationChanged: @escaping (Bool) -> Void,
         allowsInteractiveDismissal: Bool = true,
         onDismissed: @escaping () -> Void = {}
@@ -137,14 +97,18 @@ struct CommentZoomContainer<Destination: View>: View {
         let isPresented = presentation.isPresented
         Group {
             if hasMountedHost || isPresented {
-                CommentZoomMountedHost(
-                    presentation: presentation,
-                    isPresented: isPresented,
-                    destination: destination,
-                    onPresentationChanged: onPresentationChanged,
-                    allowsInteractiveDismissal: allowsInteractiveDismissal,
-                    onDismissed: onDismissed
+                CommentReplyZoomContainer(
+                    content: isPresented ? destination() : nil,
+                    mount: .drawer(.init(
+                        presentation: presentation, isPresented: isPresented,
+                        allowsInteractiveDismissal: allowsInteractiveDismissal,
+                        reducesMotion: motion.reducesGeometry, interfaceStyle: colorScheme == .dark ? .dark : .light,
+                        onPresentationChanged: onPresentationChanged, onDismissed: onDismissed
+                    ))
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea(.container, edges: .bottom)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             } else {
                 Color.clear
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -157,78 +121,6 @@ struct CommentZoomContainer<Destination: View>: View {
                 hasMountedHost = true
             }
         }
-    }
-}
-
-private struct CommentZoomMountedHost<Destination: View>: View {
-    @AppMotion private var motion
-    @Environment(AppCoordinator.self) private var coordinator: AppCoordinator?
-    @Environment(\.appNoticeCenter) private var noticeCenter
-    @Environment(\.appSceneID) private var appSceneID
-    @Environment(\.appSurface) private var appSurface
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.contentLinkContext) private var contentLinkContext
-    @Environment(\.openURL) private var openURL
-
-    let presentation: CommentZoomPresentation
-    let isPresented: Bool
-    let destination: () -> Destination
-    let onPresentationChanged: (Bool) -> Void
-    let allowsInteractiveDismissal: Bool
-    let onDismissed: () -> Void
-
-    var body: some View {
-        CommentDrawerPresenter(
-            presentation: presentation,
-            isPresented: isPresented,
-            rootViewBuilder: {
-                CommentDrawerRoot(
-                    coordinator: coordinator,
-                    noticeCenter: noticeCenter,
-                    appSceneID: appSceneID,
-                    appSurface: appSurface,
-                    colorScheme: colorScheme,
-                    contentLinkContext: contentLinkContext,
-                    openURL: openURL,
-                    destination: destination()
-                )
-            },
-            allowsInteractiveDismissal: allowsInteractiveDismissal,
-            reducesMotion: motion.reducesGeometry,
-            interfaceStyle: colorScheme == .dark ? .dark : .light,
-            onPresentationChanged: onPresentationChanged,
-            onDismissed: onDismissed
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea(.container, edges: .bottom)
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-    }
-}
-
-struct CommentDrawerRoot<Destination: View>: View {
-    let coordinator: AppCoordinator?
-    let noticeCenter: AppNoticeCenter?
-    let appSceneID: UUID?
-    let appSurface: AppSurface
-    let colorScheme: ColorScheme
-    let contentLinkContext: ContentLinkContext?
-    let openURL: OpenURLAction
-    let destination: Destination
-
-    var body: some View {
-        destination
-            .appNoticeOverlay(bottomPadding: 64)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .ignoresSafeArea(.container, edges: .bottom)
-            .ignoresSafeArea(.keyboard, edges: .bottom)
-            .environment(coordinator)
-            .environment(noticeCenter)
-            .environment(\.appNoticeCenter, noticeCenter)
-            .environment(\.appSceneID, appSceneID)
-            .environment(\.appSurface, appSurface)
-            .environment(\.colorScheme, colorScheme)
-            .environment(\.contentLinkContext, contentLinkContext)
-            .environment(\.openURL, openURL)
     }
 }
 
@@ -266,10 +158,4 @@ final class CommentZoomTouchOrigin: UIGestureRecognizer {
 
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
-}
-
-struct CommentZoomContentSurface: View {
-    var body: some View {
-        Color(uiColor: .secondarySystemGroupedBackground)
-    }
 }

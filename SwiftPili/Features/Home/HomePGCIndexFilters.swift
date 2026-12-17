@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import UIKit
 
 // MARK: - PGC Index Condition Models
 
@@ -454,338 +454,217 @@ enum PGCIndexFilterBarLayout {
 
 // MARK: - Compact Horizontal Filter Bar
 
-struct PGCIndexFilterBar: View {
-    let condition: PGCIndexConditionResult
-    let selection: PGCIndexFilterSelection
-    let onSelectionChange: (PGCIndexFilterSelection) -> Void
+@MainActor
+final class PGCIndexFilterBar: UIStackView {
+    var onSelectionChange: ((PGCIndexFilterSelection) -> Void)?
+    var onOpen: (() -> Void)?
+    private let order = UIButton(type: .system)
+    private let reset = UIButton(type: .system)
+    private let filters = UIButton(type: .system)
 
-    @State private var showAllFiltersSheet = false
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var quickGroups: [PGCIndexFilterGroup] {
-        PGCIndexFilterBarLayout.quickFilterGroups(from: condition, selection: selection)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        spacing = 14
+        isLayoutMarginsRelativeArrangement = true
+        let inset = UIKitFeedLayoutMetrics.horizontalInset
+        directionalLayoutMargins = .init(top: 0, leading: inset, bottom: 0, trailing: inset)
+        for item in [order, reset, UIView(), filters] { addArrangedSubview(item) }
+        for button in [order, reset, filters] {
+            button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        }
+        order.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        order.showsMenuAsPrimaryAction = true
+        filters.accessibilityIdentifier = "pgcIndex.allFilters"
+        reset.accessibilityIdentifier = "pgcIndex.resetFilters"
+        filters.addAction(UIAction { [weak self] _ in self?.onOpen?() }, for: .touchUpInside)
+        reset.addAction(UIAction { [weak self] _ in self?.onSelectionChange?(.init()) }, for: .touchUpInside)
+        configure(condition: nil, selection: .init())
     }
 
-    var body: some View {
-        HStack(spacing: 14) {
-            if !condition.order.isEmpty {
-                orderMenu
-            }
-            if !selection.isDefault {
-                resetButton
-            }
-            Spacer(minLength: 8)
-            if !condition.usableFilterGroups.isEmpty {
-                allFiltersButton
-            }
-        }
-        .padding(.horizontal, UIKitFeedLayoutMetrics.horizontalInset)
-        .frame(height: 38)
-        .overlay(alignment: .bottom) {
-            Divider().opacity(0.14)
-        }
-        .sheet(isPresented: $showAllFiltersSheet) {
-            PGCIndexFilterSheet(
-                condition: condition,
-                selection: selection,
-                onApply: onSelectionChange
-            )
-            .appStandardSheetSurface()
-        }
-    }
+    required init(coder: NSCoder) { fatalError() }
 
-    private var orderMenu: some View {
-        let activeOrder = condition.orderOption(for: selection.order)
-        let isActive = selection.isOrderCustomized
-        return Menu {
-            Section(String(localized: "Sort By")) {
-                ForEach(condition.order) { option in
-                    Button {
-                        var next = selection
-                        next.setOrder(option.field, defaultOrder: condition.defaultOrderField)
-                        onSelectionChange(next)
-                    } label: {
-                        if activeOrder?.field == option.field {
-                            Label(option.name, systemImage: "checkmark")
-                        } else {
-                            Text(option.name)
-                        }
-                    }
-                }
-            }
-            Section(String(localized: "Sort Direction")) {
-                ForEach(PGCIndexSortDirection.allCases, id: \.self) { direction in
-                    Button {
-                        var next = selection
-                        next.setSortDirection(direction)
-                        onSelectionChange(next)
-                    } label: {
-                        if selection.sortDirection == direction {
-                            Label(direction.label, systemImage: "checkmark")
-                        } else {
-                            Text(direction.label)
-                        }
-                    }
-                }
-            }
-        } label: {
-            chipLabel(
-                title: activeOrder?.name ?? String(localized: "Sort"),
-                leadingSystemImage: selection.sortDirection.symbolName,
-                showsChevron: true,
-                isActive: isActive
-            )
-        }
-        .buttonStyle(.appControl)
-        .accessibilityLabel(Text(activeOrder?.name ?? String(localized: "Sort")))
-    }
-
-    private func filterGroupMenu(_ group: PGCIndexFilterGroup) -> some View {
-        let selectedKeyword = selection.selectedValue(for: group.field)
-        let selectedOption = selectedKeyword.flatMap { group.value(for: $0) }
-        let isActive = selectedOption != nil
-        let title = selectedOption?.name ?? group.name
-
-        return Menu {
-            ForEach(group.values) { option in
-                let isSelected = selectedKeyword == nil
-                    ? option.isAllOption
-                    : option.keyword == selectedKeyword
-                Button {
-                    var next = selection
-                    next.setValue(option.keyword, for: group.field)
-                    onSelectionChange(next)
-                } label: {
-                    if isSelected {
-                        Label(option.name, systemImage: "checkmark")
-                    } else {
-                        Text(option.name)
-                    }
-                }
-            }
-        } label: {
-            chipLabel(
-                title: title,
-                leadingSystemImage: nil,
-                showsChevron: true,
-                isActive: isActive
-            )
-        }
-        .buttonStyle(.appControl)
-        .accessibilityLabel(Text(verbatim: "\(group.name): \(title)"))
-    }
-
-    private var allFiltersButton: some View {
+    func configure(condition: PGCIndexConditionResult?, selection: PGCIndexFilterSelection) {
+        let available = condition?.hasOptions == true
+        order.isHidden = available && condition?.order.isEmpty == true
+        filters.isHidden = available && condition?.usableFilterGroups.isEmpty == true
+        order.isEnabled = available
+        filters.isEnabled = available
+        reset.isHidden = !available || selection.isDefault
+        reset.configuration = chip(String(localized: "Reset"), icon: "arrow.counterclockwise")
         let count = selection.activeFilterCount
-        return Button {
-            showAllFiltersSheet = true
-        } label: {
-            UnifiedFilterChipLabel(
-                title: String(localized: "Filters"),
-                leadingSystemImage: "slider.horizontal.3",
-                badgeCount: count,
-                isSelected: count > 0
-            )
+        let title = String(localized: "Filters")
+        filters.configuration = chip(count > 0 ? "\(title) \(count)" : title, icon: "slider.horizontal.3", active: count > 0)
+        let current = condition?.orderOption(for: selection.order)
+        order.configuration = chip(current?.name ?? String(localized: "Sort"), icon: selection.sortDirection.symbolName,
+                                   active: selection.isOrderCustomized)
+        order.accessibilityValue = selection.sortDirection.label
+        guard let condition, !condition.order.isEmpty else { order.menu = nil; return }
+        let orders = condition.order.map { option in
+            UIAction(title: option.name, state: option.field == current?.field ? .on : .off) { [weak self] _ in
+                var next = selection
+                next.setOrder(option.field, defaultOrder: condition.defaultOrderField)
+                self?.onSelectionChange?(next)
+            }
         }
-        .buttonStyle(.appControl)
-        .accessibilityIdentifier("pgcIndex.allFilters")
+        let directions = PGCIndexSortDirection.allCases.map { direction in
+            UIAction(title: direction.label, image: UIImage(systemName: direction.symbolName),
+                     state: direction == selection.sortDirection ? .on : .off) { [weak self] _ in
+                var next = selection
+                next.setSortDirection(direction)
+                self?.onSelectionChange?(next)
+            }
+        }
+        order.menu = UIMenu(children: [
+            UIMenu(title: String(localized: "Sort By"), options: .displayInline, children: orders),
+            UIMenu(title: String(localized: "Sort Direction"), options: .displayInline, children: directions),
+        ])
     }
 
-    private var resetButton: some View {
-        Button {
-            var next = selection
-            next.reset()
-            onSelectionChange(next)
-        } label: {
-            UnifiedFilterChipLabel(
-                title: String(localized: "Reset"),
-                leadingSystemImage: "arrow.counterclockwise",
-                isSelected: false
-            )
+    private func chip(_ title: String, icon: String, active: Bool = false) -> UIButton.Configuration {
+        var config = UIButton.Configuration.plain()
+        config.title = title
+        config.image = UIImage(systemName: icon)
+        config.preferredSymbolConfigurationForImage = .init(textStyle: .caption2)
+        config.imagePadding = 5
+        config.baseForegroundColor = active ? .biliAccent : .secondaryLabel
+        config.contentInsets = .init(top: 6, leading: 2, bottom: 6, trailing: 2)
+        config.titleLineBreakMode = .byTruncatingTail
+        config.titleTextAttributesTransformer = .init { incoming in
+            var attributes = incoming
+            attributes.font = UIFont.preferredFont(forTextStyle: .footnote)
+            return attributes
         }
-        .buttonStyle(.appControl)
-        .accessibilityIdentifier("pgcIndex.resetFilters")
-    }
-
-    private func chipLabel(
-        title: String,
-        leadingSystemImage: String?,
-        showsChevron: Bool,
-        isActive: Bool
-    ) -> some View {
-        UnifiedFilterChipLabel(
-            title: title,
-            leadingSystemImage: leadingSystemImage,
-            showsChevron: showsChevron,
-            isSelected: isActive
-        )
+        return config
     }
 }
 
 // MARK: - Full Filter Sheet
 
-struct PGCIndexFilterSheet: View {
-    let condition: PGCIndexConditionResult
-    let selection: PGCIndexFilterSelection
-    let onApply: (PGCIndexFilterSelection) -> Void
+@MainActor
+final class PGCIndexFilterSheet: UIViewController {
+    private let condition: PGCIndexConditionResult
+    private(set) var draft: PGCIndexFilterSelection
+    private let done: () -> Void
+    private let scroll = UIScrollView()
+    private var groups: [(title: UILabel, options: [UIButton])] = []
 
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var draft: PGCIndexFilterSelection
-    @State private var didCommit = false
-
-    init(
-        condition: PGCIndexConditionResult,
-        selection: PGCIndexFilterSelection,
-        onApply: @escaping (PGCIndexFilterSelection) -> Void
-    ) {
+    init(condition: PGCIndexConditionResult, selection: PGCIndexFilterSelection, done: @escaping () -> Void) {
         self.condition = condition
-        self.selection = selection
-        self.onApply = onApply
-        self._draft = State(initialValue: selection)
+        draft = selection
+        self.done = done
+        super.init(nibName: nil, bundle: nil)
     }
 
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: AppSpacing.l) {
-                    if !condition.order.isEmpty {
-                        orderSection
-                    }
-                    ForEach(condition.usableFilterGroups) { group in
-                        filterGroupSection(group)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(AppSpacing.l)
-            }
-            .navigationTitle(String(localized: "All Filters"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(String(localized: "Reset")) {
-                        draft.reset()
-                    }
-                    .disabled(draft.isDefault)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(String(localized: "Done")) {
-                        commitAndDismiss()
-                    }
-                }
-            }
-        }
-        .onDisappear {
-            if !didCommit, draft != selection {
-                didCommit = true
-                onApply(draft)
-            }
-        }
-        .appAdaptiveSheet(compactDetents: [.medium, .large], padSizing: .form)
-    }
+    required init?(coder: NSCoder) { fatalError() }
 
-    private var orderSection: some View {
-        let activeOrder = condition.orderOption(for: draft.order)
-        return VStack(alignment: .leading, spacing: AppSpacing.s) {
-            HStack {
-                Text(String(localized: "Sort"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Spacer(minLength: 0)
-                sortDirectionToggle
-            }
-
-            FlowLayout(spacing: AppSpacing.s) {
-                ForEach(condition.order) { option in
-                    let isSelected = activeOrder?.field == option.field
-                    sheetChip(title: option.name, isSelected: isSelected) {
-                        draft.setOrder(option.field, defaultOrder: condition.defaultOrderField)
-                    }
-                }
-            }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        title = String(localized: "All Filters")
+        navigationItem.leftBarButtonItem = UIBarButtonItem(primaryAction: UIAction(title: String(localized: "Reset")) {
+            [weak self] _ in self?.draft.reset(); self?.updateSelection()
+        })
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+            self?.done()
+        })
+        view.addSubview(scroll)
+        if !condition.order.isEmpty {
+            addGroup(String(localized: "Sort By"), condition.order, title: \.name, selected: { [condition] draft, option in
+                condition.orderOption(for: draft.order)?.field == option.field
+            }, choose: { [condition] draft, option in
+                draft.setOrder(option.field, defaultOrder: condition.defaultOrderField)
+            })
+            addGroup(String(localized: "Sort Direction"), PGCIndexSortDirection.allCases, title: \.label,
+                     selected: { $0.sortDirection == $1 }, choose: { $0.setSortDirection($1) })
+        }
+        for group in condition.usableFilterGroups {
+            addGroup(group.name, group.values, title: \.name, selected: { draft, option in
+                let value = draft.selectedValue(for: group.field)
+                return value == nil ? option.isAllOption : value == option.keyword
+            }, choose: { draft, option in
+                let current = draft.selectedValue(for: group.field)
+                draft.setValue(current == option.keyword ? nil : option.keyword, for: group.field)
+            })
+        }
+        updateSelection()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (sheet: PGCIndexFilterSheet, _) in
+            sheet.updateSelection()
         }
     }
 
-    private var sortDirectionToggle: some View {
-        HStack(spacing: 4) {
-            ForEach(PGCIndexSortDirection.allCases, id: \.self) { direction in
-                let isSelected = draft.sortDirection == direction
-                Button {
-                    draft.setSortDirection(direction)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: direction.symbolName)
-                            .font(.caption2.weight(.semibold))
-                        Text(direction.label)
-                            .font(.caption.weight(isSelected ? .semibold : .medium))
-                    }
-                    .foregroundStyle(isSelected ? Color.white : Color.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        isSelected ? AccentStore.shared.badgeFill : AppFill.inset,
-                        in: Capsule()
-                    )
+    private func addGroup<T>(_ name: String, _ values: [T], title: KeyPath<T, String>,
+                             selected: @escaping (PGCIndexFilterSelection, T) -> Bool,
+                             choose: @escaping (inout PGCIndexFilterSelection, T) -> Void) {
+        let label = UILabel()
+        label.text = name
+        label.font = .preferredFont(forTextStyle: .headline)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
+        label.accessibilityTraits.insert(.header)
+        scroll.addSubview(label)
+        let buttons = values.map { value in
+            let button = UIButton(type: .system)
+            let name = value[keyPath: title]
+            button.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                choose(&draft, value)
+                updateSelection()
+            }, for: .touchUpInside)
+            button.configurationUpdateHandler = { [weak self] button in
+                guard let self else { return }
+                let active = selected(draft, value)
+                var config = active ? UIButton.Configuration.filled() : .gray()
+                config.title = name
+                config.cornerStyle = .capsule
+                config.baseBackgroundColor = active ? .biliAccent : .secondarySystemFill
+                config.baseForegroundColor = active ? .white : .label
+                config.titleTextAttributesTransformer = .init { incoming in
+                    var attributes = incoming
+                    attributes.font = UIFont.preferredFont(forTextStyle: .subheadline)
+                    return attributes
                 }
-                .buttonStyle(.appControl)
+                button.configuration = config
+                if active { button.accessibilityTraits.insert(.selected) }
+                else { button.accessibilityTraits.remove(.selected) }
             }
+            scroll.addSubview(button)
+            return button
         }
+        groups.append((label, buttons))
     }
 
-    private func filterGroupSection(_ group: PGCIndexFilterGroup) -> some View {
-        let selectedKeyword = draft.selectedValue(for: group.field)
-        let selectedName = selectedKeyword.flatMap { group.value(for: $0)?.name }
-
-        return VStack(alignment: .leading, spacing: AppSpacing.s) {
-            HStack(spacing: AppSpacing.xs) {
-                Text(group.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                if let selectedName {
-                    Text(selectedName)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(AccentStore.shared.semanticAccent)
-                }
-            }
-
-            FlowLayout(spacing: AppSpacing.s) {
-                ForEach(group.values) { option in
-                    let isSelected = selectedKeyword == nil
-                        ? option.isAllOption
-                        : option.keyword == selectedKeyword
-                    sheetChip(title: option.name, isSelected: isSelected) {
-                        if !option.isAllOption && selectedKeyword == option.keyword {
-                            draft.setValue(nil, for: group.field)
-                        } else {
-                            draft.setValue(option.keyword, for: group.field)
-                        }
-                    }
-                }
-            }
-        }
+    private func updateSelection() {
+        navigationItem.leftBarButtonItem?.isEnabled = !draft.isDefault
+        for group in groups { for button in group.options { button.updateConfiguration() } }
+        view.setNeedsLayout()
     }
 
-    private func sheetChip(
-        title: String,
-        isSelected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            UnifiedFilterChipLabel(
-                title: title,
-                isSelected: isSelected,
-                surface: .sheetOption
-            )
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        scroll.frame = view.bounds.inset(by: view.safeAreaInsets)
+        let inset = AppSpacing.l
+        let width = max(1, scroll.bounds.width - 2 * inset)
+        let limit = CGSize(width: width, height: .greatestFiniteMagnitude)
+        let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        var y = inset
+        for (label, buttons) in groups {
+            label.frame = CGRect(x: inset, y: y, width: width, height: ceil(label.sizeThatFits(limit).height))
+            y = label.frame.maxY + AppSpacing.s
+            var x: CGFloat = 0, rowHeight: CGFloat = 0
+            for button in buttons {
+                let size = button.sizeThatFits(limit)
+                let w = min(width, ceil(size.width)), h = max(40, ceil(size.height))
+                if x > 0, x + w > width {
+                    x = 0
+                    y += rowHeight + AppSpacing.s
+                    rowHeight = 0
+                }
+                button.frame = CGRect(x: inset + (rtl ? width - x - w : x), y: y, width: w, height: h)
+                rowHeight = max(rowHeight, h)
+                x += w + AppSpacing.s
+            }
+            y += rowHeight + inset
         }
-        .buttonStyle(.appControl)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private func commitAndDismiss() {
-        didCommit = true
-        if draft != selection {
-            onApply(draft)
-        }
-        dismiss()
+        scroll.contentSize = CGSize(width: scroll.bounds.width, height: y)
     }
 }

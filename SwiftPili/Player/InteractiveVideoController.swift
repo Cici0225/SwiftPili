@@ -488,7 +488,7 @@ final class InteractiveVideoController {
     @ObservationIgnored private var randomRoller: () -> Int
     @ObservationIgnored private let edgeFetcher: EdgeFetcher
     @ObservationIgnored private var branchSwitchRegistration: (aid: Int, ownerLease: PlayerOwnerLease?, handler: BranchSwitchHandler)?
-    @ObservationIgnored private var sessionGeneration: UInt64 = 0
+    @ObservationIgnored private(set) var sessionGeneration: UInt64 = 0
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
     @ObservationIgnored private var countdownTask: Task<Void, Never>?
     @ObservationIgnored private var countdownTotalSeconds: TimeInterval = 0

@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 enum MineFeedFooterState: Equatable {
@@ -69,42 +68,6 @@ struct MineLibraryRowFeedConfig {
     let onSelectItem: (MineRowID) -> Void
     let makeTrailingMenu: ((MineRowID, UIView?) -> UIMenu?)?
     let makeContextMenu: ((MineRowID) -> UIMenu?)?
-}
-
-struct MineLibraryRowFeedView: View {
-    let items: [MineLibraryRowItem]
-    var headerTitle: String?
-    var placeholderCount: Int = 0
-    var placeholderLabel: String = ""
-    var footerState: MineFeedFooterState = .none
-    var onRefresh: (@MainActor () async -> Bool)?
-    var onNearEndAppear: (() -> Void)?
-    var onFooterAction: (() -> Void)?
-    let onSelectItem: (MineRowID) -> Void
-    var makeTrailingMenu: ((MineRowID, UIView?) -> UIMenu?)?
-    var makeContextMenu: ((MineRowID) -> UIMenu?)?
-
-    var body: some View {
-        let coverPresentation = CoverPresentationStore.shared.presentation
-        let config = MineLibraryRowFeedConfig(
-            items: items,
-            headerTitle: headerTitle,
-            placeholderCount: placeholderCount,
-            placeholderLabel: placeholderLabel,
-            footerState: footerState,
-            coverPresentation: coverPresentation,
-            onNearEndAppear: onNearEndAppear,
-            onFooterAction: onFooterAction,
-            onSelectItem: onSelectItem,
-            makeTrailingMenu: makeTrailingMenu,
-            makeContextMenu: makeContextMenu
-        )
-        UIKitCollectionHost(
-            onRefresh: onRefresh,
-            makeController: { MineLibraryRowFeedController() },
-            updateController: { controller in controller.update(config) }
-        )
-    }
 }
 
 @MainActor

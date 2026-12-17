@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import UIKit
 
 struct BatchDownloadEpisodeItem: Identifiable, Hashable, Sendable {
     let aid: Int
@@ -153,9 +154,7 @@ struct BatchDownloadSelectionState: Equatable, Sendable {
 
     mutating func reconcileStatuses(_ nextStatuses: [String: BatchDownloadItemStatus]) {
         statuses = nextStatuses
-        selectedIDs = selectedIDs.filter { id in
-            status(for: id).isSelectable && items.contains(where: { $0.id == id })
-        }
+        selectedIDs.formIntersection(selectableItems.map(\.id))
     }
 
     static func defaultQualityCode(
@@ -269,354 +268,87 @@ struct BatchDownloadPresentation: Identifiable, Sendable {
     }
 }
 
-struct BatchEpisodeDownloadSheet: View {
-    let title: String
-    let items: [BatchDownloadEpisodeItem]
-    let qualities: [DownloadQualityOption]
-    let initialSelectedID: String?
-    var onEnqueued: ((Int) -> Void)?
+@MainActor
+struct BatchDownloadFeed: DynamicProperty {
+    @Environment(\.modelContext) private var modelContext
 
-    @Query private var downloadedVideos: [DownloadedVideo]
-    @State private var selectionState: BatchDownloadSelectionState
-    @State private var selectedQualityCode: Int
-    @State private var validDownloadedIDs: Set<String> = []
-    @Environment(\.dismiss) private var dismiss
+    @MainActor
+    func inputs(for items: [BatchDownloadEpisodeItem]) -> BatchDownloadSession.Inputs {
+        let ids = Set(items.map(\.id))
+        let downloadedVideos = DownloadCatalog.shared(for: modelContext).items
+        return .init(snapshots: downloadedVideos.compactMap { ids.contains($0.id) ? $0.fileSnapshot : nil },
+                     active: DownloadManager.shared.active.map { ($0.id, $0.fraction) },
+                     identity: AccountManager.shared.identityRevision)
+    }
+}
 
-    private let manager = DownloadManager.shared
-
-    private var effectiveQualities: [DownloadQualityOption] {
-        qualities.isEmpty ? BatchDownloadSelectionState.fallbackQualities() : qualities
+@MainActor
+final class BatchDownloadSession {
+    struct Inputs {
+        let snapshots: [DownloadFileSnapshot]
+        let active: [(String, Double?)]
+        let identity: UInt64
     }
 
-    init(
-        title: String,
-        items: [BatchDownloadEpisodeItem],
-        qualities: [DownloadQualityOption],
-        initialSelectedID: String? = nil,
-        onEnqueued: ((Int) -> Void)? = nil
-    ) {
-        self.title = title
-        self.items = items
-        self.qualities = qualities
-        self.initialSelectedID = initialSelectedID
+    let page = BatchEpisodeDownloadController()
+    lazy var navigation: UINavigationController = {
+        let controller = UINavigationController(rootViewController: page)
+        controller.modalPresentationStyle = .pageSheet
+        controller.sheetPresentationController?.prefersEdgeAttachedInCompactHeight = true
+        return controller
+    }()
+    private let identity = AccountManager.shared.identityRevision
+    private let generation = AuthManager.shared.sessionGeneration
+    private var onEnqueued: ((Int) -> Void)?
+    private var dismiss: () -> Void = {}
+    private(set) var finished = false
+
+    func update(_ presentation: BatchDownloadPresentation, inputs: Inputs,
+                isCurrent: @escaping () -> Bool = { true },
+                onEnqueued: ((Int) -> Void)?, onCancel: @escaping () -> Void) {
+        guard !finished else { return }
         self.onEnqueued = onEnqueued
-        let effective = qualities.isEmpty ? BatchDownloadSelectionState.fallbackQualities() : qualities
-        _selectedQualityCode = State(
-            initialValue: BatchDownloadSelectionState.defaultQualityCode(from: effective)
-        )
-        let initialSet: Set<String> = initialSelectedID.map { [$0] } ?? []
-        _selectionState = State(
-            initialValue: BatchDownloadSelectionState(
-                items: items,
-                statuses: [:],
-                initialSelection: initialSet
-            )
-        )
-    }
-
-    private var selectedQualityOption: DownloadQualityOption? {
-        effectiveQualities.first(where: { $0.code == selectedQualityCode })
-            ?? effectiveQualities.first
-    }
-
-    private var relevantDownloadedSnapshots: [DownloadFileSnapshot] {
-        let itemIDs = Set(items.map(\.id))
-        return downloadedVideos.compactMap { video in
-            itemIDs.contains(video.id) ? video.fileSnapshot : nil
-        }
-    }
-
-    private var liveStatuses: [String: BatchDownloadItemStatus] {
-        let activeByID = Dictionary(
-            manager.active.map { ($0.id, $0.fraction) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        var map: [String: BatchDownloadItemStatus] = [:]
-        map.reserveCapacity(items.count)
-        for item in items {
-            if validDownloadedIDs.contains(item.id) {
-                map[item.id] = .cached
-            } else if let fraction = activeByID[item.id] {
-                map[item.id] = .downloading(fraction: fraction)
-            } else {
-                map[item.id] = .uncached
-            }
-        }
-        return map
-    }
-
-    var body: some View {
-        accentedBody
-            .accentContentBoundary()
-            .appAdaptiveSheet(compactDetents: [.medium, .large], padSizing: .form)
-    }
-
-    @ViewBuilder
-    private var accentedBody: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                controlBar
-                Divider()
-                episodeList
-            }
-            .navigationTitle("Batch Download")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    qualityMenu
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                bottomActionBar
-            }
-        }
-        .task(id: relevantDownloadedSnapshots) {
-            await refreshValidDownloads(snapshots: relevantDownloadedSnapshots)
-        }
-        .onAppear {
-            selectionState.reconcileStatuses(liveStatuses)
-        }
-        .onChange(of: liveStatuses) { _, next in
-            selectionState.reconcileStatuses(next)
-        }
-    }
-
-    private func refreshValidDownloads(snapshots: [DownloadFileSnapshot]) async {
-        guard !snapshots.isEmpty else {
-            validDownloadedIDs = []
-            return
-        }
-        guard let valid = try? await DownloadFileSnapshot.validSnapshots(in: snapshots),
-              !Task.isCancelled else { return }
-        validDownloadedIDs = Set(valid.map(\.id))
-    }
-
-    private var qualityMenu: some View {
-        Menu {
-            ForEach(effectiveQualities, id: \.code) { option in
-                Button {
-                    selectedQualityCode = option.code
-                } label: {
-                    HStack {
-                        Text(option.label)
-                        if option.code == selectedQualityCode {
-                            Image(systemName: "checkmark")
+        dismiss = onCancel
+        navigation.view.tintColor = AccentStore.shared.contentTint.map { UIColor($0) }
+        page.update(title: presentation.title, items: presentation.items, qualities: presentation.qualities,
+                    initialSelectedID: presentation.initialSelectedID, snapshots: inputs.snapshots,
+                    active: inputs.active, identityRevision: inputs.identity,
+                    onConfirm: { [weak self] items, quality in
+                        guard let self, !self.finished else { return }
+                        defer { self.tearDown() }
+                        guard isCurrent(), self.identity == AccountManager.shared.identityRevision,
+                              self.generation == AuthManager.shared.sessionGeneration else {
+                            self.dismiss()
+                            return
                         }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(selectedQualityOption?.label ?? PlayerViewModel.qualityLabel(for: selectedQualityCode))
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2.weight(.semibold))
-            }
-            .foregroundStyle(Color.biliAccent)
-        }
-        .accessibilityIdentifier("batchDownload.qualityMenu")
+                        self.enqueueSelected(items, quality: quality)
+                    }, onCancel: { [weak self] in
+                        self?.dismiss()
+                        self?.tearDown()
+                    })
     }
 
-    private var controlBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
-                Text(summarySubtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: 12) {
-                Button("Select All Uncached") {
-                    selectionState.selectAllUncached()
-                }
-                .font(.footnote.weight(.medium))
-                .disabled(!selectionState.hasSelectableUncachedItems || selectionState.allUncachedSelected)
-                .accessibilityIdentifier("batchDownload.selectAllUncached")
-
-                Button("Deselect All") {
-                    selectionState.deselectAll()
-                }
-                .font(.footnote.weight(.medium))
-                .disabled(selectionState.selectedCount == 0)
-                .accessibilityIdentifier("batchDownload.deselectAll")
-
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+    func tearDown() {
+        guard !finished else { return }
+        finished = true
+        page.tearDown()
+        dismiss = {}
+        onEnqueued = nil
     }
 
-    private var summarySubtitle: String {
-        let total = items.count
-        let cached = selectionState.cachedCount
-        let active = selectionState.downloadingCount
-        if active > 0 {
-            return String(
-                format: String(localized: "%lld cached, %lld downloading, %lld total"),
-                cached,
-                active,
-                total
-            )
+    private func enqueueSelected(_ toEnqueue: [BatchDownloadEpisodeItem], quality: Int) {
+        let session = AuthManager.shared.sessionGeneration
+        let manager = DownloadManager.shared
+        let accepted = toEnqueue.filter { item in
+            guard !manager.isActive(bvid: item.bvid, cid: item.cid) else { return false }
+            guard let existing = manager.existing(bvid: item.bvid, cid: item.cid) else { return true }
+            return !existing.filesExist && manager.delete(existing)
         }
-        return String(
-            format: String(localized: "%lld of %lld cached"),
-            cached,
-            total
-        )
-    }
-
-    private var episodeList: some View {
-        List {
-            ForEach(items) { item in
-                episodeRow(for: item)
-            }
-        }
-        .listStyle(.plain)
-        .overlay {
-            if items.isEmpty {
-                ContentUnavailableView(
-                    "No Downloadable Episodes",
-                    systemImage: "arrow.down.circle"
-                )
-            }
-        }
-    }
-
-    private func episodeRow(for item: BatchDownloadEpisodeItem) -> some View {
-        let status = selectionState.status(for: item.id)
-        let isSelected = selectionState.selectedIDs.contains(item.id)
-        return Button {
-            selectionState.toggle(item.id)
-        } label: {
-            HStack(spacing: 12) {
-                statusLeadingIcon(status: status, isSelected: isSelected)
-                    .frame(width: 24, height: 24)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(item.indexLabel)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(status == .uncached ? Color.biliAccent : .secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                (status == .uncached ? Color.biliAccent.opacity(0.14) : Color.secondary.opacity(0.12)),
-                                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            )
-
-                        Text(item.title)
-                            .font(.subheadline)
-                            .foregroundStyle(status.isSelectable ? .primary : .secondary)
-                            .lineLimit(2)
-                    }
-
-                    if item.durationSeconds > 0 {
-                        Text(FormatUtils.duration(item.durationSeconds))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                statusTrailingBadge(status: status)
-            }
-            .contentShape(Rectangle())
-            .padding(.vertical, 2)
-        }
-        .buttonStyle(.plain)
-        .disabled(!status.isSelectable)
-    }
-
-    @ViewBuilder
-    private func statusLeadingIcon(status: BatchDownloadItemStatus, isSelected: Bool) -> some View {
-        switch status {
-        case .cached:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.title3)
-                .foregroundStyle(.green)
-        case .downloading:
-            ProgressView()
-                .controlSize(.small)
-        case .uncached:
-            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                .font(.title3)
-                .foregroundStyle(isSelected ? AnyShapeStyle(Color.biliAccent) : AnyShapeStyle(.tertiary))
-        }
-    }
-
-    @ViewBuilder
-    private func statusTrailingBadge(status: BatchDownloadItemStatus) -> some View {
-        switch status {
-        case .cached:
-            Text("Cached")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.green)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(.green.opacity(0.12), in: Capsule())
-        case .downloading(let fraction):
-            HStack(spacing: 4) {
-                Text("Downloading")
-                if let fraction, fraction.isFinite, fraction > 0 {
-                    Text("\(Int((min(max(fraction, 0), 1) * 100).rounded()))%")
-                        .monospacedDigit()
-                }
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(Color.biliAccent)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Color.biliAccent.opacity(0.12), in: Capsule())
-        case .uncached:
-            EmptyView()
-        }
-    }
-
-    private var bottomActionBar: some View {
-        let count = selectionState.selectedCount
-        return VStack(spacing: 0) {
-            Divider()
-            Button {
-                enqueueSelected()
-            } label: {
-                Text(String(format: String(localized: "Cache Selected (%lld)"), count))
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Color.biliAccent)
-            .disabled(count == 0)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .accessibilityIdentifier("batchDownload.confirm")
-        }
-        .background(.bar)
-    }
-
-    private func enqueueSelected() {
-        let toEnqueue = selectionState.selectedItems
-        guard !toEnqueue.isEmpty else { return }
-        let quality = selectedQualityCode
-        for item in toEnqueue {
-            if let existing = manager.existing(bvid: item.bvid, cid: item.cid), !existing.filesExist {
-                _ = manager.delete(existing)
-            }
-        }
-        Task { @MainActor in
-            for item in toEnqueue {
+        guard !accepted.isEmpty else { dismiss(); return }
+        Task { @MainActor [identity] in
+            for item in accepted {
+                guard identity == AccountManager.shared.identityRevision,
+                      session == AuthManager.shared.sessionGeneration else { return }
                 await manager.startDownload(
                     aid: item.aid,
                     cid: item.cid,
@@ -637,7 +369,23 @@ struct BatchEpisodeDownloadSheet: View {
                 )
             }
         }
-        onEnqueued?(toEnqueue.count)
+        onEnqueued?(accepted.count)
         dismiss()
+    }
+}
+
+extension BatchDownloadSelectionState {
+    static func liveStatuses(
+        snapshots: [DownloadFileSnapshot], validDownloads: Set<DownloadFileSnapshot>, active: [(String, Double?)]
+    ) -> [String: BatchDownloadItemStatus] {
+        var statuses: [String: BatchDownloadItemStatus] = [:]
+        for (id, fraction) in active where statuses[id] == nil {
+            statuses[id] = .downloading(fraction: fraction)
+        }
+        // A replacement file with the same download ID must pass its own integrity check.
+        for snapshot in snapshots where validDownloads.contains(snapshot) {
+            statuses[snapshot.id] = .cached
+        }
+        return statuses
     }
 }

@@ -1,96 +1,4 @@
-import SwiftUI
 import UIKit
-
-/// Pure UIKit `UICollectionView` backing `BangumiScheduleView` (adaptive 1/2-column grid,
-/// native section headers, Kingfisher downsampled thumbnails, zero SwiftUI `LazyVStack`/`LazyVGrid`).
-struct UIKitBangumiScheduleCollectionView: View {
-    let dayID: String
-    let groups: [BangumiScheduleWindow.TimeGroup]
-    let followedIDs: Set<Int>
-    var isSelected: Bool = true
-    let onSelectEpisode: (TimelineEpisode) -> Void
-    let onRefresh: () async -> Void
-
-    @State private var bottomSafeAreaInset: CGFloat = 0
-
-    var body: some View {
-        let accentStore = AccentStore.shared
-        let accentToken = ScheduleAccentToken(theme: accentStore.theme, scope: accentStore.scope)
-        ZStack {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateBottomInset(proxy.safeAreaInsets.bottom) }
-                    .onChange(of: proxy.safeAreaInsets.bottom) { _, inset in
-                        updateBottomInset(inset)
-                    }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            BangumiScheduleCollectionRepresentable(
-                dayID: dayID,
-                groups: groups,
-                followedIDs: followedIDs,
-                isSelected: isSelected,
-                bottomSafeAreaInset: bottomSafeAreaInset,
-                accentToken: accentToken,
-                onSelectEpisode: onSelectEpisode,
-                onRefresh: onRefresh
-            )
-            .ignoresSafeArea(.container, edges: .bottom)
-        }
-    }
-
-    private func updateBottomInset(_ inset: CGFloat) {
-        let clamped = max(0, inset)
-        if abs(bottomSafeAreaInset - clamped) > 0.5 {
-            bottomSafeAreaInset = clamped
-        }
-    }
-}
-
-private struct ScheduleAccentToken: Equatable {
-    let theme: AccentTheme?
-    let scope: AccentScope
-}
-
-private struct BangumiScheduleCollectionRepresentable: UIViewControllerRepresentable {
-    let dayID: String
-    let groups: [BangumiScheduleWindow.TimeGroup]
-    let followedIDs: Set<Int>
-    let isSelected: Bool
-    let bottomSafeAreaInset: CGFloat
-    let accentToken: ScheduleAccentToken
-    let onSelectEpisode: (TimelineEpisode) -> Void
-    let onRefresh: () async -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeUIViewController(context: Context) -> BangumiScheduleCollectionController {
-        BangumiScheduleCollectionController()
-    }
-
-    func updateUIViewController(_ controller: BangumiScheduleCollectionController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            dayID: dayID,
-            groups: groups,
-            followedIDs: followedIDs,
-            isSelected: isSelected,
-            bottomSafeAreaInset: bottomSafeAreaInset,
-            accentToken: accentToken,
-            onSelectEpisode: onSelectEpisode,
-            onRefresh: onRefresh
-        )
-    }
-
-    static func dismantleUIViewController(
-        _ uiViewController: BangumiScheduleCollectionController,
-        coordinator: ()
-    ) {
-        uiViewController.tearDown()
-    }
-}
 
 @MainActor
 final class BangumiScheduleCollectionController: UIViewController,
@@ -107,14 +15,20 @@ final class BangumiScheduleCollectionController: UIViewController,
     private var isSelected = true
     private var desiredBottomSafeAreaInset: CGFloat = 0
     private var accentToken: ScheduleAccentToken?
-    private var onSelectEpisode: ((TimelineEpisode) -> Void)?
-    private var onRefresh: (() async -> Void)?
-    private var refreshTask: Task<Void, Never>?
+    var onSelectEpisode: ((TimelineEpisode) -> Void)?
+    var onRefresh: (() -> Void)?
     private var lastColumns = 1
+    private var margins = HomeFeedMargins(width: 0, division: nil)
+
+    static func scheduleColumns(width: CGFloat, margins: HomeFeedMargins) -> Int {
+        if margins.divided { return 2 }
+        return margins.contentWidth(width) >= 700 ? 2 : 1
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
+        view.trackDivisionLayout()
 
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
         collectionView.backgroundColor = .clear
@@ -133,7 +47,7 @@ final class BangumiScheduleCollectionController: UIViewController,
             withReuseIdentifier: BangumiScheduleTimeHeaderView.reuseIdentifier
         )
         refreshControl.addAction(UIAction { [weak self] _ in
-            self?.triggerRefresh()
+            self?.onRefresh?()
         }, for: .valueChanged)
         collectionView.refreshControl = refreshControl
         collectionView.translatesAutoresizingMaskIntoConstraints = false
@@ -149,13 +63,18 @@ final class BangumiScheduleCollectionController: UIViewController,
         syncAdditionalSafeAreaInsets()
     }
 
-    deinit {
-        refreshTask?.cancel()
+    func endRefreshing() {
+        refreshControl.endRefreshing()
     }
 
     func tearDown() {
-        refreshTask?.cancel()
-        refreshTask = nil
+        onRefresh = nil
+        onSelectEpisode = nil
+        endRefreshing()
+        collectionView?.backgroundView = nil
+        collectionView?.prefetchDataSource = nil
+        collectionView?.delegate = nil
+        collectionView?.dataSource = nil
         prefetchCoordinator.cancelAll()
     }
 
@@ -167,35 +86,35 @@ final class BangumiScheduleCollectionController: UIViewController,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         syncAdditionalSafeAreaInsets()
-        let cols = view.bounds.width >= 700 ? 2 : 1
-        if cols != lastColumns {
+        let safe = collectionView.safeAreaInsets
+        let width = collectionView.bounds.width - safe.left - safe.right
+        let padding = max(AppSpacing.m, (width - 1040) * 0.5)
+        let next = HomeFeedMargins(in: collectionView, width: width - 2 * padding, inset: padding)
+        let cols = Self.scheduleColumns(width: width, margins: next)
+        if cols != lastColumns || margins != next {
+            margins = next
             lastColumns = cols
             collectionView.collectionViewLayout.invalidateLayout()
         }
     }
 
-    fileprivate func update(
-        dayID: String,
+    func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
+        isSelected = environment.isActive && environment.isTabSelected
+        collectionView?.scrollsToTop = isSelected
+        desiredBottomSafeAreaInset = environment.bottomSafeAreaInset
+        syncAdditionalSafeAreaInsets()
+    }
+
+    func update(
+        dayID: String?,
         groups: [BangumiScheduleWindow.TimeGroup],
         followedIDs: Set<Int>,
-        isSelected: Bool,
-        bottomSafeAreaInset: CGFloat,
         accentToken: ScheduleAccentToken,
-        onSelectEpisode: @escaping (TimelineEpisode) -> Void,
-        onRefresh: @escaping () async -> Void
+        feedback: UIContentUnavailableView?
     ) {
-        self.onSelectEpisode = onSelectEpisode
-        self.onRefresh = onRefresh
-        self.isSelected = isSelected
-        if isViewLoaded, collectionView.scrollsToTop != isSelected {
-            collectionView.scrollsToTop = isSelected
+        if collectionView.backgroundView !== feedback {
+            collectionView.backgroundView = feedback
         }
-
-        if abs(desiredBottomSafeAreaInset - bottomSafeAreaInset) > 0.5 {
-            desiredBottomSafeAreaInset = bottomSafeAreaInset
-        }
-        syncAdditionalSafeAreaInsets()
-
         let dayChanged = selectedDayKey != nil && selectedDayKey != dayID
         selectedDayKey = dayID
         let groupsChanged = !Self.areGroupsEqual(self.groups, groups)
@@ -219,15 +138,16 @@ final class BangumiScheduleCollectionController: UIViewController,
             collectionView?.reloadData()
             if dayChanged, let collectionView {
                 let topY = -(collectionView.safeAreaInsets.top + collectionView.contentInset.top)
-                collectionView.setContentOffset(CGPoint(x: 0, y: topY), animated: false)
+                collectionView.setContentOffset(CGPoint(x: -collectionView.adjustedContentInset.left, y: topY), animated: false)
             }
         }
     }
 
     private func syncAdditionalSafeAreaInsets() {
         guard isViewLoaded else { return }
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, desiredBottomSafeAreaInset - naturalBottom)
+        let desiredAdditional = CollectionBottomInset.additional(
+            required: desiredBottomSafeAreaInset, safeArea: view.safeAreaInsets.bottom, applied: additionalSafeAreaInsets.bottom
+        )
         guard abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 else { return }
         additionalSafeAreaInsets.bottom = desiredAdditional
     }
@@ -260,18 +180,12 @@ final class BangumiScheduleCollectionController: UIViewController,
         return true
     }
 
-    private func triggerRefresh() {
-        refreshTask?.cancel()
-        refreshTask = Task { @MainActor [weak self] in
-            await self?.onRefresh?()
-            self?.refreshControl.endRefreshing()
-        }
-    }
-
     private func makeLayout() -> UICollectionViewLayout {
-        UICollectionViewCompositionalLayout { _, env in
+        UICollectionViewCompositionalLayout { [weak self] _, env in
+            guard let self else { return nil }
             let containerWidth = env.container.effectiveContentSize.width
-            let columns = containerWidth >= 700 ? 2 : 1
+            let columns = Self.scheduleColumns(width: containerWidth, margins: margins)
+            let rtl = env.traitCollection.layoutDirection == .rightToLeft
             let horizontalPadding = max(AppSpacing.m, (containerWidth - 1040) * 0.5)
 
             let itemSize = NSCollectionLayoutSize(
@@ -289,15 +203,15 @@ final class BangumiScheduleCollectionController: UIViewController,
                 repeatingSubitem: item,
                 count: columns
             )
-            group.interItemSpacing = .fixed(AppSpacing.m)
+            group.interItemSpacing = .fixed(margins.divided ? margins.spacing : AppSpacing.m)
 
             let section = NSCollectionLayoutSection(group: group)
-            section.interGroupSpacing = columns == 2 ? AppSpacing.m : AppSpacing.s
+            section.interGroupSpacing = AppSpacing.m
             section.contentInsets = NSDirectionalEdgeInsets(
                 top: AppSpacing.xs,
-                leading: horizontalPadding,
+                leading: horizontalPadding + (rtl ? margins.right : margins.left),
                 bottom: AppSpacing.m,
-                trailing: horizontalPadding
+                trailing: horizontalPadding + (rtl ? margins.left : margins.right)
             )
 
             let headerSize = NSCollectionLayoutSize(
@@ -403,13 +317,14 @@ private final class BangumiScheduleTimeHeaderView: UICollectionReusableView {
         titleLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: base)
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
+        titleLabel.accessibilityTraits.insert(.header)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(iconView)
         addSubview(titleLabel)
 
         NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor),
             iconView.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
             titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
@@ -510,7 +425,6 @@ private final class BangumiScheduleEpisodeCell: UICollectionViewCell {
         cardView.backgroundColor = .secondarySystemBackground
         cardView.layer.cornerRadius = AppRadius.card
         cardView.layer.cornerCurve = .continuous
-        cardView.layer.borderWidth = AppStroke.hairlineWidth
         cardView.layer.allowsGroupOpacity = false
         cardView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(cardView)
@@ -520,13 +434,7 @@ private final class BangumiScheduleEpisodeCell: UICollectionViewCell {
         coverView.backgroundColor = .secondarySystemFill
         coverView.layer.cornerRadius = AppRadius.thumbnail
         coverView.layer.cornerCurve = .continuous
-        coverView.layer.borderWidth = AppStroke.hairlineWidth
         coverView.translatesAutoresizingMaskIntoConstraints = false
-
-        refreshBorderColors()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
-            self.refreshBorderColors()
-        }
 
         fallbackIcon.image = UIImage(systemName: "play.square.stack")
         fallbackIcon.tintColor = .secondaryLabel
@@ -600,22 +508,10 @@ private final class BangumiScheduleEpisodeCell: UICollectionViewCell {
         ])
     }
 
-    private func refreshBorderColors() {
-        cardView.layer.borderColor = UIColor.separator
-            .withAlphaComponent(0.3)
-            .resolvedColor(with: traitCollection)
-            .cgColor
-        coverView.layer.borderColor = UIColor.separator
-            .withAlphaComponent(0.25)
-            .resolvedColor(with: traitCollection)
-            .cgColor
-    }
-
     func configure(episode: TimelineEpisode, isFollowed: Bool) {
         let isReleased = episode.isPublished && !episode.isDelayed
         baseCardAlpha = isReleased ? 1.0 : 0.84
         cardView.alpha = baseCardAlpha
-        refreshBorderColors()
 
         titleLabel.text = episode.title
 
@@ -695,7 +591,7 @@ private final class BangumiScheduleEpisodeCell: UICollectionViewCell {
 }
 
 @MainActor
-private final class SchedulePillLabel: UILabel {
+final class SchedulePillLabel: UILabel {
     private let padding = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
 
     override init(frame: CGRect) {

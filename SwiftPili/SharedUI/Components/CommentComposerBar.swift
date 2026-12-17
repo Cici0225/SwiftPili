@@ -1,5 +1,4 @@
 import PhotosUI
-import SwiftUI
 import UIKit
 
 struct CommentEditingPickerReceipt: Equatable, Identifiable {
@@ -8,14 +7,7 @@ struct CommentEditingPickerReceipt: Equatable, Identifiable {
     let identityRevision: UInt64
 }
 
-// MARK: - SwiftUI Entry Point (Pure UIKit Backing Panel)
-
-struct CommentComposerBar: View {
-    @Binding var text: String
-    @Binding var pictures: [ComposedPicture]
-    var placeholder = String(localized: "Write a comment...")
-    var replyBanner: String?
-
+enum CommentComposerBar {
     static func replyPlaceholder(to name: String) -> String {
         String(format: String(localized: "Reply to %@..."), name)
     }
@@ -23,96 +15,9 @@ struct CommentComposerBar: View {
     static func replyBannerText(for name: String) -> String {
         String(format: String(localized: "Replying to %@"), name)
     }
-
-    var isSending = false
-    var sendError: String?
-    var sendFeedback: CommentComposerDraft.SendFeedback?
-    var sendCooldown: CommentSendCooldown?
-    var focus: CommentComposerFocus?
-    var autoFocusOnAppear = true
-    var usesExternalMorphSurface = false
-    var onCancelReply: (() -> Void)?
-    var onCollapse: (() -> Void)?
-    var onSend: () -> Void
-    var onCheckDelivery: (() -> Void)?
-    var uploadScope: CommentComposerUploadScope?
-    var isInteractionCurrent: () -> Bool = { true }
-    var selection: Binding<NSRange?>?
-
-    @State private var retryClock: Date = .now
-    @Environment(\.commentComposerDockSlot) private var dockSlot
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    private var isCoolingDown: Bool {
-        sendCooldown?.isWaiting(at: max(retryClock, .now)) == true
-    }
-
-    private var presentedFailure: CommentSendFailure? {
-        if isSending { return nil }
-        if sendFeedback?.failure == .unconfirmed { return .unconfirmed }
-        return isCoolingDown ? .rateLimited : sendFeedback?.failure
-    }
-
-    private var configuration: CommentComposerPanelConfiguration {
-        CommentComposerPanelConfiguration(
-            text: text,
-            pictures: pictures,
-            placeholder: placeholder,
-            replyBanner: replyBanner,
-            isSending: isSending,
-            sendError: sendError,
-            presentedFailure: presentedFailure,
-            isCoolingDown: isCoolingDown,
-            focusCommand: focus?.command,
-            autoFocusOnAppear: autoFocusOnAppear,
-            reduceTransparency: reduceTransparency,
-            uploadScope: uploadScope,
-            isInteractionCurrent: isInteractionCurrent,
-            savedSelection: selection?.wrappedValue,
-            readPictures: { pictures },
-            onTextChange: { value in
-                guard isInteractionCurrent(), uploadScope?.isCurrent() ?? true, text != value else { return }
-                text = value
-            },
-            onPicturesChange: { value in
-                guard uploadScope?.isCurrent() ?? isInteractionCurrent() else { return }
-                pictures = value
-            },
-            onSelectionChange: { range in
-                guard isInteractionCurrent(), selection?.wrappedValue != range else { return }
-                selection?.wrappedValue = range
-            },
-            onCancelReply: onCancelReply,
-            onCollapse: {
-                if let onCollapse { onCollapse() } else { focus?.dismiss() }
-            },
-            onSend: onSend,
-            onCheckDelivery: onCheckDelivery
-        )
-    }
-
-    var body: some View {
-        CommentComposerUIKitBridge(
-            configuration: configuration,
-            dockSlot: dockSlot,
-            usesExternalMorphSurface: usesExternalMorphSurface
-        )
-        .onChange(of: sendFeedback?.id) { _, id in
-            guard id != nil, isInteractionCurrent(), let failure = sendFeedback?.failure else { return }
-            AccessibilityNotification.Announcement(String(localized: failure.message)).post()
-        }
-        .task(id: sendCooldown?.deadline) {
-            retryClock = .now
-            while let deadline = sendCooldown?.deadline, deadline > .now, !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(min(deadline.timeIntervalSinceNow, 60))) }
-                catch { return }
-                retryClock = .now
-            }
-        }
-    }
 }
 
-// MARK: - Panel Configuration & Bridge
+// MARK: - Panel Configuration
 
 @MainActor
 struct CommentComposerPanelConfiguration {
@@ -122,8 +27,8 @@ struct CommentComposerPanelConfiguration {
     let replyBanner: String?
     let isSending: Bool
     let sendError: String?
-    let presentedFailure: CommentSendFailure?
-    let isCoolingDown: Bool
+    let sendFeedback: CommentComposerDraft.SendFeedback?
+    let cooldownDeadline: Date?
     let focusCommand: CommentComposerFocus.Command?
     let autoFocusOnAppear: Bool
     let reduceTransparency: Bool
@@ -138,61 +43,13 @@ struct CommentComposerPanelConfiguration {
     let onCollapse: () -> Void
     let onSend: () -> Void
     let onCheckDelivery: (() -> Void)?
-}
 
-private struct CommentComposerUIKitBridge: UIViewRepresentable {
-    let configuration: CommentComposerPanelConfiguration
-    let dockSlot: CommentComposerDockSlot?
-    let usesExternalMorphSurface: Bool
+    var isCoolingDown: Bool { cooldownDeadline.map { $0 > .now } ?? false }
 
-    func makeCoordinator() -> CommentComposerPanelView {
-        CommentComposerPanelView()
-    }
-
-    func makeUIView(context: Context) -> UIView {
-        let container = UIView()
-        container.backgroundColor = .clear
-        return container
-    }
-
-    func updateUIView(_ container: UIView, context: Context) {
-        let panel = context.coordinator
-        panel.dockSlot = dockSlot
-        panel.apply(configuration)
-
-        if let dockSlot {
-            dockSlot.attach(panel)
-        } else if panel.superview !== container {
-            panel.removeFromSuperview()
-            panel.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(panel)
-            let horizontal: CGFloat = usesExternalMorphSurface ? 0 : AppSpacing.l
-            let bottom: CGFloat = usesExternalMorphSurface ? 0 : IPadKeyboardComposerLayout.keyboardBottomSpacing
-            NSLayoutConstraint.activate([
-                panel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: horizontal),
-                panel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -horizontal),
-                panel.topAnchor.constraint(equalTo: container.topAnchor),
-                panel.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -bottom),
-            ])
-        }
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
-        if dockSlot != nil { return .zero }
-        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        let horizontal: CGFloat = usesExternalMorphSurface ? 0 : AppSpacing.l * 2
-        let bottom: CGFloat = usesExternalMorphSurface ? 0 : IPadKeyboardComposerLayout.keyboardBottomSpacing
-        let targetWidth = max(1, width - horizontal)
-        let fitting = context.coordinator.systemLayoutSizeFitting(
-            CGSize(width: targetWidth, height: UIView.layoutFittingCompressedSize.height),
-            withHorizontalFittingPriority: .required,
-            verticalFittingPriority: .fittingSizeLevel
-        )
-        return CGSize(width: width, height: ceil(fitting.height) + bottom)
-    }
-
-    static func dismantleUIView(_ uiView: UIView, coordinator: CommentComposerPanelView) {
-        coordinator.tearDown()
+    var presentedFailure: CommentSendFailure? {
+        if isSending { return nil }
+        if sendFeedback?.failure == .unconfirmed { return .unconfirmed }
+        return isCoolingDown ? .rateLimited : sendFeedback?.failure
     }
 }
 
@@ -215,6 +72,8 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
     var isShowingEmoteInput: Bool { dockSlot?.isShowingEmotePanel == true }
 
     private var config: CommentComposerPanelConfiguration?
+    private var cooldownTask: Task<Void, Never>?
+    private var scheduledDeadline: Date?
     private var appliedReduceTransparency: Bool?
     private var lastContext: CommentComposerUploadOwner.Context?
     private var lastFocusCommandID: UUID?
@@ -296,6 +155,7 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
     }
 
     deinit {
+        cooldownTask?.cancel()
         legacyUploadTask?.cancel()
         if let windowKeyObserver {
             NotificationCenter.default.removeObserver(windowKeyObserver)
@@ -525,8 +385,9 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
         checkDeliveryButton.setTitleColor(.biliAccent, for: .normal)
         checkDeliveryButton.titleLabel?.font = .preferredFont(forTextStyle: .callout)
         checkDeliveryButton.contentHorizontalAlignment = .leading
+        checkDeliveryButton.accessibilityIdentifier = "commentComposer.checkDelivery"
         checkDeliveryButton.addAction(UIAction { [weak self] _ in
-            guard let self, self.config?.isInteractionCurrent() == true else { return }
+            guard let self, self.canInteract, self.config?.presentedFailure == .unconfirmed else { return }
             self.commitMarkedText()
             self.config?.onCheckDelivery?()
         }, for: .touchUpInside)
@@ -666,10 +527,18 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
     // MARK: - State Application
 
     func apply(_ next: CommentComposerPanelConfiguration) {
+        let isFirstConfiguration = config == nil
+        let feedbackChanged = config?.sendFeedback?.id != next.sendFeedback?.id
         let contextChanged = lastContext != next.uploadScope?.context
         let focusCommandChanged = lastFocusCommandID != next.focusCommand?.id
         let autoFocusChanged = lastAutoFocus != next.autoFocusOnAppear
 
+        // End the old IME composition before installing another draft's callbacks.
+        if contextChanged, textView.markedTextRange != nil {
+            isSynchronizingText = true
+            textView.unmarkText()
+            isSynchronizingText = false
+        }
         self.config = next
         self.lastContext = next.uploadScope?.context
         self.lastFocusCommandID = next.focusCommand?.id
@@ -699,23 +568,22 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
         if textView.isEditable != editable {
             textView.isEditable = editable
         }
-        if textView.markedTextRange == nil, currentPlainText() != next.text {
+        if textView.markedTextRange == nil, isFirstConfiguration || contextChanged || currentPlainText() != next.text {
             setPlainTextFromExternal(
                 next.text,
-                plainSelection: contextChanged
+                plainSelection: isFirstConfiguration || contextChanged
                     ? (next.savedSelection ?? NSRange(location: (next.text as NSString).length, length: 0))
                     : nil
             )
         }
         updatePlaceholderVisibility()
 
-        let statusMessage = next.presentedFailure.map { String(localized: $0.message) } ?? next.sendError
-        statusContainer.isHidden = statusMessage == nil
-        statusLabel.text = statusMessage
-        checkDeliveryButton.isHidden = next.presentedFailure != .unconfirmed || next.onCheckDelivery == nil
-        checkDeliveryButton.setTitleColor(.biliAccent, for: .normal)
-
-        updateToolbarButtons()
+        refreshDeliveryState()
+        if !isFirstConfiguration, !contextChanged, feedbackChanged, window != nil,
+           next.isInteractionCurrent(), next.uploadScope?.isCurrent() ?? true,
+           let feedback = next.sendFeedback {
+            UIAccessibility.post(notification: .announcement, argument: String(localized: feedback.failure.message))
+        }
 
         if focusCommandChanged {
             switch next.focusCommand?.action {
@@ -737,6 +605,41 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
         } else if becameEditable {
             fulfillFocusIfReady()
         }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        refreshDeliveryState()
+    }
+
+    private func refreshDeliveryState() {
+        guard let config else { return }
+        let deadline = window == nil ? nil : config.cooldownDeadline
+        if deadline != scheduledDeadline {
+            cooldownTask?.cancel()
+            cooldownTask = nil
+            scheduledDeadline = deadline
+            if let deadline, deadline > .now {
+                cooldownTask = Task { [weak self] in
+                    while deadline > .now {
+                        do { try await Task.sleep(for: .seconds(min(60, max(0, deadline.timeIntervalSinceNow)))) }
+                        catch { return }
+                    }
+                    guard !Task.isCancelled, let self, self.window != nil,
+                          self.config?.cooldownDeadline == deadline else { return }
+                    self.cooldownTask = nil
+                    self.refreshDeliveryState()
+                }
+            }
+        }
+        let failure = config.presentedFailure
+        let message = failure.map { String(localized: $0.message) } ?? config.sendError
+        statusContainer.isHidden = message == nil
+        statusLabel.text = message
+        checkDeliveryButton.isHidden = failure != .unconfirmed || config.onCheckDelivery == nil
+        checkDeliveryButton.isEnabled = canInteract
+        checkDeliveryButton.setTitleColor(.biliAccent, for: .normal)
+        updateToolbarButtons()
     }
 
     private func handleContextChange(_ next: CommentComposerPanelConfiguration) {
@@ -888,12 +791,22 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
     }
 
     func tearDown() {
+        cooldownTask?.cancel()
+        cooldownTask = nil
+        scheduledDeadline = nil
+        config = nil
+        lastContext = nil
+        lastFocusCommandID = nil
+        lastAutoFocus = false
+        savedSelection = nil
+        if dockSlot?.panel !== self { dockSlot = nil }
         cancelLegacyUpload()
         dismissInput()
         cancelEmoteLoads()
         emotePanelView?.cancelLoading()
         emotePanelView = nil
         dockSlot?.detach(self)
+        dockSlot = nil
         removeFromSuperview()
     }
 

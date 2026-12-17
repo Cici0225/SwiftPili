@@ -1,249 +1,103 @@
 import Observation
-import SwiftUI
 import UIKit
 
-struct MomentDetailView: View {
-    let dynamicId: String
-    @State private var viewModel: MomentDetailViewModel
-    @State private var previewImages: ImagePreviewItem?
-    @State private var showRepost = false
-    @State private var showDeleteConfirm = false
-    @State private var isDeletingMoment = false
-    @State private var composerState = MomentCommentComposerState()
-    @State private var section: InteractionSection = .comments
-    @State private var titleBarState = MomentTitleBarState()
-
-    init(dynamicId: String) {
-        self.dynamicId = dynamicId
-        _viewModel = State(initialValue: MomentDetailViewModel(initialDynamicId: dynamicId))
-    }
-
+enum MomentDetailView {
     enum InteractionSection: CaseIterable, Hashable {
         case comments, forwards, likes
     }
+}
 
-    @Environment(AppCoordinator.self) private var coordinator
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @AppMotion private var motion
-
-    @State private var containerSize = WindowMetricsFallback.currentSize
-
-    private var usesSplit: Bool {
-        DetailSplitPolicy.usesSplit(
-            isRegularWidth: horizontalSizeClass == .regular,
-            containerSize: containerSize
-        )
+@MainActor
+enum MomentRoutePage {
+    static func make(_ input: NativeRouteInput, dynamicID: String) -> NativeRoutePage {
+        let context = CommentFeedContext()
+        return NativeRoutePage(MomentDetailPageController(dynamicId: dynamicID)) { page, input in
+            guard case .moment(let id) = input.destination, id == page.dynamicId else { return }
+            let env = input.environment
+            let nativeStack = input.nativeDismiss != nil
+            let parentLink = env.contentLinkContext
+            let origin = nativeStack ? page.detailLinkContext(parent: parentLink) : parentLink
+            var scoped = context.environment(env, coordinator: input.coordinator)
+            if nativeStack {
+                scoped.openURL = { [weak coordinator = input.coordinator, origin,
+                                    upstream = scoped.openURL,
+                                    deferred = env.contentLinkDefersToParent] url in
+                    guard let origin, origin.isCurrent(), let coordinator else { return }
+                    if !deferred && BiliURLParser.handlesContent(url) {
+                        coordinator.openContentURL(url, context: origin)
+                    } else {
+                        upstream?(url)
+                    }
+                }
+            }
+            page.update(environment: scoped,
+                        linkState: origin?.stateKey,
+                        reduceMotion: input.motion.reducesGeometry,
+                        dismiss: input.nativeDismiss ?? {})
+        }
     }
+}
+
+@MainActor
+struct MomentDetailContent {
+    weak var page: MomentDetailPageController?
+    let viewModel: MomentDetailViewModel
+    let dynamicId: String
+    let composerState: MomentCommentComposerState
+    let coordinator: AppCoordinator
+    let section: MomentDetailView.InteractionSection
+    let usesSplit: Bool
+    let traits: CommentFeedEnvironmentSnapshot
+    let reduceMotion: Bool
 
     private var resolvedFollowState: UIKitDynamicAuthorRowView.FollowState? {
-        guard viewModel.canFollowAuthor, let isFollowing = viewModel.isFollowingAuthor else { return nil }
+        guard viewModel.canFollowAuthor, usesSplit || viewModel.isFollowingAuthor != nil else { return nil }
         return .init(
-            isFollowing: isFollowing,
+            isFollowing: viewModel.isFollowingAuthor ?? false,
             isBusy: viewModel.isTogglingFollow
         )
     }
 
-    var body: some View {
+    func collection() -> MomentDetailCollectionView {
         let model = viewModel
         let requestedID = dynamicId
         let source = viewModel.readyCommentSource
         let showsBottomBar = viewModel.item != nil
         let comments = section == .comments ? visibleComments : []
-        Group {
-            if usesSplit {
-                splitContent(source: source, showsBottomBar: showsBottomBar, visibleComments: comments)
-            } else {
-                MomentDetailCollectionView(
-                    input: makeSnapshotInput(visibleComments: comments, showsBottomBar: showsBottomBar),
-                    item: viewModel.item,
-                    comments: comments,
-                    forwards: viewModel.forwards,
-                    reactions: viewModel.reactions,
-                    liked: viewModel.liked,
-                    likeCount: viewModel.likeCount,
-                    followState: resolvedFollowState,
-                    actions: makeCollectionActions(source: source)
-                )
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-                .overlay(alignment: .bottom) {
-                    if showsBottomBar {
-                        MomentBottomDockHost(
-                            viewModel: model,
-                            dynamicId: requestedID,
-                            state: composerState,
-                            onRepost: handleRepostTap,
-                            onLike: handleLikeTap,
-                            onRequireLogin: { coordinator.presentLogin() }
-                        )
-                    }
-                }
-            }
-        }
-        .detailContainerSize { size in
-            if containerSize != size { containerSize = size }
-        }
-        .contentLinks(presentsFeedback: false, isCurrent: {
-            viewModel === model && dynamicId == requestedID
-        })
-        .background(Color(.systemBackground).ignoresSafeArea())
-        .appNoticeOverlay(bottomPadding: showsBottomBar ? 74 : 24)
-        .navigationTitle("Moment")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                principalToolbarTitle
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                trailingMoreMenu
-            }
-        }
-        .task(id: dynamicId) {
-            titleBarState.setShowsAuthor(false, animated: false)
-            await viewModel.load(dynamicId: dynamicId)
-            PlayerLog.log(
-                "[MomentDetail] load finished: item=\(viewModel.item != nil) comments=\(viewModel.comments.count) "
-                    + "additional=\(viewModel.item?.modules?.moduleDynamic?.additional?.type ?? "none")"
-            )
-        }
-        .onChange(of: dynamicId) { _, _ in
-            titleBarState.setShowsAuthor(false, animated: false)
-            composerState.collapse()
-        }
-        .sheet(isPresented: $showRepost) {
-            if let item = viewModel.item {
-                RepostSheet(item: item) { text in
-                    await viewModel.repost(content: text)
-                }
-            }
-        }
-        .confirmationDialog(
-            "Delete this moment?",
-            isPresented: $showDeleteConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("Delete Moment", role: .destructive) {
-                guard !isDeletingMoment else { return }
-                isDeletingMoment = true
-                Task {
-                    let deleted = await viewModel.deleteMoment()
-                    isDeletingMoment = false
-                    if deleted {
-                        dismiss()
-                    }
-                }
-            }
-        } message: {
-            Text("This action cannot be undone.")
-        }
-        .imagePreview(item: $previewImages)
-    }
-
-    private var principalToolbarTitle: some View {
-        let author = viewModel.item?.modules?.moduleAuthor
-        return MomentPrincipalTitleView(
-            state: titleBarState,
-            authorMid: author?.mid,
-            authorName: author?.name,
-            authorFace: author?.face
-        ) { mid in
-            UserSpaceSeedCache.seedProfile(mid: mid, name: author?.name, face: author?.face)
-            coordinator.navigate(to: .userSpace(mid))
-        }
-    }
-
-    private var trailingMoreMenu: some View {
-        Menu {
-            if let shareURL = MomentDetailViewModel.shareURL(for: dynamicId) {
-                ShareLink(item: shareURL) {
-                    Label("Share Link", systemImage: "square.and.arrow.up")
-                }
-                Button {
-                    UIPasteboard.general.string = shareURL.absoluteString
-                    AppNoticeCenter.shared.show(String(localized: "Copied"), style: .success)
-                } label: {
-                    Label("Copy Dynamic Link", systemImage: "link")
-                }
-            }
-            if let bodyText = viewModel.copyableBodyText {
-                Button {
-                    UIPasteboard.general.string = bodyText
-                    AppNoticeCenter.shared.show(String(localized: "Copied"), style: .success)
-                } label: {
-                    Label("Copy Text", systemImage: "doc.on.doc")
-                }
-            }
-            if let mid = viewModel.authorMid, mid > 0 {
-                Divider()
-                Button {
-                    UserSpaceSeedCache.seedProfile(mid: mid, name: viewModel.authorName, face: viewModel.authorFace)
-                    coordinator.navigate(to: .userSpace(mid))
-                } label: {
-                    Label("UP Space", systemImage: "person.crop.circle")
-                }
-            }
-            if viewModel.isOwnMoment {
-                Divider()
-                Button(role: .destructive) {
-                    showDeleteConfirm = true
-                } label: {
-                    Label("Delete Moment", systemImage: "trash")
-                }
-                .disabled(isDeletingMoment)
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-        }
-        .accessibilityLabel(Text("More Actions"))
-    }
-
-    private func handleRepostTap() {
-        guard AuthManager.shared.isLoggedIn else {
-            coordinator.presentLogin()
-            return
-        }
-        showRepost = true
+        return MomentDetailCollectionView(
+            input: makeSnapshotInput(visibleComments: comments, showsBottomBar: showsBottomBar),
+            item: model.item,
+            comments: comments,
+            liked: model.liked,
+            likeCount: model.likeCount,
+            followState: resolvedFollowState,
+            actions: makeCollectionActions(source: source),
+            dock: showsBottomBar ? MomentDockConfiguration(
+                viewModel: model, dynamicId: requestedID, state: composerState,
+                onRepost: { page?.repost() }, onLike: handleLikeTap, onRequireLogin: { coordinator.presentLogin() },
+                reduceMotion: reduceMotion, reduceTransparency: traits.accessibilityReduceTransparency
+            ) : nil
+        )
     }
 
     private func handleLikeTap() {
+        guard page?.isCurrent == true else { return }
         guard AuthManager.shared.isLoggedIn else {
             coordinator.presentLogin()
             return
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        Task { await viewModel.toggleLike() }
+        Task { if page?.isCurrent == true { await viewModel.toggleLike() } }
     }
 
     private func handleFollowTap() {
+        guard page?.isCurrent == true else { return }
         guard AuthManager.shared.isLoggedIn else {
             coordinator.presentLogin()
             return
         }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        Task { await viewModel.toggleFollowAuthor() }
-    }
-
-    private var interactionsHeader: some View {
-        HStack(alignment: .center, spacing: 8) {
-            sectionSelector
-            Spacer(minLength: 8)
-            if section == .comments, let source = viewModel.readyCommentSource {
-                CommentSortBar(selection: viewModel.commentSort) { sort in
-                    guard viewModel.readyCommentSource == source else { return }
-                    Task {
-                        guard viewModel.readyCommentSource == source else { return }
-                        await viewModel.setCommentSort(sort)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: ReadableWidth.feed)
-        .frame(maxWidth: .infinity)
-        .padding(.top, 9)
-        .padding(.bottom, 6)
+        Task { if page?.isCurrent == true { await viewModel.toggleFollowAuthor() } }
     }
 
     private var visibleComments: [CommentResult.CommentItem] {
@@ -270,12 +124,14 @@ struct MomentDetailView: View {
             let stat = item.modules?.moduleStat
             return MomentDetailSnapshotInput.CardFingerprint(
                 id: item.id,
+                content: .init(item),
                 liked: viewModel.liked,
                 likeCount: viewModel.likeCount,
                 commentCount: stat?.comment?.count,
                 forwardCount: viewModel.forwardCount,
-                isFollowingAuthor: viewModel.isFollowingAuthor,
-                isTogglingFollow: viewModel.isTogglingFollow
+                isFollowingAuthor: resolvedFollowState?.isFollowing,
+                isTogglingFollow: viewModel.isTogglingFollow,
+                polls: item.pollConfigurations
             )
         }
         let headerFP = MomentDetailSnapshotInput.HeaderFingerprint(
@@ -285,10 +141,13 @@ struct MomentDetailView: View {
             commentTotal: viewModel.commentTotal,
             forwardCount: viewModel.forwardCount,
             likeCount: viewModel.likeCount,
-            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+            isAccessibilitySize: traits.dynamicTypeSize.isAccessibilityCategory
         )
         return MomentDetailSnapshotInput(
             dynamicID: dynamicId,
+            commentContext: .init(author: viewModel.authorMid, lineage: viewModel.commentListLineage,
+                                  source: viewModel.commentComposerContext.sourceIdentity,
+                                  isReady: headerFP.hasCommentSource),
             section: section,
             stateFingerprint: viewModel.item == nil
                 ? .init(isLoading: viewModel.isLoading, error: viewModel.error)
@@ -298,13 +157,13 @@ struct MomentDetailView: View {
             commentFingerprints: section == .comments
                 ? visibleComments.map { UIKitCommentItemFingerprint($0) }
                 : [],
-            forwardIDs: section == .forwards ? viewModel.forwards.map(\.id) : [],
-            reactionIDs: section == .likes ? viewModel.reactions.map(\.id) : [],
+            forwardRows: section == .forwards ? viewModel.forwards.map { MomentForwardRow($0) } : [],
+            reactionRows: section == .likes ? viewModel.reactions.map { MomentReactionRow($0) } : [],
             footerFingerprint: currentFooterFingerprint,
             showsReactionBanner: section == .likes && AuthManager.shared.isLoggedIn
                 && viewModel.reactionsHaveUnclassifiedActions,
             skeletonCount: isInitialCommentsLoading ? 6 : 0,
-            composerClearance: showsBottomBar ? 72 : 0
+            composerClearance: showsBottomBar ? MomentBottomDockView.height(for: traits.dynamicTypeSize) + 17 : 0
         )
     }
 
@@ -328,8 +187,7 @@ struct MomentDetailView: View {
         case .forwards:
             let hasFooter = viewModel.isLoadingForwards
                 || viewModel.forwardFailure != nil
-                || (viewModel.forwardsLoaded && viewModel.forwardsHaveMore)
-                || viewModel.forwards.isEmpty
+                || (viewModel.forwardsLoaded && (viewModel.forwardsHaveMore || viewModel.forwards.isEmpty))
             guard hasFooter else { return nil }
             return .forwards(.init(
                 loading: viewModel.isLoadingForwards,
@@ -338,15 +196,18 @@ struct MomentDetailView: View {
                 empty: viewModel.forwards.isEmpty,
                 failure: viewModel.forwardFailure,
                 count: viewModel.forwardCount,
+                hasKnownCount: viewModel.hasKnownForwardCount,
                 reported: viewModel.forwardReportedTotal
             ))
         case .likes:
             let loggedIn = AuthManager.shared.isLoggedIn
+            let bannerOnly = viewModel.reactionsHaveUnclassifiedActions && !viewModel.reactionsHaveMore
+                && viewModel.likeCount <= 0 && (viewModel.reactionReportedTotal ?? 0) <= 0
             let hasFooter = !loggedIn
                 || viewModel.isLoadingReactions
                 || viewModel.reactionFailure != nil
                 || viewModel.reactionsNeedContinuation
-                || viewModel.reactions.isEmpty
+                || (viewModel.reactionsLoaded && viewModel.reactions.isEmpty && !bannerOnly)
             guard hasFooter else { return nil }
             return .likes(.init(
                 loggedIn: loggedIn,
@@ -358,6 +219,7 @@ struct MomentDetailView: View {
                 empty: viewModel.reactions.isEmpty,
                 failure: viewModel.reactionFailure,
                 count: viewModel.likeCount,
+                hasKnownCount: viewModel.hasKnownLikeCount,
                 reported: viewModel.reactionReportedTotal
             ))
         }
@@ -403,13 +265,13 @@ struct MomentDetailView: View {
             onOpenVideo: { target in coordinator.navigateToVideo(target) },
             onOpenArticle: { cvid in coordinator.navigate(to: .articleReader(cvid)) },
             onOpenLiveRoom: { roomID in coordinator.navigate(to: .liveRoom(roomID)) },
-            onImageTap: { previewItem in previewImages = previewItem },
+            onImageTap: { page?.showPreview($0) },
             onToggleFollow: handleFollowTap,
             onScrolledPastAuthorChanged: { scrolledPast in
-                titleBarState.setShowsAuthor(scrolledPast, animated: true)
+                page?.showAuthor(scrolledPast, animated: true)
             },
             onSelectSection: { target in
-                selectSection(target)
+                page?.selectSection(target)
             },
             onSelectCommentSort: { sort in
                 guard let source, viewModel.readyCommentSource == source else { return }
@@ -418,63 +280,22 @@ struct MomentDetailView: View {
                     await viewModel.setCommentSort(sort)
                 }
             },
-            makeStateView: { AnyView(momentStateView) },
-            makeHeaderView: { AnyView(interactionsHeader) },
+            onRetryMoment: { Task { await model.load(dynamicId: requestedID) } },
+            onOpenParticipant: { mid, user in
+                UserSpaceSeedCache.seedProfile(mid: mid, name: user.name, face: user.face)
+                coordinator.navigate(to: .userSpace(mid))
+            },
             makeCommentRow: { comment in
                 commentRow(comment, model: model, requestedID: requestedID, source: source, thread: thread)
             },
-            makeForwardRow: { forward in
-                AnyView(MomentForwardRow(
-                    forward: forward,
-                    openPost: { id in coordinator.navigate(to: .momentDetail(id)) },
-                    openProfile: { mid in
-                        UserSpaceSeedCache.seedProfile(mid: mid, name: forward.user.name, face: forward.user.face)
-                        coordinator.navigate(to: .userSpace(mid))
-                    }
-                ))
-            },
-            makeReactionRow: { entry in
-                AnyView(MomentReactionRow(
-                    reaction: entry.item,
-                    openProfile: { mid in
-                        UserSpaceSeedCache.seedProfile(mid: mid, name: entry.item.name, face: entry.item.face)
-                        coordinator.navigate(to: .userSpace(mid))
-                    }
-                ))
-            },
-            makeReactionBanner: { AnyView(reactionUnclassifiedBanner) },
-            makeFooterView: { AnyView(sectionFooterView()) },
-            makeCommentFooter: { makeNativeCommentFooter(source: source, lineage: lineage) }
-        )
-    }
-
-    @ViewBuilder
-    private var momentStateView: some View {
-        if viewModel.isLoading {
-            HStack { Spacer(); ProgressView(); Spacer() }
-                .padding(.top, 60)
-        } else if let error = viewModel.error {
-            ContentUnavailableView {
-                Label("Couldn't Load Moment", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(error)
-            } actions: {
-                Button("Retry") {
-                    Task { await viewModel.load(dynamicId: dynamicId) }
+            makeFooterView: { footer in
+                switch footer {
+                case .comments: makeNativeCommentFooter(source: source, lineage: lineage)
+                case .forwards(let state): forwardsFooter(state)
+                case .likes(let state): likesFooter(state)
                 }
-                .buttonStyle(.borderedProminent)
             }
-            .padding(.top, 24)
-        }
-    }
-
-    @ViewBuilder
-    private func sectionFooterView() -> some View {
-        switch section {
-        case .comments: EmptyView()
-        case .forwards: forwardsFooter
-        case .likes: likesFooter
-        }
+        )
     }
 
     private func makeNativeCommentFooter(
@@ -493,22 +314,6 @@ struct MomentDetailView: View {
         return commentFeedback(source: source, lineage: lineage).makeView()
     }
 
-    private var sectionBinding: Binding<InteractionSection> {
-        Binding(get: { section }, set: { selectSection($0) })
-    }
-
-    private func selectSection(_ target: InteractionSection) {
-        guard section != target else { return }
-        section = target
-        switch target {
-        case .forwards where !viewModel.forwardsLoaded:
-            Task { await viewModel.loadMoreForwards() }
-        case .likes where !viewModel.reactionsLoaded && AuthManager.shared.isLoggedIn:
-            Task { await viewModel.loadMoreReactions() }
-        default: break
-        }
-    }
-
     private func refreshSelectedSection() async {
         switch section {
         case .comments:
@@ -520,29 +325,13 @@ struct MomentDetailView: View {
         }
     }
 
-    private func sectionLabel(_ target: InteractionSection) -> (name: LocalizedStringKey, total: Int) {
-        switch target {
-        case .comments: ("Comments", viewModel.commentTotal)
-        case .forwards: ("Reposts", viewModel.forwardCount)
-        case .likes: ("Post Likes", viewModel.likeCount)
-        }
-    }
-
-    private var sectionSelector: some View {
-        MomentInteractionSelector(
-            selection: sectionBinding,
-            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
-            label: sectionLabel
-        )
-    }
-
     private func isComposerSourceActive(
         model: MomentDetailViewModel,
         requestedID: String,
         source: MomentDetailViewModel.CommentSourceReceipt?
     ) -> Bool {
         guard let source else { return false }
-        return viewModel === model
+        return page?.isCurrent == true && viewModel === model
             && dynamicId == requestedID
             && model.commentSource(for: requestedID) == source
             && !model.commentsClosed
@@ -608,7 +397,7 @@ struct MomentDetailView: View {
         _ item: ImagePreviewItem, source: MomentDetailViewModel.CommentSourceReceipt?
     ) {
         guard source != nil, viewModel.readyCommentSource == source else { return }
-        previewImages = item
+        page?.showPreview(item)
     }
 
     private func commentFeedback(
@@ -633,53 +422,7 @@ struct MomentDetailView: View {
 }
 
 @MainActor
-private final class MomentTitleBarState {
-    private(set) var showsAuthor = false
-    weak var titleView: MomentPrincipalTitleUIView?
-
-    func setShowsAuthor(_ next: Bool, animated: Bool) {
-        guard showsAuthor != next else { return }
-        showsAuthor = next
-        titleView?.setShowsAuthor(next, animated: animated)
-    }
-}
-
-private struct MomentPrincipalTitleView: UIViewRepresentable {
-    let state: MomentTitleBarState
-    let authorMid: Int?
-    let authorName: String?
-    let authorFace: String?
-    let onOpenAuthor: (Int) -> Void
-
-    func makeUIView(context: Context) -> MomentPrincipalTitleUIView {
-        let view = MomentPrincipalTitleUIView()
-        state.titleView = view
-        view.configure(
-            authorMid: authorMid,
-            authorName: authorName,
-            authorFace: authorFace,
-            showsAuthor: state.showsAuthor,
-            onOpenAuthor: onOpenAuthor
-        )
-        return view
-    }
-
-    func updateUIView(_ uiView: MomentPrincipalTitleUIView, context: Context) {
-        if state.titleView !== uiView {
-            state.titleView = uiView
-        }
-        uiView.configure(
-            authorMid: authorMid,
-            authorName: authorName,
-            authorFace: authorFace,
-            showsAuthor: state.showsAuthor,
-            onOpenAuthor: onOpenAuthor
-        )
-    }
-}
-
-@MainActor
-private final class MomentPrincipalTitleUIView: UIView {
+final class MomentPrincipalTitleUIView: UIView {
     private let titleLabel = UILabel()
     private let authorButton = UIControl()
     private let avatarView = UIImageView()
@@ -842,7 +585,7 @@ private final class MomentPrincipalTitleUIView: UIView {
 
 @MainActor
 @Observable
-private final class MomentCommentComposerState {
+final class MomentCommentComposerState {
     struct Capture {
         let model: MomentDetailViewModel
         let requestedID: String
@@ -851,11 +594,11 @@ private final class MomentCommentComposerState {
     }
 
     var commentText = ""
+    @ObservationIgnored var commentSelection: NSRange?
     var commentPictures: [ComposedPicture] = []
     var isExpanded = false
     var commentSubmission = CommentComposerSubmission()
     @ObservationIgnored let commentSessionGeneration = AuthManager.shared.sessionGeneration
-    @ObservationIgnored var acceptedCommentClear: Capture?
     var replyTarget: CommentResult.CommentItem?
     @ObservationIgnored let commentFocus = CommentComposerFocus()
 
@@ -867,7 +610,6 @@ private final class MomentCommentComposerState {
 
     func draftDidChange() {
         commentSubmission.draftDidChange()
-        acceptedCommentClear = nil
     }
 
     func expandAndFocus() {
@@ -881,7 +623,6 @@ private final class MomentCommentComposerState {
     }
 
     func beginReply(_ target: CommentResult.CommentItem, model: MomentDetailViewModel) {
-        acceptedCommentClear = nil
         if replyTarget?.rpid != target.rpid {
             commentSubmission.draftDidChange()
             model.clearCommentSendError()
@@ -892,226 +633,73 @@ private final class MomentCommentComposerState {
     }
 }
 
-private struct MomentBottomDockHost: View {
+
+@MainActor
+struct MomentDockConfiguration {
     let viewModel: MomentDetailViewModel
     let dynamicId: String
-    @Bindable var state: MomentCommentComposerState
+    let state: MomentCommentComposerState
     let onRepost: () -> Void
     let onLike: () -> Void
     let onRequireLogin: () -> Void
-    @AppMotion private var motion
+    let reduceMotion: Bool
+    let reduceTransparency: Bool
 
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            if state.isExpanded {
-                Color.black.opacity(0.06)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(motion.animation(normal: CollapsibleComposer.composerCollapseAnimation)) {
-                            state.collapse()
-                        }
-                    }
-                    .transition(.opacity)
-            }
-
-            if !state.isExpanded {
-                MomentBottomInteractionBar(
-                    viewModel: viewModel,
-                    state: state,
-                    onTapInput: handleInputTap,
-                    onRepost: onRepost,
-                    onLike: onLike
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            MomentCommentComposerOverlay(
-                viewModel: viewModel,
-                dynamicId: dynamicId,
-                state: state
-            )
-        }
-        .frame(maxWidth: .infinity, maxHeight: state.isExpanded ? .infinity : nil, alignment: .bottom)
+    func render(in dock: MomentBottomDockView, style: UIUserInterfaceStyle) {
+        let captured = currentCapture
+        let loggedIn = AuthManager.shared.isLoggedIn
+        let expanded = state.isExpanded && composerIsCurrent(captured)
+        let prompt = MomentDockPrompt(loggedIn: loggedIn, canComment: viewModel.oid != nil && !viewModel.commentsClosed,
+                                      draft: state.commentText, hasPictures: !state.commentPictures.isEmpty,
+                                      replyName: state.replyTarget?.member.uname)
+        let content = MomentBottomDockView.Content(
+            prompt: prompt, forwards: viewModel.forwardCount, likes: viewModel.likeCount, liked: viewModel.liked,
+            onInput: {
+                guard AuthManager.shared.isLoggedIn else { onRequireLogin(); return }
+                guard composerIsCurrent(captured) else { return }
+                state.expandAndFocus()
+            }, onRepost: onRepost, onLike: onLike
+        )
+        dock.apply(content, composer: configuration(for: captured), expanded: expanded,
+                   style: style, reduceMotion: reduceMotion)
     }
 
-    private func handleInputTap() {
-        guard AuthManager.shared.isLoggedIn else {
-            onRequireLogin()
-            return
-        }
-        guard viewModel.oid != nil, !viewModel.commentsClosed else { return }
-        withAnimation(motion.animation(normal: CollapsibleComposer.composerCollapseAnimation)) {
-            state.expandAndFocus()
-        }
-    }
-}
-
-private struct MomentBottomInteractionBar: View {
-    let viewModel: MomentDetailViewModel
-    let state: MomentCommentComposerState
-    let onTapInput: () -> Void
-    let onRepost: () -> Void
-    let onLike: () -> Void
-
-    private var isLoggedIn: Bool { AuthManager.shared.isLoggedIn }
-    private var canComment: Bool { viewModel.oid != nil && !viewModel.commentsClosed }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Divider()
-                .opacity(0.32)
-
-            HStack(spacing: 10) {
-                inputCapsuleButton
-
-                HStack(spacing: 4) {
-                    actionButton(
-                        icon: "arrow.2.squarepath",
-                        count: viewModel.forwardCount,
-                        isActive: false,
-                        accessibilityLabel: String(localized: "Repost"),
-                        action: onRepost
-                    )
-
-                    actionButton(
-                        icon: viewModel.liked ? "heart.fill" : "heart",
-                        count: viewModel.likeCount,
-                        isActive: viewModel.liked,
-                        accessibilityLabel: String(localized: "Like"),
-                        action: onLike
-                    )
-                }
-            }
-            .frame(maxWidth: ReadableWidth.feed)
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity)
-        }
-        .background(Color(.systemBackground).ignoresSafeArea(edges: .bottom))
-    }
-
-    private var inputCapsuleButton: some View {
-        Button(action: onTapInput) {
-            HStack(spacing: 8) {
-                if isLoggedIn, canComment, state.hasDraft {
-                    Circle()
-                        .fill(Color.biliAccent)
-                        .frame(width: 7, height: 7)
-                } else {
-                    Image(systemName: (!isLoggedIn || canComment) ? "bubble.left" : "exclamationmark.bubble")
-                        .font(.subheadline)
-                        .foregroundStyle(canComment || !isLoggedIn ? .secondary : .tertiary)
-                }
-
-                Text(inputPromptText)
-                    .font(.subheadline)
-                    .foregroundStyle(inputPromptColor)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 38)
-            .background(Color(.secondarySystemFill).opacity(0.68), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(isLoggedIn && !canComment)
-    }
-
-    private var inputPromptText: String {
-        if !isLoggedIn {
-            return String(localized: "Sign in to comment...")
-        }
-        if !canComment {
-            return String(localized: "Comments are turned off")
-        }
-        let trimmed = state.commentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            return trimmed
-        }
-        if !state.commentPictures.isEmpty {
-            return String(localized: "[Image draft]")
-        }
-        if let replyTarget = state.replyTarget {
-            return CommentComposerBar.replyPlaceholder(to: replyTarget.member.uname)
-        }
-        return String(localized: "Write a comment...")
-    }
-
-    private var inputPromptColor: Color {
-        if isLoggedIn && !canComment {
-            return Color(.tertiaryLabel)
-        }
-        if isLoggedIn && state.hasDraft {
-            return .primary
-        }
-        return .secondary
-    }
-
-    private func actionButton(
-        icon: String,
-        count: Int,
-        isActive: Bool,
-        accessibilityLabel: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .medium))
-                    .symbolEffect(.bounce, value: isActive)
-                if count > 0 {
-                    Text(verbatim: FormatUtils.viewCount(count))
-                        .font(.footnote.weight(.medium))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
-            }
-            .foregroundStyle(isActive ? Color.biliAccent : Color.primary.opacity(0.82))
-            .padding(.horizontal, 10)
-            .frame(minWidth: 44, minHeight: 38)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(accessibilityLabel))
-    }
-}
-
-private struct MomentCommentComposerOverlay: View {
-    let viewModel: MomentDetailViewModel
-    let dynamicId: String
-    @Bindable var state: MomentCommentComposerState
-    @AppMotion private var motion
-
-    var body: some View {
-        let composer = currentCapture
-        CollapsibleComposer(
-            text: commentTextBinding(for: composer),
-            pictures: commentPicturesBinding(for: composer),
+    private func configuration(for captured: MomentCommentComposerState.Capture) -> CommentComposerPanelConfiguration {
+        let current = { state.isExpanded && composerIsCurrent(captured) }
+        let sending = state.commentSubmission.isSending
+        return CommentComposerPanelConfiguration(
+            text: state.commentText, pictures: state.commentPictures,
             placeholder: state.replyTarget.map { CommentComposerBar.replyPlaceholder(to: $0.member.uname) }
                 ?? String(localized: "Write a comment..."),
             replyBanner: state.replyTarget.map { CommentComposerBar.replyBannerText(for: $0.member.uname) },
-            isSending: state.commentSubmission.isSending,
-            sendError: composerIsCurrent(composer) ? viewModel.commentSendError : nil,
-            focus: state.commentFocus,
-            onCancelReply: {
-                guard composerIsCurrent(composer) else { return }
-                withAnimation(motion.animation(normal: CollapsibleComposer.composerCollapseAnimation)) {
-                    setCommentReplyTarget(nil, for: composer)
-                    if !state.hasDraft {
-                        state.collapse()
-                    }
-                }
+            isSending: sending, sendError: current() ? viewModel.commentSendError : nil,
+            sendFeedback: nil, cooldownDeadline: nil, focusCommand: state.commentFocus.command,
+            autoFocusOnAppear: current() && !sending, reduceTransparency: reduceTransparency,
+            uploadScope: commentUploadScope(for: captured), isInteractionCurrent: current,
+            savedSelection: state.commentSelection, readPictures: { state.commentPictures },
+            onTextChange: { text in
+                guard current(), text != state.commentText else { return }
+                captured.model.clearCommentSendError()
+                state.draftDidChange()
+                state.commentText = text
             },
-            onSend: { sendComment(from: composer) },
-            allowsCollapseAfterSend: allowsCollapseAfterCommentSend,
-            uploadScope: commentUploadScope(for: composer),
-            isInteractionCurrent: { composerIsCurrent(composer) },
-            expansion: $state.isExpanded,
-            showsLauncher: false
+            onPicturesChange: { pictures in
+                guard composerIsCurrent(captured), pictures != state.commentPictures else { return }
+                captured.model.clearCommentSendError()
+                state.draftDidChange()
+                state.commentPictures = pictures
+            },
+            onSelectionChange: { if current() { state.commentSelection = $0 } },
+            onCancelReply: {
+                guard current() else { return }
+                state.replyTarget = nil
+                state.draftDidChange()
+                captured.model.clearCommentSendError()
+                if !state.hasDraft { state.collapse() }
+            },
+            onCollapse: { if current() { state.collapse() } },
+            onSend: { if current() { sendComment(from: captured) } },
+            onCheckDelivery: nil
         )
     }
 
@@ -1146,51 +734,12 @@ private struct MomentCommentComposerOverlay: View {
         )
     }
 
-    private func commentTextBinding(for captured: MomentCommentComposerState.Capture) -> Binding<String> {
-        Binding(get: { state.commentText }, set: { text in
-            guard composerIsCurrent(captured) else { return }
-            captured.model.clearCommentSendError()
-            state.draftDidChange()
-            state.commentText = text
-        })
-    }
-
-    private func commentPicturesBinding(
-        for captured: MomentCommentComposerState.Capture
-    ) -> Binding<[ComposedPicture]> {
-        Binding(get: { state.commentPictures }, set: { pictures in
-            guard composerIsCurrent(captured), pictures != state.commentPictures else { return }
-            captured.model.clearCommentSendError()
-            state.draftDidChange()
-            state.commentPictures = pictures
-        })
-    }
-
-    private func setCommentReplyTarget(
-        _ target: CommentResult.CommentItem?,
-        for captured: MomentCommentComposerState.Capture
-    ) {
-        guard composerIsCurrent(captured) else { return }
-        state.acceptedCommentClear = nil
-        if state.replyTarget?.rpid != target?.rpid {
-            state.commentSubmission.draftDidChange()
-            captured.model.clearCommentSendError()
-        }
-        state.replyTarget = target
-    }
-
-    private func allowsCollapseAfterCommentSend() -> Bool {
-        guard let accepted = state.acceptedCommentClear else { return false }
-        return composerIsCurrent(accepted)
-    }
-
     private func sendComment(from captured: MomentCommentComposerState.Capture) {
         guard !Task.isCancelled, composerIsCurrent(captured),
               !captured.model.commentUpload.isUploading, let source = captured.source else { return }
         let msg = state.commentText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !msg.isEmpty || !state.commentPictures.isEmpty, let attempt = state.commentSubmission.begin() else { return }
         captured.model.clearCommentSendError()
-        state.acceptedCommentClear = nil
         let target = state.replyTarget
         let pictures = state.commentPictures
         Task {
@@ -1205,26 +754,24 @@ private struct MomentCommentComposerOverlay: View {
             )
             guard accepted, !Task.isCancelled, composerIsCurrent(captured),
                   state.commentSubmission.canApply(attempt) else { return }
-            commentTextBinding(for: captured).wrappedValue = ""
-            commentPicturesBinding(for: captured).wrappedValue = []
-            setCommentReplyTarget(nil, for: captured)
+            state.commentText = ""
+            state.commentSelection = nil
+            state.commentPictures = []
+            state.replyTarget = nil
+            state.draftDidChange()
             captured.model.commentDraftWasReplaced()
             state.collapse()
-            state.acceptedCommentClear = currentCapture
         }
     }
 }
 
-private extension MomentDetailView {
-    @ViewBuilder
-    private var forwardsFooter: some View {
-        if viewModel.isLoadingForwards {
-            HStack { Spacer(); ProgressView(); Spacer() }
-                .padding(.vertical, 16)
-        } else if let failure = viewModel.forwardFailure {
-            interactionFailure(
-                failure == .pagination ? "Couldn't load more reposts." : "Couldn't load reposts."
-            ) {
+private extension MomentDetailContent {
+    func forwardsFooter(_ state: MomentDetailSnapshotInput.ForwardsFooterState) -> UIView {
+        if state.loading { return MomentInteractionFeedback.loading() }
+        if let failure = state.failure {
+            let message = failure == .pagination ? String(localized: "Couldn't load more reposts.")
+                : String(localized: "Couldn't load reposts.")
+            return MomentInteractionFeedback.failure(message) {
                 Task {
                     if failure == .pagination, viewModel.forwardsHaveMore {
                         await viewModel.loadMoreForwards()
@@ -1233,65 +780,39 @@ private extension MomentDetailView {
                     }
                 }
             }
-        } else if viewModel.forwardsLoaded, viewModel.forwardsHaveMore {
-            HStack {
-                Spacer()
-                Button("Load More Reposts") {
-                    Task { await viewModel.loadMoreForwards() }
-                }
-                .font(.footnote.weight(.medium))
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                Spacer()
+        }
+        if state.haveMore {
+            return MomentInteractionFeedback.button("Load More Reposts") {
+                Task { await viewModel.loadMoreForwards() }
             }
-            .padding(.vertical, 14)
-        } else if viewModel.forwards.isEmpty, viewModel.forwardsLoaded,
-                  viewModel.forwardCount > 0
-                    || (viewModel.forwardReportedTotal ?? 0) > 0
-                    || (!viewModel.hasKnownForwardCount && viewModel.forwardReportedTotal == nil) {
-            MomentInteractionUnavailableState(
+        }
+        if state.count > 0 || (state.reported ?? 0) > 0 || (!state.hasKnownCount && state.reported == nil) {
+            return MomentInteractionFeedback.unavailable(
                 title: "Reposts Unavailable",
-                message: "No visible repost participants were returned.",
+                message: String(localized: "No visible repost participants were returned."),
                 systemImage: "arrowshape.turn.up.right",
-                actionTitle: "Retry",
+                padding: 20,
                 action: { Task { await viewModel.refreshForwards() } }
             )
-            .padding(.vertical, 20)
-        } else if viewModel.forwards.isEmpty, viewModel.forwardsLoaded {
-            ContentUnavailableView("No reposts yet", systemImage: "arrowshape.turn.up.right")
-                .padding(.vertical, 12)
         }
+        return MomentInteractionFeedback.unavailable(title: "No reposts yet", systemImage: "arrowshape.turn.up.right")
     }
 
-    private var reactionUnclassifiedBanner: some View {
-        Label(
-            "Other interactions are not shown in this likes list.",
-            systemImage: "questionmark.bubble"
-        )
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 8)
-    }
-
-    @ViewBuilder
-    private var likesFooter: some View {
-        if !AuthManager.shared.isLoggedIn {
-            MomentInteractionUnavailableState(
+    func likesFooter(_ state: MomentDetailSnapshotInput.LikesFooterState) -> UIView {
+        if !state.loggedIn {
+            return MomentInteractionFeedback.unavailable(
                 title: "Sign In Required",
-                message: "Sign in to view likes.",
+                message: String(localized: "Sign in to view likes."),
                 systemImage: "person.crop.circle.badge.exclamationmark",
                 actionTitle: "Sign In",
                 action: { coordinator.presentLogin() }
             )
-            .padding(.vertical, 12)
-        } else if viewModel.isLoadingReactions {
-            HStack { Spacer(); ProgressView(); Spacer() }
-                .padding(.vertical, 16)
-        } else if let failure = viewModel.reactionFailure {
-            interactionFailure(
-                failure == .pagination ? "Couldn't load more likes." : "Couldn't load likes."
-            ) {
+        }
+        if state.loading { return MomentInteractionFeedback.loading() }
+        if let failure = state.failure {
+            let message = failure == .pagination ? String(localized: "Couldn't load more likes.")
+                : String(localized: "Couldn't load likes.")
+            return MomentInteractionFeedback.failure(message) {
                 Task {
                     if failure == .pagination {
                         await viewModel.loadMoreReactions(
@@ -1302,228 +823,26 @@ private extension MomentDetailView {
                     }
                 }
             }
-        } else if viewModel.reactionsNeedContinuation {
-            HStack {
-                Spacer()
-                Button("Continue Loading") {
-                    Task { await viewModel.loadMoreReactions(continuing: true) }
-                }
-                .font(.footnote.weight(.medium))
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                Spacer()
+        }
+        if state.needCont || state.haveMore {
+            return MomentInteractionFeedback.button("Continue Loading") {
+                Task { await viewModel.loadMoreReactions(continuing: state.needCont) }
             }
-            .padding(.vertical, 14)
-        } else if viewModel.reactions.isEmpty, viewModel.reactionsLoaded,
-                  viewModel.reactionsHaveMore {
-            HStack {
-                Spacer()
-                Button("Continue Loading") {
-                    Task { await viewModel.loadMoreReactions() }
-                }
-                .font(.footnote.weight(.medium))
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                Spacer()
+        }
+        if state.unclassified {
+            return MomentInteractionFeedback.button("Retry", padding: 16) {
+                Task { await viewModel.refreshReactions() }
             }
-            .padding(.vertical, 14)
-        } else if viewModel.reactions.isEmpty, viewModel.reactionsLoaded,
-                  !viewModel.reactionsHaveMore, viewModel.reactionsHaveUnclassifiedActions {
-            if viewModel.likeCount > 0 || (viewModel.reactionReportedTotal ?? 0) > 0 {
-                HStack {
-                    Spacer()
-                    Button("Retry") { Task { await viewModel.refreshReactions() } }
-                        .font(.footnote.weight(.medium))
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                    Spacer()
-                }
-                .padding(.vertical, 16)
-            }
-        } else if viewModel.reactions.isEmpty, viewModel.reactionsLoaded,
-                  !viewModel.reactionsHaveMore,
-                  viewModel.likeCount > 0
-                    || (viewModel.reactionReportedTotal ?? 0) > 0
-                    || (!viewModel.hasKnownLikeCount && viewModel.reactionReportedTotal == nil) {
-            MomentInteractionUnavailableState(
+        }
+        if state.count > 0 || (state.reported ?? 0) > 0 || (!state.hasKnownCount && state.reported == nil) {
+            return MomentInteractionFeedback.unavailable(
                 title: "Likes Unavailable",
-                message: "No visible like participants were returned.",
+                message: String(localized: "No visible like participants were returned."),
                 systemImage: "person.2",
-                actionTitle: "Retry",
+                padding: 20,
                 action: { Task { await viewModel.refreshReactions() } }
             )
-            .padding(.vertical, 20)
-        } else if viewModel.reactions.isEmpty, viewModel.reactionsLoaded,
-                  !viewModel.reactionsHaveMore {
-            ContentUnavailableView("No likes yet", systemImage: "hand.thumbsup")
-                .padding(.vertical, 12)
         }
-    }
-
-    func interactionFailure(_ message: LocalizedStringKey, retry: @escaping () -> Void) -> some View {
-        ContentUnavailableView {
-            Label("Couldn't Load", systemImage: "exclamationmark.bubble")
-        } description: {
-            Text(message)
-        } actions: {
-            Button("Retry", action: retry)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-    }
-}
-
-// MARK: - iPad landscape split
-
-private extension MomentDetailView {
-    private func splitContent(
-        source: MomentDetailViewModel.CommentSourceReceipt?,
-        showsBottomBar: Bool,
-        visibleComments: [CommentResult.CommentItem]
-    ) -> some View {
-        let actions = makeCollectionActions(source: source)
-        return DetailCompanionSplitLayout(
-            containerWidth: containerSize.width,
-            showsCompanion: viewModel.item != nil
-        ) {
-            splitPrimary(actions: actions)
-        } companion: {
-            if viewModel.item != nil {
-                splitCompanion(actions: actions, showsBottomBar: showsBottomBar, visibleComments: visibleComments)
-            }
-        }
-    }
-
-    @ViewBuilder
-    func splitPrimary(actions: MomentDetailCollectionActions) -> some View {
-        if let item = viewModel.item {
-            let followTuple = viewModel.canFollowAuthor
-                ? (isFollowing: viewModel.isFollowingAuthor ?? false, isBusy: viewModel.isTogglingFollow)
-                : nil
-            DynamicCardView(
-                item: item,
-                likeState: (viewModel.liked, viewModel.likeCount),
-                followState: followTuple,
-                expanded: true,
-                showsCardBackground: false,
-                showsDetailMetaFooter: true,
-                onImageTap: actions.onImageTap,
-                onToggleFollow: handleFollowTap
-            )
-        } else {
-            actions.makeStateView()
-        }
-    }
-
-    private var splitCompanionHeader: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: AppSpacing.s) {
-                sectionSelector
-                Spacer(minLength: AppSpacing.s)
-                if section == .comments, let source = viewModel.readyCommentSource {
-                    CommentSortBar(selection: viewModel.commentSort) { sort in
-                        guard viewModel.readyCommentSource == source else { return }
-                        Task {
-                            guard viewModel.readyCommentSource == source else { return }
-                            await viewModel.setCommentSort(sort)
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, AppSpacing.m)
-            .padding(.bottom, AppSpacing.xs)
-
-            Divider()
-                .opacity(0.35)
-        }
-    }
-
-    func splitCompanion(
-        actions: MomentDetailCollectionActions,
-        showsBottomBar: Bool,
-        visibleComments: [CommentResult.CommentItem]
-    ) -> some View {
-        let footerFingerprint = currentFooterFingerprint
-        let footerContent: AnyView? = footerFingerprint != nil && section != .comments ? actions.makeFooterView() : nil
-        let nativeFooter: (@MainActor () -> UIView)? = footerFingerprint != nil && section == .comments ? actions.makeCommentFooter : nil
-        let collection = UIKitCommentFeedCollectionView(
-            items: splitItems(actions: actions, visibleComments: visibleComments),
-            footerContent: footerContent,
-            nativeFooter: nativeFooter,
-            footerFingerprint: footerFingerprint.map(AnyHashableSendable.init),
-            skeletonCount: isInitialCommentsLoading ? 6 : 0,
-            showsItemDividers: true,
-            dividerLeadingInset: 48,
-            itemSpacing: AppSpacing.l,
-            horizontalInset: 20,
-            topInset: AppSpacing.m,
-            bottomClearance: showsBottomBar ? 76 : AppSpacing.l,
-            keyboardDismissMode: .interactive,
-            thresholdOffset: 4,
-            onRefresh: actions.onRefresh,
-            onWillDisplayItemAt: { _ in
-                switch section {
-                case .comments: actions.onLoadMoreComments()
-                case .forwards: actions.onLoadMoreForwards()
-                case .likes: actions.onLoadMoreReactions()
-                }
-            }
-        )
-        return VStack(spacing: 0) {
-            splitCompanionHeader
-            collection
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-        }
-        .overlay(alignment: .bottom) {
-            if showsBottomBar {
-                MomentBottomDockHost(
-                    viewModel: viewModel,
-                    dynamicId: dynamicId,
-                    state: composerState,
-                    onRepost: handleRepostTap,
-                    onLike: handleLikeTap,
-                    onRequireLogin: { coordinator.presentLogin() }
-                )
-            }
-        }
-    }
-
-    func splitItems(
-        actions: MomentDetailCollectionActions,
-        visibleComments: [CommentResult.CommentItem]
-    ) -> [UIKitCommentFeedItem] {
-        switch section {
-        case .comments:
-            return visibleComments.map { comment in
-                UIKitCommentFeedItem(
-                    comment: comment,
-                    extraFingerprint: AnyHashableSendable(viewModel.authorMid),
-                    nativeRow: { actions.makeCommentRow(comment) }
-                )
-            }
-        case .forwards:
-            return viewModel.forwards.map { forward in
-                UIKitCommentFeedItem(id: forward.id, fingerprint: forward.id) {
-                    actions.makeForwardRow(forward)
-                }
-            }
-        case .likes:
-            var items: [UIKitCommentFeedItem] = []
-            if AuthManager.shared.isLoggedIn, viewModel.reactionsHaveUnclassifiedActions {
-                items.append(UIKitCommentFeedItem(id: "reaction-banner", fingerprint: 0) {
-                    actions.makeReactionBanner()
-                })
-            }
-            items += viewModel.reactions.map { entry in
-                UIKitCommentFeedItem(id: entry.id, fingerprint: entry.id) {
-                    actions.makeReactionRow(entry)
-                }
-            }
-            return items
-        }
+        return MomentInteractionFeedback.unavailable(title: "No likes yet", systemImage: "hand.thumbsup")
     }
 }

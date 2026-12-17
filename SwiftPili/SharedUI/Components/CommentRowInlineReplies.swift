@@ -1,15 +1,6 @@
-import SwiftUI
+import UIKit
 
-struct CommentInlineRepliesSection: View {
-    let comment: CommentResult.CommentItem
-    let previews: ArraySlice<CommentResult.CommentItem>
-    let upMid: Int?
-    let isRegularWidth: Bool
-    var onViewThread: ((CommentResult.CommentItem) -> Void)?
-    var onOpenReply: ((CommentResult.CommentItem, Int) -> Void)?
-
-    @State private var expandedFilteredIDs: Set<Int> = []
-
+enum CommentInlineRepliesSection {
     @MainActor
     static func replyPreviews(
         for comment: CommentResult.CommentItem,
@@ -34,134 +25,51 @@ struct CommentInlineRepliesSection: View {
         }
         return visible[...]
     }
+}
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(previews) { sub in
-                subReplyRow(sub)
-            }
+@MainActor
+enum UPBadge {
+    private static var cachedInlineImage: (key: String, image: UIImage)?
 
-            if let onViewThread {
-                Button {
-                    onViewThread(comment)
-                } label: {
-                    HStack(spacing: 3) {
-                        if comment.rcount == 1 {
-                            Text("1 reply")
-                        } else {
-                            Text("\(comment.rcount) replies")
-                        }
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .imageScale(.small)
-                            .fontWeight(.semibold)
-                    }
-                    .appFont(.commentAction)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(Color.biliAccent)
-                    .padding(.top, 2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.appControl)
-            }
-        }
-        .padding(.vertical, 7)
-        .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: AppRadius.control, style: .continuous)
-            shape
-                .fill(AppFill.nested)
-                .contentShape(shape)
-                .onTapGesture {
-                    onViewThread?(comment)
-                }
-        }
-        .padding(.top, 5)
-    }
-
-    @ViewBuilder
-    private func subReplyRow(_ sub: CommentResult.CommentItem) -> some View {
-        let filterStore = LocalContentFilterStore.shared
-        let matchedFilter = filterStore.matchComment(mid: sub.mid, content: sub.content.displayMessage) != nil
-        if matchedFilter, !expandedFilteredIDs.contains(sub.rpid) {
-            if filterStore.collapseFilteredComments {
-                HStack(spacing: 5) {
-                    Image(systemName: "eye.slash")
-                    Text("Locally filtered a comment, tap to view")
-                }
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    expandedFilteredIDs.insert(sub.rpid)
-                }
-            } else {
-                EmptyView()
-            }
-        } else if CommentAIFilterEngine.shared.config.mode == .autoCollapse,
-                  let assessment = CommentAIFilterEngine.shared.assessment(for: sub, upMid: upMid),
-                  assessment.matches(CommentAIFilterEngine.shared.config) {
-            HStack(spacing: 5) {
-                Image(systemName: "sparkles")
-                Text("Suspected AI reply collapsed")
-            }
-            .font(.caption)
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture { onOpenReply?(comment, sub.rpid) }
+    static var inlineImage: UIImage {
+        let store = AccentStore.shared
+        let cacheKey = "\(store.theme?.rawValue ?? "default"):\(store.scope.rawValue)"
+        let image: UIImage
+        if let cached = cachedInlineImage, cached.key == cacheKey {
+            image = cached.image
         } else {
-            subReplyBody(sub)
+            let rendered = renderInlinePill(fill: .biliAccent)
+            cachedInlineImage = (cacheKey, rendered)
+            image = rendered
         }
+        return image
     }
 
-    private func subReplyBody(_ sub: CommentResult.CommentItem) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            EmoteText(
-                message: sub.content.displayMessage,
-                emotes: CommentRowView.emoteMap(sub),
-                links: sub.content.resolvedLinks,
-                font: CommentRowView.subReplyFont(isRegularWidth: isRegularWidth),
-                detectTimestamps: true,
-                leadingText: subReplyAuthorPrefix(sub)
+    private static func renderInlinePill(fill: UIColor) -> UIImage {
+        let baseFont = UIFont.systemFont(ofSize: 8.5, weight: .heavy)
+        let font: UIFont = if let desc = baseFont.fontDescriptor.withDesign(.rounded) {
+            UIFont(descriptor: desc, size: 8.5)
+        } else {
+            baseFont
+        }
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: UIColor.white
+        ]
+        let label = "UP" as NSString
+        let textSize = label.size(withAttributes: attrs)
+        let size = CGSize(width: ceil(textSize.width) + 7, height: ceil(textSize.height) + 2)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            let rect = CGRect(origin: .zero, size: size)
+            fill.setFill()
+            UIBezierPath(roundedRect: rect, cornerRadius: AppRadius.badge).fill()
+            let textOrigin = CGPoint(
+                x: (size.width - textSize.width) * 0.5,
+                y: (size.height - textSize.height) * 0.5
             )
-            .lineSpacing(1.5)
-            .lineLimit(2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .linkAwareTap(isEnabled: onOpenReply != nil) {
-                onOpenReply?(comment, sub.rpid)
-            }
-
-            if let vote = sub.content.vote, let voteId = vote.id {
-                VoteCardView(voteId: voteId, initialTitle: vote.title)
-            }
+            label.draw(at: textOrigin, withAttributes: attrs)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func subReplyAuthorPrefix(_ sub: CommentResult.CommentItem) -> Text {
-        let authorFont = CommentRowView.subReplyFont(isRegularWidth: isRegularWidth).weighted(.medium).swiftUIFont
-        let name = Text(sub.member.uname)
-            .font(authorFont)
-            .foregroundStyle(Color.primary.opacity(0.88))
-        let colon = Text("：")
-            .font(authorFont)
-            .foregroundStyle(.secondary)
-        let base = sub.mid == upMid ? name + UPBadge.inlineText : name
-        let engine = CommentAIFilterEngine.shared
-        if engine.config.mode == .badgeOnly,
-           let assessment = engine.assessment(for: sub, upMid: upMid),
-           assessment.matches(engine.config) {
-            let aiTag = Text(verbatim: " [AI]")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
-            return base + aiTag + colon
-        }
-        return base + colon
     }
 }

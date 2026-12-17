@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import SwiftUI
 
 @MainActor
 @Observable
@@ -105,7 +104,7 @@ final class FavoriteDetailViewModel {
     private let accountRevision: UInt64
 
     private(set) var displayTitle: String
-    private(set) var currentFolderIntro: String = ""
+    private var currentFolderIntro: String?
     private(set) var currentFolderIsPrivate: Bool = false
     private(set) var items: [Media] = []
     private(set) var partitions: [FavoritePartitionCount] = []
@@ -132,7 +131,6 @@ final class FavoriteDetailViewModel {
     @ObservationIgnored private var loadingRequest: PageRequest?
     @ObservationIgnored private var loadWork: Task<Void, Never>?
     private var failedRequest: PageRequest?
-    private var actionFailureID: UUID?
 
     init(mediaID: Int, title: String = "", isSeason: Bool = false) {
         self.mediaID = mediaID
@@ -165,6 +163,12 @@ final class FavoriteDetailViewModel {
 
     var canEditFolder: Bool {
         ownsFolder && !isSeason && folderInfo?.attr != nil && !isDefaultFolder
+    }
+
+    var editableFolder: FavoriteFolderResult.FavoriteFolder? {
+        guard canEditFolder, let attr = folderInfo?.attr else { return nil }
+        return .init(id: mediaID, title: displayTitle, attr: (attr & ~1) | (currentFolderIsPrivate ? 1 : 0),
+                     intro: currentFolderIntro)
     }
 
     var canUnsubscribe: Bool {
@@ -246,14 +250,8 @@ final class FavoriteDetailViewModel {
         }
     }
 
-    func actionError(for requestID: UUID) -> String? {
-        actionFailureID == requestID ? actionError : nil
-    }
-
-    func clearActionError(for requestID: UUID? = nil) {
-        guard requestID == nil || requestID == actionFailureID else { return }
+    func clearActionError() {
         actionError = nil
-        actionFailureID = nil
     }
 
     func loadInitial() async {
@@ -533,35 +531,33 @@ final class FavoriteDetailViewModel {
         }
     }
 
-    @discardableResult
-    func startAction(_ request: ActionRequest, destinationID: Int? = nil) -> Task<Bool, Never>? {
-        guard !Task.isCancelled, activeActionID == nil, admits(request) else { return nil }
-        switch request.kind {
-        case .save, .copy, .move:
-            guard let destinationID, destinationID > 0, destinationID != mediaID else { return nil }
-        case .remove, .watchLater: break
-        }
-        activeActionID = request.id
-        clearActionError()
-        return Task { await execute(request, destinationID: destinationID) }
-    }
-
-    @discardableResult
-    func startBatchTransfer(_ request: BatchTransferRequest, destinationID: Int) -> Task<Bool, Never>? {
+    func startAction(_ request: ActionRequest) {
         guard !Task.isCancelled, activeActionID == nil, admits(request),
-              destinationID > 0, destinationID != mediaID else { return nil }
+              request.kind == .remove || request.kind == .watchLater else { return }
         activeActionID = request.id
         clearActionError()
-        return Task { await executeBatchTransfer(request, destinationID: destinationID) }
+        Task {
+            defer { if activeActionID == request.id { activeActionID = nil } }
+            do {
+                try await execute(request, destinationID: nil)
+            } catch {
+                _ = handleActionFailure(error, actionID: request.id)
+            }
+        }
     }
 
-    @discardableResult
-    func startDestination(_ destination: DestinationRequest, destinationID: Int) -> Task<Bool, Never>? {
+    // The picker owns cancellation and errors, including partial batch failures.
+    func performDestination(_ destination: DestinationRequest, destinationID: Int) async throws {
+        guard !Task.isCancelled, activeActionID == nil, admits(destination),
+              destinationID > 0, destinationID != mediaID else { throw CancellationError() }
+        activeActionID = destination.id
+        defer { if activeActionID == destination.id { activeActionID = nil } }
         switch destination {
         case .single(let request):
-            return startAction(request, destinationID: destinationID)
+            guard [.save, .move, .copy].contains(request.kind) else { throw CancellationError() }
+            try await execute(request, destinationID: destinationID)
         case .batch(let request):
-            return startBatchTransfer(request, destinationID: destinationID)
+            try await executeBatchTransfer(request, destinationID: destinationID)
         }
     }
 
@@ -585,9 +581,7 @@ final class FavoriteDetailViewModel {
             }
             guard !Task.isCancelled, activeActionID == actionID, isCurrentAccount else { return false }
             let removedKeys = Set(targets.map(\.resourceKey))
-            withTransaction(\.favoriteRemovalID, actionID) {
-                items.removeAll { removedKeys.contains($0.resourceKey) }
-            }
+            items.removeAll { removedKeys.contains($0.resourceKey) }
             if let count = reportedMediaCount {
                 reportedMediaCount = max(items.count, count - aids.count)
             }
@@ -662,32 +656,22 @@ final class FavoriteDetailViewModel {
         }
     }
 
-    @discardableResult
-    func editFolder(title: String, intro: String, isPrivate: Bool) async -> Bool {
+    func editFolder(title: String, intro: String, isPrivate: Bool) async throws {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedIntro = intro.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !Task.isCancelled, canMutate, canEditFolder, !trimmedTitle.isEmpty else { return false }
+        guard !Task.isCancelled, canMutate, canEditFolder, !trimmedTitle.isEmpty else { throw CancellationError() }
         let actionID = UUID()
         activeActionID = actionID
-        clearActionError()
         defer { if activeActionID == actionID { activeActionID = nil } }
 
-        do {
-            try await UserAPI.editFavoriteFolder(
-                mediaId: mediaID,
-                title: trimmedTitle,
-                intro: trimmedIntro,
-                isPrivate: isPrivate
-            )
-            guard !Task.isCancelled, activeActionID == actionID, isCurrentAccount else { return false }
-            displayTitle = trimmedTitle
-            currentFolderIntro = trimmedIntro
-            currentFolderIsPrivate = isPrivate
-            notice = ToastMessage(text: String(localized: "Saved"), style: .success)
-            return true
-        } catch {
-            return handleActionFailure(error, actionID: actionID)
-        }
+        try await UserAPI.editFavoriteFolder(
+            mediaId: mediaID, title: trimmedTitle, intro: trimmedIntro, isPrivate: isPrivate
+        )
+        guard !Task.isCancelled, activeActionID == actionID, isCurrentAccount else { throw CancellationError() }
+        displayTitle = trimmedTitle
+        currentFolderIntro = trimmedIntro
+        currentFolderIsPrivate = isPrivate
+        notice = ToastMessage(text: String(localized: "Saved"), style: .success)
     }
 
     @discardableResult
@@ -746,36 +730,26 @@ private actor PartialBatchTracker {
 }
 
 private extension FavoriteDetailViewModel {
-    func execute(_ request: ActionRequest, destinationID: Int?) async -> Bool {
-        defer { if activeActionID == request.id { activeActionID = nil } }
-        guard !Task.isCancelled, activeActionID == request.id, admits(request) else { return false }
-        do {
-            try await send(request, destinationID: destinationID)
-            guard !Task.isCancelled, activeActionID == request.id, isCurrentAccount else { return false }
-            notice = ToastMessage(text: successText(request.kind), style: .success)
-            if request.kind == .remove || request.kind == .move {
-                if items.contains(where: { $0.resourceKey == request.item.resourceKey }) {
-                    withTransaction(\.favoriteRemovalID, request.id) {
-                        items.removeAll { $0.resourceKey == request.item.resourceKey }
-                    }
-                    if let count = reportedMediaCount {
-                        reportedMediaCount = max(items.count, count - 1)
-                    }
-                }
-                Task { await loadPartitions() }
-                if items.isEmpty && hasMore {
-                    await loadMore()
+    func execute(_ request: ActionRequest, destinationID: Int?) async throws {
+        guard !Task.isCancelled, activeActionID == request.id, admits(request) else { throw CancellationError() }
+        try await send(request, destinationID: destinationID)
+        guard !Task.isCancelled, activeActionID == request.id, isCurrentAccount else { throw CancellationError() }
+        notice = ToastMessage(text: successText(request.kind), style: .success)
+        if request.kind == .remove || request.kind == .move {
+            if items.contains(where: { $0.resourceKey == request.item.resourceKey }) {
+                items.removeAll { $0.resourceKey == request.item.resourceKey }
+                if let count = reportedMediaCount {
+                    reportedMediaCount = max(items.count, count - 1)
                 }
             }
-            return true
-        } catch {
-            return handleActionFailure(error, actionID: request.id)
+            Task { await loadPartitions() }
+            if items.isEmpty && hasMore {
+                await loadMore()
+            }
         }
     }
 
-    func executeBatchTransfer(_ request: BatchTransferRequest, destinationID: Int) async -> Bool {
-        defer { if activeActionID == request.id { activeActionID = nil } }
-        guard !Task.isCancelled, activeActionID == request.id, admits(request) else { return false }
+    func executeBatchTransfer(_ request: BatchTransferRequest, destinationID: Int) async throws {
         let aids = request.items.map(\.id)
         let operation: UserAPI.FavoriteTransfer = request.kind == .copy ? .copy : .move
         let partialTracker = PartialBatchTracker()
@@ -789,12 +763,10 @@ private extension FavoriteDetailViewModel {
             ) { completed, _ in
                 await partialTracker.record(completed: completed)
             }
-            guard !Task.isCancelled, activeActionID == request.id, isCurrentAccount else { return false }
+            guard !Task.isCancelled, activeActionID == request.id, isCurrentAccount else { throw CancellationError() }
             if request.kind == .move {
                 let movedKeys = Set(request.items.map(\.resourceKey))
-                withTransaction(\.favoriteRemovalID, request.id) {
-                    items.removeAll { movedKeys.contains($0.resourceKey) }
-                }
+                items.removeAll { movedKeys.contains($0.resourceKey) }
                 if let count = reportedMediaCount {
                     reportedMediaCount = max(items.count, count - aids.count)
                 }
@@ -811,12 +783,11 @@ private extension FavoriteDetailViewModel {
             if request.kind == .move, items.isEmpty && hasMore {
                 await loadMore()
             }
-            return true
         } catch {
             if request.kind == .move, await partialTracker.completedCount > 0, isCurrentAccount {
                 Task { await self.refresh() }
             }
-            return handleActionFailure(error, actionID: request.id)
+            throw error
         }
     }
 
@@ -825,7 +796,6 @@ private extension FavoriteDetailViewModel {
               !(error is CancellationError),
               (error as? BiliError)?.isCancellation != true else { return false }
         actionError = error.localizedDescription
-        actionFailureID = actionID
         return false
     }
 

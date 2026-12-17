@@ -1,63 +1,76 @@
 import SwiftUI
+import UIKit
 
-struct DetailCompanionSplitLayout<Primary: View, Companion: View>: View {
-    static var primaryHorizontalPadding: CGFloat { DetailStageLayout.outerMargin + AppSpacing.xs }
-    static var primaryTopPadding: CGFloat { DetailStageLayout.outerMargin }
-    static var primaryBottomPadding: CGFloat { DetailStageLayout.outerMargin + AppSpacing.s }
-    static var companionMinimumWidth: CGFloat { 360 }
-    static var companionMaximumWidth: CGFloat { 400 }
-    static var companionPreferredFraction: CGFloat { 0.34 }
+/// The inline list and the companion panel have different headers and cell heights.
+/// A stable row key and the fraction already read survive both changes.
+@MainActor
+struct DetailReadingAnchor {
+    let key: CommentFeedCellKey
+    let fraction: CGFloat
 
-    let containerWidth: CGFloat
-    var showsCompanion: Bool = true
-    @ViewBuilder let primary: () -> Primary
-    @ViewBuilder let companion: () -> Companion
+    static func capture(_ list: UICollectionView, pinnedHeight: CGFloat = 0,
+                        keyAt: (IndexPath) -> CommentFeedCellKey?) -> Self? {
+        let top = list.contentOffset.y + list.adjustedContentInset.top
+        guard top > 1 else { return nil }
+        for path in list.indexPathsForVisibleItems.sorted() {
+            guard let frame = list.layoutAttributesForItem(at: path)?.frame,
+                  frame.height > 0, let key = keyAt(path) else { continue }
+            let start = top + (isComment(key) ? pinnedHeight : 0)
+            guard frame.maxY > start else { continue }
+            return Self(key: key, fraction: max(0, (start - frame.minY) / frame.height))
+        }
+        return nil
+    }
 
+    private static func isComment(_ key: CommentFeedCellKey) -> Bool {
+        if case .item = key { return true }
+        return false
+    }
+
+    func restore(in list: UICollectionView, at path: IndexPath?, pinnedHeight: CGFloat = 0) {
+        guard let path, !list.isTracking, list.bounds.height > 0,
+              path.section < list.numberOfSections, path.item < list.numberOfItems(inSection: path.section)
+        else { return }
+        UIView.performWithoutAnimation {
+            list.scrollToItem(at: path, at: .top, animated: false)
+            list.layoutIfNeeded()
+            guard let frame = list.layoutAttributesForItem(at: path)?.frame else { return }
+            let top = -list.adjustedContentInset.top
+            let bottom = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+            let offset = frame.minY + frame.height * fraction + top - (Self.isComment(key) ? pinnedHeight : 0)
+            list.contentOffset.y = max(top, min(bottom, offset))
+        }
+    }
+}
+
+extension UIKitCommentFeedViewController {
+    func captureDetailAnchor() -> DetailReadingAnchor? {
+        DetailReadingAnchor.capture(collectionView) { path in
+            guard let key = dataSource?.itemIdentifier(for: path) else { return nil }
+            switch key {
+            case .header, .item: return key
+            case .footer, .skeleton: return nil
+            }
+        }
+    }
+
+    func restoreDetailAnchor(_ anchor: DetailReadingAnchor) {
+        view.layoutIfNeeded()
+        anchor.restore(in: collectionView, at: dataSource?.indexPath(for: anchor.key))
+    }
+}
+
+enum DetailCompanionSplitLayout<Primary, Companion> {
     static func companionWidth(containerWidth: CGFloat) -> CGFloat {
-        guard containerWidth.isFinite, containerWidth > 0 else { return companionMinimumWidth }
-        let preferred = (containerWidth * companionPreferredFraction).rounded()
-        return min(max(preferred, companionMinimumWidth), companionMaximumWidth)
+        MomentDetailSplitLayout.panelWidth(containerWidth)
     }
 
     static func primaryContentWidth(containerWidth: CGFloat, showsCompanion: Bool = true) -> CGFloat {
         let companionReserved = showsCompanion
             ? companionWidth(containerWidth: containerWidth) + DetailStageLayout.outerMargin
             : 0
-        let column = containerWidth - companionReserved - primaryHorizontalPadding * 2
+        let column = containerWidth - companionReserved - MomentDetailSplitLayout.primaryInset * 2
         return max(0, min(column, ReadableWidth.feed))
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            ScrollView {
-                primary()
-                    .frame(maxWidth: ReadableWidth.feed, alignment: .leading)
-                    .padding(.horizontal, Self.primaryHorizontalPadding)
-                    .padding(.top, Self.primaryTopPadding)
-                    .padding(.bottom, Self.primaryBottomPadding)
-                    .frame(maxWidth: .infinity)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if showsCompanion {
-                companionCard
-                    .padding(.top, AppSpacing.l)
-                    .padding(.bottom, DetailStageLayout.outerMargin)
-                    .padding(.trailing, DetailStageLayout.outerMargin)
-            }
-        }
-    }
-
-    private var companionCard: some View {
-        let shape = RoundedRectangle(cornerRadius: AppRadius.panel, style: .continuous)
-        return companion()
-            .frame(width: Self.companionWidth(containerWidth: containerWidth))
-            .frame(maxHeight: .infinity)
-            .background(shape.fill(AppFill.card))
-            .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
-            .shadow(color: Color.black.opacity(0.05), radius: 14, y: 4)
-            .clipShape(shape)
     }
 }
 

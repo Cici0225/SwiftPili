@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import Observation
-import SwiftUI
 
 enum ArticleTypographyPreset: String, CaseIterable, Identifiable, Sendable, Hashable {
     case compact
@@ -29,12 +28,12 @@ enum ArticleTypographyPreset: String, CaseIterable, Identifiable, Sendable, Hash
         }
     }
 
-    var titleKey: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .compact: "Compact"
-        case .standard: "Standard"
-        case .comfortable: "Comfortable"
-        case .large: "Large"
+        case .compact: String(localized: "Compact")
+        case .standard: String(localized: "Standard")
+        case .comfortable: String(localized: "Comfortable")
+        case .large: String(localized: "Large")
         }
     }
 

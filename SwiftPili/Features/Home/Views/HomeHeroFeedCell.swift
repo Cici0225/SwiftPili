@@ -1,6 +1,56 @@
 import UIKit
 
 @MainActor
+final class HomeHeroPlaceholderCell: UICollectionViewCell {
+    private let cover = UIView()
+    private let title = UIView()
+    private let metadata = UIView()
+    private var wide = false
+    private var gap: CGFloat = 0
+    private var coverWidth: CGFloat = 0
+    private lazy var height = contentView.heightAnchor.constraint(equalToConstant: 1)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        for bar in [cover, title, metadata] {
+            bar.backgroundColor = .secondarySystemFill
+            bar.layer.cornerCurve = .continuous
+            bar.layer.cornerRadius = bar === cover ? AppRadius.panel : AppSpacing.xs
+            contentView.addSubview(bar)
+        }
+        height.priority = .defaultHigh
+        height.isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(width: CGFloat, wide: Bool, divided: Bool, gap: CGFloat, paneWidth: CGFloat? = nil) {
+        self.wide = wide
+        self.gap = divided ? gap : AppSpacing.heroToFeed
+        let fraction = HomeHeroLayoutMetrics.wideCoverFraction(width: width, divided: divided, gutter: gap)
+        coverWidth = wide ? (paneWidth ?? floor(width * fraction)) : width
+        height.constant = round(coverWidth * 9 / 16)
+        title.isHidden = !wide
+        metadata.isHidden = !wide
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = contentView.bounds.width
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let imageWidth = wide ? min(width, coverWidth) : width
+        let imageHeight = round(imageWidth * 9 / 16)
+        cover.frame = CGRect(x: rtl ? 0 : width - imageWidth, y: 0, width: imageWidth, height: imageHeight)
+        let textWidth = wide ? max(0, width - imageWidth - gap) : width
+        let top = max(0, (imageHeight - 40) / 2)
+        title.frame = CGRect(x: rtl ? width - textWidth * 0.8 : 0, y: top, width: textWidth * 0.8, height: 16)
+        metadata.frame = CGRect(x: rtl ? width - textWidth * 0.45 : 0, y: top + 24, width: textWidth * 0.45, height: 10)
+    }
+}
+
+@MainActor
 final class HomeHeroFeedCell: UICollectionViewCell {
     var contextMenuPreviewView: UIView { coverBox }
     var contextMenuPreviewCornerRadius: CGFloat { AppRadius.panel }
@@ -21,16 +71,13 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         verticalPadding: 3
     )
     private let playCueView = HomeHeroPlayCueView()
-    private let wideFadeOverlay = CAGradientLayer()
-
+    private var narrowCoverHeightConstraint: NSLayoutConstraint?
     private var narrowConstraints: [NSLayoutConstraint] = []
     private var wideConstraints: [NSLayoutConstraint] = []
-    private var narrowCoverHeightConstraint: NSLayoutConstraint?
     private var wideCoverWidthConstraint: NSLayoutConstraint?
     private var wideCoverHeightConstraint: NSLayoutConstraint?
     private var wideTextWidthConstraint: NSLayoutConstraint?
     private var isWideMode: Bool?
-    private var lastShadowBounds: CGRect = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -56,15 +103,6 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             topDurationBadge.topAnchor.constraint(equalTo: coverBox.topAnchor, constant: 12),
             topDurationBadge.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -12),
         ])
-
-        wideFadeOverlay.startPoint = CGPoint(x: 0.0, y: 0.5)
-        wideFadeOverlay.endPoint = CGPoint(x: 1.0, y: 0.5)
-        wideFadeOverlay.isHidden = true
-        coverBox.layer.insertSublayer(wideFadeOverlay, above: coverBox.imageView.layer)
-        updateSurfaceAppearance()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
-            self.updateSurfaceAppearance()
-        }
 
         textStack.translatesAutoresizingMaskIntoConstraints = false
         textStack.axis = .vertical
@@ -153,7 +191,10 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         item: HomeFeedItemData,
         badgeText: String,
         isWide: Bool,
+        divided: Bool = false,
         containerWidth: CGFloat,
+        gutter: CGFloat = AppSpacing.column,
+        paneWidth: CGFloat? = nil,
         coverPresentation: CoverPresentation
     ) {
         applyModeIfNeeded(isWide: isWide)
@@ -165,10 +206,13 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         let coverBoxSize = HomeHeroLayoutMetrics.coverBoxSize(
             containerWidth: containerWidth,
             isWide: isWide,
+            divided: divided,
+            gutter: gutter,
+            paneWidth: paneWidth,
             presentation: heroPresentation
         )
         if isWide {
-            let textWidth = max(1, (containerWidth * HomeHeroLayoutMetrics.heroWideTextFraction).rounded(.down))
+            let textWidth = HomeHeroLayoutMetrics.textWidth(width: containerWidth, coverWidth: coverBoxSize.width, divided: divided, gutter: gutter)
             wideCoverWidthConstraint?.constant = coverBoxSize.width
             wideCoverHeightConstraint?.constant = coverBoxSize.height
             wideTextWidthConstraint?.constant = textWidth
@@ -190,6 +234,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
     }
 
     private func applyModeIfNeeded(isWide: Bool) {
+        titleLabel.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : (isWide ? 3 : 2)
         guard isWideMode != isWide else { return }
         isWideMode = isWide
 
@@ -197,24 +242,19 @@ final class HomeHeroFeedCell: UICollectionViewCell {
             NSLayoutConstraint.deactivate(narrowConstraints)
             NSLayoutConstraint.activate(wideConstraints)
             coverBox.configureStyle(cornerRadius: AppRadius.panel, scrim: .none, showsBorder: false)
-            wideFadeOverlay.isHidden = false
             textStack.spacing = 10
             textStack.setCustomSpacing(6, after: eyebrowRow)
             textStack.setCustomSpacing(8, after: titleLabel)
-            titleLabel.numberOfLines = 3
             playCueView.isHidden = false
         } else {
             NSLayoutConstraint.deactivate(wideConstraints)
             NSLayoutConstraint.activate(narrowConstraints)
             coverBox.configureStyle(cornerRadius: AppRadius.panel, scrim: .heroOverlay, showsBorder: true)
-            wideFadeOverlay.isHidden = true
             textStack.spacing = 6
             textStack.setCustomSpacing(4, after: eyebrowRow)
             textStack.setCustomSpacing(7, after: titleLabel)
-            titleLabel.numberOfLines = 2
             playCueView.isHidden = true
         }
-        updateSurfaceAppearance()
     }
 
     private func configureText(item: HomeFeedItemData, badgeText: String, isWide: Bool) {
@@ -241,6 +281,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         let trimmedNote = item.editorialNote?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trimmedNote, !trimmedNote.isEmpty {
             editorialNoteLabel.isHidden = false
+            editorialNoteLabel.numberOfLines = traits.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
             editorialNoteLabel.text = trimmedNote
             editorialNoteLabel.font = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
             editorialNoteLabel.textColor = isWide
@@ -319,60 +360,6 @@ final class HomeHeroFeedCell: UICollectionViewCell {
         parts.append(FormatUtils.viewCount(item.viewCount))
         if item.duration > 0 { parts.append(FormatUtils.duration(item.duration)) }
         accessibilityLabel = parts.joined(separator: ", ")
-    }
-
-    private func updateSurfaceAppearance() {
-        let background = UIColor.systemBackground.resolvedColor(with: traitCollection)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        wideFadeOverlay.colors = [
-            background.cgColor,
-            background.withAlphaComponent(0).cgColor,
-        ]
-        CATransaction.commit()
-
-        let showsNarrowLightShadow = (isWideMode == false) && (traitCollection.userInterfaceStyle != .dark)
-        if showsNarrowLightShadow {
-            contentView.layer.shadowColor = UIColor.black.cgColor
-            contentView.layer.shadowOpacity = 0.14
-            contentView.layer.shadowRadius = 16
-            contentView.layer.shadowOffset = CGSize(width: 0, height: 6)
-            if coverBox.bounds.width > 0, coverBox.bounds.height > 0 {
-                lastShadowBounds = coverBox.frame
-                contentView.layer.shadowPath = UIBezierPath(
-                    roundedRect: coverBox.frame,
-                    cornerRadius: AppRadius.panel
-                ).cgPath
-            }
-        } else {
-            contentView.layer.shadowOpacity = 0
-            contentView.layer.shadowPath = nil
-            lastShadowBounds = .zero
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if isWideMode == true {
-            let targetFrame = CGRect(
-                x: 0,
-                y: 0,
-                width: (coverBox.bounds.width * 0.35).rounded(.up),
-                height: coverBox.bounds.height
-            )
-            if wideFadeOverlay.frame != targetFrame {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                wideFadeOverlay.frame = targetFrame
-                CATransaction.commit()
-            }
-        } else if contentView.layer.shadowOpacity > 0, lastShadowBounds != coverBox.frame {
-            lastShadowBounds = coverBox.frame
-            contentView.layer.shadowPath = UIBezierPath(
-                roundedRect: coverBox.frame,
-                cornerRadius: AppRadius.panel
-            ).cgPath
-        }
     }
 
     override var isHighlighted: Bool {

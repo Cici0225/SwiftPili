@@ -53,10 +53,6 @@ final class DetailStageController {
         heroBarHeight > 0 ? heroBarHeight : minimumHeroBarReserveHeight
     }
 
-    func showsHeroBar(isWideLayout: Bool) -> Bool {
-        isWideLayout && presentation == .hero
-    }
-
     func geometry(
         containerWidth: CGFloat,
         containerHeight: CGFloat
@@ -114,75 +110,6 @@ final class DetailStageController {
         guard isWideLayout, let next = state.target(forScrollOffset: offset) else { return }
         PlayerLog.log("[\(logTag)] \(state.presentation) → \(next) offset=\(Int(offset))")
         transition(to: next, isWideLayout: isWideLayout, motion: motion)
-    }
-}
-
-struct DetailPinnedFadeMask: View {
-    let topInset: CGFloat
-    var gap: CGFloat = DetailStageLayout.columnGap
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Color.clear.frame(height: max(0, topInset - gap))
-            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                .frame(height: gap)
-            Color.black
-        }
-    }
-}
-
-struct CinematicStageColumn<Content: View>: View {
-    @AppMotion private var motion
-    let topInset: CGFloat
-    let fadeGap: CGFloat
-    let bottomSpacer: CGFloat
-    let scrollToTopTrigger: Int
-    let onOffset: (CGFloat) -> Void
-    let content: () -> Content
-
-    init(
-        topInset: CGFloat,
-        fadeGap: CGFloat,
-        bottomSpacer: CGFloat,
-        scrollToTopTrigger: Int = 0,
-        onOffset: @escaping (CGFloat) -> Void,
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.topInset = topInset
-        self.fadeGap = fadeGap
-        self.bottomSpacer = bottomSpacer
-        self.scrollToTopTrigger = scrollToTopTrigger
-        self.onOffset = onOffset
-        self.content = content
-    }
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Color.clear
-                        .frame(height: 0)
-                        .id("detail-stage-column-top")
-                    content()
-                    Color.clear.frame(height: bottomSpacer)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .safeAreaPadding(.top, topInset)
-            .scrollBounceBehavior(.always, axes: .vertical)
-            .scrollIndicators(.hidden)
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.contentOffset.y + geometry.contentInsets.top
-            } action: { _, offset in
-                onOffset(offset)
-            }
-            .onChange(of: scrollToTopTrigger) { _, _ in
-                withAnimation(motion.animation(normal: .easeInOut(duration: 0.28))) {
-                    proxy.scrollTo("detail-stage-column-top", anchor: .top)
-                }
-            }
-            .mask { DetailPinnedFadeMask(topInset: topInset, gap: fadeGap) }
-        }
     }
 }
 

@@ -40,6 +40,7 @@ final class UIKitVideoTitleStatsCell: UICollectionViewCell {
         let timeAgoText: String
         let aiSummarySectionCount: Int?
         let horizontalInset: CGFloat
+        var showsTitle = true
     }
 
     private let rootStack = UIStackView()
@@ -233,7 +234,8 @@ final class UIKitVideoTitleStatsCell: UICollectionViewCell {
         let traits = traitCollection
         titleLabel.layer.removeAllAnimations()
         titleLabel.font = UIKitFeedFont.font(for: .editorialTitle, weight: .bold, traitCollection: traits)
-        titleLabel.text = model.title
+        titleRow.isHidden = !model.showsTitle
+        titleLabel.text = model.showsTitle ? model.title : nil
         titleLabel.numberOfLines = model.isExpanded ? 0 : 2
 
         chevronView.isHidden = !model.canExpand
@@ -417,6 +419,11 @@ private final class AISummaryCapsuleButton: UIButton {
 final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
     static let reuseIdentifier = "UIKitVideoCreatorActionsCell"
 
+    static func fitsSingleRow(width: CGFloat, inset: CGFloat, hero: Bool) -> Bool {
+        let usable = width - 2 * (inset + (hero ? AppSpacing.l : 0))
+        return usable >= VideoDetailLayoutMetrics.wideHeaderSingleRowWidth - 2 * DetailStageLayout.outerMargin
+    }
+
     struct Model: Equatable {
         let videoKey: String
         let ownerMid: Int
@@ -435,11 +442,28 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         let isInWatchLater: Bool
         let compactActions: Bool
         let horizontalInset: CGFloat
+        var presentation: DetailStagePresentation? = nil
+        var singleRow = false
+        var heroTitle: UIKitVideoTitleStatsCell.Model? = nil
+        var heroEpisode: UIKitVideoDockedEpisodeBarCell.Model? = nil
+        var commentCount: Int? = nil
     }
 
     var coinAnchorView: UIView { coinPill }
+    var onComments: (() -> Void)?
+    var onToggleTitle: (() -> Void)?
+    var onOpenEpisodes: (() -> Void)?
+    var onHeroHeight: ((CGFloat) -> Void)?
 
     private let rootStack = UIStackView()
+    private let bodyStack = UIStackView()
+    private let heroTitle = UIButton(type: .system)
+    private let heroEpisode = UIButton(type: .system)
+    private let titleLine = UIStackView()
+    private let comments = UIButton(type: .system)
+    private let actionScroll = UIScrollView()
+    private var actionWidth: NSLayoutConstraint!
+    private var inlineWidth: NSLayoutConstraint!
 
     // Author row
     private let authorRow = UIStackView()
@@ -492,6 +516,11 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         ])
 
         authorNameLabel.textColor = .label
+        authorNameLabel.accessibilityIdentifier = "videoDetail.authorName"
+        authorNameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let minimumNameWidth = authorNameLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
+        minimumNameWidth.priority = .init(950)
+        minimumNameWidth.isActive = true
         authorNameLabel.numberOfLines = 1
         authorNameLabel.lineBreakMode = .byTruncatingTail
         authorNameLabel.adjustsFontForContentSizeCategory = true
@@ -554,20 +583,61 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 
         sharePill.accessibilityIdentifier = "videoDetail.share"
 
+        heroTitle.contentHorizontalAlignment = .leading
+        heroTitle.accessibilityIdentifier = "videoDetail.heroTitle"
+        heroTitle.addAction(UIAction { [weak self] _ in self?.onToggleTitle?() }, for: .touchUpInside)
+        comments.accessibilityIdentifier = "videoDetail.comments"
+        comments.accessibilityLabel = String(localized: "Comments")
+        comments.addAction(UIAction { [weak self] _ in self?.onComments?() }, for: .touchUpInside)
+        comments.isHidden = true
+        actionStack.insertArrangedSubview(comments, at: 0)
+        actionScroll.showsHorizontalScrollIndicator = false
+        actionScroll.contentInsetAdjustmentBehavior = .never
+        actionScroll.delaysContentTouches = false
+        actionScroll.addSubview(actionSurface)
+        let guide = actionScroll.contentLayoutGuide
+        actionWidth = actionSurface.widthAnchor.constraint(equalTo: actionScroll.frameLayoutGuide.widthAnchor)
+        inlineWidth = actionScroll.widthAnchor.constraint(equalToConstant: 0)
+        inlineWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            actionSurface.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            actionSurface.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            actionSurface.topAnchor.constraint(equalTo: guide.topAnchor),
+            actionSurface.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+            actionSurface.heightAnchor.constraint(equalTo: actionScroll.frameLayoutGuide.heightAnchor),
+            actionWidth,
+        ])
+        bodyStack.addArrangedSubview(authorRow)
+        bodyStack.addArrangedSubview(actionScroll)
         rootStack.axis = .vertical
-        rootStack.alignment = .fill
-        rootStack.spacing = 14
-        rootStack.addArrangedSubview(authorRow)
-        rootStack.addArrangedSubview(actionSurface)
+        rootStack.spacing = AppSpacing.s
+        rootStack.isLayoutMarginsRelativeArrangement = true
+        rootStack.layer.cornerRadius = AppRadius.panel
+        rootStack.layer.cornerCurve = .continuous
+        titleLine.spacing = AppSpacing.s
+        titleLine.alignment = .center
+        heroTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        heroEpisode.setContentHuggingPriority(.required, for: .horizontal)
+        heroEpisode.accessibilityIdentifier = "videoDetail.heroEpisode"
+        let targetHeight = heroEpisode.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        targetHeight.priority = .defaultHigh
+        targetHeight.isActive = true
+        heroEpisode.addAction(UIAction { [weak self] _ in self?.onOpenEpisodes?() }, for: .touchUpInside)
+        titleLine.addArrangedSubview(heroTitle)
+        titleLine.addArrangedSubview(heroEpisode)
+        rootStack.addArrangedSubview(titleLine)
+        rootStack.addArrangedSubview(bodyStack)
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(rootStack)
 
         leadingConstraint = rootStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
         trailingConstraint = rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
 
+        let bottom = rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        bottom.priority = .init(999)
         NSLayoutConstraint.activate([
             rootStack.topAnchor.constraint(equalTo: contentView.topAnchor),
-            rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            bottom,
             leadingConstraint,
             trailingConstraint,
         ])
@@ -580,6 +650,84 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 
     private func applyActionSurfaceColors() {
         avatarView.layer.borderColor = UIColor.separator.withAlphaComponent(0.28).resolvedColor(with: traitCollection).cgColor
+        rootStack.layer.borderColor = UIColor.label.withAlphaComponent(0.08).resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if currentModel?.presentation == .hero, bounds.height > 0 { onHeroHeight?(bounds.height) }
+    }
+
+    private func configureLayout(_ model: Model) {
+        let hero = model.presentation == .hero
+        let wide = model.presentation != nil
+        let inline = model.singleRow
+        let margins = NSDirectionalEdgeInsets(top: AppSpacing.m, leading: AppSpacing.l,
+                                              bottom: AppSpacing.m, trailing: AppSpacing.l)
+        rootStack.directionalLayoutMargins = hero ? margins : .zero
+        rootStack.backgroundColor = hero ? .secondarySystemGroupedBackground : .clear
+        titleLine.isHidden = !hero
+        titleLine.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+        titleLine.alignment = titleLine.axis == .vertical ? .leading : .center
+        heroTitle.isHidden = !hero
+        heroEpisode.isHidden = !hero || model.heroEpisode == nil
+        if let episode = model.heroEpisode {
+            var config = UIButton.Configuration.plain()
+            config.title = episode.actionTitle + " " + episode.progressBadge
+            config.image = UIImage(systemName: "chevron.forward")
+            config.imagePlacement = .trailing
+            config.imagePadding = 4
+            config.preferredSymbolConfigurationForImage = .init(textStyle: .caption2)
+            config.baseForegroundColor = .biliAccent
+            config.contentInsets = .init(top: 0, leading: 4, bottom: 0, trailing: 0)
+            config.titleTextAttributesTransformer = .init { attributes in
+                var updated = attributes
+                updated.font = UIFont.preferredFont(forTextStyle: .subheadline)
+                return updated
+            }
+            heroEpisode.configuration = config
+            heroEpisode.accessibilityValue = episode.currentItemTitle
+        }
+        if let title = model.heroTitle {
+            var config = UIButton.Configuration.plain()
+            config.baseForegroundColor = .label
+            config.contentInsets = .zero
+            let font = UIKitFeedFont.font(for: .editorialTitle, weight: .bold, traitCollection: traitCollection)
+            config.attributedTitle = AttributedString(title.title, attributes: AttributeContainer([.font: font]))
+            config.titleLineBreakMode = .byTruncatingTail
+            config.image = title.canExpand ? UIImage(systemName: title.isExpanded ? "chevron.up" : "chevron.down") : nil
+            config.preferredSymbolConfigurationForImage = .init(textStyle: .footnote)
+            config.imagePlacement = .trailing
+            config.imagePadding = 8
+            heroTitle.configuration = config
+            heroTitle.isEnabled = title.canExpand
+            heroTitle.accessibilityHint = title.isExpanded ? String(localized: "Show Less") : String(localized: "Show More")
+        }
+        comments.isHidden = !hero || model.commentCount == nil
+        if let count = model.commentCount {
+            var config = UIButton.Configuration.plain()
+            config.contentInsets = .init(top: 0, leading: 14, bottom: 0, trailing: 14)
+            config.cornerStyle = .capsule
+            config.background.backgroundColor = .tertiarySystemFill
+            config.background.backgroundInsets = .init(top: 7, leading: 0, bottom: 7, trailing: 0)
+            config.baseForegroundColor = .label
+            config.image = UIImage(systemName: "text.bubble")
+            config.imagePadding = 6
+            config.title = FormatUtils.viewCount(count)
+            config.titleLineBreakMode = .byTruncatingTail
+            comments.configuration = config
+            comments.accessibilityValue = String(count)
+        }
+        bodyStack.axis = inline ? .horizontal : .vertical
+        bodyStack.alignment = inline ? .center : .fill
+        bodyStack.spacing = wide ? 12 : 14
+        inlineWidth.isActive = inline
+        actionWidth.isActive = !wide
+        actionScroll.isScrollEnabled = wide
+        actionStack.spacing = wide ? 8 : 0
+        actionStack.distribution = wide ? .fill : .fillEqually
+        likePill.setHorizontalPill(wide)
+        for button in [coinPill, favPill, sharePill, watchPill] { button.setHorizontalPill(wide) }
     }
 
     @available(*, unavailable)
@@ -612,6 +760,11 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         onTapFavorite = nil
         onTapShare = nil
         onToggleWatchLater = nil
+        onComments = nil
+        onToggleTitle = nil
+        onOpenEpisodes = nil
+        onHeroHeight = nil
+        actionScroll.contentOffset = .zero
     }
 
     func configure(
@@ -627,6 +780,10 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         onToggleWatchLater: @escaping () -> Void
     ) {
         let previous = self.currentModel
+        if previous?.videoKey != model.videoKey {
+            likePill.cancelHold()
+            actionScroll.contentOffset = .zero
+        }
         self.currentModel = model
         self.onOpenUser = onOpenUser
         self.onToggleFollow = onToggleFollow
@@ -646,7 +803,13 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         let accentChanged = lastConfiguredAccent != currentAccent
         lastConfiguredContentSizeCategory = traits.preferredContentSizeCategory
         lastConfiguredAccent = currentAccent
-        let forceConfigure = previous == nil || contentSizeChanged || accentChanged
+        let forceConfigure = previous == nil || contentSizeChanged || accentChanged || previous?.presentation != model.presentation
+        if forceConfigure || previous?.heroTitle != model.heroTitle || previous?.commentCount != model.commentCount
+            || previous?.heroEpisode != model.heroEpisode
+            || previous?.singleRow != model.singleRow
+            || previous?.compactActions != model.compactActions {
+            configureLayout(model)
+        }
 
         if forceConfigure || previous?.ownerName != model.ownerName || previous?.ownerMid != model.ownerMid {
             authorNameLabel.font = UIKitFeedFont.font(for: .screenOwner, weight: .semibold, traitCollection: traits)
@@ -657,6 +820,10 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 
         let scale = traits.displayScale > 0 ? traits.displayScale : 2
         if previous?.ownerAvatarURL != model.ownerAvatarURL || avatarView.image == nil {
+            if previous?.ownerAvatarURL != model.ownerAvatarURL {
+                avatarView.kf.cancelDownloadTask()
+                avatarView.image = nil
+            }
             if !model.ownerAvatarURL.isEmpty {
                 let resized = model.ownerAvatarURL.httpsURL.biliResized(
                     toPixel: CGSize(width: 36 * scale, height: 36 * scale)
@@ -783,6 +950,9 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
                 accessibilityValue: nil
             )
         }
+        if inlineWidth.isActive {
+            inlineWidth.constant = ceil(actionStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width)
+        }
     }
 
     private func applyTripleChargePreview(progress: CGFloat) {
@@ -820,8 +990,43 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 }
 
 @MainActor
-private final class DetailActionPillControl: UIButton {
+private extension UIButton {
+    func styleWideAction(_ stack: UIStackView, active: Bool) {
+        let wide = stack.axis == .horizontal
+        let fill: UIColor = active ? .biliAccent.withAlphaComponent(0.14) : .tertiarySystemFill
+        stack.backgroundColor = wide ? fill : .clear
+        stack.layer.borderWidth = wide ? AppStroke.hairlineWidth : 0
+        let stroke: UIColor = active ? .biliAccent.withAlphaComponent(0.28) : .label.withAlphaComponent(0.08)
+        stack.layer.borderColor = stroke.resolvedColor(with: traitCollection).cgColor
+        stack.layer.cornerRadius = wide ? 17 : 0
+        invalidateIntrinsicContentSize()
+    }
+}
+
+private extension UIStackView {
+    func setPillLayout(_ horizontal: Bool, verticalSpacing: CGFloat) {
+        axis = horizontal ? .horizontal : .vertical
+        spacing = horizontal ? 6 : verticalSpacing
+        isLayoutMarginsRelativeArrangement = horizontal
+        directionalLayoutMargins = horizontal ? .init(top: 0, leading: 14, bottom: 0, trailing: 14) : .zero
+    }
+}
+
+@MainActor
+final class DetailActionPillControl: UIButton {
     private let stack = UIStackView()
+    private lazy var pillHeight = stack.heightAnchor.constraint(equalToConstant: 34)
+
+    func setHorizontalPill(_ horizontal: Bool) {
+        stack.setPillLayout(horizontal, verticalSpacing: 4)
+        pillHeight.isActive = horizontal
+        invalidateIntrinsicContentSize()
+    }
+
+    override var intrinsicContentSize: CGSize {
+        guard stack.axis == .horizontal else { return super.intrinsicContentSize }
+        return CGSize(width: ceil(stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width) + 4, height: 48)
+    }
     private let iconView = UIImageView()
     private let labelView = UILabel()
 
@@ -905,6 +1110,7 @@ private final class DetailActionPillControl: UIButton {
         tintNeutralWhenActive: Bool = false,
         showsCaption: Bool,
         compact: Bool,
+        portrait: Bool = false,
         bounce: Bool = false,
         accessibilityLabel: String? = nil,
         accessibilityValue: String? = nil
@@ -915,11 +1121,11 @@ private final class DetailActionPillControl: UIButton {
         let accent = UIColor.biliAccent
         let highlightedAccent = isActive && !tintNeutralWhenActive
         let iconFg: UIColor = highlightedAccent ? accent : .label
-        let labelFg: UIColor = highlightedAccent ? accent : .secondaryLabel
+        let labelFg: UIColor = portrait ? .white.withAlphaComponent(0.92) : (highlightedAccent ? accent : .secondaryLabel)
 
         iconView.image = UIImage(
             systemName: icon,
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: highlightedAccent ? .semibold : .regular)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: portrait ? 22 : (stack.axis == .horizontal ? 17 : 19), weight: highlightedAccent || portrait ? .semibold : .regular)
         )
         iconView.tintColor = iconFg
 
@@ -929,7 +1135,10 @@ private final class DetailActionPillControl: UIButton {
             ofSize: min(14, max(11.5, captionSize)),
             weight: highlightedAccent ? .semibold : .regular
         )
-        labelView.textColor = labelFg
+        if stack.axis == .horizontal {
+            labelView.font = .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
+        }
+        labelView.textColor = stack.axis == .horizontal ? iconFg : labelFg
         labelView.text = label
 
         if let accessibilityLabel {
@@ -947,13 +1156,16 @@ private final class DetailActionPillControl: UIButton {
 
     private func applySurfaceColors(animated: Bool) {
         backgroundColor = .clear
+        styleWideAction(stack, active: isActiveState)
     }
 }
 
 @MainActor
-private final class TripleComboPillControl: UIButton {
-    private static let holdThresholdSeconds: Double = 0.24
-    private static let chargeDurationSeconds: Double = 0.75
+final class TripleComboPillControl: UIButton {
+    enum Style { case detail, portrait }
+    private let style: Style
+    private var holdThresholdSeconds: Double { style == .portrait ? 0.15 : 0.24 }
+    private var chargeDurationSeconds: Double { style == .portrait ? 0.70 : 0.75 }
     private static let rewindDurationSeconds: Double = 0.16
     private static let strokeAnimationKey = "tripleComboStrokeEnd"
 
@@ -962,6 +1174,18 @@ private final class TripleComboPillControl: UIButton {
     var onHoldProgressChanged: ((CGFloat) -> Void)?
 
     private let stack = UIStackView()
+    private lazy var pillHeight = stack.heightAnchor.constraint(equalToConstant: 34)
+
+    func setHorizontalPill(_ horizontal: Bool) {
+        stack.setPillLayout(horizontal, verticalSpacing: 3)
+        pillHeight.isActive = horizontal
+        invalidateIntrinsicContentSize()
+    }
+
+    override var intrinsicContentSize: CGSize {
+        guard stack.axis == .horizontal else { return super.intrinsicContentSize }
+        return CGSize(width: ceil(stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width) + 4, height: 48)
+    }
     private let iconContainer = UIView()
     private let iconView = UIImageView()
     private let trackLayer = CAShapeLayer()
@@ -977,8 +1201,16 @@ private final class TripleComboPillControl: UIButton {
     private var holdTask: Task<Void, Never>?
     private var rewindHideTask: Task<Void, Never>?
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(style: Style = .detail) {
+        self.style = style
+        super.init(frame: .zero)
+        if style == .portrait {
+            overrideUserInterfaceStyle = .dark
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowRadius = 3
+            layer.shadowOpacity = 0.5
+            layer.shadowOffset = CGSize(width: 0, height: 1)
+        }
         layer.cornerRadius = AppRadius.control
         layer.cornerCurve = .continuous
         isAccessibilityElement = true
@@ -1038,7 +1270,7 @@ private final class TripleComboPillControl: UIButton {
 
         accessibilityCustomActions = [
             UIAccessibilityCustomAction(name: String(localized: "Triple Combo")) { [weak self] _ in
-                guard let self else { return false }
+                guard let self, self.isEnabled, self.onTripleCombo != nil else { return false }
                 PlayerHapticsManager.shared.playTripleComboSuccess()
                 self.onTripleCombo?()
                 return true
@@ -1105,6 +1337,12 @@ private final class TripleComboPillControl: UIButton {
         }
     }
 
+    override func accessibilityActivate() -> Bool {
+        guard isEnabled, let onTap else { return false }
+        onTap()
+        return true
+    }
+
     func cancelHold() {
         holdTask?.cancel()
         holdTask = nil
@@ -1113,7 +1351,7 @@ private final class TripleComboPillControl: UIButton {
         let wasCharging = isCharging
         isCharging = false
         didFireTripleCombo = false
-        cancelledByMovement = false
+        cancelledByMovement = true
         progressLayer.removeAnimation(forKey: Self.strokeAnimationKey)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1138,7 +1376,7 @@ private final class TripleComboPillControl: UIButton {
         cancelledByMovement = false
         rewindHideTask?.cancel()
         rewindHideTask = nil
-        startHoldSequence()
+        if onTripleCombo != nil { startHoldSequence() }
         return true
     }
 
@@ -1165,7 +1403,9 @@ private final class TripleComboPillControl: UIButton {
 
         if wasCharging {
             rewindHoldIfNeeded(notifyHapticsCancel: !fired)
-        } else if !fired && !movedAway, let touch, bounds.insetBy(dx: -16, dy: -16).contains(touch.location(in: self)) {
+        }
+        if (!wasCharging || style == .portrait), !fired, !movedAway, let touch,
+           bounds.insetBy(dx: -16, dy: -16).contains(touch.location(in: self)) {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onTap?()
         }
@@ -1181,8 +1421,8 @@ private final class TripleComboPillControl: UIButton {
 
     private func startHoldSequence() {
         holdTask?.cancel()
+        let thresholdNs = UInt64(holdThresholdSeconds * 1_000_000_000)
         holdTask = Task { @MainActor [weak self] in
-            let thresholdNs = UInt64(Self.holdThresholdSeconds * 1_000_000_000)
             try? await Task.sleep(nanoseconds: thresholdNs)
             guard !Task.isCancelled, let self else { return }
 
@@ -1190,14 +1430,14 @@ private final class TripleComboPillControl: UIButton {
 
             let reduceMotion = UIAccessibility.isReduceMotionEnabled
             let hapticSteps = 12
-            let stepDuration = Self.chargeDurationSeconds / Double(hapticSteps)
+            let stepDuration = self.chargeDurationSeconds / Double(hapticSteps)
             let stepNs = UInt64(stepDuration * 1_000_000_000)
             for step in 1...hapticSteps {
                 guard !Task.isCancelled else { return }
                 let progress = CGFloat(step) / CGFloat(hapticSteps)
                 self.onHoldProgressChanged?(progress)
                 PlayerHapticsManager.shared.updateTripleComboHold(progress: progress)
-                if step < hapticSteps {
+                if step < hapticSteps || self.style == .portrait {
                     try? await Task.sleep(nanoseconds: stepNs)
                 }
             }
@@ -1242,12 +1482,12 @@ private final class TripleComboPillControl: UIButton {
             let strokeAnim = CABasicAnimation(keyPath: "strokeEnd")
             strokeAnim.fromValue = 0.0
             strokeAnim.toValue = 1.0
-            strokeAnim.duration = Self.chargeDurationSeconds
+            strokeAnim.duration = chargeDurationSeconds
             strokeAnim.timingFunction = CAMediaTimingFunction(name: .linear)
             progressLayer.add(strokeAnim, forKey: Self.strokeAnimationKey)
 
             UIView.animate(
-                withDuration: Self.chargeDurationSeconds,
+                withDuration: chargeDurationSeconds,
                 delay: 0,
                 usingSpringWithDamping: 0.78,
                 initialSpringVelocity: 0.2,
@@ -1320,14 +1560,15 @@ private final class TripleComboPillControl: UIButton {
     private func applyAppearance() {
         let active = isActiveState || isCharging
         let accent = UIColor.biliAccent
-        let iconFg: UIColor = active ? accent : .label
-        let labelFg: UIColor = active ? accent : .secondaryLabel
+        let iconFg: UIColor = active ? accent : (style == .portrait ? .white : .label)
+        let labelFg: UIColor = style == .portrait ? .white.withAlphaComponent(0.92) : (active ? accent : .secondaryLabel)
 
         backgroundColor = .clear
 
         iconView.image = UIImage(
             systemName: active ? "hand.thumbsup.fill" : "hand.thumbsup",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: active ? .semibold : .regular)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: style == .portrait ? (isCharging ? 17 : 22) : 19,
+                                                          weight: active || style == .portrait ? .semibold : .regular)
         )
         iconView.tintColor = iconFg
 
@@ -1339,7 +1580,11 @@ private final class TripleComboPillControl: UIButton {
             ofSize: min(14, max(11.5, captionSize)),
             weight: active ? .semibold : .regular
         )
-        labelView.textColor = labelFg
+        if stack.axis == .horizontal {
+            labelView.font = .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
+        }
+        labelView.textColor = stack.axis == .horizontal ? iconFg : labelFg
+        if style == .detail { styleWideAction(stack, active: active) }
     }
 }
 
@@ -1447,12 +1692,12 @@ final class UIKitVideoJointCreatorsCell: UICollectionViewCell {
         countLabel.font = UIKitFeedFont.font(for: .messageMeta, weight: .medium, traitCollection: traits)
         countLabel.text = "\(staff.count)"
 
-        let newIDs = staff.map(\.mid)
-        if self.staff.map(\.mid) == newIDs, !chipsStack.arrangedSubviews.isEmpty {
+        if self.staff == staff, !chipsStack.arrangedSubviews.isEmpty {
             return
         }
+        let changedIDs = self.staff.map(\.mid) != staff.map(\.mid)
         self.staff = staff
-        scrollView.setContentOffset(.zero, animated: false)
+        if changedIDs { scrollView.setContentOffset(.zero, animated: false) }
 
         chipsStack.arrangedSubviews.forEach { chipsStack.removeArrangedSubview($0); $0.removeFromSuperview() }
         let scale = traits.displayScale > 0 ? traits.displayScale : 2
@@ -1888,7 +2133,7 @@ private final class UIKitTagFlowView: UIView {
     private static let minPillHeight: CGFloat = 32
 
     private var buttons: [UIButton] = []
-    private var currentTagIDs: [String] = []
+    private var currentTags: [UIKitVideoDetailHeaderRow.TagSignature] = []
     private var currentTagNames: [String] = []
     private var onSelectTag: ((VideoTag) -> Void)?
     private var lastMeasuredWidth: CGFloat = 0
@@ -1962,12 +2207,11 @@ private final class UIKitTagFlowView: UIView {
         onSelectTag: @escaping (VideoTag) -> Void
     ) {
         self.onSelectTag = onSelectTag
-        let ids = tags.map(\.id)
-        let names = tags.map(\.tagName)
-        let unchanged = ids == currentTagIDs && names == currentTagNames && buttons.count == tags.count
+        let signatures = tags.map(UIKitVideoDetailHeaderRow.TagSignature.init)
+        let unchanged = signatures == currentTags && buttons.count == tags.count
         if !unchanged {
-            currentTagIDs = ids
-            currentTagNames = names
+            currentTags = signatures
+            currentTagNames = tags.map(\.tagName)
 
             buttons.forEach { $0.removeFromSuperview() }
             buttons.removeAll(keepingCapacity: true)
@@ -2085,7 +2329,8 @@ final class UIKitVideoDockedEpisodeBarCell: UICollectionViewCell {
     static let reuseIdentifier = "UIKitVideoDockedEpisodeBarCell"
 
     struct Model: Equatable {
-        let iconName: String
+        let actionTitle: String
+        var isCollection = false
         let sectionTitle: String
         let progressBadge: String
         let durationText: String?
@@ -2093,220 +2338,93 @@ final class UIKitVideoDockedEpisodeBarCell: UICollectionViewCell {
         let horizontalInset: CGFloat
     }
 
-    private let cardButton = UIButton(type: .custom)
-    private let iconBg = UIView()
-    private let iconView = UIImageView()
-    private let sectionLabel = UILabel()
-    private let badgeContainer = CapsuleBadgeView()
-    private let badgeLabel = UILabel()
-    private let durationLabel = UILabel()
-    private let currentTitleLabel = UILabel()
-    private let allLabel = UILabel()
-    private let chevronView = UIImageView()
-
-    private var leadingConstraint: NSLayoutConstraint!
-    private var trailingConstraint: NSLayoutConstraint!
+    private let button = UIButton(type: .system)
+    private let progress = UILabel()
+    private let current = UILabel()
+    private let action = UILabel()
+    private let details = UIStackView()
     private var onTap: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
-        contentView.backgroundColor = .clear
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
+        contentView.addSubview(button)
 
-        cardButton.backgroundColor = .clear
-        cardButton.layer.cornerRadius = 14
-        cardButton.layer.cornerCurve = .continuous
-        cardButton.layer.borderWidth = AppStroke.hairlineWidth
-        cardButton.isAccessibilityElement = true
-        cardButton.accessibilityTraits = .button
-        cardButton.translatesAutoresizingMaskIntoConstraints = false
-        cardButton.addTarget(self, action: #selector(handleTap), for: .touchUpInside)
-        cardButton.addTarget(self, action: #selector(handlePressDown), for: [.touchDown, .touchDragEnter])
-        cardButton.addTarget(
-            self,
-            action: #selector(handlePressUp),
-            for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
-        )
-        contentView.addSubview(cardButton)
-
-        iconBg.layer.cornerRadius = 17
-        iconBg.isUserInteractionEnabled = false
-        iconBg.translatesAutoresizingMaskIntoConstraints = false
-        iconView.contentMode = .scaleAspectFit
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconBg.addSubview(iconView)
-        NSLayoutConstraint.activate([
-            iconBg.widthAnchor.constraint(equalToConstant: 34),
-            iconBg.heightAnchor.constraint(equalToConstant: 34),
-            iconView.centerXAnchor.constraint(equalTo: iconBg.centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: iconBg.centerYAnchor),
-        ])
-
-        sectionLabel.font = UIFont.systemFont(
-            ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize,
-            weight: .semibold
-        )
-        sectionLabel.textColor = .secondaryLabel
-        sectionLabel.numberOfLines = 1
-
-        badgeLabel.font = UIFont.monospacedDigitSystemFont(
-            ofSize: UIFont.preferredFont(forTextStyle: .caption2).pointSize,
-            weight: .semibold
-        )
-        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        badgeContainer.addSubview(badgeLabel)
-        NSLayoutConstraint.activate([
-            badgeLabel.topAnchor.constraint(equalTo: badgeContainer.topAnchor),
-            badgeLabel.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor),
-            badgeLabel.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor),
-            badgeLabel.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor),
-        ])
-
-        durationLabel.font = UIFont.monospacedDigitSystemFont(
-            ofSize: UIFont.preferredFont(forTextStyle: .caption2).pointSize,
-            weight: .regular
-        )
-        durationLabel.textColor = .secondaryLabel
-        durationLabel.numberOfLines = 1
-
-        let metaSpacer = UIView()
-        metaSpacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
-
-        let topMeta = UIStackView(arrangedSubviews: [sectionLabel, badgeContainer, durationLabel, metaSpacer])
-        topMeta.axis = .horizontal
-        topMeta.alignment = .center
-        topMeta.spacing = 6
-
-        currentTitleLabel.font = UIFont.systemFont(
-            ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize,
-            weight: .semibold
-        )
-        currentTitleLabel.textColor = .label
-        currentTitleLabel.numberOfLines = 1
-        currentTitleLabel.lineBreakMode = .byTruncatingTail
-
-        let centerStack = UIStackView(arrangedSubviews: [topMeta, currentTitleLabel])
-        centerStack.axis = .vertical
-        centerStack.alignment = .fill
-        centerStack.spacing = 3
-        centerStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        allLabel.text = String(localized: "All")
-        allLabel.font = UIFont.systemFont(
-            ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize,
-            weight: .medium
-        )
-        allLabel.textColor = .biliAccent
-        allLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        chevronView.image = UIImage(
-            systemName: "chevron.right",
-            withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2, scale: .medium)
-        )
-        chevronView.tintColor = .biliAccent
-        chevronView.setContentHuggingPriority(.required, for: .horizontal)
-
-        let trailingStack = UIStackView(arrangedSubviews: [allLabel, chevronView])
-        trailingStack.axis = .horizontal
-        trailingStack.alignment = .center
-        trailingStack.spacing = 3
-        trailingStack.setContentHuggingPriority(.required, for: .horizontal)
-        trailingStack.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let row = UIStackView(arrangedSubviews: [iconBg, centerStack, trailingStack])
+        progress.textColor = .biliAccent
+        progress.font = .preferredFont(forTextStyle: .subheadline)
+        progress.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        current.textColor = .label
+        current.font = .preferredFont(forTextStyle: .subheadline)
+        current.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        action.textColor = .secondaryLabel
+        action.font = .preferredFont(forTextStyle: .footnote)
+        action.setContentHuggingPriority(.required, for: .horizontal)
+        action.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for label in [progress, current, action] {
+            label.adjustsFontForContentSizeCategory = true
+            label.isAccessibilityElement = false
+        }
+        details.addArrangedSubview(progress)
+        details.addArrangedSubview(current)
+        let chevron = UIImageView(image: UIImage(systemName: "chevron.forward",
+            withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1)))
+        chevron.tintColor = .tertiaryLabel
+        chevron.setContentHuggingPriority(.required, for: .horizontal)
+        chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [details, action, chevron])
         row.axis = .horizontal
         row.alignment = .center
-        row.spacing = 12
+        row.spacing = 6
         row.isUserInteractionEnabled = false
         row.translatesAutoresizingMaskIntoConstraints = false
-        cardButton.addSubview(row)
-
-        leadingConstraint = cardButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
-        trailingConstraint = cardButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
-
+        button.addSubview(row)
+        let margins = contentView.layoutMarginsGuide
+        contentView.insetsLayoutMarginsFromSafeArea = false
         NSLayoutConstraint.activate([
-            cardButton.topAnchor.constraint(equalTo: contentView.topAnchor),
-            cardButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-            leadingConstraint,
-            trailingConstraint,
-
-            row.topAnchor.constraint(equalTo: cardButton.topAnchor, constant: 11),
-            row.bottomAnchor.constraint(equalTo: cardButton.bottomAnchor, constant: -11),
-            row.leadingAnchor.constraint(equalTo: cardButton.leadingAnchor, constant: 14),
-            row.trailingAnchor.constraint(equalTo: cardButton.trailingAnchor, constant: -14),
+            button.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
+            button.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+            button.topAnchor.constraint(equalTo: contentView.topAnchor),
+            button.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            row.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+            row.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            row.topAnchor.constraint(greaterThanOrEqualTo: button.topAnchor, constant: 6)
         ])
-
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UIKitVideoDockedEpisodeBarCell, _) in
-            self.applyBorderColor()
+        updateTextLayout()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+            (cell: UIKitVideoDockedEpisodeBarCell, _) in cell.updateTextLayout()
         }
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    required init?(coder: NSCoder) { fatalError() }
 
+    private func updateTextLayout() {
+        let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        details.axis = large ? .vertical : .horizontal
+        details.alignment = large ? .leading : .center
+        details.spacing = large ? 3 : 8
+        current.numberOfLines = large ? 2 : 1
+        action.isHidden = large
+    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         onTap = nil
-        cardButton.layer.removeAllAnimations()
-        cardButton.transform = .identity
-        cardButton.alpha = 1.0
-    }
-
-    private func applyBorderColor() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        cardButton.backgroundColor = isDark
-            ? (UIAccessibility.isReduceTransparencyEnabled
-                ? UIColor(white: 0.11, alpha: 1)
-                : UIColor.white.withAlphaComponent(0.075))
-            : .secondarySystemBackground
-        cardButton.layer.borderColor = (isDark
-            ? UIColor.white.withAlphaComponent(0.10)
-            : UIColor.black.withAlphaComponent(0.06)).cgColor
     }
 
     func configure(model: Model, onTap: @escaping () -> Void) {
         self.onTap = onTap
-        leadingConstraint.constant = model.horizontalInset
-        trailingConstraint.constant = -model.horizontalInset
-
-        let accent = UIColor.biliAccent
-        applyBorderColor()
-
-        iconBg.backgroundColor = accent.withAlphaComponent(0.14)
-        iconView.image = UIImage(
-            systemName: model.iconName,
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        )
-        iconView.tintColor = accent
-
-        sectionLabel.text = model.sectionTitle
-        badgeLabel.text = model.progressBadge
-        badgeLabel.textColor = accent
-        badgeContainer.backgroundColor = .clear
-
-        allLabel.textColor = accent
-        chevronView.tintColor = accent
-        durationLabel.text = model.durationText
-        durationLabel.isHidden = (model.durationText ?? "").isEmpty
-        currentTitleLabel.text = model.currentItemTitle
-
-        cardButton.accessibilityLabel = "\(model.sectionTitle), \(model.progressBadge), \(model.currentItemTitle)"
-        cardButton.accessibilityHint = String(localized: "All")
-    }
-
-    @objc private func handleTap() {
-        onTap?()
-    }
-
-    @objc private func handlePressDown() {
-        cardButton.animatePress(pressed: true)
-    }
-
-    @objc private func handlePressUp() {
-        cardButton.animatePress(pressed: false)
+        contentView.directionalLayoutMargins = .init(top: 0, leading: model.horizontalInset,
+                                                     bottom: 0, trailing: model.horizontalInset)
+        progress.text = model.progressBadge
+        current.text = model.currentItemTitle
+        action.text = model.actionTitle
+        button.accessibilityLabel = [model.sectionTitle, model.progressBadge, model.currentItemTitle, model.durationText]
+            .compactMap { $0 }.joined(separator: ", ")
+        button.accessibilityHint = String(localized: "All")
     }
 }
 
@@ -2315,7 +2433,36 @@ final class UIKitVideoDockedEpisodeBarCell: UICollectionViewCell {
 @MainActor
 final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
     static let reuseIdentifier = "UIKitVideoHotCommentsCardCell"
+    typealias Model = HotCommentsCardView.Model
+    private let card = HotCommentsCardView()
 
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(card)
+        NSLayoutConstraint.activate([
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            card.topAnchor.constraint(equalTo: contentView.topAnchor),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        card.reset()
+    }
+
+    func configure(model: Model, onOpenComments: @escaping () -> Void) {
+        card.configure(model: model, onOpenComments: onOpenComments)
+    }
+}
+
+@MainActor
+final class HotCommentsCardView: UIView {
     struct CommentPreview: Equatable {
         let id: Int
         let authorName: String
@@ -2329,6 +2476,16 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
         let isLoading: Bool
         let previews: [CommentPreview]
         let horizontalInset: CGFloat
+
+        init(comments: [CommentResult.CommentItem], total: Int, isLoading: Bool, horizontalInset: CGFloat = 0) {
+            self.total = total
+            self.isLoading = isLoading
+            self.horizontalInset = horizontalInset
+            previews = comments.prefix(2).map {
+                CommentPreview(id: $0.rpid, authorName: $0.member.uname, avatarURL: $0.member.avatar,
+                               messageText: $0.content.displayMessage, emotes: $0.content.emoteURLs)
+            }
+        }
     }
 
     private let cardControl = UIButton(type: .custom)
@@ -2340,8 +2497,10 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
 
     private struct BodySignature: Equatable {
         let isLoading: Bool
-        let hasTotalWhenEmpty: Bool
+        let skeletonCount: Int
         let previews: [CommentPreview]
+        let fontSize: CGFloat
+        let scale: CGFloat
     }
 
     private var leadingConstraint: NSLayoutConstraint!
@@ -2349,11 +2508,12 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
     private var onOpenComments: (() -> Void)?
     private var emoteLoadTask: Task<Void, Never>?
     private var lastBodySignature: BodySignature?
+    private var model: Model?
+    private var avatars: [UIImageView] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        contentView.backgroundColor = .clear
 
         cardControl.backgroundColor = .clear
         cardControl.layer.cornerRadius = 16
@@ -2370,9 +2530,10 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
             action: #selector(handlePressUp),
             for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
         )
-        contentView.addSubview(cardControl)
+        addSubview(cardControl)
 
         titleLabel.text = String(localized: "Top Comments")
+        titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.font = .preferredFont(forTextStyle: .headline)
         titleLabel.textColor = .label
 
@@ -2380,7 +2541,7 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
         countLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         chevronView.image = UIImage(
-            systemName: "chevron.right",
+            systemName: "chevron.forward",
             withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2, scale: .medium)
         )
         chevronView.tintColor = .biliAccent
@@ -2407,12 +2568,12 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         cardControl.addSubview(rootStack)
 
-        leadingConstraint = cardControl.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
-        trailingConstraint = cardControl.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
+        leadingConstraint = cardControl.leadingAnchor.constraint(equalTo: leadingAnchor)
+        trailingConstraint = cardControl.trailingAnchor.constraint(equalTo: trailingAnchor)
 
         NSLayoutConstraint.activate([
-            cardControl.topAnchor.constraint(equalTo: contentView.topAnchor),
-            cardControl.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            cardControl.topAnchor.constraint(equalTo: topAnchor),
+            cardControl.bottomAnchor.constraint(equalTo: bottomAnchor),
             leadingConstraint,
             trailingConstraint,
 
@@ -2422,8 +2583,10 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
             rootStack.trailingAnchor.constraint(equalTo: cardControl.trailingAnchor, constant: -16),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UIKitVideoHotCommentsCardCell, _) in
-            self.applyBorderColor()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self,
+                                 UITraitHorizontalSizeClass.self, UITraitDisplayScale.self]) { (self: HotCommentsCardView, _) in
+            guard let model = self.model, let action = self.onOpenComments else { return }
+            self.configure(model: model, onOpenComments: action)
         }
     }
 
@@ -2433,10 +2596,16 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
     }
 
 
-    override func prepareForReuse() {
-        super.prepareForReuse()
+    private func cancelImages() {
         emoteLoadTask?.cancel()
         emoteLoadTask = nil
+        avatars.forEach { $0.kf.cancelDownloadTask() }
+        avatars.removeAll()
+    }
+
+    func reset() {
+        cancelImages()
+        model = nil
         onOpenComments = nil
         lastBodySignature = nil
         cardControl.layer.removeAllAnimations()
@@ -2457,6 +2626,7 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
     }
 
     func configure(model: Model, onOpenComments: @escaping () -> Void) {
+        self.model = model
         self.onOpenComments = onOpenComments
         leadingConstraint.constant = model.horizontalInset
         trailingConstraint.constant = -model.horizontalInset
@@ -2471,27 +2641,26 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
         countLabel.text = formattedTotal
         chevronView.tintColor = .biliAccent
         cardControl.accessibilityLabel = String(localized: "Top Comments")
-        cardControl.accessibilityValue = formattedTotal
+        let descriptions = model.previews.map { "\($0.authorName): \($0.messageText)" }
+        cardControl.accessibilityValue = ([formattedTotal] + descriptions).joined(separator: ", ")
 
         let signature = BodySignature(
             isLoading: model.isLoading,
-            hasTotalWhenEmpty: model.previews.isEmpty && model.total > 0,
-            previews: Array(model.previews.prefix(2))
+            skeletonCount: model.isLoading && model.previews.isEmpty ? min(2, max(0, model.total)) : 0,
+            previews: model.previews, fontSize: metaFont.pointSize, scale: traits.displayScale
         )
         if lastBodySignature == signature, !bodyStack.arrangedSubviews.isEmpty {
             return
         }
         lastBodySignature = signature
 
-        emoteLoadTask?.cancel()
-        emoteLoadTask = nil
-
+        cancelImages()
+        invalidateIntrinsicContentSize()
         bodyStack.arrangedSubviews.forEach { bodyStack.removeArrangedSubview($0); $0.removeFromSuperview() }
 
         if model.previews.isEmpty {
-            if model.isLoading, model.total > 0 {
-                let skeletonCount = min(2, max(1, model.total))
-                for idx in 0..<skeletonCount {
+            if signature.skeletonCount > 0 {
+                for idx in 0..<signature.skeletonCount {
                     if idx > 0 { bodyStack.addArrangedSubview(makeDivider()) }
                     bodyStack.addArrangedSubview(makeSkeletonRow(first: idx == 0))
                 }
@@ -2527,9 +2696,10 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
         )?.withTintColor(.tertiaryLabel, renderingMode: .alwaysOriginal)
         var pendingEmotes: [(label: UILabel, text: String, images: [String: UIImage], missing: [String: String])] = []
 
-        for (idx, preview) in model.previews.prefix(2).enumerated() {
+        for (idx, preview) in model.previews.enumerated() {
             if idx > 0 { bodyStack.addArrangedSubview(makeDivider()) }
             let avatar = UIImageView()
+            avatars.append(avatar)
             avatar.contentMode = .scaleAspectFill
             avatar.backgroundColor = .tertiarySystemFill
             avatar.layer.cornerRadius = 14
@@ -2600,23 +2770,18 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
             let textCol = UIStackView(arrangedSubviews: [authorLbl, msgLbl])
             textCol.axis = .vertical
             textCol.spacing = 2
+            // A newly inserted stack can be measured before its labels publish their intrinsic sizes.
+            let lineHeight = ceil(metaSemibold.lineHeight) + ceil(metaFont.lineHeight) + textCol.spacing
+            textCol.heightAnchor.constraint(greaterThanOrEqualToConstant: lineHeight).isActive = true
 
-            let row = UIStackView(arrangedSubviews: [avatar, textCol])
-            row.axis = .horizontal
-            row.alignment = .top
-            row.spacing = 10
-            bodyStack.addArrangedSubview(row)
+            bodyStack.addArrangedSubview(makePreviewRow(avatar: avatar, text: textCol))
         }
 
         if !pendingEmotes.isEmpty {
-            let uniqueMissing: [String: String] = pendingEmotes.reduce(into: [:]) { acc, entry in
-                for (token, url) in entry.missing {
-                    acc[token] = url
-                }
-            }
+            let uniqueMissing = Set(pendingEmotes.flatMap { $0.missing.values })
             emoteLoadTask = Task { @MainActor [weak self] in
                 let loaded = await withTaskGroup(of: (String, UIImage?).self, returning: [String: UIImage].self) { group in
-                    for (token, url) in uniqueMissing {
+                    for url in uniqueMissing {
                         group.addTask {
                             let img = await EmoteImageLoader.shared.image(
                                 for: url,
@@ -2624,12 +2789,12 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
                                 scale: scale,
                                 source: .original
                             )
-                            return (token, img)
+                            return (url, img)
                         }
                     }
                     var result: [String: UIImage] = [:]
-                    for await (token, img) in group {
-                        if let img { result[token] = img }
+                    for await (url, img) in group {
+                        if let img { result[url] = img }
                     }
                     return result
                 }
@@ -2637,8 +2802,8 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
                 for entry in pendingEmotes {
                     var merged = entry.images
                     var updated = false
-                    for token in entry.missing.keys {
-                        if let img = loaded[token] {
+                    for (token, url) in entry.missing {
+                        if let img = loaded[url] {
                             merged[token] = img.fittedInCommentEmoteBox(side: emoteHeight)
                             updated = true
                         }
@@ -2716,6 +2881,25 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
         return wrap
     }
 
+    // Keep both columns in the fitting chain even before newly inserted rows have laid out.
+    private func makePreviewRow(avatar: UIView, text: UIView) -> UIView {
+        let row = UIView()
+        avatar.translatesAutoresizingMaskIntoConstraints = false
+        text.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(avatar)
+        row.addSubview(text)
+        NSLayoutConstraint.activate([
+            avatar.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            avatar.topAnchor.constraint(equalTo: row.topAnchor),
+            avatar.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor),
+            text.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 10),
+            text.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            text.topAnchor.constraint(equalTo: row.topAnchor),
+            text.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor),
+        ])
+        return row
+    }
+
     private func makeSkeletonRow(first: Bool) -> UIView {
         let circle = UIView()
         circle.backgroundColor = .tertiarySystemFill
@@ -2739,21 +2923,16 @@ final class UIKitVideoHotCommentsCardCell: UICollectionViewCell {
         line2.backgroundColor = .quaternarySystemFill
         line2.layer.cornerRadius = 5.5
         line2.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            line2.widthAnchor.constraint(equalToConstant: first ? 200 : 164),
-            line2.heightAnchor.constraint(equalToConstant: 11),
-        ])
+        let preferredWidth = line2.widthAnchor.constraint(equalToConstant: first ? 200 : 164)
+        preferredWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([preferredWidth, line2.heightAnchor.constraint(equalToConstant: 11)])
 
         let textCol = UIStackView(arrangedSubviews: [line1, line2])
         textCol.axis = .vertical
         textCol.alignment = .leading
         textCol.spacing = 6
 
-        let row = UIStackView(arrangedSubviews: [circle, textCol])
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 10
-        return row
+        return makePreviewRow(avatar: circle, text: textCol)
     }
 
     @objc private func handleTap() {

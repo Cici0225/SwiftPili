@@ -1,545 +1,384 @@
+import Observation
 import SwiftUI
 import UIKit
 
-struct InAppMiniPlayerOverlay: View {
-    let topBarClearance: CGFloat
-    let bottomBarClearance: CGFloat
-    let horizontalMargin: CGFloat
-    let isCovered: Bool
+extension MiniPlayerStageView.Configuration {
+    @MainActor
+    static func shell(
+        top: CGFloat, bottom: CGFloat, margin: CGFloat, covered: Bool,
+        sceneID: UUID?, environment: AppServiceEnvironment, motion: AppMotionPreferences
+    ) -> Self {
+        let scheme = environment.colorScheme
+        let glass = scheme == .dark ? AppStroke.glassBorder(for: scheme) : Color.white.opacity(0.24)
+        func resolve(_ color: Color) -> UIColor { environment.resolve(color) }
+        return Self(
+            top: top, bottom: bottom, margin: margin, covered: covered,
+            sceneID: sceneID, enabled: environment.isEnabled,
+            accent: resolve(.biliAccent), glassBorder: resolve(glass),
+            cardBorder: resolve(AppStroke.cardBorder(for: scheme)),
+            reduceMotion: motion.reduceMotion, reducesGeometry: motion.reducesGeometry,
+            reduceTransparency: environment.effectiveReduceTransparency
+        )
+    }
+}
 
-    @Environment(AppCoordinator.self) private var coordinator
-    @Environment(\.appSceneID) private var appSceneID
-    @Environment(\.colorScheme) private var colorScheme
-    @AppMotion private var motion
+final class MiniPlayerStageView: UIView {
+    private typealias Policy = InAppMiniPlayerLayoutPolicy
 
-    private var miniPlayer: InAppMiniPlayerState { InAppMiniPlayerState.shared }
+    struct Configuration: Equatable {
+        var top, bottom, margin: CGFloat
+        var covered: Bool
+        var sceneID: UUID?
+        var enabled: Bool
+        var accent, glassBorder, cardBorder: UIColor
+        var reduceMotion, reducesGeometry, reduceTransparency: Bool
+    }
 
-    @State private var dragOffset: CGSize = .zero
-    @State private var isDragging = false
-    @State private var dismissSlideX: CGFloat = 0
-    @State private var dismissOpacity: Double = 1
-    @State private var dismissScale: CGFloat = 1
-    @State private var isDismissing = false
+    private struct Presentation {
+        let activationID: UInt64
+        let session: InAppMiniPlayerSession
+        var dock: MiniPlayerDockPosition
+        let aspect: CGFloat?
+        let portrait: Bool
+        let playback: MiniPlayerCardView.Playback
+        let surface: MiniPlayerCardView.Surface?
+    }
 
-    private var activeSession: InAppMiniPlayerSession? {
-        guard !isCovered,
-              let session = miniPlayer.activeSession,
-              let player = PlayerViewModel.existingShared,
-              player.routeOwnership.ownsScene(appSceneID),
-              player.isCurrentOwner(session.ownerLease) else {
-            return nil
+    private let state = InAppMiniPlayerState.shared
+    private var configuration: Configuration?
+    private var restore: ((InAppMiniPlayerSession) -> Void)?
+    private var observationID: UInt64 = 0
+    private var presentation: Presentation?
+    private var card: MiniPlayerCardView?
+    private var drag = MiniPlayerCardDrag.idle
+    private var dragSize: CGSize?
+    private var dismissing = false
+    private var departure: (id: UInt64, view: UIView)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        trackDivisionLayout { [weak self] in self?.cancelDrag() }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ next: Configuration, coordinator: AppCoordinator) {
+        configure(next) { [weak coordinator] session in
+            coordinator?.restoreFromMiniPlayer(session)
         }
+    }
+
+    func configure(_ next: Configuration, restore: @escaping (InAppMiniPlayerSession) -> Void) {
+        self.restore = restore
+        guard next != configuration else { return }
+        let previous = configuration
+        configuration = next
+        isUserInteractionEnabled = next.enabled && !next.covered
+        if next.reduceMotion || next.reducesGeometry { clearDeparture() }
+        if previous?.sceneID != next.sceneID { unmount() }
+        if !next.enabled || previous?.top != next.top || previous?.bottom != next.bottom ||
+            previous?.margin != next.margin {
+            cancelDrag()
+        }
+        if previous == nil || previous?.sceneID != next.sceneID || previous?.covered != next.covered {
+            synchronizeVisibility()
+        } else if let presentation, currentSession != nil {
+            display(presentation, configuration: next)
+        }
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if let window, window !== newWindow {
+            observationID &+= 1
+            unmount()
+        }
+        super.willMove(toWindow: newWindow)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        synchronizeVisibility()
+    }
+
+    override var isHidden: Bool {
+        didSet { if oldValue != isHidden { synchronizeVisibility() } }
+    }
+
+    func reset() {
+        configuration = nil
+        restore = nil
+        synchronizeVisibility()
+    }
+
+    private func synchronizeVisibility() {
+        observationID &+= 1
+        guard window != nil, !isHidden, let configuration else {
+            unmount()
+            return
+        }
+        if configuration.covered { return depart() }
+        observe(observationID)
+    }
+
+    private func observe(_ id: UInt64) {
+        guard observationID == id, let configuration else { return }
+        let next = withObservationTracking {
+            readPresentation(sceneID: configuration.sceneID)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observe(id) }
+        }
+        guard let next else { return depart() }
+        display(next, configuration: configuration)
+    }
+
+    private func readPresentation(sceneID: UUID?) -> Presentation? {
+        guard let session = state.activeSession, let player = PlayerViewModel.existingShared,
+              player.isCurrentOwner(session.ownerLease, in: sceneID) else { return nil }
+        let aspect = player.chrome.videoAspectRatio
+        let lease = player.surfaceLease(matching: session.ownerLease, role: .miniPlayer)
+        let surface = player.session.currentURL == nil ? nil : lease.map {
+            MiniPlayerCardView.Surface(lease: $0, generation: player.routeOwnership.playerGeneration,
+                                       controller: player.backend.renderViewController.map(ObjectIdentifier.init))
+        }
+        return Presentation(
+            activationID: state.activationID, session: session, dock: state.dockPosition, aspect: aspect,
+            portrait: DetailPlayerGeometry.isPortraitAspect(
+                aspect, fallback: session.isPortrait || player.chrome.isPortraitContent
+            ),
+            playback: .init(session: player.session, clock: player.clock, coverURL: session.coverURL,
+                            pipActive: player.backend.isPiPActive),
+            surface: surface
+        )
+    }
+
+    private func clearDeparture() {
+        let view = departure?.view
+        departure = nil
+        view?.layer.removeAllAnimations()
+        view?.removeFromSuperview()
+    }
+
+    private func depart() {
+        guard let card, let presentation else { return }
+        guard !dismissing, let configuration, !configuration.reduceMotion,
+              !configuration.reducesGeometry, !card.bounds.isEmpty,
+              let snapshot = card.snapshotView(afterScreenUpdates: false) else { return unmount() }
+        let visible = card.layer.presentation() ?? card.layer
+        snapshot.bounds = card.bounds
+        snapshot.center = visible.position
+        snapshot.alpha = CGFloat(visible.opacity)
+        snapshot.transform = visible.affineTransform()
+        // Only pixels survive the handoff, never the player binding or pan recognizer.
+        unmount()
+        departure = (presentation.activationID, snapshot)
+        addSubview(snapshot)
+        MiniPlayerCardView.animateDeparture(snapshot) { [weak self, weak snapshot] in
+            guard let self, let snapshot, self.departure?.view === snapshot else { return }
+            self.clearDeparture()
+        }
+    }
+
+    private func unmount() {
+        clearDeparture()
+        let previous = card
+        card = nil
+        presentation = nil
+        dismissing = false
+        drag = .idle
+        dragSize = nil
+        previous?.reset()
+        previous?.removeFromSuperview()
+    }
+
+    private func display(_ next: Presentation, configuration: Configuration) {
+        guard let player = PlayerViewModel.existingShared else { return }
+        let returning = departure?.id == next.activationID
+        if presentation?.activationID != next.activationID { unmount() }
+        guard !dismissing else { return }
+        let session = next.session
+        let owner = session.ownerLease
+        let entering = self.card == nil
+        let card = self.card ?? MiniPlayerCardView()
+        if entering {
+            self.card = card
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = true
+            card.addGestureRecognizer(pan)
+            addSubview(card)
+        }
+        presentation = next
+        let style = MiniPlayerCardView.Configuration(
+            owner: owner, title: session.title, mode: session.mode, playback: next.playback,
+            accent: configuration.accent, glassBorder: configuration.glassBorder,
+            cardBorder: configuration.cardBorder, reduceMotion: configuration.reduceMotion,
+            reducesGeometry: configuration.reducesGeometry, reduceTransparency: configuration.reduceTransparency
+        )
+        card.configure(style, surface: next.surface, clock: player.clock,
+                       resolveTime: { player.resolvedDisplayTime(mediaTime: $0) }) { [weak self] action in
+            self?.performAction(action)
+        }
+        positionCard(animated: !entering && !drag.isDragging)
+        if entering && !returning { card.animateEntrance() }
+
+        // Claim outside observation. An inline return or another owner must never lose its surface.
+        if currentSession != nil, player.surfaceLease(matching: owner, role: .miniPlayer) == nil,
+           player.activeSurfaceLease == nil || player.activeSurfaceLease?.ownerLease == owner {
+            _ = player.prepareSurfaceHandoff(ownerLease: owner, to: .miniPlayer)
+        }
+    }
+
+    private var currentSession: InAppMiniPlayerSession? {
+        guard let configuration, !configuration.covered, window != nil, !isHidden,
+              presentation?.activationID == state.activationID, let session = state.activeSession,
+              PlayerViewModel.existingShared?.isCurrentOwner(session.ownerLease, in: configuration.sceneID) == true
+        else { return nil }
         return session
     }
 
-    var body: some View {
-        let session = activeSession
-        GeometryReader { proxy in
-            if let session, let player = PlayerViewModel.existingShared {
-                let isPortrait = DetailPlayerGeometry.isPortraitAspect(
-                    player.chrome.videoAspectRatio,
-                    fallback: session.isPortrait || player.chrome.isPortraitContent
-                )
-                let cardSize = InAppMiniPlayerLayoutPolicy.cardSize(
-                    isPortrait: isPortrait,
-                    isPad: DeviceCapability.supportsPadDetailSplit,
-                    containerSize: proxy.size,
-                    videoAspectRatio: player.chrome.videoAspectRatio
-                )
-                let anchor = InAppMiniPlayerLayoutPolicy.anchorCenter(
-                    for: miniPlayer.dockPosition,
-                    cardSize: cardSize,
-                    containerSize: proxy.size,
-                    safeArea: proxy.safeAreaInsets,
-                    topBarClearance: topBarClearance,
-                    bottomBarClearance: bottomBarClearance,
-                    horizontalMargin: horizontalMargin
-                )
-                let currentCenterX = anchor.x + dragOffset.width
-                let edgeProgress = isDragging
-                    ? InAppMiniPlayerLayoutPolicy.dismissProgress(
-                        currentCenterX: currentCenterX,
-                        cardWidth: cardSize.width,
-                        containerWidth: proxy.size.width
-                    )
-                    : 0
-                let activeOpacity = dismissOpacity * (1 - Double(edgeProgress) * 0.42)
-                let activeScale = dismissScale * (isDragging ? 1.02 : 1.0) * (1 - edgeProgress * 0.06)
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard configuration?.enabled == true, card != nil, !dismissing, currentSession != nil else { return nil }
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
 
-                MiniPlayerFloatingCard(
-                    player: player,
-                    session: session,
-                    cardSize: cardSize,
-                    colorScheme: colorScheme,
-                    onTapRestore: {
-                        guard !isDismissing, !isDragging else { return }
-                        coordinator.restoreFromMiniPlayer(session)
-                    },
-                    onTapClose: {
-                        dismissWithFade(player: player, ownerLease: session.ownerLease)
-                    }
-                )
-                .frame(width: cardSize.width, height: cardSize.height)
-                .scaleEffect(activeScale)
-                .opacity(activeOpacity)
-                .position(
-                    x: anchor.x + dragOffset.width + dismissSlideX,
-                    y: anchor.y + dragOffset.height
-                )
-                .gesture(
-                    dragGesture(
-                        player: player,
-                        ownerLease: session.ownerLease,
-                        anchor: anchor,
-                        cardSize: cardSize,
-                        containerSize: proxy.size,
-                        safeArea: proxy.safeAreaInsets
-                    )
-                )
-                .transition(
-                    motion.transition(
-                        normal: .scale(scale: 0.86).combined(with: .opacity)
-                    )
-                )
-                .onAppear {
-                    resetTransientGestureState()
-                    ensureMiniPlayerSurfaceLease(player: player, session: session)
-                }
-                .onChange(of: session.ownerLease) { _, _ in
-                    resetTransientGestureState()
-                    ensureMiniPlayerSurfaceLease(player: player, session: session)
-                }
-                .onChange(of: player.activeSurfaceLease) { _, _ in
-                    ensureMiniPlayerSurfaceLease(player: player, session: session)
-                }
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        cancelDrag()
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let dragSize, dragSize != bounds.size { cancelDrag() }
+        positionCard(animated: false)
+    }
+
+    // The policy and pan velocity both use physical screen coordinates.
+    private var safeArea: NSDirectionalEdgeInsets {
+        let insets = safeAreaInsets
+        return .init(top: insets.top, leading: insets.left, bottom: insets.bottom, trailing: insets.right)
+    }
+
+    private func positionCard(animated: Bool) {
+        guard !dismissing, let card, let presentation, let configuration, !bounds.isEmpty else { return }
+        let preferred = Policy.cardSize(isPortrait: presentation.portrait, isPad: traitCollection.horizontalSizeClass == .regular,
+                                   containerSize: bounds.size, videoAspectRatio: presentation.aspect)
+        let division = activeDivision
+        let usable = safeAreaLayoutGuide.layoutFrame.inset(by: UIEdgeInsets(
+            top: configuration.top, left: configuration.margin, bottom: configuration.bottom, right: configuration.margin))
+        let size = Policy.fittingCard(preferred, usable: usable, division: division)
+        let anchor = Policy.anchorCenter(for: presentation.dock, cardSize: size, containerSize: bounds.size,
+                                         safeArea: safeArea, topBarClearance: configuration.top,
+                                         bottomBarClearance: configuration.bottom, horizontalMargin: configuration.margin,
+                                         division: division)
+        let center = CGPoint(x: anchor.x + drag.offset.width, y: anchor.y + drag.offset.height)
+        let progress = drag.isDragging
+            ? Policy.dismissProgress(currentCenterX: center.x, cardWidth: size.width, containerWidth: bounds.width)
+            : nil
+        let resized = card.bounds.size != size
+        guard resized || card.center != center || drag.isDragging ||
+              !card.transform.isIdentity || card.alpha != 1 else { return }
+        let changes = {
+            if resized {
+                card.bounds.size = size
+                card.layoutIfNeeded()
             }
+            card.center = center
+            card.applyDragFeedback(edgeProgress: progress)
         }
-        .coordinateSpace(name: "inAppMiniPlayerStage")
-        .ignoresSafeArea()
-        .animation(
-            motion.feedbackAnimation(normal: .snappy(duration: 0.28, extraBounce: 0.04)),
-            value: session?.ownerLease
-        )
-        .animation(
-            motion.feedbackAnimation(normal: .smooth(duration: 0.25, extraBounce: 0)),
-            value: topBarClearance
-        )
-        .animation(
-            motion.feedbackAnimation(normal: .smooth(duration: 0.25, extraBounce: 0)),
-            value: bottomBarClearance
-        )
-        .animation(
-            motion.feedbackAnimation(normal: .smooth(duration: 0.22, extraBounce: 0)),
-            value: PlayerViewModel.existingShared?.chrome.videoAspectRatio
-        )
-    }
-
-    private func resetTransientGestureState() {
-        dragOffset = .zero
-        isDragging = false
-        dismissSlideX = 0
-        dismissOpacity = 1
-        dismissScale = 1
-        isDismissing = false
-    }
-
-    private func ensureMiniPlayerSurfaceLease(
-        player: PlayerViewModel,
-        session: InAppMiniPlayerSession
-    ) {
-        guard !isDismissing,
-              player.miniPlayer.activeSession?.ownerLease == session.ownerLease,
-              player.isCurrentOwner(session.ownerLease) else {
-            return
-        }
-        if player.surfaceLease(matching: session.ownerLease, role: .miniPlayer) != nil {
-            return
-        }
-        if player.activeSurfaceLease == nil {
-            _ = player.claimSurfaceSlot(ownerLease: session.ownerLease, role: .miniPlayer)
-        } else if player.activeSurfaceLease?.ownerLease == session.ownerLease,
-                  player.activeSurfaceLease?.role != .miniPlayer {
-            _ = player.handoffSurfaceSlot(ownerLease: session.ownerLease, to: .miniPlayer)
-        }
-    }
-
-    private func dragGesture(
-        player: PlayerViewModel,
-        ownerLease: PlayerOwnerLease,
-        anchor: CGPoint,
-        cardSize: CGSize,
-        containerSize: CGSize,
-        safeArea: EdgeInsets
-    ) -> some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .named("inAppMiniPlayerStage"))
-            .onChanged { value in
-                guard !isDismissing else { return }
-                if !isDragging {
-                    isDragging = true
-                }
-                dragOffset = value.translation
-            }
-            .onEnded { value in
-                guard !isDismissing else { return }
-                let action = InAppMiniPlayerLayoutPolicy.resolveRelease(
-                    anchorCenter: anchor,
-                    translation: value.translation,
-                    predictedEndTranslation: value.predictedEndTranslation,
-                    cardSize: cardSize,
-                    containerSize: containerSize,
-                    safeArea: safeArea,
-                    topBarClearance: topBarClearance,
-                    bottomBarClearance: bottomBarClearance,
-                    horizontalMargin: horizontalMargin,
-                    snapsHorizontallyToCorners: true
-                )
-                switch action {
-                case .dismiss(let direction):
-                    dismissBySwipe(
-                        player: player,
-                        ownerLease: ownerLease,
-                        direction: direction,
-                        cardWidth: cardSize.width
-                    )
-                case .snap(let targetDock):
-                    let previousEdge = miniPlayer.dockPosition.edge
-                    let dragDistance = hypot(value.translation.width, value.translation.height)
-                    withAnimation(
-                        motion.feedbackAnimation(normal: .smooth(duration: 0.28, extraBounce: 0.03))
-                    ) {
-                        miniPlayer.dockPosition = targetDock
-                        dragOffset = .zero
-                        isDragging = false
-                    }
-                    if targetDock.edge != previousEdge || dragDistance > 14 {
-                        triggerSoftDockImpact()
-                    }
-                }
-            }
-    }
-
-    private func dismissBySwipe(
-        player: PlayerViewModel,
-        ownerLease: PlayerOwnerLease,
-        direction: InAppMiniPlayerLayoutPolicy.DismissDirection,
-        cardWidth: CGFloat
-    ) {
-        guard !isDismissing else { return }
-        isDismissing = true
-        isDragging = false
-        triggerLightImpact()
-        let slideOut = direction.rawValue * (cardWidth + 72)
-        motion.settle(
-            normal: .snappy(duration: 0.24, extraBounce: 0)
-        ) {
-            dismissSlideX = slideOut
-            dismissOpacity = 0
-            dismissScale = 0.92
-        } completion: {
-            player.dismissMiniPlayer(matching: ownerLease)
-            if miniPlayer.activeSession == nil {
-                resetTransientGestureState()
-            }
-        }
-    }
-
-    private func dismissWithFade(
-        player: PlayerViewModel,
-        ownerLease: PlayerOwnerLease
-    ) {
-        guard !isDismissing else { return }
-        isDismissing = true
-        isDragging = false
-        triggerLightImpact()
-        motion.settle(
-            normal: .snappy(duration: 0.2, extraBounce: 0)
-        ) {
-            dismissOpacity = 0
-            dismissScale = 0.84
-        } completion: {
-            player.dismissMiniPlayer(matching: ownerLease)
-            if miniPlayer.activeSession == nil {
-                resetTransientGestureState()
-            }
-        }
-    }
-
-    private func triggerLightImpact() {
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.impactOccurred()
-    }
-
-    private func triggerSoftDockImpact() {
-        let generator = UIImpactFeedbackGenerator(style: .soft)
-        generator.impactOccurred(intensity: 0.65)
-    }
-}
-
-private struct MiniPlayerFloatingCard: View {
-    let player: PlayerViewModel
-    let session: InAppMiniPlayerSession
-    let cardSize: CGSize
-    let colorScheme: ColorScheme
-    let onTapRestore: () -> Void
-    let onTapClose: () -> Void
-
-    private var surfaceLease: PlayerSurfaceLease? {
-        player.surfaceLease(matching: session.ownerLease, role: .miniPlayer)
-    }
-
-    var body: some View {
-        let radius = InAppMiniPlayerLayoutPolicy.cornerRadius
-        let cardShape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-
-        ZStack {
-            Color.black
-
-            if let coverURL = session.coverURL, !coverURL.isEmpty,
-               (!player.session.hasRenderedFirstFrame || player.backend.isPiPActive) {
-                miniPlayerCover(coverURL: coverURL)
-                    .allowsHitTesting(false)
-            }
-
-            if player.session.currentURL != nil, let surfaceLease {
-                PlayerRenderView(
-                    generation: player.routeOwnership.playerGeneration,
-                    viewController: player.backend.renderViewController,
-                    surfaceLease: surfaceLease,
-                    presentationCornerRadius: radius
-                )
-                .allowsHitTesting(false)
-            }
-
-            // Subtle top & bottom edge scrims so compact controls remain legible over bright frames.
-            VStack(spacing: 0) {
-                LinearGradient(
-                    colors: [Color.black.opacity(0.36), Color.clear],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 32)
-                Spacer(minLength: 0)
-                LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.42)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 36)
-            }
-            .allowsHitTesting(false)
-
-            // Full-card tap target beneath interactive chrome buttons.
-            Color.clear
-                .contentShape(cardShape)
-                .onTapGesture(perform: onTapRestore)
-
-            MiniPlayerBufferingIndicator(player: player)
-                .allowsHitTesting(false)
-
-            // Corner controls overlay.
-            VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 0) {
-                    if session.mode == .live {
-                        MiniPlayerLivePill()
-                            .padding(.top, 6)
-                            .padding(.leading, 6)
-                            .allowsHitTesting(false)
-                    }
-                    Spacer(minLength: 0)
-                    MiniPlayerControlButton(
-                        systemImage: "xmark",
-                        iconSize: 10.5,
-                        diameter: 26,
-                        accessibilityLabel: "Close mini player",
-                        action: onTapClose
-                    )
-                }
-
-                Spacer(minLength: 0)
-
-                HStack(alignment: .bottom, spacing: 0) {
-                    Spacer(minLength: 0)
-                    MiniPlayerPlayPauseButton(
-                        player: player,
-                        bottomInset: session.mode.isSeekable ? 8 : 6
-                    )
-                }
-            }
-
-            if session.mode.isSeekable {
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    MiniPlayerProgressBar(player: player)
-                }
-                .allowsHitTesting(false)
-            }
-        }
-        .clipShape(cardShape)
-        .overlay {
-            cardShape
-                .strokeBorder(
-                    colorScheme == .dark
-                        ? AppStroke.glassBorder(for: colorScheme)
-                        : Color.white.opacity(0.24),
-                    lineWidth: AppStroke.hairlineWidth
-                )
-                .allowsHitTesting(false)
-        }
-        .overlay {
-            cardShape
-                .strokeBorder(
-                    AppStroke.cardBorder(for: colorScheme),
-                    lineWidth: AppStroke.hairlineWidth
-                )
-                .allowsHitTesting(false)
-        }
-        .shadow(color: Color.black.opacity(0.24), radius: 6, x: 0, y: 3)
-        .shadow(color: Color.black.opacity(0.18), radius: 18, x: 0, y: 10)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(
-            session.title.isEmpty
-                ? Text("In-App Mini Player")
-                : Text(session.title)
-        )
-        .accessibilityHint(Text("Double tap to return to player"))
-    }
-
-    @ViewBuilder
-    private func miniPlayerCover(coverURL: String) -> some View {
-        if cardSize.height > cardSize.width {
-            PortraitPagerCoverLayers(
-                coverURL: coverURL,
-                pageSize: cardSize,
-                resolutionBudget: cardSize
-            )
+        if animated && !configuration.reducesGeometry {
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: changes)
         } else {
-            CoverImage(
-                urlString: coverURL,
-                displaySize: cardSize,
-                contentMode: .fill,
-                groundColor: .black,
-                isDecorative: true,
-                fillsOfferedBox: true
-            )
+            changes()
         }
     }
-}
 
-private struct MiniPlayerControlButton: View {
-    let systemImage: String
-    let iconSize: CGFloat
-    let diameter: CGFloat
-    let accessibilityLabel: LocalizedStringKey
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            iconCircle
-                .padding(.top, 6)
-                .padding(.trailing, 6)
-                .frame(width: 44, height: 44, alignment: .topTrailing)
-                .contentShape(Rectangle())
+    private func performAction(_ action: MiniPlayerCardView.Action) {
+        guard !dismissing, !drag.isDragging, configuration?.enabled == true,
+              let current = currentSession else { return }
+        switch action {
+        case .restore:
+            restore?(current)
+        case .close:
+            dismiss(direction: nil)
+        case .togglePlayback:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            PlayerViewModel.existingShared?.togglePlayPause()
         }
-        .buttonStyle(.appControl)
-        .contentShape(.interaction, Rectangle())
-        .accessibilityLabel(accessibilityLabel)
     }
 
-    private var iconCircle: some View {
-        Image(systemName: systemImage)
-            .font(.system(size: iconSize, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(width: diameter, height: diameter)
-            .appGlass(in: Circle(), interactive: true)
-            .environment(\.colorScheme, .dark)
+    private func cancelDrag() {
+        guard drag.isDragging else { return }
+        drag = .cancelled
+        dragSize = nil
+        positionCard(animated: false)
     }
-}
 
-private struct MiniPlayerPlayPauseButton: View {
-    let player: PlayerViewModel
-    let bottomInset: CGFloat
-
-    var body: some View {
-        let isPlaying = player.session.isPlaying
-        Button {
-            let generator = UIImpactFeedbackGenerator(style: .light)
-            generator.impactOccurred()
-            player.togglePlayPause()
-        } label: {
-            iconCircle(isPlaying: isPlaying)
-                .padding(.bottom, bottomInset)
-                .padding(.trailing, 6)
-                .frame(width: 44, height: 44, alignment: .bottomTrailing)
-                .contentShape(Rectangle())
+    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+        guard let card, pan.view === card, !dismissing, configuration?.enabled == true,
+              currentSession != nil else { return }
+        let delta = pan.translation(in: self)
+        let translation = CGSize(width: delta.x, height: delta.y)
+        switch pan.state {
+        case .began:
+            card.cancelButtonTracking()
+            card.layer.removeAllAnimations()
+            dragSize = bounds.size
+            drag = .dragging(translation)
+            positionCard(animated: false)
+        case .changed:
+            guard drag.isDragging, dragSize == bounds.size else { return cancelDrag() }
+            drag.update(translation)
+            positionCard(animated: false)
+        case .ended:
+            guard drag.isDragging, dragSize == bounds.size else { return cancelDrag() }
+            dragSize = nil
+            release(translation: translation, velocity: pan.velocity(in: self))
+        case .cancelled, .failed:
+            cancelDrag()
+        default:
+            break
         }
-        .buttonStyle(.appControl)
-        .contentShape(.interaction, Rectangle())
-        .accessibilityLabel(isPlaying ? Text("Pause") : Text("Play"))
     }
 
-    private func iconCircle(isPlaying: Bool) -> some View {
-        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-            .font(.system(size: 11.5, weight: .bold))
-            .foregroundStyle(.white)
-            .contentTransition(.symbolEffect(.replace))
-            .frame(width: 28, height: 28)
-            .appGlass(in: Circle(), interactive: true)
-            .environment(\.colorScheme, .dark)
-    }
-}
-
-private struct MiniPlayerLivePill: View {
-    var body: some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(Color.red)
-                .frame(width: 5.5, height: 5.5)
-            Text("Live")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(.white)
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(.ultraThinMaterial, in: Capsule())
-        .environment(\.colorScheme, .dark)
-    }
-}
-
-private struct MiniPlayerBufferingIndicator: View {
-    let player: PlayerViewModel
-
-    var body: some View {
-        PlayerDebouncedBufferingOverlay(
-            isBuffering: player.clock.isBuffering && player.session.playbackIntent == .playing,
-            mode: player.mode,
-            compact: true
+    private func release(translation: CGSize, velocity: CGPoint) {
+        guard let card, let configuration else { return }
+        let anchor = CGPoint(x: card.center.x - drag.offset.width, y: card.center.y - drag.offset.height)
+        let action = Policy.resolveRelease(
+            anchorCenter: anchor, translation: translation,
+            predictedEndTranslation: MiniPlayerCardDrag.predictedEndTranslation(translation, velocity: velocity),
+            cardSize: card.bounds.size, containerSize: bounds.size, safeArea: safeArea,
+            topBarClearance: configuration.top, bottomBarClearance: configuration.bottom,
+            horizontalMargin: configuration.margin, snapsHorizontallyToCorners: true
         )
-    }
-}
-
-private struct MiniPlayerProgressBar: View {
-    let player: PlayerViewModel
-
-    var body: some View {
-        let duration = player.clock.duration
-        if duration > 0 {
-            let displayTime = player.resolvedDisplayTime(mediaTime: player.clock.mediaTime)
-            let progress = min(max(displayTime / duration, 0), 1)
-            let isBuffering = player.clock.isBuffering && player.session.playbackIntent == .playing
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.24))
-                    Rectangle()
-                        .fill(AccentStore.shared.semanticAccent)
-                        .frame(width: geo.size.width * progress)
-                    PlayerSeekBarBufferingShimmer(
-                        isActive: isBuffering,
-                        cornerRadius: 0
-                    )
-                }
+        switch action {
+        case .dismiss(let direction):
+            drag = .swiping(translation)
+            card.center = CGPoint(x: anchor.x + translation.width, y: anchor.y + translation.height)
+            dismiss(direction: direction)
+        case .snap(let target):
+            let changedEdge = target.edge != state.dockPosition.edge
+            drag = .idle
+            if target != state.dockPosition { state.dockPosition = target }
+            presentation?.dock = target
+            positionCard(animated: true)
+            if changedEdge || hypot(translation.width, translation.height) > 14 {
+                UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.65)
             }
-            .frame(height: 2.5)
+        }
+    }
+
+    private func dismiss(direction: Policy.DismissDirection?) {
+        guard let card, let session = currentSession else { return }
+        dismissing = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        card.animateDismissal(direction: direction) { [weak self, weak card] in
+            guard let self, let card, self.card === card, self.dismissing,
+                  self.currentSession?.ownerLease == session.ownerLease else { return }
+            PlayerViewModel.existingShared?.dismissMiniPlayer(matching: session.ownerLease)
+            self.unmount()
         }
     }
 }

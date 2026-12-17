@@ -72,63 +72,6 @@ enum FeedWidth {
     }
 }
 
-struct LibraryRowLayout<Content: View>: View {
-    @State private var contentWidth: CGFloat = FeedWidth.fullContainerSeed
-    @ViewBuilder var content: () -> Content
-
-    private static var columnSpacing: CGFloat { 0 }
-
-    private var columns: [GridItem] {
-        let count = FeedColumnPolicy.columnCount(.videoRow, availableWidth: contentWidth)
-        return Array(
-            repeating: GridItem(.flexible(), spacing: Self.columnSpacing, alignment: .top),
-            count: count
-        )
-    }
-
-    private var columnWidth: CGFloat {
-        FeedColumnPolicy.columnWidth(
-            availableWidth: contentWidth,
-            count: columns.count,
-            spacing: Self.columnSpacing
-        )
-    }
-
-    var body: some View {
-        LazyVGrid(columns: columns, spacing: 0) {
-            content()
-        }
-        .measuringContentWidth(into: $contentWidth)
-        .rowCardColumnWidth(columnWidth)
-    }
-}
-
-private struct RowCardColumnWidthKey: EnvironmentKey {
-    static let defaultValue: CGFloat? = nil
-}
-
-extension EnvironmentValues {
-    var rowCardColumnWidth: CGFloat? {
-        get { self[RowCardColumnWidthKey.self] }
-        set { self[RowCardColumnWidthKey.self] = newValue }
-    }
-}
-
-struct RowCardColumnWidthReader<Content: View>: View {
-    @Environment(\.rowCardColumnWidth) private var columnWidth
-    @ViewBuilder var content: (CGFloat?) -> Content
-
-    var body: some View {
-        content(columnWidth)
-    }
-}
-
-extension View {
-    func rowCardColumnWidth(_ width: CGFloat?) -> some View {
-        environment(\.rowCardColumnWidth, width)
-    }
-}
-
 extension Font {
     static func app(_ style: AppTextStyle) -> Font {
         switch style {

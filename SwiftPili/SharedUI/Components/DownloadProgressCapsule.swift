@@ -1,4 +1,4 @@
-import SwiftUI
+import UIKit
 
 func downloadPercentText(_ fraction: Double) -> String {
     let epsilon = 1e-9
@@ -37,7 +37,7 @@ extension DownloadManager.ActiveDownload {
     var capsuleHeadline: String {
         switch phase {
         case .downloadingVideo, .downloadingAudio:
-            fraction.map(downloadPercentText) ?? downloadPhaseWord(phase)
+            capsuleBarFraction.map(downloadPercentText) ?? downloadPhaseWord(phase)
         case .queued, .preparing, .retryingVideo, .retryingAudio, .validating, .committing:
             downloadPhaseWord(phase)
         case .failed, .paused: String(localized: "Downloading")
@@ -46,8 +46,10 @@ extension DownloadManager.ActiveDownload {
 
     var capsuleBarFraction: Double? {
         switch phase {
-        case .downloadingVideo, .downloadingAudio: fraction
-        default: nil
+        case .downloadingVideo, .downloadingAudio:
+            guard let fraction, fraction.isFinite else { return nil }
+            return min(max(fraction, 0), 1)
+        default: return nil
         }
     }
 
@@ -68,42 +70,24 @@ extension DownloadManager.ActiveDownload {
     }
 }
 
-private func capsuleAccessibilityDescription(
-    headline: String, othersInFlight: Int
-) -> String {
-    othersInFlight > 0
-        ? String(
-            format: String(localized: "%@, and %lld more downloading"),
-            headline, othersInFlight
-        )
-        : headline
-}
+struct DownloadCapsuleSelection {
+    let item: DownloadManager.ActiveDownload
+    let activeIDs: [String]
+    var othersInFlight: Int { activeIDs.count - 1 }
 
-private func capsuleAccessibilityLabel(
-    item: DownloadManager.ActiveDownload, othersInFlight: Int
-) -> String {
-    let summary = capsuleAccessibilityDescription(
-        headline: item.capsuleHeadline,
-        othersInFlight: othersInFlight
-    )
-    let title = item.capsuleTrimmedTitle
-    return title.isEmpty ? summary : "\(title), \(summary)"
-}
+    init?(active: [DownloadManager.ActiveDownload]) {
+        let inFlight = active.filter { !$0.phase.isResumable }
+        guard let tracked = inFlight.first(where: { $0.phase.isActivelyRunning }) ?? inFlight.first else { return nil }
+        item = tracked
+        activeIDs = inFlight.map(\.id)
+    }
 
-private func clampedDownloadFraction(_ fraction: Double) -> Double {
-    guard fraction.isFinite else { return 0 }
-    return min(max(fraction, 0), 1)
-}
-
-extension View {
-    @ViewBuilder
-    func floatingControlSurface<S: Shape>(_ shape: S, enabled: Bool) -> some View {
-        if enabled {
-            background(.regularMaterial, in: shape)
-                .shadow(color: .black.opacity(0.16), radius: 8, y: 2)
-        } else {
-            self
-        }
+    var accessibilityLabel: String {
+        let summary = othersInFlight > 0
+            ? String(format: String(localized: "%@, and %lld more downloading"), item.capsuleHeadline, othersInFlight)
+            : item.capsuleHeadline
+        let title = item.capsuleTrimmedTitle
+        return title.isEmpty ? summary : "\(title), \(summary)"
     }
 }
 
@@ -127,427 +111,163 @@ struct DownloadCapsuleCollapseState: Equatable {
     }
 }
 
-struct DownloadProgressCapsuleHost: View {
-    let accent: Color
-    let open: () -> Void
-    var showsSurface = true
+final class DownloadProgressCapsule: RootBottomSurface {
+    private let showsSurface: Bool
+    private let openButton = RootBottomButton(frame: .zero)
+    private let collapseButton = RootBottomButton(symbol: "chevron.down", label: String(localized: "Collapse"))
+    private let row = UIStackView()
+    private let title = UILabel()
+    private let headline = UILabel()
+    private let speed = UILabel()
+    private let divider = UIView()
+    private let count = DownloadCountLabel()
+    private let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
+    private let leadingSpace = UIView()
+    private let trailingSpace = UIView()
+    private let ring = RootBottomProgressRing(diameter: 22, lineWidth: 2.25, iconSize: 8.5)
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let progress = UIProgressView(progressViewStyle: .default)
+    private var minimumHeight: NSLayoutConstraint?
+    private var itemID: String?
 
-    private let manager = DownloadManager.shared
-
-    @State private var collapseState = DownloadCapsuleCollapseState()
-    @AppMotion private var motion
-
-    private var presentationAnimation: Animation? {
-        motion.animation(normal: .easeInOut(
-            duration: AppMotionPolicy.duration(for: .control, reduceMotion: false)
-        ))
-    }
-
-    private var inFlight: [DownloadManager.ActiveDownload] {
-        manager.active.filter { !$0.phase.isResumable }
-    }
-
-    private var tracked: DownloadManager.ActiveDownload? {
-        inFlight.first(where: { $0.phase.isActivelyRunning }) ?? inFlight.first
-    }
-
-    var body: some View {
-        Group {
-            if let tracked {
-                if showsSurface, collapseState.isCollapsed(tracked.id) {
-                    CollapsedDownloadRing(
-                        showsSurface: true,
-                        fraction: tracked.capsuleBarFraction,
-                        accent: accent,
-                        accessibilityDescription: capsuleAccessibilityLabel(
-                            item: tracked,
-                            othersInFlight: inFlight.count - 1
-                        ),
-                        expand: { collapseState.setCollapsed(false, for: tracked.id) }
-                    )
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .transition(motion.transition(normal: .scale.combined(with: .opacity)))
-                } else {
-                    DownloadProgressCapsule(
-                        showsSurface: showsSurface,
-                        item: tracked,
-                        othersInFlight: inFlight.count - 1,
-                        accent: accent,
-                        open: {
-                            if showsSurface {
-                                collapseState.setCollapsed(true, for: tracked.id)
-                            }
-                            open()
-                        },
-                        collapse: {
-                            guard showsSurface else { return }
-                            collapseState.setCollapsed(true, for: tracked.id)
-                        }
-                    )
-                    .transition(
-                        showsSurface
-                            ? motion.transition(normal: .move(edge: .bottom).combined(with: .opacity))
-                            : motion.transition(normal: .opacity)
-                    )
-                }
-            }
-        }
-        .animation(presentationAnimation, value: tracked?.id)
-        .animation(showsSurface ? presentationAnimation : nil, value: collapseState)
-        .onChange(of: inFlight.map(\.id)) { _, ids in
-            collapseState.purge(activeIDs: ids)
-        }
-    }
-}
-
-private struct DownloadProgressRing: View {
-    let fraction: Double?
-    let accent: Color
-    var size: CGFloat = 22
-    var lineWidth: CGFloat = 2.25
-    var iconSize: CGFloat = 8.5
-
-    @AppMotion private var motion
-
-    var body: some View {
-        Group {
-            if let fraction {
-                let clamped = clampedDownloadFraction(fraction)
-                ZStack {
-                    Circle()
-                        .stroke(Color.primary.opacity(0.16), lineWidth: lineWidth)
-                    Circle()
-                        .trim(from: 0, to: CGFloat(clamped))
-                        .stroke(accent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: iconSize, weight: .bold))
-                        .foregroundStyle(accent)
-                }
-                .animation(motion.animation(normal: .linear(duration: 0.18)), value: clamped)
-            } else {
-                ProgressView()
-                    .controlSize(.mini)
-                    .tint(accent)
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-}
-
-private struct CollapsedDownloadRing: View {
-    var showsSurface = true
-    let fraction: Double?
-    let accent: Color
-    let accessibilityDescription: String
-    let expand: () -> Void
-
-    private static let diameter: CGFloat = 36
-
-    var body: some View {
-        Button(action: expand) {
-            DownloadProgressRing(
-                fraction: fraction,
-                accent: accent,
-                size: 24,
-                lineWidth: 2.5,
-                iconSize: 9.5
-            )
-            .frame(width: Self.diameter, height: Self.diameter)
-            .contentShape(Circle())
-        }
-        .buttonStyle(.appControl)
-        .floatingControlSurface(Circle(), enabled: showsSurface)
-        .accessibilityLabel(Text(accessibilityDescription))
-        .accessibilityHint(Text("Show the full download progress"))
-    }
-}
-
-@available(iOS 26.0, *)
-private struct TabAccessoryDownloadBar: View {
-    let item: DownloadManager.ActiveDownload
-    let othersInFlight: Int
-    let accent: Color
-    let open: () -> Void
-
-    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
-
-    var body: some View {
-        DownloadAccessoryRow(
-            item: item,
-            othersInFlight: othersInFlight,
-            accent: accent,
-            isInlinePlacement: placement == .inline,
-            open: open
-        )
-    }
-}
-
-private struct DownloadAccessoryRow: View {
-    let item: DownloadManager.ActiveDownload
-    let othersInFlight: Int
-    let accent: Color
-    let isInlinePlacement: Bool
-    let open: () -> Void
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private var accessibilityLabelText: String {
-        capsuleAccessibilityLabel(item: item, othersInFlight: othersInFlight)
-    }
-
-    var body: some View {
-        let title = item.capsuleTrimmedTitle
-        Button(action: open) {
-            HStack(spacing: isInlinePlacement ? 8 : 10) {
-                DownloadProgressRing(
-                    fraction: item.capsuleBarFraction,
-                    accent: accent,
-                    size: 22,
-                    lineWidth: 2.25,
-                    iconSize: 8.5
-                )
-
-                if isInlinePlacement {
-                    Text(item.capsuleHeadline)
-                        .font(.footnote.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if othersInFlight > 0 {
-                        Text(verbatim: "+\(othersInFlight)")
-                            .font(.caption2.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                } else if !title.isEmpty {
-                    Text(title)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 6)
-                    expandedTrailingMetrics
-                } else {
-                    Text(item.capsuleHeadline)
-                        .font(.footnote.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if let speed = item.capsuleSpeedText, !dynamicTypeSize.isAccessibilitySize {
-                        Divider()
-                            .frame(height: 10)
-                            .accessibilityHidden(true)
-                        Text(speed)
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    if othersInFlight > 0 {
-                        othersCountBadge
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, isInlinePlacement ? 10 : 14)
-            .padding(.vertical, 8)
-            .frame(
-                maxWidth: .infinity,
-                minHeight: isInlinePlacement ? 36 : 40,
-                alignment: .leading
-            )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.appControl)
-        .foregroundStyle(.primary)
-        .accessibilityLabel(Text(accessibilityLabelText))
-        .accessibilityHint(Text("Open Downloads"))
-    }
-
-    private var expandedTrailingMetrics: some View {
-        HStack(spacing: 5) {
-            Text(item.capsuleHeadline)
-                .font(.footnote.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            if let speed = item.capsuleSpeedText, !dynamicTypeSize.isAccessibilitySize {
-                Divider()
-                    .frame(height: 10)
-                    .accessibilityHidden(true)
-                Text(speed)
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            if othersInFlight > 0 {
-                othersCountBadge
-            }
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
-        }
-        .layoutPriority(1)
-    }
-
-    private var othersCountBadge: some View {
-        Text(verbatim: "+\(othersInFlight)")
-            .font(.caption2.weight(.semibold))
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(AppFill.inset, in: Capsule())
-    }
-}
-
-struct DownloadProgressCapsule: View {
-    var showsSurface = true
-    let item: DownloadManager.ActiveDownload
-    let othersInFlight: Int
-    let accent: Color
-    let open: () -> Void
-    var collapse: () -> Void = {}
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private var accessibilityLabelText: String {
-        capsuleAccessibilityLabel(item: item, othersInFlight: othersInFlight)
-    }
-
-    var body: some View {
+    init(showsSurface: Bool) {
+        self.showsSurface = showsSurface
+        let container = UIStackView()
+        super.init(content: container, showsSurface: showsSurface)
+        container.addArrangedSubview(openButton)
+        openButton.setContentHuggingPriority(UILayoutPriority(249), for: .horizontal)
+        openButton.accessibilityHint = String(localized: "Open Downloads")
+        openButton.capsuleHitArea = !showsSurface
+        row.alignment = .center
+        row.isUserInteractionEnabled = false
+        row.insetsLayoutMarginsFromSafeArea = false
         if showsSurface {
-            floatingCapsule
-        } else if #available(iOS 26.0, *) {
-            TabAccessoryDownloadBar(
-                item: item,
-                othersInFlight: othersInFlight,
-                accent: accent,
-                open: open
-            )
+            container.alignment = .center
+            container.spacing = 10
+            container.isLayoutMarginsRelativeArrangement = true
+            container.insetsLayoutMarginsFromSafeArea = false
+            container.directionalLayoutMargins = .init(top: 10, leading: 14, bottom: 10, trailing: 14)
+            container.addArrangedSubview(collapseButton)
+            collapseButton.accessibilityHint = String(localized: "Show a smaller progress indicator")
+            let column = UIStackView(arrangedSubviews: [row, progress])
+            column.axis = .vertical
+            column.spacing = 6
+            column.isUserInteractionEnabled = false
+            column.pinToBottomControl(openButton)
+            spinner.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+            row.addArrangedSubview(spinner)
         } else {
-            DownloadAccessoryRow(
-                item: item,
-                othersInFlight: othersInFlight,
-                accent: accent,
-                isInlinePlacement: false,
-                open: open
-            )
+            row.isLayoutMarginsRelativeArrangement = true
+            row.pinToBottomControl(openButton)
+            minimumHeight = row.heightAnchor.constraint(greaterThanOrEqualToConstant: 40)
+            minimumHeight?.isActive = true
+            row.addArrangedSubview(ring)
+        }
+
+        title.font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .medium, traitCollection: traitCollection)
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        leadingSpace.widthAnchor.constraint(greaterThanOrEqualToConstant: 6).withBottomSpacingPriority()
+        trailingSpace.widthAnchor.constraint(greaterThanOrEqualToConstant: 4).withBottomSpacingPriority()
+        speed.font = UIKitFeedFont.systemFont(textStyle: .caption, monospacedDigit: true, traitCollection: traitCollection)
+        speed.textColor = .secondaryLabel
+        speed.setContentCompressionResistancePriority(UILayoutPriority(740), for: .horizontal)
+        count.font = UIKitFeedFont.systemFont(textStyle: .caption2, weight: .semibold,
+                                              monospacedDigit: true, traitCollection: traitCollection)
+        count.textColor = .secondaryLabel
+        count.setContentCompressionResistancePriority(UILayoutPriority(760), for: .horizontal)
+        for label in [title, headline, speed, count] { label.adjustsFontForContentSizeCategory = true }
+        chevron.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption2)
+            .applying(UIImage.SymbolConfiguration(weight: .bold))
+        chevron.tintColor = .tertiaryLabel
+        chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
+        divider.backgroundColor = .separator
+        divider.widthAnchor.constraint(equalToConstant: AppStroke.hairlineWidth).withBottomSpacingPriority()
+        divider.heightAnchor.constraint(equalToConstant: 10).isActive = true
+        for view in [title, leadingSpace, headline, divider, speed, trailingSpace, count, chevron] {
+            row.addArrangedSubview(view)
         }
     }
 
-    private var floatingCapsule: some View {
-        let title = item.capsuleTrimmedTitle
-        return HStack(spacing: 10) {
-            Button(action: open) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        if item.capsuleBarFraction == nil {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(accent)
-                        }
-                        if !title.isEmpty {
-                            Text(title)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 6)
-                            HStack(spacing: 5) {
-                                Text(item.capsuleHeadline)
-                                    .font(.footnote.weight(.semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                if let speed = item.capsuleSpeedText, !dynamicTypeSize.isAccessibilitySize {
-                                    Divider()
-                                        .frame(height: 10)
-                                        .accessibilityHidden(true)
-                                    Text(speed)
-                                        .font(.caption)
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                if othersInFlight > 0 {
-                                    Text(verbatim: "+\(othersInFlight)")
-                                        .font(.caption2.weight(.semibold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                }
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(.tertiary)
-                                    .accessibilityHidden(true)
-                            }
-                            .layoutPriority(1)
-                        } else {
-                            Text(item.capsuleHeadline)
-                                .font(.footnote.weight(.medium))
-                                .lineLimit(1)
-                                .monospacedDigit()
-                            if let speed = item.capsuleSpeedText, !dynamicTypeSize.isAccessibilitySize {
-                                Divider()
-                                    .frame(height: 10)
-                                    .accessibilityHidden(true)
-                                Text(speed)
-                                    .font(.caption)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 4)
-                            if othersInFlight > 0 {
-                                Text(verbatim: "+\(othersInFlight)")
-                                    .font(.caption2.weight(.semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.tertiary)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    if let barFraction = item.capsuleBarFraction {
-                        ProgressView(value: clampedDownloadFraction(barFraction))
-                            .tint(accent)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.primary)
-            .accessibilityLabel(Text(accessibilityLabelText))
-            .accessibilityHint(Text("Open Downloads"))
-
-            Button(action: collapse) {
-                Image(systemName: "chevron.down")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 28, minHeight: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.appControl)
-            .accessibilityLabel(Text("Collapse"))
-            .accessibilityHint(Text("Show a smaller progress indicator"))
+    func configure(_ selection: DownloadCapsuleSelection, accent: UIColor, inline: Bool,
+                   accessibilitySize: Bool, animated: Bool, open: @escaping () -> Void,
+                   collapse: @escaping () -> Void) {
+        let item = selection.item
+        let compact = !showsSurface && inline
+        let text = item.capsuleTrimmedTitle
+        let hasTitle = !compact && !text.isEmpty
+        title.text = text
+        title.isHidden = !hasTitle
+        leadingSpace.isHidden = !hasTitle
+        trailingSpace.isHidden = hasTitle
+        headline.text = item.capsuleHeadline
+        headline.textColor = hasTitle ? .secondaryLabel : .label
+        headline.font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: hasTitle || compact ? .semibold : .medium,
+                                                 monospacedDigit: true, traitCollection: traitCollection)
+        let speedText = compact || accessibilitySize ? nil : item.capsuleSpeedText
+        speed.text = speedText
+        speed.isHidden = speedText == nil
+        divider.isHidden = speed.isHidden
+        count.isHidden = selection.othersInFlight == 0
+        count.text = "+\(selection.othersInFlight)"
+        count.badged = !showsSurface && !compact
+        row.spacing = showsSurface ? 6 : (compact ? 8 : 10)
+        for view in [headline, divider, speed, count] {
+            row.setCustomSpacing(hasTitle ? 5 : row.spacing, after: view)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .floatingControlSurface(Capsule(), enabled: true)
+        openButton.accessibilityLabel = selection.accessibilityLabel
+        if showsSurface {
+            spinner.color = accent
+            progress.progressTintColor = accent
+            if let fraction = item.capsuleBarFraction {
+                spinner.stopAnimating()
+                progress.setProgress(Float(fraction), animated: animated && itemID == item.id && !progress.isHidden)
+                progress.isHidden = false
+            } else {
+                progress.isHidden = true
+                spinner.startAnimating()
+            }
+            itemID = item.id
+            openButton.action = open
+            collapseButton.action = collapse
+        } else {
+            let inset: CGFloat = compact ? 10 : 14
+            row.directionalLayoutMargins = .init(top: 8, leading: inset, bottom: 8, trailing: inset)
+            minimumHeight?.constant = compact ? 36 : 40
+            ring.configure(item: item, accent: accent, animated: animated)
+            openButton.action = open
+        }
+    }
+}
+
+private final class DownloadCountLabel: UILabel {
+    var badged = false {
+        didSet {
+            guard oldValue != badged else { return }
+            backgroundColor = badged ? .tertiarySystemFill : .clear
+            clipsToBounds = badged
+            invalidateIntrinsicContentSize()
+        }
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return badged ? CGSize(width: size.width + 10, height: size.height + 4) : size
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = badged ? bounds.height / 2 : 0
+    }
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: badged ? rect.insetBy(dx: 5, dy: 2) : rect)
+    }
+}
+
+private extension NSLayoutConstraint {
+    func withBottomSpacingPriority() {
+        // Hidden arranged subviews get a required zero-width constraint from UIStackView.
+        priority = UILayoutPriority(999)
+        isActive = true
     }
 }

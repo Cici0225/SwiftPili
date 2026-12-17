@@ -1,16 +1,5 @@
 import Foundation
-import SwiftUI
-
-private struct AppSceneIDKey: EnvironmentKey {
-    static let defaultValue: UUID? = nil
-}
-
-extension EnvironmentValues {
-    var appSceneID: UUID? {
-        get { self[AppSceneIDKey.self] }
-        set { self[AppSceneIDKey.self] = newValue }
-    }
-}
+import Observation
 
 @MainActor
 @Observable

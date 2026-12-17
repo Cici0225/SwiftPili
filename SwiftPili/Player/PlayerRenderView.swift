@@ -1,5 +1,4 @@
 import QuartzCore
-import SwiftUI
 import UIKit
 
 enum PlayerPresentationCornerPolicy {
@@ -10,53 +9,33 @@ enum PlayerPresentationCornerPolicy {
     }
 }
 
-struct PlayerRenderView: UIViewRepresentable {
-    let generation: Int
-    let viewController: UIViewController?
-    let surfaceLease: PlayerSurfaceLease
-    let presentationCornerRadius: CGFloat
-
-    func makeUIView(context _: Context) -> PlayerContainerView {
-        PlayerContainerView()
-    }
-
-    func updateUIView(_ container: PlayerContainerView, context _: Context) {
+final class PlayerContainerView: UIView, PlayerRenderAttachment {
+    func bind(generation: Int, surfaceLease: PlayerSurfaceLease, cornerRadius: CGFloat) {
         let player = PlayerViewModel.shared
         guard generation == player.playerGeneration else { return }
-        if player.registerRenderAttachment(container, surfaceLease: surfaceLease) {
-            let attachedGeneration = container.presentationSnapshot.renderGeneration ?? player.playerGeneration
-            container.update(
-                hostedVC: player.backend.renderViewController,
-                generation: attachedGeneration,
-                presentationCornerRadius: presentationCornerRadius
-            )
-            container.syncHostedSurfaceLayoutIfNeeded()
-            if container.window != nil {
-                Task { @MainActor [weak player, weak container] in
-                    guard let player, let container else { return }
-                    player.renderAttachmentDidChange(container)
-                }
+        guard player.registerRenderAttachment(self, surfaceLease: surfaceLease) else {
+            // A late update for a previous lease must not clear a newer binding.
+            if player.renderAttachment !== self {
+                update(hostedVC: nil, generation: -1, presentationCornerRadius: 0)
             }
-        } else {
-            container.update(
-                hostedVC: nil,
-                generation: -1,
-                presentationCornerRadius: 0
-            )
+            return
+        }
+        update(hostedVC: player.backend.renderViewController,
+               generation: attachedGeneration ?? player.playerGeneration,
+               presentationCornerRadius: cornerRadius)
+        syncHostedSurfaceLayoutIfNeeded()
+        guard window != nil else { return }
+        Task { @MainActor [weak self, weak player] in
+            guard let self, let player, player.renderAttachmentSurfaceLease == surfaceLease else { return }
+            player.renderAttachmentDidChange(self)
         }
     }
 
-    static func dismantleUIView(_ container: PlayerContainerView, coordinator _: Void) {
-        PlayerViewModel.shared.unregisterRenderAttachment(container)
-        container.update(
-            hostedVC: nil,
-            generation: -1,
-            presentationCornerRadius: 0
-        )
+    func unbind() {
+        PlayerViewModel.shared.unregisterRenderAttachment(self)
+        update(hostedVC: nil, generation: -1, presentationCornerRadius: 0)
     }
-}
 
-final class PlayerContainerView: UIView, PlayerRenderAttachment {
     private weak var hostedVC: UIViewController?
     private var attachedGeneration: Int?
     private var presentationCornerRadius: CGFloat = 0
@@ -243,53 +222,37 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
     }
 
     func syncHostedSurfaceLayoutIfNeeded() {
+        layoutSurface(layoutContainer: true)
+    }
+
+    private func layoutSurface(layoutContainer: Bool) {
         guard window != nil, bounds.width > 1, bounds.height > 1 else { return }
         embedIfNeeded()
-        if let hostedView = hostedVC?.view, hostedView.superview === self {
-            if hostedView.bounds.size != bounds.size {
-                if UIView.inheritedAnimationDuration == 0 {
-                    UIView.performWithoutAnimation {
-                        CATransaction.begin()
-                        CATransaction.setDisableActions(true)
-                        hostedView.frame = bounds
-                        layoutIfNeeded()
-                        hostedView.layoutIfNeeded()
-                        CATransaction.commit()
-                    }
-                } else {
-                    hostedView.frame = bounds
-                    layoutIfNeeded()
-                    hostedView.layoutIfNeeded()
-                }
-            } else {
-                hostedView.layoutIfNeeded()
+        guard let hostedView = hostedVC?.view, hostedView.superview === self else { return }
+        guard hostedView.bounds.size != bounds.size else {
+            hostedView.layoutIfNeeded()
+            return
+        }
+        func resize() {
+            hostedView.frame = bounds
+            if layoutContainer { layoutIfNeeded() }
+            hostedView.layoutIfNeeded()
+        }
+        if UIView.inheritedAnimationDuration == 0 {
+            UIView.performWithoutAnimation {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                resize()
+                CATransaction.commit()
             }
+        } else {
+            resize()
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if window != nil, bounds.width > 1, bounds.height > 1 {
-            embedIfNeeded()
-            if let hostedView = hostedVC?.view, hostedView.superview === self {
-                if hostedView.bounds.size != bounds.size {
-                    if UIView.inheritedAnimationDuration == 0 {
-                        UIView.performWithoutAnimation {
-                            CATransaction.begin()
-                            CATransaction.setDisableActions(true)
-                            hostedView.frame = bounds
-                            hostedView.layoutIfNeeded()
-                            CATransaction.commit()
-                        }
-                    } else {
-                        hostedView.frame = bounds
-                        hostedView.layoutIfNeeded()
-                    }
-                } else {
-                    hostedView.layoutIfNeeded()
-                }
-            }
-        }
+        layoutSurface(layoutContainer: false)
         PlayerViewModel.shared.noteInlineVideoRect(from: self)
         PlayerViewModel.shared.renderAttachmentDidChange(self)
         logSurfaceIfMoved()
@@ -364,19 +327,6 @@ final class PlayerContainerView: UIView, PlayerRenderAttachment {
             responder = next
         }
         return nil
-    }
-}
-
-struct PlayerInlineSlotProbe: UIViewRepresentable {
-    let cornerRadius: CGFloat
-
-    func makeUIView(context _: Context) -> InlineSlotProbeView {
-        InlineSlotProbeView(cornerRadius: cornerRadius)
-    }
-
-    func updateUIView(_ uiView: InlineSlotProbeView, context _: Context) {
-        uiView.cornerRadius = cornerRadius
-        uiView.scheduleGeometryReport()
     }
 }
 

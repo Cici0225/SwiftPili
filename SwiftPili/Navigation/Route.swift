@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 struct CommentThreadRouteTarget: Hashable, Sendable {
     let oid: Int
@@ -179,6 +180,14 @@ struct NavigationProjection: Equatable, Sendable {
         Array(stack.prefix { RouteColumn.of($0) == .content })
     }
 
+    // Use absolute indices, not lastIndex(of:), when the same video occurs more than once.
+    static func compactOccurrences(from stack: [Route], tab: AppTab) -> [DetailRouteOccurrence] {
+        let row = SidebarDestination.unfolded(tab: tab, stack: stack)?.row
+        return stack.enumerated().map { depth, route in
+            .init(route: route, position: .init(tab: tab, sidebarID: row?.id, depth: depth))
+        }
+    }
+
     static func activeDetailRoute(from stack: [Route]) -> Route? {
         guard let route = stack.last, RouteColumn.of(route) == .detail else {
             return nil
@@ -261,9 +270,105 @@ enum ShellNavigationPolicy {
     static func showsSidebar(isPad: Bool, isRegularWidth: Bool) -> Bool {
         isPad && isRegularWidth
     }
+
+    static func minimizesTabs(idiom: UIUserInterfaceIdiom, width: UIUserInterfaceSizeClass,
+                              verticalBar: Bool) -> Bool {
+        idiom == .phone && width == .compact && !verticalBar
+    }
+}
+
+extension UITraitCollection {
+    var shellUsesVerticalBar: Bool {
+        #if canImport(UIKit, _version: 9127.0.85)
+        if #available(iOS 27.1, *) { return verticalBarEdge != .unspecified }
+        #endif
+        return false
+    }
 }
 
 enum SidebarSelection: Hashable, Sendable {
     case tab(AppTab)
     case row(SidebarDestination)
+}
+
+@MainActor
+enum NativeTabCatalog {
+    static func select(_ target: UITab, on controller: UITabBarController) {
+        // A group otherwise restores its last child when the profile header is tapped.
+        if let group = target as? UITabGroup, group.selectedChild != nil {
+            group.selectedChild = nil
+        }
+        if controller.selectedTab !== target { controller.selectedTab = target }
+    }
+
+    static func make(
+        sidebar: Bool,
+        controller: @escaping (SidebarSelection) -> UIViewController
+    ) -> [UITab] {
+        func root(_ item: AppTab) -> UITab {
+            UITab(
+                title: NSLocalizedString(item.titleKey, comment: ""),
+                image: UIImage(systemName: item.systemImage),
+                identifier: item.sidebarCustomizationID
+            ) { _ in controller(.tab(item)) }
+        }
+
+        var tabs = AppTab.browse.map { root($0) }
+        if sidebar {
+            let children = SidebarDestination.myContent.map { row in
+                let tab = UITab(
+                    title: NSLocalizedString(row.titleKey, comment: ""),
+                    image: UIImage(systemName: row.systemImage),
+                    identifier: row.id
+                ) { _ in controller(.row(row)) }
+                tab.preferredPlacement = .optional
+                return tab
+            }
+            if #available(iOS 26.0, *) {
+                // Every root tab, including a sidebar-only group, needs a controller.
+                let group = UITabGroup(
+                    title: String(localized: "My Content"),
+                    image: UIImage(systemName: AppTab.mine.systemImage),
+                    identifier: AppTab.mine.sidebarCustomizationID,
+                    children: children,
+                    viewControllerProvider: { _ in controller(.tab(.mine)) }
+                )
+                group.sidebarAppearance = .rootSection
+                group.isSidebarDestination = true
+                group.preferredPlacement = .sidebarOnly
+                group.allowsReordering = true
+                tabs.append(group)
+            } else {
+                for child in children { child.preferredPlacement = .sidebarOnly }
+                tabs.append(contentsOf: children)
+                tabs.append(root(.mine))
+            }
+        } else {
+            tabs.append(root(.mine))
+        }
+
+        let search = UISearchTab { _ in controller(.tab(.search)) }
+        // UIKit owns the search identifier; retain the shell's customization key separately.
+        search.userInfo = AppTab.search.sidebarCustomizationID
+        tabs.append(search)
+        return tabs
+    }
+
+    static func selection(for tab: UITab) -> SidebarSelection? {
+        if tab is UISearchTab { return .tab(.search) }
+        if let item = AppTab.allCases.first(where: { $0.sidebarCustomizationID == tab.identifier }) {
+            return .tab(item)
+        }
+        return SidebarDestination.myContent.first { $0.id == tab.identifier }.map(SidebarSelection.row)
+    }
+
+    static func tab(for selection: SidebarSelection, in tabs: [UITab]) -> UITab? {
+        for item in tabs {
+            if self.selection(for: item) == selection { return item }
+            if let group = item as? UITabGroup {
+                if let child = tab(for: selection, in: group.children) { return child }
+            }
+        }
+        return nil
+    }
 }

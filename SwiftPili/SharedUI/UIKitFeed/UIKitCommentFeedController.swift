@@ -35,8 +35,9 @@ final class UIKitCommentFeedViewController: UIViewController,
     }()
 
     let refreshControl = UIRefreshControl()
-    private let prefetchCoordinator = UIKitPrefetchCoordinator()
+    let prefetchCoordinator = UIKitPrefetchCoordinator()
     var dataSource: UICollectionViewDiffableDataSource<CommentFeedSectionKey, CommentFeedCellKey>?
+    var currentSections: [CommentFeedSectionKey] = []
 
     var config = UIKitCommentFeedConfiguration()
     var hostEnvironment = CommentFeedEnvironment()
@@ -87,8 +88,9 @@ final class UIKitCommentFeedViewController: UIViewController,
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if !hasAppliedInitialSnapshot {
-            _ = seedColumnWidthFromCollectionViewIfReady()
+        // Wait for a valid laid-out width before locking the initial snapshot; applying at
+        // zero width leaves cells stuck at estimated heights when real width matches FeedWidth.seed.
+        if !hasAppliedInitialSnapshot, seedColumnWidthFromCollectionViewIfReady() {
             hasAppliedInitialSnapshot = true
             applySnapshot()
         }
@@ -119,6 +121,11 @@ final class UIKitCommentFeedViewController: UIViewController,
             scheduleGeometryReconfigure()
         }
         performPendingScrollIfReady()
+    }
+
+    func updateBottomInset(_ inset: CGFloat) {
+        externalBottomSafeAreaInset = max(0, inset)
+        if isViewLoaded { syncBottomSafeAreaIfNeeded() }
     }
 
     func tearDown() {
@@ -161,10 +168,7 @@ final class UIKitCommentFeedViewController: UIViewController,
         collectionView.showsVerticalScrollIndicator = newConfig.showsScrollIndicators
         collectionView.keyboardDismissMode = newConfig.keyboardDismissMode
 
-        if abs(externalBottomSafeAreaInset - newBottomInset) > 0.5 {
-            externalBottomSafeAreaInset = newBottomInset
-            if isViewLoaded { syncBottomSafeAreaIfNeeded() }
-        }
+        updateBottomInset(newBottomInset)
         if isViewLoaded { syncRefreshControlAttachment() }
 
         rebuildCaches(from: newConfig)
@@ -187,12 +191,19 @@ final class UIKitCommentFeedViewController: UIViewController,
             }
         }
         let reconfigures = computeReconfigureKeys(diffInput)
+        let reloads = Set(reconfigures.filter { key in
+            switch key {
+            case .header(let id): return (diffInput.oldHeaderByID[id]?.comment != nil) != (headerByID[id]?.comment != nil)
+            case .item(let id): return (diffInput.oldItemByID[id]?.comment != nil) != (itemByID[id]?.comment != nil)
+            case .footer, .skeleton: return false
+            }
+        })
         let resetsScroll = shouldResetScrollToTop(
             oldIDs: diffInput.oldOrderedIDs,
             newIDs: orderedItemIDs,
             skeletonCount: newConfig.skeletonCount
         )
-        applySnapshot(reconfigureKeys: reconfigures, resetScrollToTop: resetsScroll)
+        applySnapshot(reconfigureKeys: reconfigures, reloadKeys: reloads, resetScrollToTop: resetsScroll)
         schedulePendingScrollIfNeeded()
     }
 
@@ -288,9 +299,12 @@ private extension UIKitCommentFeedViewController {
     }
 
     func applyEnvironmentTraits(_ snapshot: CommentFeedEnvironmentSnapshot) {
-        let style: UIUserInterfaceStyle = snapshot.colorScheme == .dark ? .dark : .light
-        if overrideUserInterfaceStyle != style {
-            overrideUserInterfaceStyle = style
+        if overrideUserInterfaceStyle != snapshot.colorScheme {
+            overrideUserInterfaceStyle = snapshot.colorScheme
+        }
+        if !traitOverrides.contains(UITraitPreferredContentSizeCategory.self)
+            || traitOverrides.preferredContentSizeCategory != snapshot.dynamicTypeSize {
+            traitOverrides.preferredContentSizeCategory = snapshot.dynamicTypeSize
         }
     }
 
@@ -307,8 +321,9 @@ private extension UIKitCommentFeedViewController {
 
     func syncBottomSafeAreaIfNeeded() {
         let targetInset = config.ignoresBottomSafeArea ? externalBottomSafeAreaInset : 0
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, targetInset - naturalBottom)
+        let desiredAdditional = CollectionBottomInset.additional(
+            required: targetInset, safeArea: view.safeAreaInsets.bottom, applied: additionalSafeAreaInsets.bottom
+        )
         guard abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 else { return }
         if hasAppliedInitialSnapshot, view.window != nil {
             additionalSafeAreaInsets.bottom = desiredAdditional
@@ -450,7 +465,19 @@ private extension UIKitCommentFeedViewController {
             contentWidth: currentColumnWidth > 1
                 ? max(1, currentColumnWidth - item.prefetchAvatarPointSize - (item.prefetchAvatarPointSize == 30 ? 10 : 12))
                 : CommentMediaMetrics.maxWidth,
-            scale: max(1, traitCollection.displayScale)
+            scale: UIKitCoverPipeline.resolvedDisplayScale(for: view)
         )
+    }
+}
+
+extension UIKitCommentFeedViewController {
+    func warmInitialPrefetchIfNeeded() {
+        guard let itemsSection = currentSections.firstIndex(of: .items),
+              !orderedItemIDs.isEmpty else { return }
+        let limit = min(12, orderedItemIDs.count)
+        let indexPaths = (0 ..< limit).map { IndexPath(item: $0, section: itemsSection) }
+        prefetchCoordinator.prefetch(at: indexPaths) { [weak self] indexPath in
+            self?.prefetchRequests(for: indexPath) ?? []
+        }
     }
 }

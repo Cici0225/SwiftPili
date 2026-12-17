@@ -1,293 +1,356 @@
-import PhotosUI
-import SwiftUI
+import ImageIO
 import UIKit
 
-struct ChatComposerView: View {
-    private static let maxStagedPhotos = 9
+struct ChatPhoto: Sendable {
+    let id = UUID()
+    let preview: UIImage
+    let jpegData: Data
+    let width: Int
+    let height: Int
 
-    private struct StagedPhoto: Identifiable, Sendable {
-        let id = UUID()
-        let preview: UIImage
-        let jpegData: Data
-        let width: Int
-        let height: Int
+    nonisolated static func prepare(_ data: Data) throws -> Self {
+        try autoreleasepool {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+                throw CommentUploadImage.PreparationError.unreadable
+            }
+            func thumbnail(_ limit: Int) throws -> CGImage {
+                try Task.checkCancellation()
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: limit,
+                    kCGImageSourceShouldCacheImmediately: true,
+                ]
+                guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                    throw CommentUploadImage.PreparationError.unreadable
+                }
+                return image
+            }
+            let image = try thumbnail(1600)
+            guard let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.85) else {
+                throw CommentUploadImage.PreparationError.unreadable
+            }
+            return Self(preview: UIImage(cgImage: try thumbnail(136)), jpegData: jpeg,
+                        width: image.width, height: image.height)
+        }
     }
+}
 
-    let sendMessage: @MainActor (String) async throws -> Void
+@MainActor
+final class ChatComposerView: UIView, UITextViewDelegate {
+    var sendMessage: (@MainActor (String) async throws -> Void)?
     var sendImage: (@MainActor (Data, Int, Int) async throws -> Void)?
-    @State private var draft = ""
-    @State private var submission = CommentComposerSubmission()
-    @State private var pickedPhotos: [PhotosPickerItem] = []
-    @State private var stagedPhotos: [StagedPhoto] = []
-    @State private var isPreparingPhotos = false
-    @State private var sendError: String?
-    @FocusState private var isFieldFocused: Bool
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    private var remainingPhotoSlots: Int {
-        max(0, Self.maxStagedPhotos - stagedPhotos.count)
+    var onPick: ((Int) -> Void)?
+    var onFailure: ((String) -> Void)?
+    var isAuthenticated = false {
+        didSet { if oldValue != isAuthenticated { refresh() } }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !stagedPhotos.isEmpty {
-                stagedPhotoStrip
-            }
+    let editor = UITextView()
+    private let placeholder = UILabel()
+    private let surface = UIVisualEffectView()
+    private let addButton = UIButton(type: .system)
+    private let sendButton = UIButton(type: .system)
+    private let strip = UIScrollView()
+    private let thumbnails = UIStackView()
+    private lazy var barHeight = surface.heightAnchor.constraint(equalToConstant: UnifiedComposerMetrics.barMinHeight)
+    private var lastWidth: CGFloat = 0
+    private var reducedTransparency: Bool?
+    private var submission = CommentComposerSubmission()
+    private var sending: Task<Void, Never>?
+    private var preparing: Task<Void, Never>?
+    private(set) var photos: [ChatPhoto] = []
 
-            HStack(alignment: .bottom, spacing: AppSpacing.xs) {
-                HStack(spacing: AppSpacing.s) {
-                    if sendImage != nil {
-                        let preparing = isPreparingPhotos
-                        let hasStaged = !stagedPhotos.isEmpty
-                        let accentColor = Color.biliAccent
-                        PhotosPicker(
-                            selection: $pickedPhotos,
-                            maxSelectionCount: max(1, remainingPhotoSlots),
-                            matching: .images,
-                            photoLibrary: .shared()
-                        ) {
-                            if preparing {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .frame(width: 24, height: 24)
-                            } else {
-                                Image(systemName: hasStaged ? "photo.fill" : "photo")
-                                    .font(.callout)
-                                    .foregroundStyle(hasStaged ? accentColor : Color.secondary)
-                                    .frame(width: 24, height: 24)
-                            }
-                        }
-                        .disabled(isPreparingPhotos || submission.isSending || remainingPhotoSlots == 0)
-                        .accessibilityLabel(Text("Add Photo"))
-                    } else {
-                        Image(systemName: "bubble.left")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
+    struct Draft {
+        let text: String
+        let selection: NSRange
+        let photos: [ChatPhoto]
+    }
 
-                    TextField("Message...", text: draftBinding, axis: .vertical)
-                        .lineLimit(1 ... 4)
-                        .appFont(.messageBody)
-                        .focused($isFieldFocused)
+    var draft: Draft? {
+        guard isAuthenticated, !submission.isSending, !editor.text.isEmpty || !photos.isEmpty else { return nil }
+        return Draft(text: editor.text, selection: editor.selectedRange, photos: photos)
+    }
+
+    func restore(_ draft: Draft) {
+        guard isAuthenticated, editor.text.isEmpty, photos.isEmpty, preparing == nil, !submission.isSending else { return }
+        editor.text = draft.text
+        editor.selectedRange = draft.selection
+        for photo in draft.photos { append(photo) }
+        textViewDidChange(editor)
+    }
+
+    var slots: Int { max(0, 9 - photos.count) }
+    private var text: String { editor.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var canSend: Bool {
+        isAuthenticated && !submission.isSending && preparing == nil && (!text.isEmpty || !photos.isEmpty)
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let stack = UIStackView(arrangedSubviews: [strip, surface])
+        stack.axis = .vertical
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        strip.isHidden = true
+        strip.showsHorizontalScrollIndicator = false
+        thumbnails.spacing = 10
+        thumbnails.translatesAutoresizingMaskIntoConstraints = false
+        strip.addSubview(thumbnails)
+        let stripHeight = strip.heightAnchor.constraint(equalToConstant: 72)
+        stripHeight.priority = UILayoutPriority(999)
+
+        editor.delegate = self
+        editor.backgroundColor = .clear
+        editor.isScrollEnabled = false
+        editor.textContainerInset = .zero
+        editor.textContainer.lineFragmentPadding = 0
+        editor.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        editor.accessibilityLabel = String(localized: "Message...")
+        placeholder.text = editor.accessibilityLabel
+        placeholder.textColor = .placeholderText
+        placeholder.isAccessibilityElement = false
+        placeholder.isUserInteractionEnabled = false
+        placeholder.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addButton.accessibilityLabel = String(localized: "Add Photo")
+        sendButton.accessibilityLabel = String(localized: "Send")
+        addButton.addAction(UIAction { [weak self] _ in
+            guard let self, addButton.isEnabled else { return }
+            onPick?(slots)
+        }, for: .touchUpInside)
+        sendButton.addAction(UIAction { [weak self] _ in self?.send() }, for: .touchUpInside)
+        let bar = surface.contentView
+        for child in [editor, placeholder, addButton, sendButton] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            bar.addSubview(child)
+        }
+        let hit = UnifiedComposerMetrics.hitTargetSize
+        let padding = UnifiedComposerMetrics.fieldVerticalPadding
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stripHeight,
+            thumbnails.leadingAnchor.constraint(equalTo: strip.contentLayoutGuide.leadingAnchor),
+            thumbnails.trailingAnchor.constraint(equalTo: strip.contentLayoutGuide.trailingAnchor),
+            thumbnails.topAnchor.constraint(equalTo: strip.contentLayoutGuide.topAnchor),
+            thumbnails.bottomAnchor.constraint(equalTo: strip.contentLayoutGuide.bottomAnchor),
+            thumbnails.heightAnchor.constraint(equalTo: strip.frameLayoutGuide.heightAnchor),
+            barHeight,
+            addButton.widthAnchor.constraint(equalToConstant: hit),
+            addButton.heightAnchor.constraint(equalToConstant: hit),
+            addButton.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 2),
+            addButton.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -1),
+            sendButton.widthAnchor.constraint(equalToConstant: hit),
+            sendButton.heightAnchor.constraint(equalToConstant: hit),
+            sendButton.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -1),
+            sendButton.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -1),
+            editor.leadingAnchor.constraint(equalTo: addButton.trailingAnchor),
+            editor.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -4),
+            editor.topAnchor.constraint(equalTo: bar.topAnchor, constant: padding),
+            editor.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -padding),
+            placeholder.leadingAnchor.constraint(equalTo: editor.leadingAnchor),
+            placeholder.trailingAnchor.constraint(lessThanOrEqualTo: editor.trailingAnchor),
+            placeholder.centerYAnchor.constraint(equalTo: editor.centerYAnchor),
+        ])
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: ChatComposerView, _) in
+            self.updateFont()
+        }
+        updateFont()
+        refresh()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applySurface(reduceTransparency: Bool) {
+        guard reducedTransparency != reduceTransparency else { return }
+        reducedTransparency = reduceTransparency
+        let radius = UnifiedComposerMetrics.collapsedCornerRadius
+        surface.layer.cornerRadius = radius
+        surface.layer.cornerCurve = .continuous
+        surface.clipsToBounds = true
+        surface.backgroundColor = reduceTransparency ? .secondarySystemBackground : .clear
+        if reduceTransparency {
+            surface.effect = nil
+        } else if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = true
+            surface.clipsToBounds = false
+            surface.cornerConfiguration = .corners(radius: .fixed(radius))
+            surface.effect = glass
+        } else {
+            surface.effect = UIBlurEffect(style: .systemMaterial)
+        }
+    }
+
+    private func updateFont() {
+        editor.font = UIKitFeedFont.font(for: .messageBody, traitCollection: traitCollection)
+        placeholder.font = editor.font
+        resizeEditor()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if editor.bounds.width != lastWidth { resizeEditor() }
+    }
+
+    private func resizeEditor() {
+        lastWidth = editor.bounds.width
+        let line = ceil(editor.font?.lineHeight ?? 20)
+        let minimum = UnifiedComposerMetrics.barMinHeight - 2 * UnifiedComposerMetrics.fieldVerticalPadding
+        let size = CGSize(width: lastWidth, height: .greatestFiniteMagnitude)
+        let fit = lastWidth > 0 ? ceil(editor.sizeThatFits(size).height) : line
+        let height = max(minimum, line, min(fit, line * 4))
+        barHeight.constant = height + 2 * UnifiedComposerMetrics.fieldVerticalPadding
+        editor.isScrollEnabled = fit > height
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        submission.draftDidChange()
+        placeholder.isHidden = !editor.text.isEmpty
+        resizeEditor()
+        sendButton.isEnabled = canSend
+        sendButton.tintColor = canSend || submission.isSending ? .biliAccent : .tertiaryLabel
+    }
+
+    private func refresh() {
+        // End the active text-input session before changing editability or
+        // clearing its selection on sign-out and teardown.
+        if !isAuthenticated && editor.isFirstResponder { editor.resignFirstResponder() }
+        if editor.isEditable != isAuthenticated { editor.isEditable = isAuthenticated }
+        placeholder.isHidden = !editor.text.isEmpty
+        thumbnails.isUserInteractionEnabled = !submission.isSending
+        addButton.isEnabled = isAuthenticated && !submission.isSending && preparing == nil && slots > 0
+        var add = UIButton.Configuration.plain()
+        add.showsActivityIndicator = preparing != nil
+        add.image = UIImage(systemName: photos.isEmpty ? "photo" : "photo.fill")
+        addButton.configuration = add
+        addButton.tintColor = photos.isEmpty ? .secondaryLabel : .biliAccent
+        var send = UIButton.Configuration.plain()
+        send.contentInsets = .zero
+        send.showsActivityIndicator = submission.isSending
+        send.image = UIImage(systemName: "arrow.up.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 30))
+        sendButton.configuration = send
+        sendButton.isEnabled = canSend
+        sendButton.tintColor = canSend || submission.isSending ? .biliAccent : .tertiaryLabel
+    }
+
+    @discardableResult
+    func stage(_ providers: [CommentUploadImage.SendableProvider]) -> Task<Void, Never>? {
+        guard isAuthenticated, !submission.isSending, preparing == nil, !providers.isEmpty, slots > 0 else { return nil }
+        let selection = providers.prefix(slots)
+        preparing = Task { [weak self] in
+            for provider in selection {
+                guard !Task.isCancelled else { return }
+                do {
+                    let data = try await CommentUploadImage.read(provider)
+                    try Task.checkCancellation()
+                    let work = Task.detached(priority: .userInitiated) { try ChatPhoto.prepare(data) }
+                    let photo = try await withTaskCancellationHandler {
+                        try await work.value
+                    } onCancel: { work.cancel() }
+                    try Task.checkCancellation()
+                    self?.append(photo)
+                } catch {
+                    self?.report(error)
                 }
-                .padding(.leading, UnifiedComposerMetrics.fieldHorizontalPadding)
-                .padding(.vertical, UnifiedComposerMetrics.fieldVerticalPadding)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                FloatingComposerSendButton(
-                    canSend: canSend,
-                    isBusy: submission.isSending,
-                    isSendingWithoutCancel: true,
-                    onSend: send
-                )
-                .padding(.trailing, 1)
-                .padding(.vertical, 1)
             }
-            .frame(minHeight: UnifiedComposerMetrics.barMinHeight)
-            .floatingGlassInputSurface(
-                in: Capsule(),
-                interactive: true,
-                reduceTransparency: reduceTransparency
-            )
+            guard !Task.isCancelled else { return }
+            self?.preparing = nil
+            self?.refresh()
         }
-        .padding(.horizontal, AppSpacing.l)
-        .padding(.top, 6)
-        .padding(.bottom, UnifiedComposerMetrics.restingBottomPadding)
-        .frame(maxWidth: ReadableWidth.feed)
-        .frame(maxWidth: .infinity)
-        .onChange(of: pickedPhotos) { _, newItems in
-            guard !newItems.isEmpty else { return }
-            let itemsToLoad = newItems
-            pickedPhotos = []
-            Task { await stagePickedPhotos(itemsToLoad) }
-        }
-        .alert(
-            "Send failed",
-            isPresented: Binding(
-                get: { sendError != nil },
-                set: { if !$0 { sendError = nil } }
-            ),
-            presenting: sendError
-        ) { _ in
-            Button("OK", role: .cancel) { sendError = nil }
-        } message: { message in
-            Text(message)
-        }
+        refresh()
+        return preparing
     }
 
-    private var stagedPhotoStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                ForEach(stagedPhotos) { photo in
-                    ZStack(alignment: .topTrailing) {
-                        Image(uiImage: photo.preview)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 68, height: 68)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: AppStroke.hairlineWidth)
-                            }
+    private func append(_ photo: ChatPhoto) {
+        photos.append(photo)
+        let tile = UIButton(type: .custom)
+        tile.accessibilityLabel = String(localized: "Remove Photo")
+        tile.setBackgroundImage(photo.preview, for: .normal)
+        tile.layer.cornerRadius = AppRadius.thumbnail
+        tile.clipsToBounds = true
+        tile.contentHorizontalAlignment = .trailing
+        tile.contentVerticalAlignment = .top
+        let symbol = UIImage.SymbolConfiguration(paletteColors: [.white, .black.withAlphaComponent(0.68)])
+        tile.setImage(UIImage(systemName: "xmark.circle.fill", withConfiguration: symbol), for: .normal)
+        tile.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        tile.addAction(UIAction { [weak self, id = photo.id] _ in
+            guard let self, !submission.isSending else { return }
+            remove(id)
+        }, for: .touchUpInside)
+        thumbnails.addArrangedSubview(tile)
+        strip.isHidden = false
+        refresh()
+    }
 
-                        Button {
-                            withAnimation(.snappy(duration: 0.18)) {
-                                stagedPhotos.removeAll { $0.id == photo.id }
-                            }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 18))
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(.white, Color.black.opacity(0.68))
-                                .padding(3)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(submission.isSending)
-                        .accessibilityLabel(Text("Remove Photo"))
-                    }
-                    .padding(.top, 2)
+    private func remove(_ id: UUID) {
+        guard let index = photos.firstIndex(where: { $0.id == id }) else { return }
+        photos.remove(at: index)
+        thumbnails.arrangedSubviews[index].removeFromSuperview()
+        strip.isHidden = photos.isEmpty
+        refresh()
+    }
+
+    @discardableResult
+    func send() -> Task<Void, Never>? {
+        guard canSend, let sendMessage, let sendImage, let attempt = submission.begin() else { return nil }
+        let draft = text
+        let batch = photos
+        refresh()
+        sending = Task { [weak self] in
+            defer {
+                if let self, submission.finish(attempt) {
+                    sending = nil
+                    refresh()
                 }
             }
-            .padding(.horizontal, 4)
-        }
-        .scrollIndicators(.hidden)
-    }
-
-    private var canSend: Bool {
-        !submission.isSending
-            && !isPreparingPhotos
-            && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !stagedPhotos.isEmpty)
-    }
-
-    private var draftBinding: Binding<String> {
-        Binding(get: { draft }, set: { value in
-            submission.draftDidChange()
-            sendError = nil
-            draft = value
-        })
-    }
-
-    private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let photosToSend = stagedPhotos
-        guard !text.isEmpty || !photosToSend.isEmpty,
-              let attempt = submission.begin() else { return }
-        sendError = nil
-        Task { await performSend(text: text, photos: photosToSend, attempt: attempt) }
-    }
-
-    private func performSend(
-        text: String,
-        photos: [StagedPhoto],
-        attempt: CommentComposerSubmission.Attempt
-    ) async {
-        defer { submission.finish(attempt) }
-        do {
-            if !text.isEmpty {
-                try await sendMessage(text)
-                if submission.canApply(attempt) {
-                    draftBinding.wrappedValue = ""
-                }
-            }
-            if !photos.isEmpty, let sendImage {
-                for photo in photos {
-                    try await sendImage(photo.jpegData, photo.width, photo.height)
-                    stagedPhotos.removeAll { $0.id == photo.id }
-                }
-            }
-        } catch {
-            let nsError = error as NSError
-            guard !Task.isCancelled,
-                  !(error is CancellationError),
-                  (error as? BiliError)?.isCancellation != true,
-                  !(nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) else { return }
-            sendError = error.localizedDescription
-        }
-    }
-
-    private func stagePickedPhotos(_ items: [PhotosPickerItem]) async {
-        guard sendImage != nil else { return }
-        isPreparingPhotos = true
-        defer { isPreparingPhotos = false }
-        let slots = remainingPhotoSlots
-        guard slots > 0 else { return }
-        var loaded: [StagedPhoto] = []
-        for item in items.prefix(slots) {
             do {
-                guard let rawData = try await item.loadTransferable(type: Data.self) else { continue }
                 try Task.checkCancellation()
-                let prepareTask = Task.detached(priority: .userInitiated) {
-                    Self.prepareStagedPhoto(from: rawData)
+                if !draft.isEmpty {
+                    try await sendMessage(draft)
+                    try Task.checkCancellation()
+                    if let self, submission.canApply(attempt) {
+                        editor.text = ""
+                        textViewDidChange(editor)
+                    }
                 }
-                let prepared = await withTaskCancellationHandler {
-                    await prepareTask.value
-                } onCancel: {
-                    prepareTask.cancel()
-                }
-                try Task.checkCancellation()
-                if let prepared {
-                    loaded.append(prepared)
+                // Commit each successful part separately so retries never replay its predecessors.
+                for photo in batch {
+                    try Task.checkCancellation()
+                    try await sendImage(photo.jpegData, photo.width, photo.height)
+                    try Task.checkCancellation()
+                    self?.remove(photo.id)
                 }
             } catch {
-                guard !Task.isCancelled, !(error is CancellationError) else { return }
-                sendError = error.localizedDescription
+                self?.report(error)
             }
         }
-        if !loaded.isEmpty {
-            withAnimation(.snappy(duration: 0.2)) {
-                stagedPhotos.append(contentsOf: loaded.prefix(remainingPhotoSlots))
-            }
-        }
+        return sending
     }
 
-    private nonisolated static func prepareStagedPhoto(from rawData: Data) -> StagedPhoto? {
-        autoreleasepool {
-            guard !Task.isCancelled, let image = UIImage(data: rawData) else { return nil }
-            let maxSide: CGFloat = 1600
-            let pxW = image.size.width * image.scale
-            let pxH = image.size.height * image.scale
-            let longest = max(pxW, pxH)
-            let output: UIImage
-            if longest > maxSide, longest > 0 {
-                let ratio = maxSide / longest
-                let size = CGSize(
-                    width: max(1, (pxW * ratio).rounded()),
-                    height: max(1, (pxH * ratio).rounded())
-                )
-                let format = UIGraphicsImageRendererFormat()
-                format.scale = 1
-                output = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-                    image.draw(in: CGRect(origin: .zero, size: size))
-                }
-            } else {
-                output = image
-            }
-            guard !Task.isCancelled, let jpeg = output.jpegData(compressionQuality: 0.85) else { return nil }
-            let width = max(1, Int((output.size.width * output.scale).rounded()))
-            let height = max(1, Int((output.size.height * output.scale).rounded()))
+    private func report(_ error: Error) {
+        guard !Task.isCancelled, !(error is CancellationError), (error as? BiliError)?.isCancellation != true,
+              (error as? URLError)?.code != .cancelled else { return }
+        onFailure?(error.localizedDescription)
+    }
 
-            let previewMaxSide: CGFloat = 136
-            let outW = output.size.width * output.scale
-            let outH = output.size.height * output.scale
-            let outLongest = max(outW, outH)
-            let preview: UIImage
-            if outLongest > previewMaxSide, outLongest > 0 {
-                let previewRatio = previewMaxSide / outLongest
-                let previewSize = CGSize(
-                    width: max(1, (outW * previewRatio).rounded()),
-                    height: max(1, (outH * previewRatio).rounded())
-                )
-                let previewFormat = UIGraphicsImageRendererFormat()
-                previewFormat.scale = 1
-                preview = UIGraphicsImageRenderer(size: previewSize, format: previewFormat).image { _ in
-                    output.draw(in: CGRect(origin: .zero, size: previewSize))
-                }
-            } else {
-                preview = output
-            }
-            guard !Task.isCancelled else { return nil }
-            return StagedPhoto(preview: preview, jpegData: jpeg, width: width, height: height)
-        }
+    func reset() {
+        isAuthenticated = false
+        preparing?.cancel()
+        preparing = nil
+        sending?.cancel()
+        sending = nil
+        submission = CommentComposerSubmission()
+        editor.text = ""
+        editor.undoManager?.removeAllActions(withTarget: editor)
+        photos.removeAll()
+        thumbnails.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        strip.isHidden = true
+        resizeEditor()
+        refresh()
     }
 }

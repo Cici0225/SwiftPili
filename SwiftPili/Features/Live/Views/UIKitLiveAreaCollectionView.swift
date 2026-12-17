@@ -1,5 +1,4 @@
 import Kingfisher
-import SwiftUI
 import UIKit
 
 private func liveAreaFont(
@@ -125,86 +124,6 @@ struct UIKitLiveAreaGridItem: Equatable {
     let isSelected: Bool
 }
 
-struct UIKitLiveAreaGridCollectionView: View {
-    let parentID: Int
-    let parentName: String
-    let isAllSelected: Bool
-    let items: [UIKitLiveAreaGridItem]
-    let isRegularWidth: Bool
-    let isAccessibilitySize: Bool
-    let onSelectAll: () -> Void
-    let onSelectArea: (UIKitLiveAreaGridItem) -> Void
-
-    @State private var bottomSafeAreaInset: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateBottomInset(proxy.safeAreaInsets.bottom) }
-                    .onChange(of: proxy.safeAreaInsets.bottom) { _, inset in
-                        updateBottomInset(inset)
-                    }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            LiveAreaGridRepresentable(
-                parentID: parentID,
-                parentName: parentName,
-                isAllSelected: isAllSelected,
-                items: items,
-                isRegularWidth: isRegularWidth,
-                isAccessibilitySize: isAccessibilitySize,
-                bottomSafeAreaInset: bottomSafeAreaInset,
-                onSelectAll: onSelectAll,
-                onSelectArea: onSelectArea
-            )
-            .ignoresSafeArea(.container, edges: .bottom)
-        }
-    }
-
-    private func updateBottomInset(_ inset: CGFloat) {
-        let clamped = max(0, inset)
-        if abs(bottomSafeAreaInset - clamped) > 0.5 {
-            bottomSafeAreaInset = clamped
-        }
-    }
-}
-
-private struct LiveAreaGridRepresentable: UIViewControllerRepresentable {
-    let parentID: Int
-    let parentName: String
-    let isAllSelected: Bool
-    let items: [UIKitLiveAreaGridItem]
-    let isRegularWidth: Bool
-    let isAccessibilitySize: Bool
-    let bottomSafeAreaInset: CGFloat
-    let onSelectAll: () -> Void
-    let onSelectArea: (UIKitLiveAreaGridItem) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeUIViewController(context: Context) -> LiveAreaGridViewController {
-        LiveAreaGridViewController()
-    }
-
-    func updateUIViewController(_ controller: LiveAreaGridViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            parentID: parentID,
-            parentName: parentName,
-            isAllSelected: isAllSelected,
-            items: items,
-            isRegularWidth: isRegularWidth,
-            isAccessibilitySize: isAccessibilitySize,
-            bottomSafeAreaInset: bottomSafeAreaInset,
-            onSelectAll: onSelectAll,
-            onSelectArea: onSelectArea
-        )
-    }
-}
-
 @MainActor
 final class LiveAreaGridViewController: UIViewController,
     UICollectionViewDataSource, UICollectionViewDelegate
@@ -220,7 +139,7 @@ final class LiveAreaGridViewController: UIViewController,
     private var onSelectAll: (() -> Void)?
     private var onSelectArea: ((UIKitLiveAreaGridItem) -> Void)?
     private var lastLayoutWidth: CGFloat = 0
-    private var desiredBottomSafeAreaInset: CGFloat = 0
+    private var division: CGRect?
     private var failedIconKeys: Set<String> = []
 
     private var sectionUsesPillMode: Bool {
@@ -232,6 +151,7 @@ final class LiveAreaGridViewController: UIViewController,
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.trackDivisionLayout()
         view.backgroundColor = .clear
 
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
@@ -271,27 +191,14 @@ final class LiveAreaGridViewController: UIViewController,
         }
     }
 
-    override func viewSafeAreaInsetsDidChange() {
-        super.viewSafeAreaInsetsDidChange()
-        syncAdditionalSafeAreaInsets()
-    }
-
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        syncAdditionalSafeAreaInsets()
         let width = view.bounds.width
-        if width > 0, abs(width - lastLayoutWidth) > 1 {
+        let next = view.activeVerticalDivision
+        if width > 0, abs(width - lastLayoutWidth) > 1 || next != division {
+            division = next
             lastLayoutWidth = width
             collectionView.collectionViewLayout.invalidateLayout()
-        }
-    }
-
-    private func syncAdditionalSafeAreaInsets() {
-        guard isViewLoaded else { return }
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, desiredBottomSafeAreaInset - naturalBottom)
-        if abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 {
-            additionalSafeAreaInsets.bottom = desiredAdditional
         }
     }
 
@@ -302,11 +209,9 @@ final class LiveAreaGridViewController: UIViewController,
         items: [UIKitLiveAreaGridItem],
         isRegularWidth: Bool,
         isAccessibilitySize: Bool,
-        bottomSafeAreaInset: CGFloat,
         onSelectAll: @escaping () -> Void,
         onSelectArea: @escaping (UIKitLiveAreaGridItem) -> Void
     ) {
-        self.desiredBottomSafeAreaInset = max(0, bottomSafeAreaInset)
         self.onSelectAll = onSelectAll
         self.onSelectArea = onSelectArea
 
@@ -326,7 +231,6 @@ final class LiveAreaGridViewController: UIViewController,
         self.isAccessibilitySize = isAccessibilitySize
 
         guard isViewLoaded else { return }
-        syncAdditionalSafeAreaInsets()
 
         if layoutChanged {
             collectionView.setCollectionViewLayout(makeLayout(), animated: false)
@@ -356,7 +260,32 @@ final class LiveAreaGridViewController: UIViewController,
         UICollectionViewCompositionalLayout { [weak self] _, environment in
             guard let self else { return nil }
             let horizontalInset: CGFloat = self.isRegularWidth ? AppSpacing.xl : AppSpacing.l
-            let verticalInset: CGFloat = self.isRegularWidth ? AppSpacing.xl : AppSpacing.l
+            let verticalInset = UIKitFeedLayoutMetrics.bottomInset
+            let spacing: CGFloat = self.isRegularWidth ? AppSpacing.m : 10
+            let minimumWidth: CGFloat = self.isRegularWidth ? 148 : 100
+            let availableWidth = max(1, environment.container.effectiveContentSize.width - horizontalInset * 2)
+            let rtl = environment.traitCollection.layoutDirection == .rightToLeft
+            var leadingInset = horizontalInset
+            var trailingInset = horizontalInset
+            var widths = [availableWidth]
+            var gutter: CGFloat = 0
+            if let division = self.division {
+                let safe = self.view.safeAreaLayoutGuide.layoutFrame
+                let left = division.minX - safe.minX - horizontalInset - spacing / 2
+                let right = safe.maxX - division.maxX - horizontalInset - spacing / 2
+                let first = rtl ? right : left
+                let second = rtl ? left : right
+                if !self.isAccessibilitySize, min(first, second) >= minimumWidth {
+                    widths = [first, second]
+                    gutter = division.width + spacing
+                } else if max(first, second) >= minimumWidth {
+                    // Keep large text and the entire row tap target together on the wider side.
+                    let usable = max(first, second)
+                    if first < second { leadingInset += availableWidth - usable }
+                    else { trailingInset += availableWidth - usable }
+                    widths = [usable]
+                }
+            }
 
             let headerSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0),
@@ -378,19 +307,26 @@ final class LiveAreaGridViewController: UIViewController,
                 let section = NSCollectionLayoutSection(group: group)
                 section.interGroupSpacing = 0
                 section.contentInsets = NSDirectionalEdgeInsets(
-                    top: AppSpacing.l,
-                    leading: horizontalInset,
+                    top: UIKitFeedLayoutMetrics.subBarTopInset,
+                    leading: leadingInset,
                     bottom: verticalInset,
-                    trailing: horizontalInset
+                    trailing: trailingInset
                 )
                 section.boundarySupplementaryItems = [headerItem]
                 return section
             }
 
-            let spacing: CGFloat = self.isRegularWidth ? AppSpacing.m : 10
-            let minimumWidth: CGFloat = self.isRegularWidth ? 148 : 100
-            let availableWidth = max(environment.container.effectiveContentSize.width - horizontalInset * 2, minimumWidth)
-            let columns = max(1, Int(floor((availableWidth + spacing) / (minimumWidth + spacing))))
+            // The parent selector already occupies part of the window. Size each tile
+            // from its local pane and keep all items in one group with a shared height.
+            var tiles: [(width: CGFloat, gap: CGFloat)] = []
+            for (index, width) in widths.enumerated() {
+                let columns = max(1, Int(floor((width + spacing) / (minimumWidth + spacing))))
+                let tile = FeedColumnPolicy.columnWidth(availableWidth: width, count: columns, spacing: spacing)
+                for column in 0..<columns {
+                    let gap = column + 1 < columns ? spacing : (index == 0 ? gutter : 0)
+                    tiles.append((tile, gap))
+                }
+            }
 
             let rowHeight: CGFloat
             if self.sectionUsesPillMode {
@@ -402,7 +338,7 @@ final class LiveAreaGridViewController: UIViewController,
                     weight: .semibold,
                     traitCollection: environment.traitCollection
                 )
-                let tileWidth = max(1, (availableWidth - spacing * CGFloat(columns - 1)) / CGFloat(columns))
+                let tileWidth = tiles.map { $0.width }.min() ?? minimumWidth
                 let textWidth = max(1, tileWidth - AppSpacing.m * 2)
                 let singleLineHeight = ceil(titleFont.lineHeight)
                 let maxTwoLineHeight = ceil(titleFont.lineHeight * 2)
@@ -423,29 +359,26 @@ final class LiveAreaGridViewController: UIViewController,
                 rowHeight = max(minTileHeight, ceil(44 + AppSpacing.s + maxTitleHeight + AppSpacing.m * 2))
             }
 
-            let itemSize = NSCollectionLayoutSize(
-                widthDimension: .fractionalWidth(1.0 / CGFloat(columns)),
-                heightDimension: .fractionalHeight(1.0)
-            )
-            let item = NSCollectionLayoutItem(layoutSize: itemSize)
+            let items = tiles.map { tile in
+                let item = NSCollectionLayoutItem(layoutSize: .init(
+                    widthDimension: .absolute(tile.width), heightDimension: .fractionalHeight(1)
+                ))
+                item.edgeSpacing = .init(leading: nil, top: nil, trailing: .fixed(tile.gap), bottom: nil)
+                return item
+            }
             let groupSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0),
                 heightDimension: .absolute(rowHeight)
             )
-            let group = NSCollectionLayoutGroup.horizontal(
-                layoutSize: groupSize,
-                repeatingSubitem: item,
-                count: columns
-            )
-            group.interItemSpacing = .fixed(spacing)
+            let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: items)
 
             let section = NSCollectionLayoutSection(group: group)
             section.interGroupSpacing = spacing
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: AppSpacing.l,
-                leading: horizontalInset,
+                top: UIKitFeedLayoutMetrics.subBarTopInset,
+                leading: leadingInset,
                 bottom: verticalInset,
-                trailing: horizontalInset
+                trailing: trailingInset
             )
             section.boundarySupplementaryItems = [headerItem]
             return section
@@ -1042,66 +975,6 @@ struct UIKitLiveAreaParentEntry: Equatable {
     let name: String
 }
 
-struct UIKitLiveAreaSidebarTableView: View {
-    let parents: [UIKitLiveAreaParentEntry]
-    let activeParentID: Int?
-    let onSelectParent: (Int) -> Void
-
-    @State private var bottomSafeAreaInset: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateBottomInset(proxy.safeAreaInsets.bottom) }
-                    .onChange(of: proxy.safeAreaInsets.bottom) { _, inset in
-                        updateBottomInset(inset)
-                    }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            LiveAreaSidebarRepresentable(
-                parents: parents,
-                activeParentID: activeParentID,
-                bottomSafeAreaInset: bottomSafeAreaInset,
-                onSelectParent: onSelectParent
-            )
-            .ignoresSafeArea(.container, edges: .bottom)
-        }
-    }
-
-    private func updateBottomInset(_ inset: CGFloat) {
-        let clamped = max(0, inset)
-        if abs(bottomSafeAreaInset - clamped) > 0.5 {
-            bottomSafeAreaInset = clamped
-        }
-    }
-}
-
-private struct LiveAreaSidebarRepresentable: UIViewControllerRepresentable {
-    let parents: [UIKitLiveAreaParentEntry]
-    let activeParentID: Int?
-    let bottomSafeAreaInset: CGFloat
-    let onSelectParent: (Int) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeUIViewController(context: Context) -> LiveAreaSidebarViewController {
-        LiveAreaSidebarViewController()
-    }
-
-    func updateUIViewController(_ controller: LiveAreaSidebarViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            parents: parents,
-            activeParentID: activeParentID,
-            bottomSafeAreaInset: bottomSafeAreaInset,
-            onSelectParent: onSelectParent
-        )
-    }
-}
-
 @MainActor
 final class LiveAreaSidebarViewController: UIViewController,
     UITableViewDataSource, UITableViewDelegate
@@ -1110,7 +983,6 @@ final class LiveAreaSidebarViewController: UIViewController,
     private var parents: [UIKitLiveAreaParentEntry] = []
     private var activeParentID: Int?
     private var onSelectParent: ((Int) -> Void)?
-    private var desiredBottomSafeAreaInset: CGFloat = 0
     private var hasPerformedInitialScroll = false
     private var pendingScrollToActive = false
 
@@ -1143,28 +1015,13 @@ final class LiveAreaSidebarViewController: UIViewController,
         }
     }
 
-    override func viewSafeAreaInsetsDidChange() {
-        super.viewSafeAreaInsetsDidChange()
-        syncAdditionalSafeAreaInsets()
-    }
-
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        syncAdditionalSafeAreaInsets()
         if pendingScrollToActive, tableView.bounds.height > 0 {
             let animated = hasPerformedInitialScroll && !UIAccessibility.isReduceMotionEnabled
             hasPerformedInitialScroll = true
             pendingScrollToActive = false
             scrollToActiveParentIfNeeded(animated: animated)
-        }
-    }
-
-    private func syncAdditionalSafeAreaInsets() {
-        guard isViewLoaded else { return }
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, desiredBottomSafeAreaInset - naturalBottom)
-        if abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 {
-            additionalSafeAreaInsets.bottom = desiredAdditional
         }
     }
 
@@ -1182,10 +1039,8 @@ final class LiveAreaSidebarViewController: UIViewController,
     func update(
         parents: [UIKitLiveAreaParentEntry],
         activeParentID: Int?,
-        bottomSafeAreaInset: CGFloat,
         onSelectParent: @escaping (Int) -> Void
     ) {
-        self.desiredBottomSafeAreaInset = max(0, bottomSafeAreaInset)
         self.onSelectParent = onSelectParent
         let changed = self.parents != parents || self.activeParentID != activeParentID
         let selectionChanged = self.activeParentID != activeParentID
@@ -1196,9 +1051,7 @@ final class LiveAreaSidebarViewController: UIViewController,
             pendingScrollToActive = true
         }
 
-        guard isViewLoaded else { return }
-        syncAdditionalSafeAreaInsets()
-        guard changed else { return }
+        guard isViewLoaded, changed else { return }
         tableView.reloadData()
 
         if pendingScrollToActive, tableView.bounds.height > 0 {
@@ -1318,66 +1171,6 @@ struct UIKitLiveAreaSearchMatch: Equatable {
     let isSelected: Bool
 }
 
-struct UIKitLiveAreaSearchTableView: View {
-    let matches: [UIKitLiveAreaSearchMatch]
-    let isAccessibilitySize: Bool
-    let onSelect: (UIKitLiveAreaSearchMatch) -> Void
-
-    @State private var bottomSafeAreaInset: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateBottomInset(proxy.safeAreaInsets.bottom) }
-                    .onChange(of: proxy.safeAreaInsets.bottom) { _, inset in
-                        updateBottomInset(inset)
-                    }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            LiveAreaSearchTableRepresentable(
-                matches: matches,
-                isAccessibilitySize: isAccessibilitySize,
-                bottomSafeAreaInset: bottomSafeAreaInset,
-                onSelect: onSelect
-            )
-            .ignoresSafeArea(.container, edges: .bottom)
-        }
-    }
-
-    private func updateBottomInset(_ inset: CGFloat) {
-        let clamped = max(0, inset)
-        if abs(bottomSafeAreaInset - clamped) > 0.5 {
-            bottomSafeAreaInset = clamped
-        }
-    }
-}
-
-private struct LiveAreaSearchTableRepresentable: UIViewControllerRepresentable {
-    let matches: [UIKitLiveAreaSearchMatch]
-    let isAccessibilitySize: Bool
-    let bottomSafeAreaInset: CGFloat
-    let onSelect: (UIKitLiveAreaSearchMatch) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeUIViewController(context: Context) -> LiveAreaSearchTableViewController {
-        LiveAreaSearchTableViewController()
-    }
-
-    func updateUIViewController(_ controller: LiveAreaSearchTableViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            matches: matches,
-            isAccessibilitySize: isAccessibilitySize,
-            bottomSafeAreaInset: bottomSafeAreaInset,
-            onSelect: onSelect
-        )
-    }
-}
-
 @MainActor
 final class LiveAreaSearchTableViewController: UIViewController,
     UITableViewDataSource, UITableViewDelegate
@@ -1385,7 +1178,6 @@ final class LiveAreaSearchTableViewController: UIViewController,
     private let tableView = UITableView(frame: .zero, style: .plain)
     private var matches: [UIKitLiveAreaSearchMatch] = []
     private var isAccessibilitySize = false
-    private var desiredBottomSafeAreaInset: CGFloat = 0
     private var onSelect: ((UIKitLiveAreaSearchMatch) -> Void)?
 
     override func viewDidLoad() {
@@ -1417,40 +1209,17 @@ final class LiveAreaSearchTableViewController: UIViewController,
         }
     }
 
-    override func viewSafeAreaInsetsDidChange() {
-        super.viewSafeAreaInsetsDidChange()
-        syncAdditionalSafeAreaInsets()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        syncAdditionalSafeAreaInsets()
-    }
-
-    private func syncAdditionalSafeAreaInsets() {
-        guard isViewLoaded else { return }
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, desiredBottomSafeAreaInset - naturalBottom)
-        if abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 {
-            additionalSafeAreaInsets.bottom = desiredAdditional
-        }
-    }
-
     func update(
         matches: [UIKitLiveAreaSearchMatch],
         isAccessibilitySize: Bool,
-        bottomSafeAreaInset: CGFloat,
         onSelect: @escaping (UIKitLiveAreaSearchMatch) -> Void
     ) {
-        self.desiredBottomSafeAreaInset = max(0, bottomSafeAreaInset)
         self.onSelect = onSelect
         let changed = self.matches != matches || self.isAccessibilitySize != isAccessibilitySize
         self.matches = matches
         self.isAccessibilitySize = isAccessibilitySize
 
-        guard isViewLoaded else { return }
-        syncAdditionalSafeAreaInsets()
-        guard changed else { return }
+        guard isViewLoaded, changed else { return }
         tableView.reloadData()
     }
 

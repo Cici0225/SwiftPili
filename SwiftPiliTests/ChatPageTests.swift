@@ -1,0 +1,327 @@
+import Testing
+import UIKit
+@testable import SwiftPili
+
+@MainActor
+@Suite("Native direct messages")
+struct ChatPageTests {
+    @Test("iPad chat only lifts for a keyboard covering this column", arguments: [
+        CGSize(width: 744, height: 1133), CGSize(width: 1133, height: 744),
+        CGSize(width: 834, height: 1194), CGSize(width: 1194, height: 834),
+        CGSize(width: 1032, height: 1376), CGSize(width: 1376, height: 1032),
+        CGSize(width: 375, height: 744), CGSize(width: 507, height: 834),
+    ])
+    func padKeyboardLayout(_ size: CGSize) {
+        var keyboard = CGRect.null
+        let source = ChatAccountSource(session: UUID(), revision: 1, mid: "7", isLoggedIn: true)
+        let page = ChatPageController(model: ChatViewModel(talkerId: 23, source: source),
+                                      coordinator: AppCoordinator(), keyboardFrame: { _ in keyboard })
+        defer { page.tearDown() }
+        page.traitOverrides.userInterfaceIdiom = .pad
+        page.view.frame = CGRect(origin: .zero, size: size)
+        page.applyHostEnvironment(.init(isActive: false))
+        page.composer.isAuthenticated = true
+        let editor = page.composer.editor
+        editor.text = "草稿"
+        editor.selectedRange = NSRange(location: 1, length: 0)
+        let gap = UnifiedComposerMetrics.restingBottomPadding
+        func layout(_ frame: CGRect) -> CGRect {
+            keyboard = frame
+            page.view.setNeedsLayout()
+            page.view.layoutIfNeeded()
+            page.view.layoutIfNeeded()
+            let bar = page.composer.frame
+            let history = page.list.view.frame
+            #expect(history.height > 0 && history.width > 0)
+            #expect(abs(history.maxY + 6 - bar.minY) < 1)
+            #expect(bar.width > 0 && bar.height > 0 && page.view.bounds.contains(bar))
+            #expect(page.composer.editor === editor && editor.text == "草稿")
+            #expect(editor.selectedRange == NSRange(location: 1, length: 0))
+            return bar
+        }
+        let resting = layout(.null)
+        #expect(page.view.keyboardLayoutGuide.followsUndockedKeyboard)
+        #expect(abs(resting.maxY + gap - page.view.safeAreaLayoutGuide.layoutFrame.maxY) < 1)
+        let height = page.list.view.bounds.height
+        let docked = CGRect(x: 0, y: size.height - 290, width: size.width, height: 290)
+        let elevated = layout(docked)
+        #expect(abs(elevated.maxY + gap - docked.minY) < 1)
+        #expect(page.list.view.bounds.height < height)
+        let floating = CGRect(x: resting.midX - 150, y: resting.maxY - 260, width: 300, height: 248)
+        let lifted = layout(floating)
+        #expect(abs(lifted.maxY + gap - floating.minY) < 1)
+        #expect(layout(floating) == lifted)
+        #expect(layout(floating.offsetBy(dx: 0, dy: -220)) == resting)
+        #expect(page.list.view.bounds.height == height)
+        #expect(layout(floating.offsetBy(dx: -size.width, dy: 0)) == resting)
+        #expect(layout(.null) == resting)
+    }
+
+    @Test func foldedDraftRestoresSelectionWithoutReplacingNewInput() throws {
+        let bar = ChatComposerView()
+        bar.isAuthenticated = true
+        bar.editor.text = "🎧 draft"
+        bar.editor.selectedRange = NSRange(location: 3, length: 2)
+        let draft = try #require(bar.draft)
+        bar.reset()
+        bar.restore(draft)
+        #expect(bar.editor.text.isEmpty)
+        bar.isAuthenticated = true
+        bar.restore(draft)
+        #expect(bar.editor.text == draft.text && bar.editor.selectedRange == draft.selection)
+        bar.editor.text = "new"
+        bar.restore(draft)
+        #expect(bar.editor.text == "new")
+    }
+
+    @Test func sceneActivityPreservesDraftAndFocus() async throws {
+        let scene = try await activeMessageTestScene(needsKeyWindow: true)
+        let window = try #require(scene.keyWindow)
+        let root = try #require(window.rootViewController)
+        let source = ChatAccountSource(session: UUID(), revision: 1, mid: "7", isLoggedIn: true)
+        let page = ChatPageController(model: ChatViewModel(talkerId: 23, source: source), coordinator: AppCoordinator())
+        page.applyHostEnvironment(.init())
+        // Mount in the active input window. Creating and immediately hiding a
+        // second key window races the keyboard's own scene transition.
+        root.addChild(page)
+        page.view.frame = root.view.bounds
+        root.view.addSubview(page.view)
+        page.didMove(toParent: root)
+        page.view.layoutIfNeeded()
+        defer {
+            page.tearDown()
+            page.willMove(toParent: nil)
+            page.view.removeFromSuperview()
+            page.removeFromParent()
+        }
+        let activity = try #require(page.view.subviews.compactMap { $0 as? MessageSceneActivity }.first)
+        page.composer.isAuthenticated = true
+        let editor = page.composer.editor
+        try #require(editor.window === window && !editor.bounds.isEmpty)
+        try #require(editor.becomeFirstResponder())
+        editor.text = "draft"
+        let selection = NSRange(location: 2, length: 1)
+        editor.selectedRange = selection
+        activity.setActive(false)
+        activity.setActive(true)
+        #expect(page.composer.editor === editor)
+        #expect(editor.text == "draft" && editor.selectedRange == selection)
+        #expect(editor.isFirstResponder)
+        page.tearDown()
+        #expect(!editor.isFirstResponder && !editor.isEditable && editor.text.isEmpty)
+        #expect(scene.keyWindow === window)
+    }
+
+    @Test func profileButtonIsOwnedOnlyByStandaloneChat() throws {
+        let app = AppCoordinator(playbackHookProvider: { nil })
+        let source = ChatAccountSource(session: UUID(), revision: 1, mid: "7", isLoggedIn: true)
+        let page = ChatPageController(model: ChatViewModel(talkerId: 23, source: source), coordinator: app)
+        let owner = UIViewController()
+        let navigation = UINavigationController(rootViewController: owner)
+        navigation.loadViewIfNeeded()
+        owner.addChild(page)
+        owner.view.addSubview(page.view)
+        page.didMove(toParent: owner)
+        page.viewWillAppear(false)
+        page.configure(face: nil, linkContext: nil, animateScroll: false, reduceTransparency: true)
+        #expect(owner.navigationItem.rightBarButtonItem == nil)
+        let lifetime = ContentLinkLifetime()
+        page.configure(face: nil, navigationName: "User", linkContext: lifetime.capture(),
+                       animateScroll: false, reduceTransparency: true)
+        let button = try #require(owner.navigationItem.rightBarButtonItem?.customView as? NavigationProfileButton)
+        #expect(button.intrinsicContentSize == CGSize(width: 44, height: 44))
+        #expect(button.accessibilityLabel?.contains("User") == true)
+        lifetime.invalidate()
+        button.sendActions(for: .touchUpInside)
+        #expect(app.stack(for: .home).isEmpty)
+        let replacement = UIBarButtonItem()
+        owner.navigationItem.rightBarButtonItem = replacement
+        page.tearDown()
+        button.sendActions(for: .touchUpInside)
+        #expect(owner.navigationItem.rightBarButtonItem === replacement && app.stack(for: .home).isEmpty)
+    }
+
+    @Test("Authentication takes priority over cached rows; only empty tables need full-page retries")
+    func feedback() {
+        func state(signedIn: Bool = true, rows: Bool = false, loaded: Bool = false,
+                   attempted: Bool = true, reading: Bool = false, history: String? = nil) -> ChatPageFeedback {
+            ChatPageFeedback(authenticated: signedIn, hasRows: rows, loaded: loaded, attempted: attempted,
+                             reading: reading, initialFailure: "offline", historyFailure: history)
+        }
+        #expect(state(signedIn: false, rows: true) == .signedOut)
+        #expect(state(attempted: false) == .loading)
+        #expect(state(reading: true) == .loading)
+        #expect(state() == .initialFailure("offline"))
+        #expect(state(loaded: true) == .empty)
+        #expect(state(loaded: true, history: "timeout") == .historyFailure("timeout"))
+        #expect(state(rows: true, loaded: true, history: "timeout") == .content)
+    }
+
+    @Test("A stale account cannot start a conversation or restore its draft after teardown")
+    func staleSession() {
+        let source = ChatAccountSource(session: UUID(), revision: 1, mid: "7", isLoggedIn: true)
+        let model = ChatViewModel(talkerId: 23, source: source)
+        let page = ChatPageController(model: model, coordinator: AppCoordinator())
+        page.applyHostEnvironment(.init())
+        page.viewWillAppear(false)
+        #expect(!model.isAuthenticated && !model.initialAttempted)
+        #expect(page.feedback == .signedOut)
+        #expect(!page.composer.editor.isEditable && !page.composer.canSend)
+        #expect(page.list.parent === page)
+        #expect(page.list.tableView.keyboardDismissMode == .interactive)
+        #expect(page.list.tableView.numberOfRows(inSection: 0) == 0)
+        page.view.frame = CGRect(x: 0, y: 0, width: 1024, height: 680)
+        page.view.layoutIfNeeded()
+        #expect(page.composer.bounds.width == ReadableWidth.feed - 2 * AppSpacing.l)
+        #expect(page.composer.frame.midX == page.view.bounds.midX)
+        #expect(page.composer.frame.minY >= page.list.view.frame.maxY)
+        page.composer.editor.text = "private"
+        page.tearDown()
+        page.applyHostEnvironment(.init())
+        #expect(page.composer.editor.text.isEmpty && !page.composer.isAuthenticated)
+    }
+
+    @Test("Only media opens the original image, and timestamp chips require more than five minutes")
+    func rows() {
+        func row(_ type: Int, _ content: String, gap: Int = 300) -> ChatMessageRow {
+            let message = SessionMsgsResult.ChatMessage(senderUid: 2, receiverId: 1, msgType: type,
+                                                         content: content, msgSeqno: 9, timestamp: 1000,
+                                                         msgKey: 10, msgStatus: 0)
+            return ChatMessageRow(.init(message: message, previousTimestamp: 1000 - gap))
+        }
+        let photo = row(2, #"{"url":"//i0.hdslb.com/a.jpg"}"#, gap: 301)
+        #expect(photo.previewURL?.absoluteString == "https://i0.hdslb.com/a.jpg")
+        #expect(photo.timestampChip != nil)
+        let sticker = row(6, #"{"emote_url":"https://i0.hdslb.com/b.png"}"#)
+        #expect(sticker.previewURL?.lastPathComponent == "b.png")
+        #expect(sticker.timestampChip == nil)
+        #expect(row(1, "https://space.bilibili.com/2").previewURL == nil)
+        #expect(row(5, #"{"url":"https://i0.hdslb.com/a.jpg"}"#).previewURL == nil)
+        #expect(row(18, "Notice").isSystemNotice)
+    }
+
+    @Test("Blank drafts and duplicate taps are ignored, and edits during delivery survive")
+    func sendDraft() async throws {
+        let bar = ChatComposerView()
+        bar.isAuthenticated = true
+        var sent: [String] = []
+        bar.sendMessage = { [weak bar] text in
+            sent.append(text)
+            guard let bar else { return }
+            bar.editor.text = "new draft"
+            bar.textViewDidChange(bar.editor)
+        }
+        bar.sendImage = { _, _, _ in Issue.record("Unexpected image") }
+        bar.editor.text = "  \n"
+        #expect(!bar.canSend)
+        bar.editor.text = " hello \n"
+        bar.textViewDidChange(bar.editor)
+        let first = try #require(bar.send())
+        #expect(bar.send() == nil)
+        await first.value
+        #expect(sent == ["hello"])
+        #expect(bar.editor.text == "new draft" && bar.canSend)
+    }
+
+    private func provider(width: Int) -> CommentUploadImage.SendableProvider {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: CGFloat(width), height: 20)
+        let data = UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: "public.png", visibility: .all) { completion in
+            completion(data, nil)
+            return nil
+        }
+        return CommentUploadImage.SendableProvider(provider)
+    }
+
+    @Test func photosAndSelectionsStayWithinTheirConversationAndAccount() async throws {
+        let first = ChatAccountSource(session: UUID(), revision: 1, mid: "7", isLoggedIn: true)
+        let next = ChatAccountSource(session: UUID(), revision: 2, mid: "7", isLoggedIn: true)
+        let drafts = ConversationDrafts()
+        drafts.bind(to: first)
+        let bar = ChatComposerView()
+        bar.isAuthenticated = true
+        let load = try #require(bar.stage([provider(width: 40)]))
+        await load.value
+        let photoOnly = try #require(bar.draft)
+        drafts.store(photoOnly, for: 23, source: first)
+        #expect(drafts.take(for: 42, source: first) == nil)
+        #expect(drafts.take(for: 23, source: next) == nil)
+        bar.reset()
+        bar.isAuthenticated = true
+        let pending = drafts.take(for: 23, source: first)
+        let restored = try #require(pending)
+        bar.restore(restored)
+        bar.restore(restored)
+        #expect(bar.photos.map(\.id) == photoOnly.photos.map(\.id) && bar.canSend)
+        #expect(drafts.take(for: 23, source: first) == nil)
+        bar.editor.text = "🎧 draft"
+        bar.editor.selectedRange = NSRange(location: 3, length: 2)
+        let composed = try #require(bar.draft)
+        bar.reset()
+        bar.isAuthenticated = true
+        bar.restore(composed)
+        #expect(bar.editor.selectedRange == composed.selection && bar.photos.count == 1)
+        drafts.store(composed, for: 23, source: first)
+        drafts.bind(to: next)
+        drafts.store(composed, for: 23, source: first)
+        #expect(drafts.take(for: 23, source: next) == nil)
+        drafts.bind(to: first)
+        #expect(drafts.take(for: 23, source: first) == nil)
+    }
+
+    @Test("Text goes first; a failed attachment and its successors are the only retry payload")
+    func partialDelivery() async throws {
+        let bar = ChatComposerView()
+        bar.isAuthenticated = true
+        var sent: [String] = []
+        var failures = 0
+        bar.onFailure = { _ in failures += 1 }
+        bar.sendMessage = { sent.append($0) }
+        bar.sendImage = { data, width, _ in
+            #expect(data.starts(with: [0xff, 0xd8]))
+            sent.append(String(width))
+            if width == 60 && failures == 0 { throw URLError(.notConnectedToInternet) }
+        }
+        bar.editor.text = "caption"
+        let load = try #require(bar.stage([provider(width: 40), provider(width: 60), provider(width: 80)]))
+        #expect(!bar.canSend)
+        await load.value
+        #expect(bar.slots == 6)
+        let first = try #require(bar.send())
+        await first.value
+        #expect(sent == ["caption", "40", "60"] && failures == 1)
+        #expect(bar.editor.text.isEmpty && bar.photos.map(\.width) == [60, 80])
+        let retry = try #require(bar.send())
+        await retry.value
+        #expect(sent == ["caption", "40", "60", "60", "80"])
+        #expect(!bar.canSend && bar.slots == 9)
+    }
+
+    @Test("Photo limits and reset prevent pending work from leaking into another account")
+    func resetDraft() async throws {
+        let bar = ChatComposerView()
+        bar.isAuthenticated = true
+        bar.onFailure = { _ in Issue.record("Cancellation must be silent") }
+        bar.sendMessage = { _ in Issue.record("Retired draft was delivered") }
+        bar.sendImage = { _, _, _ in Issue.record("Retired photo was delivered") }
+        let load = try #require(bar.stage((1...10).map { provider(width: $0 * 20) }))
+        await load.value
+        #expect(bar.photos.count == 9 && bar.slots == 0)
+        #expect(bar.stage([provider(width: 20)]) == nil)
+        bar.editor.text = "old draft"
+        let sending = try #require(bar.send())
+        bar.reset()
+        await sending.value
+        #expect(bar.editor.text.isEmpty && bar.photos.isEmpty && !bar.canSend)
+        bar.isAuthenticated = true
+        let preparing = try #require(bar.stage([provider(width: 40)]))
+        bar.reset()
+        await preparing.value
+        #expect(bar.photos.isEmpty && !bar.canSend)
+    }
+}

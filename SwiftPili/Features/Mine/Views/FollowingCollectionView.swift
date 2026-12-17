@@ -1,118 +1,4 @@
-import SwiftUI
 import UIKit
-
-struct FollowingFailureOverlay: View {
-    enum Kind: Equatable {
-        case privacy
-        case cancelled
-        case other(String)
-    }
-
-    let kind: Kind
-    let isFollowingMode: Bool
-    let onRetry: () -> Void
-
-    var body: some View {
-        switch kind {
-        case .privacy:
-            ContentUnavailableView {
-                Label("Hidden", systemImage: "lock")
-            } description: {
-                if isFollowingMode {
-                    Text("This user's following list is private.")
-                } else {
-                    Text("This user's followers list is private.")
-                }
-            } actions: {
-                Button("Retry", action: onRetry)
-                    .buttonStyle(.borderedProminent)
-                    .frame(minHeight: 44)
-            }
-        case .cancelled:
-            MessageLoadFailureView(message: nil, retry: onRetry)
-        case .other(let message):
-            ContentUnavailableView {
-                Label("Load Failed", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message)
-            } actions: {
-                Button("Retry", action: onRetry)
-                    .buttonStyle(.borderedProminent)
-                    .frame(minHeight: 44)
-            }
-        }
-    }
-}
-
-struct FollowingGroupChipsBar: View {
-    let tags: [RelationTag]
-    let selectedTag: Int?
-    let labelForTag: (RelationTag) -> String
-    let onSelectTag: (Int?) -> Void
-    var onRenameTag: ((RelationTag) -> Void)?
-    var onDeleteTag: ((RelationTag) -> Void)?
-
-    @State private var selectionPickCount = 0
-
-    private static let allChipID = Int.min
-
-    var body: some View {
-        UnifiedSingleRowFilterBar(
-            horizontalInset: AppSpacing.l,
-            scrollTargetID: selectedTag ?? Self.allChipID,
-            selectionHapticTrigger: selectionPickCount
-        ) {
-            groupChip(tag: nil, label: String(localized: "All"), count: nil)
-                .id(Self.allChipID)
-            ForEach(tags) { tag in
-                groupChip(tag: tag, label: labelForTag(tag), count: tag.count)
-                    .id(tag.tagid)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func groupChip(tag: RelationTag?, label: String, count: Int?) -> some View {
-        let tagid = tag?.tagid
-        let active = selectedTag == tagid
-        let title = if let count { "\(label) \(count)" } else { label }
-        let chip = Button {
-            guard !active else { return }
-            selectionPickCount &+= 1
-            onSelectTag(tagid)
-        } label: {
-            UnifiedFilterChipLabel(
-                title: title,
-                leadingSystemImage: tagid == -10 ? "star.fill" : nil,
-                isSelected: active
-            )
-        }
-        .buttonStyle(.appControl)
-        .accessibilityAddTraits(active ? .isSelected : [])
-
-        if let tag, FollowingListViewModel.isCustomGroup(tag),
-           onRenameTag != nil || onDeleteTag != nil {
-            chip.contextMenu {
-                if let onRenameTag {
-                    Button {
-                        onRenameTag(tag)
-                    } label: {
-                        Label(String(localized: "Rename Group"), systemImage: "pencil")
-                    }
-                }
-                if let onDeleteTag {
-                    Button(role: .destructive) {
-                        onDeleteTag(tag)
-                    } label: {
-                        Label(String(localized: "Delete Group"), systemImage: "trash")
-                    }
-                }
-            }
-        } else {
-            chip
-        }
-    }
-}
 
 struct FollowingRowData: Identifiable, Equatable {
     let mid: Int
@@ -127,42 +13,8 @@ struct FollowingRowData: Identifiable, Equatable {
     var id: Int { mid }
 }
 
-struct FollowingCollectionView: View {
-    let rows: [FollowingRowData]
-    var placeholderCount: Int = 0
-    var placeholderLabel: String = ""
-    var footerState: MineFeedFooterState = .none
-    var paginationGeneration: UInt64 = 0
-    var onRefresh: (@MainActor () async -> Bool)?
-    let onNearEndAppear: () -> Void
-    let onFooterAction: () -> Void
-    let onSelectUser: (Int) -> Void
-    let onGroupTap: (Int) -> Void
-    let onFollowTap: (Int) -> Void
-
-    var body: some View {
-        let config = FollowingCollectionConfig(
-            rows: rows,
-            placeholderCount: placeholderCount,
-            placeholderLabel: placeholderLabel,
-            footerState: footerState,
-            paginationGeneration: paginationGeneration,
-            onNearEndAppear: onNearEndAppear,
-            onFooterAction: onFooterAction,
-            onSelectUser: onSelectUser,
-            onGroupTap: onGroupTap,
-            onFollowTap: onFollowTap
-        )
-        UIKitCollectionHost(
-            onRefresh: onRefresh,
-            makeController: { FollowingCollectionViewController() },
-            updateController: { controller in controller.update(config) }
-        )
-    }
-}
-
 @MainActor
-private struct FollowingCollectionConfig {
+struct FollowingCollectionConfig {
     let rows: [FollowingRowData]
     let placeholderCount: Int
     let placeholderLabel: String
@@ -186,7 +38,7 @@ private enum FollowingCellKey: Hashable, Sendable {
 }
 
 @MainActor
-private final class FollowingCollectionViewController: UIKitBaseCollectionViewController,
+final class FollowingCollectionViewController: UIKitBaseCollectionViewController,
     UICollectionViewDataSourcePrefetching {
     private struct PaginationKey: Hashable {
         let count: Int
@@ -213,18 +65,33 @@ private final class FollowingCollectionViewController: UIKitBaseCollectionViewCo
     override func makeCollectionLayout() -> UICollectionViewLayout {
         UICollectionViewCompositionalLayout { [weak self] sectionIndex, layoutEnvironment in
             guard let self else { return nil }
-            var listConfig = UICollectionLayoutListConfiguration(appearance: .plain)
-            listConfig.backgroundColor = .clear
-            listConfig.showsSeparators = false
-
-            let section = NSCollectionLayoutSection.list(using: listConfig, layoutEnvironment: layoutEnvironment)
             let effectiveWidth = layoutEnvironment.container.effectiveContentSize.width
-            let sideInset = max(0, ((effectiveWidth - ReadableWidth.feed) / 2).rounded(.down))
+            let safe = CGRect(x: 0, y: 0, width: effectiveWidth, height: collectionView.bounds.height)
+            let rows = LibraryRowDivision.resolve(safe: safe,
+                contentWidth: min(effectiveWidth, divisionSpan == nil ? ReadableWidth.feed : LibraryRowMetrics.maximumContentWidth),
+                division: divisionSpan, gap: UIKitFeedLayoutMetrics.gridColumnSpacing,
+                minimumCard: layoutEnvironment.traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 400 : 312)
+            let section: NSCollectionLayoutSection
+            if rows.columns == 2 {
+                let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(72))
+                let group = NSCollectionLayoutGroup.horizontal(layoutSize: size,
+                    repeatingSubitem: NSCollectionLayoutItem(layoutSize: size), count: 2)
+                group.interItemSpacing = .fixed(rows.gap)
+                section = NSCollectionLayoutSection(group: group)
+            } else {
+                var listConfig = UICollectionLayoutListConfiguration(appearance: .plain)
+                listConfig.backgroundColor = .clear
+                listConfig.showsSeparators = false
+                section = NSCollectionLayoutSection.list(using: listConfig, layoutEnvironment: layoutEnvironment)
+            }
+            let left = rows.frame.minX - safe.minX
+            let right = safe.maxX - rows.frame.maxX
+            let rtl = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
             section.contentInsets = NSDirectionalEdgeInsets(
                 top: 0,
-                leading: sideInset,
+                leading: rtl ? right : left,
                 bottom: UIKitFeedLayoutMetrics.bottomInset,
-                trailing: sideInset
+                trailing: rtl ? left : right
             )
 
             let isSkeleton = sectionIndex < currentSections.count && currentSections[sectionIndex] == .skeletons

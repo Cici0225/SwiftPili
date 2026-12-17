@@ -1,5 +1,22 @@
-import SwiftUI
 import UIKit
+
+extension HomeFeedMargins {
+    @MainActor
+    func searchGroup(width: CGFloat, count: Int, height: CGFloat, rtl: Bool) -> NSCollectionLayoutGroup {
+        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(height))
+        let items = (0..<count).map { index in
+            let column = homeColumn(width: width, count: count, item: index, rtl: rtl)
+            let item = NSCollectionLayoutItem(layoutSize: .init(
+                widthDimension: .absolute(column), heightDimension: .uniformAcrossSiblings(estimate: height)))
+            if index < count - 1 {
+                let gap = index == count / 2 - 1 ? spacing : AppSpacing.column
+                item.edgeSpacing = .init(leading: nil, top: nil, trailing: .fixed(gap), bottom: nil)
+            }
+            return item
+        }
+        return .horizontal(layoutSize: size, subitems: items)
+    }
+}
 
 // MARK: - 1. Pure UIKit Search Idle View (History + Trending Hot Words)
 
@@ -7,70 +24,6 @@ struct UIKitSearchHotWord: Equatable {
     let id: String
     let keyword: String
     let displayTitle: String
-}
-
-struct UIKitSearchIdleCollectionView: View {
-    let historyKeywords: [String]
-    let hotWords: [UIKitSearchHotWord]
-    let onSelectKeyword: (String) -> Void
-    let onClearHistory: () -> Void
-
-    @State private var bottomSafeAreaInset: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateBottomInset(proxy.safeAreaInsets.bottom) }
-                    .onChange(of: proxy.safeAreaInsets.bottom) { _, inset in
-                        updateBottomInset(inset)
-                    }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            SearchIdleCollectionRepresentable(
-                historyKeywords: historyKeywords,
-                hotWords: hotWords,
-                bottomSafeAreaInset: bottomSafeAreaInset,
-                onSelectKeyword: onSelectKeyword,
-                onClearHistory: onClearHistory
-            )
-            .ignoresSafeArea(.container, edges: .bottom)
-        }
-    }
-
-    private func updateBottomInset(_ inset: CGFloat) {
-        let clamped = max(0, inset)
-        if abs(bottomSafeAreaInset - clamped) > 0.5 {
-            bottomSafeAreaInset = clamped
-        }
-    }
-}
-
-private struct SearchIdleCollectionRepresentable: UIViewControllerRepresentable {
-    let historyKeywords: [String]
-    let hotWords: [UIKitSearchHotWord]
-    let bottomSafeAreaInset: CGFloat
-    let onSelectKeyword: (String) -> Void
-    let onClearHistory: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeUIViewController(context: Context) -> SearchIdleCollectionViewController {
-        SearchIdleCollectionViewController()
-    }
-
-    func updateUIViewController(_ controller: SearchIdleCollectionViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            historyKeywords: historyKeywords,
-            hotWords: hotWords,
-            bottomSafeAreaInset: bottomSafeAreaInset,
-            onSelectKeyword: onSelectKeyword,
-            onClearHistory: onClearHistory
-        )
-    }
 }
 
 @MainActor
@@ -91,8 +44,13 @@ final class SearchIdleCollectionViewController: UIViewController,
     private var desiredBottomSafeAreaInset: CGFloat = 0
     private var hasRenderedOnce = false
 
+    func setScrollsToTop(_ enabled: Bool) {
+        collectionView?.scrollsToTop = enabled
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.trackDivisionLayout()
         view.backgroundColor = .clear
 
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
@@ -140,11 +98,16 @@ final class SearchIdleCollectionViewController: UIViewController,
         syncAdditionalSafeAreaInsets()
     }
 
+    private var margins = HomeFeedMargins(width: 0, division: nil)
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         syncAdditionalSafeAreaInsets()
-        let width = collectionView.bounds.width
-        if width > 1, abs(width - lastLayoutWidth) > 0.5 {
+        let width = collectionView.safeAreaLayoutGuide.layoutFrame.width
+        let inset = AppSpacing.l
+        let next = HomeFeedMargins(in: collectionView, width: width - 2 * inset, inset: inset)
+        if width > 1, abs(width - lastLayoutWidth) > 0.5 || next != margins {
+            margins = next
             lastLayoutWidth = width
             UIView.performWithoutAnimation {
                 collectionView.collectionViewLayout.invalidateLayout()
@@ -154,8 +117,9 @@ final class SearchIdleCollectionViewController: UIViewController,
 
     private func syncAdditionalSafeAreaInsets() {
         guard isViewLoaded else { return }
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, desiredBottomSafeAreaInset - naturalBottom)
+        let desiredAdditional = CollectionBottomInset.additional(
+            required: desiredBottomSafeAreaInset, safeArea: view.safeAreaInsets.bottom, applied: additionalSafeAreaInsets.bottom
+        )
         if abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 {
             additionalSafeAreaInsets.bottom = desiredAdditional
         }
@@ -196,11 +160,15 @@ final class SearchIdleCollectionViewController: UIViewController,
         }
     }
 
-    private static func columnCount(for width: CGFloat) -> Int {
-        min(width, ReadableWidth.feed) >= 700 ? 3 : 2
+    static func trendingColumns(width: CGFloat, divided: Bool, accessibility: Bool) -> Int {
+        if width < 320 { return 1 }
+        if divided { return 2 }
+        if accessibility { return 1 }
+        return 2
     }
 
     private func horizontalMargin(for containerWidth: CGFloat) -> CGFloat {
+        if margins.divided { return AppSpacing.l }
         let contentWidth = min(containerWidth, ReadableWidth.feed)
         return max(AppSpacing.l, (containerWidth - contentWidth) / 2 + AppSpacing.l)
     }
@@ -233,9 +201,9 @@ final class SearchIdleCollectionViewController: UIViewController,
                 let group = NSCollectionLayoutGroup.vertical(layoutSize: itemSize, subitems: [item])
                 let layoutSection = NSCollectionLayoutSection(group: group)
                 layoutSection.contentInsets = NSDirectionalEdgeInsets(
-                    top: 6,
+                    top: AppSpacing.s,
                     leading: hMargin,
-                    bottom: 22,
+                    bottom: AppSpacing.xl,
                     trailing: hMargin
                 )
                 let headerSize = NSCollectionLayoutSize(
@@ -257,29 +225,33 @@ final class SearchIdleCollectionViewController: UIViewController,
                     let emptyItem = NSCollectionLayoutItem(layoutSize: emptySize)
                     return NSCollectionLayoutSection(group: .vertical(layoutSize: emptySize, subitems: [emptyItem]))
                 }
-                let count = Self.columnCount(for: containerWidth)
+                let count = Self.trendingColumns(width: margins.contentWidth(containerWidth), divided: margins.divided,
+                    accessibility: env.traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
                 let itemSize = NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
-                    heightDimension: .estimated(38)
+                    heightDimension: .estimated(44)
                 )
                 let item = NSCollectionLayoutItem(layoutSize: itemSize)
                 let groupSize = NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0),
-                    heightDimension: .estimated(38)
+                    heightDimension: .estimated(44)
                 )
-                let group = NSCollectionLayoutGroup.horizontal(
+                let rtl = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+                let group = margins.divided
+                    ? margins.searchGroup(width: availableWidth, count: count, height: 44, rtl: rtl)
+                    : NSCollectionLayoutGroup.horizontal(
                     layoutSize: groupSize,
                     repeatingSubitem: item,
                     count: count
                 )
-                group.interItemSpacing = .fixed(12)
+                if !margins.divided { group.interItemSpacing = .fixed(margins.spacing) }
                 let layoutSection = NSCollectionLayoutSection(group: group)
-                layoutSection.interGroupSpacing = 4
+                layoutSection.interGroupSpacing = AppSpacing.s
                 layoutSection.contentInsets = NSDirectionalEdgeInsets(
-                    top: 10,
-                    leading: hMargin,
+                    top: AppSpacing.s,
+                    leading: hMargin + (margins.divided ? 0 : (rtl ? margins.right : margins.left)),
                     bottom: AppSpacing.l,
-                    trailing: hMargin
+                    trailing: hMargin + (margins.divided ? 0 : (rtl ? margins.left : margins.right))
                 )
                 let trendingTopInset: CGFloat = self.historyKeywords.isEmpty ? AppSpacing.l : 0
                 let headerSize = NSCollectionLayoutSize(
@@ -369,70 +341,6 @@ final class SearchIdleCollectionViewController: UIViewController,
 
 // MARK: - 2. Pure UIKit Live Search Suggestions Table View
 
-struct UIKitSearchSuggestionsTableView: View {
-    let suggestions: [SearchSuggestion]
-    let isVisible: Bool
-    let onSelectSuggestion: (SearchSuggestion) -> Void
-    let onFillSuggestion: (SearchSuggestion) -> Void
-
-    @State private var bottomSafeAreaInset: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateBottomInset(proxy.safeAreaInsets.bottom) }
-                    .onChange(of: proxy.safeAreaInsets.bottom) { _, inset in
-                        updateBottomInset(inset)
-                    }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            SearchSuggestionsTableRepresentable(
-                suggestions: suggestions,
-                isVisible: isVisible,
-                bottomSafeAreaInset: bottomSafeAreaInset,
-                onSelectSuggestion: onSelectSuggestion,
-                onFillSuggestion: onFillSuggestion
-            )
-            .ignoresSafeArea(.container, edges: .bottom)
-        }
-    }
-
-    private func updateBottomInset(_ inset: CGFloat) {
-        let clamped = max(0, inset)
-        if abs(bottomSafeAreaInset - clamped) > 0.5 {
-            bottomSafeAreaInset = clamped
-        }
-    }
-}
-
-private struct SearchSuggestionsTableRepresentable: UIViewControllerRepresentable {
-    let suggestions: [SearchSuggestion]
-    let isVisible: Bool
-    let bottomSafeAreaInset: CGFloat
-    let onSelectSuggestion: (SearchSuggestion) -> Void
-    let onFillSuggestion: (SearchSuggestion) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeUIViewController(context: Context) -> SearchSuggestionsTableViewController {
-        SearchSuggestionsTableViewController()
-    }
-
-    func updateUIViewController(_ controller: SearchSuggestionsTableViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            suggestions: suggestions,
-            isVisible: isVisible,
-            bottomSafeAreaInset: bottomSafeAreaInset,
-            onSelectSuggestion: onSelectSuggestion,
-            onFillSuggestion: onFillSuggestion
-        )
-    }
-}
-
 @MainActor
 final class SearchSuggestionsTableViewController: UIViewController,
     UITableViewDataSource, UITableViewDelegate
@@ -440,7 +348,6 @@ final class SearchSuggestionsTableViewController: UIViewController,
     private let tableView = UITableView(frame: .zero, style: .plain)
     private var tableLeading: NSLayoutConstraint!
     private var tableTrailing: NSLayoutConstraint!
-    private var lastLayoutWidth: CGFloat = 0
     private var desiredBottomSafeAreaInset: CGFloat = 0
 
     private var suggestions: [SearchSuggestion] = []
@@ -453,6 +360,7 @@ final class SearchSuggestionsTableViewController: UIViewController,
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.trackDivisionLayout()
         view.backgroundColor = .clear
 
         tableView.backgroundColor = .clear
@@ -496,22 +404,23 @@ final class SearchSuggestionsTableViewController: UIViewController,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         syncAdditionalSafeAreaInsets()
-        let width = view.bounds.width
-        if width > 1, abs(width - lastLayoutWidth) > 0.5 {
-            lastLayoutWidth = width
-            let contentWidth = min(width, ReadableWidth.feed)
-            let sideInset = max(0, (width - contentWidth) * 0.5)
-            if abs(tableLeading.constant - sideInset) > 0.5 {
-                tableLeading.constant = sideInset
-                tableTrailing.constant = -sideInset
-            }
+        let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let column = SearchPageController.searchColumn(in: view.bounds, division: view.activeVerticalDivision, rtl: rtl)
+        let left = column.minX - view.bounds.minX
+        let right = view.bounds.maxX - column.maxX
+        let leading = rtl ? right : left
+        let trailing = rtl ? left : right
+        if tableLeading.constant != leading || tableTrailing.constant != -trailing {
+            tableLeading.constant = leading
+            tableTrailing.constant = -trailing
         }
     }
 
     private func syncAdditionalSafeAreaInsets() {
         guard isViewLoaded else { return }
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, desiredBottomSafeAreaInset - naturalBottom)
+        let desiredAdditional = CollectionBottomInset.additional(
+            required: desiredBottomSafeAreaInset, safeArea: view.safeAreaInsets.bottom, applied: additionalSafeAreaInsets.bottom
+        )
         if abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 {
             additionalSafeAreaInsets.bottom = desiredAdditional
         }
@@ -788,17 +697,17 @@ private final class SearchHistoryFlowCell: UICollectionViewCell {
 }
 
 @MainActor
-private final class SearchKeywordFlowView: UIView {
+final class SearchKeywordFlowView: UIView {
     private struct TraitSignature: Equatable {
         let fontPointSize: CGFloat
         let contentSizeCategory: UIContentSizeCategory
         let horizontalSizeClass: UIUserInterfaceSizeClass
     }
 
-    private static let horizontalPadding: CGFloat = 12
-    private static let verticalPadding: CGFloat = 7
-    private static let spacing: CGFloat = 8
-    static let minPillHeight: CGFloat = 36
+    private static let horizontalPadding: CGFloat = AppSpacing.m
+    private static let verticalPadding: CGFloat = AppSpacing.s
+    private static let spacing: CGFloat = AppSpacing.m
+    static let minPillHeight: CGFloat = 44
 
     private var buttons: [UIButton] = []
     private var keywords: [String] = []
@@ -823,7 +732,7 @@ private final class SearchKeywordFlowView: UIView {
 
         for keyword in keywords {
             let textWidth = ceil((keyword as NSString).size(withAttributes: [.font: font]).width)
-            let w = min(maxWidth, textWidth + horizontalPadding * 2 + 2)
+            let w = min(maxWidth, max(minPillHeight, textWidth + horizontalPadding * 2 + 2))
             if x > 0, x + w > maxWidth {
                 x = 0
                 y += pillHeight + spacing
@@ -964,6 +873,7 @@ private final class SearchTrendingWordCell: UICollectionViewCell {
     static let reuseIdentifier = "SearchTrendingWordCell"
 
     private let rankLabel = UILabel()
+    private lazy var rankWidth = rankLabel.widthAnchor.constraint(equalToConstant: 18)
     private let titleLabel = UILabel()
 
     override init(frame: CGRect) {
@@ -971,9 +881,10 @@ private final class SearchTrendingWordCell: UICollectionViewCell {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
 
-        rankLabel.textAlignment = .center
+        rankLabel.textAlignment = .natural
         rankLabel.translatesAutoresizingMaskIntoConstraints = false
-        rankLabel.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        rankWidth.isActive = true
+        rankLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         titleLabel.textColor = .label
         titleLabel.numberOfLines = 1
@@ -989,6 +900,7 @@ private final class SearchTrendingWordCell: UICollectionViewCell {
         contentView.addSubview(row)
 
         NSLayoutConstraint.activate([
+            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
             row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
             row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -1041,7 +953,9 @@ private final class SearchTrendingWordCell: UICollectionViewCell {
         )
         rankLabel.textColor = rank <= 3 ? .systemOrange : .tertiaryLabel
         rankLabel.text = "\(rank)"
+        rankWidth.constant = max(18, ceil(("88" as NSString).size(withAttributes: [.font: rankLabel.font!]).width))
 
+        titleLabel.numberOfLines = traits.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
         titleLabel.font = UIKitFeedFont.font(for: .messageTitle, traitCollection: traits)
         titleLabel.text = title
     }
@@ -1160,6 +1074,9 @@ private final class SearchSuggestionTableCell: UITableViewCell {
                 )
             )
         }
+        let accessible = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        titleLabel.numberOfLines = accessible ? 0 : 1
+        titleLabel.lineBreakMode = accessible ? .byWordWrapping : .byTruncatingTail
         titleLabel.attributedText = attributed
         divider.isHidden = !showsDivider
     }

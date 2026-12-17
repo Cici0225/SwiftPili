@@ -90,7 +90,18 @@ final class PlayerSessionState {
 
     var playbackOrder = PlayerPlaybackPreferences.playbackOrder
     var scaleMode: VideoScaleMode = .fit
-    var rateBeforeHold: Float?
+    struct RateHold {
+        let previousRate: Float
+        let mount: UUID? // nil is the keyboard
+    }
+
+    var rateHold: RateHold?
+
+    func finishRateHold(mount: UUID?) -> Float? {
+        guard let hold = rateHold, hold.mount == mount else { return nil }
+        rateHold = nil
+        return hold.previousRate
+    }
 
     var playbackIntent: PlayerViewModel.PlaybackIntent = .playing
     var playbackTerminalState: PlaybackTerminalState = .active

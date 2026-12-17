@@ -895,6 +895,8 @@ enum VideoGIFCreatorEngine {
         }
 
         let outputURL = makeTemporaryGIFURL()
+        var completed = false
+        defer { if !completed { cleanupTemporaryFile(at: outputURL) } }
         try encodeAnimatedGIF(
             frames: processedFrames,
             frameDelay: preset.frameDelay,
@@ -905,6 +907,7 @@ enum VideoGIFCreatorEngine {
         try Task.checkCancellation()
         let data = try Data(contentsOf: outputURL)
         onProgress(1.0)
+        completed = true
 
         return GeneratedGIFResult(
             fileURL: outputURL,

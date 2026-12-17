@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import UIKit
 
@@ -28,19 +29,22 @@ enum PlayerPortraitChromePolicy {
         return safe >= 20 ? safe : max(bottomDockFallbackFloor, safe)
     }
 
-    static func metadataBottomClearance(
+    static func seekBarBottom(
         bottomSafeArea: CGFloat,
         showsDanmakuDock: Bool
     ) -> CGFloat {
         let safe = max(0, bottomSafeArea)
-        let dockAreaHeight: CGFloat = if showsDanmakuDock {
-            bottomDockTopPadding
-                + bottomDockHeight
-                + bottomDockBottomPadding(bottomSafeArea: safe)
-        } else {
-            max(noDanmakuBottomFloor, safe)
-        }
-        return dockAreaHeight + seekBarHeight + bottomSplitBottomPadding
+        guard showsDanmakuDock else { return max(noDanmakuBottomFloor, safe) }
+        return bottomDockTopPadding + bottomDockHeight + bottomDockBottomPadding(bottomSafeArea: safe)
+    }
+
+    static func metadataBottomClearance(
+        bottomSafeArea: CGFloat,
+        showsDanmakuDock: Bool,
+        seekable: Bool = true
+    ) -> CGFloat {
+        seekBarBottom(bottomSafeArea: bottomSafeArea, showsDanmakuDock: showsDanmakuDock)
+            + (seekable ? seekBarHeight : 0) + bottomSplitBottomPadding
     }
 
     @MainActor
@@ -79,7 +83,8 @@ enum PlayerPortraitChromePolicy {
     }
 }
 
-struct PlayerPortraitFullscreenChrome: View {
+@MainActor
+private struct PortraitChromeInputs {
     let player: PlayerViewModel
     let owner: String
     let isCurrentOwner: Bool
@@ -96,31 +101,17 @@ struct PlayerPortraitFullscreenChrome: View {
     @Binding var subtitlePanelPresented: Bool
     @Binding var showSponsorBlock: Bool
     @Binding var isDraggingHairlineBar: Bool
-    var onOpenComments: (() -> Void)? = nil
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.appSceneID) private var appSceneID
-    @AppStorage(DanmakuFeatureGate.defaultsKey) private var danmakuEnabled = false
-    @AppStorage(PlayerPlaybackPreferences.loadingDisplayModeKey) private var loadingDisplayModeRaw = ""
-    @AppStorage("show_network_speed") private var legacyShowNetworkSpeed = false
-
-    @State private var isTitleExpanded = false
-    @State private var followRequestInFlight = false
-    @State private var coinRequestInFlight = false
-    @State private var favoriteRequestInFlight = false
-    @State private var tripleRequestInFlight = false
-    @State private var tripleHoldProgress: CGFloat = 0
-
-    @State private var showPlaylistSheet = false
-    @State private var showDetailsSheet = false
-    @State private var showCoinDialog = false
-    @State private var showFavoriteSheet = false
-    @State private var favoriteSheetFolders: [FavFolderListResult.FavFolder] = []
-    @State private var favoriteSheetInitialSelection: Set<Int> = []
-    @State private var showShareSheet = false
-    @State private var inlineDanmakuDraft = ""
-    @State private var inlineDanmakuNotice: DanmakuNotice?
-    @State private var inlineDanmakuSend = DanmakuComposerSendGate()
+    let onOpenComments: (() -> Void)?
+    let scenePhase: ScenePhase
+    let displayScale: CGFloat
+    let highEnergyBarEnabled: Bool
+    let speedCapsulePersistenceRaw: String
+    let motion: AppMotionPreferences
+    let appSceneID: UUID?
+    let accent: UIColor
+    @Binding var danmakuEnabled: Bool
+    let effectiveLoadingDisplayMode: PlayerLoadingDisplayMode
+    let sheets: PortraitChromeSheetCoordinator
 
     private var context: PlayerPortraitFullscreenContext? {
         PlayerPortraitChromePolicy.matchedContext(
@@ -144,14 +135,6 @@ struct PlayerPortraitFullscreenChrome: View {
 
     private var shouldFadeChromeForInteraction: Bool {
         isScrubbingOrFastForwarding || isDraggingHairlineBar || gestureDisplay.isSeeking
-    }
-
-    private var chromeInteractionOpacity: Double {
-        PlayerPortraitChromePolicy.chromeOpacity(isInteracting: shouldFadeChromeForInteraction)
-    }
-
-    private var interactionFadeAnimation: Animation? {
-        reduceMotion ? nil : .easeInOut(duration: 0.18)
     }
 
     private var showsCenterPauseIndicator: Bool {
@@ -181,17 +164,12 @@ struct PlayerPortraitFullscreenChrome: View {
     }
 
     private var canOpenDetails: Bool {
-        (context?.hasExpandableDetails == true && context?.makeDetailsSheetView != nil)
+        (context?.hasExpandableDetails == true && context?.detailsRequest != nil)
             || context?.onOpenDetailsSheet != nil
     }
 
-    private var effectiveLoadingDisplayMode: PlayerLoadingDisplayMode {
-        _ = loadingDisplayModeRaw
-        _ = legacyShowNetworkSpeed
-        return PlayerPlaybackPreferences.loadingDisplayMode
-    }
 
-    private var showsSeekBar: Bool {
+    var showsSeekBar: Bool {
         let hasReadyMedia = player.currentURL != nil && player.duration > 0
         let showsLoadingSeekBar = effectiveLoadingDisplayMode == .seekBarCapsule
             && (player.isBuffering || !player.hasRenderedFirstFrame)
@@ -203,350 +181,134 @@ struct PlayerPortraitFullscreenChrome: View {
             && (hasReadyMedia || showsLoadingSeekBar)
     }
 
-    var body: some View {
-        return applySheetAndLifecycleModifiers(to: baseChrome)
+    var chromeContent: PortraitChromeLayoutView.Content {
+        let mode: PortraitChromeLayout.Mode = isPureView ? .pure
+            : (isPlaybackUnavailable || isPlaybackEnded ? .topOnly : .standard)
+        var content = PortraitChromeLayoutView.Content(
+            insets: chromeInsets, mode: mode, seekable: player.mode.isSeekable,
+            interacting: shouldFadeChromeForInteraction, composing: mountsInlineDanmakuComposer,
+            paused: showsCenterPauseIndicator, pulse: doubleTapLikePulse
+        )
+        if mode == .pure {
+            content.trailing = [pureViewExitItem]
+        } else {
+            (content.leading, content.trailing) = topFeatherItems
+        }
+        if mode == .standard {
+            content.metadata = bottomMetadata
+            if let context, player.mode == .vod { content.rail = rightActionRail(context: context) }
+            content.dock = bottomDanmakuDock
+        }
+        return content
     }
 
-    private var baseChrome: some View {
-        ZStack {
-            if !isPureView && !isPlaybackUnavailable && !isPlaybackEnded {
-                legibilityGradients
-                    .opacity(shouldFadeChromeForInteraction ? PlayerPortraitChromePolicy.interactionGradientOpacity : 1.0)
-                    .animation(interactionFadeAnimation, value: shouldFadeChromeForInteraction)
-            }
-
-            if showsCenterPauseIndicator {
-                centerPauseIndicator
-                    .transition(.scale(scale: 0.84).combined(with: .opacity))
-            }
-
-            if let pulse = doubleTapLikePulse {
-                PortraitDoubleTapLikeBurstView(pulse: pulse)
-                    .id(pulse.id)
-                    .allowsHitTesting(false)
-            }
-
-            VStack(spacing: 0) {
-                if isPureView {
-                    pureViewExitBar
-                } else {
-                    topFeatherBar
-                        .opacity(chromeInteractionOpacity)
-                        .allowsHitTesting(!shouldFadeChromeForInteraction)
-                        .animation(interactionFadeAnimation, value: shouldFadeChromeForInteraction)
-                }
-
-                Spacer(minLength: 0)
-
-                if !isPureView && !isPlaybackUnavailable && !isPlaybackEnded {
-                    bottomSplitArea
-                        .opacity(chromeInteractionOpacity)
-                        .allowsHitTesting(!shouldFadeChromeForInteraction)
-                        .animation(interactionFadeAnimation, value: shouldFadeChromeForInteraction)
-
-                    if showsSeekBar {
-                        PortraitHairlineSeekBar(
-                            player: player,
-                            owner: owner,
-                            isCurrentOwner: isCurrentOwner,
-                            gestureDisplay: gestureDisplay,
-                            isDraggingBar: $isDraggingHairlineBar
-                        )
-                        .padding(.horizontal, PlayerPortraitChromePolicy.seekBarHorizontalInset)
-                        .transition(.opacity)
-                    } else if player.mode.isSeekable {
-                        Color.clear
-                            .frame(height: PlayerPortraitChromePolicy.seekBarHeight)
-                            .padding(.horizontal, PlayerPortraitChromePolicy.seekBarHorizontalInset)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-
-                    bottomDanmakuDock
-                        .opacity(mountsInlineDanmakuComposer ? 0 : chromeInteractionOpacity)
-                        .allowsHitTesting(!mountsInlineDanmakuComposer && !shouldFadeChromeForInteraction)
-                        .animation(interactionFadeAnimation, value: shouldFadeChromeForInteraction)
-                        .animation(reduceMotion ? nil : KeyboardAnimation.current, value: mountsInlineDanmakuComposer)
-                }
-            }
-        }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: showsCenterPauseIndicator)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isPureView)
-        .ignoresSafeArea(.keyboard, edges: .all)
-        .overlay(alignment: .bottom) {
-            inlineImmersiveDanmakuComposerOverlay
-        }
-        .ignoresSafeArea(.all, edges: .all)
-        .animation(reduceMotion ? nil : KeyboardAnimation.current, value: mountsInlineDanmakuComposer)
-        .danmakuNoticeToast($inlineDanmakuNotice)
+    var snapshot: PortraitChromeSheetCoordinator.Snapshot {
+        PortraitChromeSheetCoordinator.Snapshot(
+            owner: context?.ownerLease, aid: context?.aid, generation: player.loadGeneration,
+            loggedIn: AuthManager.shared.isLoggedIn, title: resolvedTitle,
+            hasQueue: player.hasDrawerQueue || player.activePlaylistQueue != nil,
+            immersive: context?.isInRouteImmersiveStage == true, enabled: danmakuEnabled,
+            session: AuthManager.shared.sessionGeneration)
     }
 
-    @ViewBuilder
-    private var inlineImmersiveDanmakuComposerOverlay: some View {
-        if mountsInlineDanmakuComposer {
-            KeyboardIsolatedOverlayHost {
-                PortraitInlineDanmakuComposerOverlayBody(
-                    draft: $inlineDanmakuDraft,
-                    isSending: inlineDanmakuSend.isSending,
-                    onSubmit: submitInlineImmersiveDanmaku,
-                    onClose: {
-                        AppWindowMetrics.endEditingAllWindows()
-                        dismissInlineImmersiveDanmakuComposer(clearDraft: true)
-                    },
-                    onDismissKeepingDraft: {
-                        AppWindowMetrics.endEditingAllWindows()
-                        dismissInlineImmersiveDanmakuComposer(clearDraft: false)
-                    },
-                    onFocusLost: inlineImmersiveDanmakuFocusLost
-                )
+    var request: PortraitDetailsRequest? { context?.detailsRequest }
+
+    func makeActionPanel(_ route: PortraitChromeSheetCoordinator.Route,
+                                 close: @escaping () -> Void) -> UIViewController? {
+        let admit = admitPortraitAction
+        let current = sheets.admission(for: route)
+        guard current(), admit(), let context else { return nil }
+        switch route {
+        case .coin:
+            return PortraitChromeSheetCoordinator.coinAlert { count in
+                guard current() else { return }
+                close()
+                guard let count, admit(), count == 1 || context.canGiveTwoCoins else { return }
+                sheets.giveCoin(count, context: context, admit: admit)
             }
-            .ignoresSafeArea(.all, edges: .all)
-            .transition(.opacity)
+        case .favorite:
+            let model = VideoActionSheetFolders(folders: sheets.favoriteSheetFolders, selection: sheets.favoriteSheetInitialSelection,
+                                                aid: context.aid, initialMetadata: [:])
+            let page = VideoActionSheetFavoritesController(model: model)
+            let navigation = UINavigationController(rootViewController: page)
+            navigation.view.tintColor = AccentStore.shared.contentTint.map { UIColor($0) }
+            page.update(reload: {
+                guard current(), admit() else { return [] }
+                return await sheets.reloadFolders(context: context, current: current, admit: admit)
+            }, onConfirm: { selected in
+                guard current(), admit(), let commit = context.onCommitFavoriteFolders else { return }
+                sheets.run(.favorite, admit: admit) { await commit(selected) }
+            }, dismiss: close)
+            return navigation
+        case .share:
+            guard let payload = context.sharePayload else { return nil }
+            let page = VideoShareStudioController(payload: payload)
+            page.update(payload: payload, onShared: {
+                guard current() else { return }
+                sheets.recordShare(admit: admit, record: context.onRecordShare)
+            }, onClose: close)
+            return page
+        case .playlist, .details:
+            return nil
         }
     }
 
-    private func applySheetAndLifecycleModifiers<Content: View>(to content: Content) -> some View {
-        let withPrimarySheets = applyPrimarySheets(to: content)
-        let withSecondarySheets = applySecondarySheets(to: withPrimarySheets)
-        return applyLifecycleObservers(to: withSecondarySheets)
-    }
-
-    private func applyPrimarySheets<Content: View>(to content: Content) -> some View {
-        content
-            .confirmationDialog("Coin this video", isPresented: $showCoinDialog, titleVisibility: .visible) {
-                Button("Give 1 Coin") { giveCoin(1) }
-                Button("Give 2 Coins") { giveCoin(2) }
-            }
-            .sheet(isPresented: $showPlaylistSheet) {
-                PlayerPlaylistDrawerSheet(player: player)
-                    .appStandardSheetSurface()
-            }
-            .sheet(isPresented: $showDetailsSheet) {
-                if let makeDetails = context?.makeDetailsSheetView {
-                    makeDetails()
-                        .appStandardSheetSurface()
-                }
-            }
-            .sheet(isPresented: $showFavoriteSheet) {
-                FavoriteFolderSheet(
-                    folders: favoriteSheetFolders,
-                    selection: favoriteSheetInitialSelection,
-                    aid: context?.aid,
-                    onReloadFolders: {
-                        await reloadFavoriteSheetFolders()
-                    }
-                ) { selected in
-                    guard let commit = context?.onCommitFavoriteFolders else { return }
-                    Task {
-                        favoriteRequestInFlight = true
-                        await commit(selected)
-                        favoriteRequestInFlight = false
-                    }
-                }
-                .appStandardSheetSurface()
-            }
-    }
-
-    private func applySecondarySheets<Content: View>(to content: Content) -> some View {
-        content
-            .sheet(isPresented: $showShareSheet) {
-                if let makeShare = context?.makeShareSheetView {
-                    makeShare()
-                        .appStandardSheetSurface()
-                }
-            }
-    }
-
-    private func applyLifecycleObservers<Content: View>(to content: Content) -> some View {
-        content
-            .onChange(of: resolvedTitle) { _, _ in
-                isTitleExpanded = false
-            }
-            .onChange(of: context?.ownerLease) { _, _ in
-                resetVideoScopedSheets()
-            }
-            .onChange(of: context?.aid) { _, _ in
-                resetVideoScopedSheets()
-            }
-            .onChange(of: !player.hasDrawerQueue && player.activePlaylistQueue == nil) { _, isGone in
-                if isGone {
-                    showPlaylistSheet = false
-                }
-            }
-            .onChange(of: player.loadGeneration) { _, _ in
-                guard context?.isInRouteImmersiveStage == true else { return }
-                dismissInlineImmersiveDanmakuComposer(clearDraft: true)
-            }
-            .onChange(of: context?.isInRouteImmersiveStage ?? false) { _, active in
-                if !active {
-                    dismissInlineImmersiveDanmakuComposer(clearDraft: true)
-                }
-            }
-            .onChange(of: danmakuEnabled) { _, enabled in
-                if !enabled {
-                    danmakuPanelPresented = false
-                    player.setDanmakuSettingsHold(false)
-                    if context?.isInRouteImmersiveStage == true {
-                        dismissInlineImmersiveDanmakuComposer(clearDraft: true)
-                    }
-                }
-            }
-            .onDisappear {
-                isDraggingHairlineBar = false
-                tripleHoldProgress = 0
-                if context?.isInRouteImmersiveStage == true {
-                    dismissInlineImmersiveDanmakuComposer(clearDraft: true)
-                }
-                inlineDanmakuNotice = nil
-            }
-    }
-
-    private func resetVideoScopedSheets() {
-        showDetailsSheet = false
-        showFavoriteSheet = false
-        showShareSheet = false
-        showCoinDialog = false
-    }
-
-    // MARK: - Zone 1: Subtle Top & Bottom Legibility Gradients
-
-    private var legibilityGradients: some View {
-        VStack(spacing: 0) {
-            LinearGradient(
-                colors: [.black.opacity(0.38), .clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: max(100, chromeInsets.top + 56))
-
-            Spacer(minLength: 0)
-
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .black.opacity(0.32), location: 0.55),
-                    .init(color: .black.opacity(0.58), location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: PlayerPortraitChromePolicy.bottomGradientBaseHeight + max(0, chromeInsets.bottom - 12))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    var inputSession: PortraitChromeSheetCoordinator.Input {
+        .init(player: player, lease: screenLease, current: isCurrentOwner,
+              immersive: context?.isInRouteImmersiveStage == true, mounted: mountsInlineDanmakuComposer,
+              panel: $danmakuPanelPresented, dragging: $isDraggingHairlineBar)
     }
 
     // MARK: - Zone 2: Top Feather Bar & Pure View Pill
 
-    private var pureViewExitBar: some View {
-        HStack {
-            Spacer(minLength: 0)
-            Button {
-                player.portraitPureViewEnabled = false
-            } label: {
-                pureViewExitLabel
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.portrait.exitPureView")
-            .accessibilityLabel(Text("Exit Pure View"))
-        }
-        .padding(.top, chromeInsets.top + 6)
-        .padding(.horizontal, 16)
-    }
-
-    private var pureViewExitLabel: some View {
-        Image(systemName: "eye.slash")
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.88))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background { pureViewExitSurface }
-            .environment(\.colorScheme, .dark)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-    }
-
-    private var pureViewExitSurface: some View {
-        ZStack {
-            Capsule().fill(.ultraThinMaterial)
-            Capsule().fill(Color.black.opacity(0.38))
-        }
-        .overlay {
-            Capsule()
-                .strokeBorder(.white.opacity(0.18), lineWidth: 0.5)
+    private var admitPortraitAction: @MainActor () -> Bool {
+        let host = sheets.inputHostID
+        let generation = player.loadGeneration
+        let session = AuthManager.shared.sessionGeneration
+        let aid = context?.aid
+        return {
+            guard AuthManager.shared.sessionGeneration == session, context?.aid == aid else { return false }
+            guard let host, sheets.inputHostID == host, let screenLease, player.loadGeneration == generation,
+                  player.isCurrentOwner(screenLease, in: appSceneID) else { return false }
+            guard let presentationReceipt else { return !player.isFullscreen }
+            guard let fullscreenHostIdentity, presentationReceipt.context.ownerLease == screenLease else { return false }
+            return player.isCurrentPresentationReceipt(presentationReceipt, hostIdentity: fullscreenHostIdentity)
         }
     }
 
-    private var topFeatherBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                if let back = context?.onBackToFeed {
-                    back()
-                } else {
-                    player.requestFullscreenTransition(target: false, source: .button)
-                }
-            } label: {
-                topFeatherGlyph("chevron.left", size: 16)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.portrait.back")
-            .accessibilityLabel(Text("Back"))
+    private var pureViewExitItem: PlayerChromeItem {
+        let admit = admitPortraitAction
+        return .init(id: "player.portrait.exitPureView", label: String(localized: "Exit Pure View"), symbol: "eye.slash",
+                     color: .white.withAlphaComponent(0.88), style: .pureView, canCollapse: false, action: .tap {
+            guard admit() else { return }
+            player.portraitPureViewEnabled = false
+        })
+    }
 
-            Spacer(minLength: 8)
-
-            HStack(spacing: 8) {
-                Button {
-                    collapseToStandardView()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "rectangle.topthird.inset.filled")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text("Standard View")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .foregroundStyle(.white.opacity(0.95))
-                    .padding(.horizontal, 11)
-                    .frame(height: 36)
-                    .background { danmakuDockSurface(Capsule()) }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("player.portrait.collapse")
-                .accessibilityLabel(Text("Switch to Standard View"))
-
-                if player.hasDrawerQueue, let drawerQueue = player.activeDrawerQueue {
-                    Button {
-                        showPlaylistSheet = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "list.bullet.rectangle")
-                                .font(.system(size: 13, weight: .semibold))
-                            Text(verbatim: "\(drawerQueue.displayIndex)/\(drawerQueue.totalCount)")
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .frame(height: 36)
-                        .background { danmakuDockSurface(Capsule()) }
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("player.portrait.playlist")
-                    .accessibilityLabel(drawerQueue.isPlaylist ? Text("Playlist") : Text("Episodes"))
-                    .accessibilityValue(Text(verbatim: "\(drawerQueue.displayIndex)/\(drawerQueue.totalCount)"))
-                }
-
-                topMoreMenu
-            }
+    private var topFeatherItems: ([PlayerChromeItem], [PlayerChromeItem]) {
+        let admit = admitPortraitAction
+        let back = PlayerChromeItem(id: "player.portrait.back", label: String(localized: "Back"),
+                                    symbol: "chevron.backward", style: .portraitBack, canCollapse: false, action: .tap {
+            guard admit() else { return }
+            if let back = context?.onBackToFeed { back() }
+            else { player.requestFullscreenTransition(target: false, source: .button) }
+        })
+        var trailing = [PlayerChromeItem(id: "player.portrait.collapse", label: String(localized: "Switch to Standard View"),
+                                         symbol: "rectangle.topthird.inset.filled", title: String(localized: "Standard View"),
+                                         color: .white.withAlphaComponent(0.95), style: .portraitMode,
+                                         action: .tap {
+            guard admit() else { return }
+            collapseToStandardView()
+        })]
+        if player.hasDrawerQueue, let queue = player.activeDrawerQueue {
+            let index = "\(queue.displayIndex)/\(queue.totalCount)"
+            trailing.append(.init(id: "player.portrait.playlist", label: queue.isPlaylist ? String(localized: "Playlist") : String(localized: "Episodes"),
+                                  symbol: "list.bullet.rectangle", title: index, value: index, style: .portraitQueue, action: .tap {
+                guard admit(), player.hasDrawerQueue, player.activeDrawerQueue != nil else { return }
+                sheets.present(.playlist)
+            }))
         }
-        .padding(.top, chromeInsets.top + 6)
-        .padding(.horizontal, 16)
+        return ([back], trailing)
     }
 
     private func collapseToStandardView() {
@@ -557,684 +319,388 @@ struct PlayerPortraitFullscreenChrome: View {
         }
     }
 
-    private func topFeatherGlyph(_ systemName: String, size: CGFloat, tint: Color = .white) -> some View {
-        Image(systemName: systemName)
-            .font(.system(size: size, weight: .semibold))
-            .foregroundStyle(tint)
-            .frame(width: 36, height: 36)
-            .background { danmakuDockSurface(Circle()) }
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
-    }
-
-    private var topMoreMenu: some View {
-        PlayerMoreControl(
+    var topMoreMenu: PlayerMoreControl {
+        let admit = admitPortraitAction
+        return PlayerMoreControl(
             player: player,
             screenLease: screenLease,
             presentationReceipt: presentationReceipt,
             fullscreenHostIdentity: fullscreenHostIdentity,
             portraitConfig: PlayerMorePortraitConfig(
                 canOpenDetails: canOpenDetails,
-                onSwitchToStandardView: { collapseToStandardView() },
-                onOpenDetails: canOpenDetails ? { openDetailsSheet() } : nil
+                onSwitchToStandardView: { if admit() { collapseToStandardView() } },
+                onOpenDetails: canOpenDetails ? { if admit() { openDetailsSheet() } } : nil
             ),
-            onOpenComments: onOpenComments,
+            onOpenComments: onOpenComments.map { open in { if admit() { open() } } },
             triggerStyle: .portraitFeather,
             onDanmakuSettings: (hasDanmakuSupport && danmakuEnabled) ? {
+                guard admit() else { return }
                 danmakuPanelPresented = true
                 player.setDanmakuSettingsHold(true)
             } : nil,
             onSubtitleSettings: {
+                guard admit() else { return }
                 subtitlePanelPresented = true
                 player.setDanmakuSettingsHold(true)
             },
             onSponsorBlock: (player.mode.usesOnlineVODServices && SponsorBlockManager.shared.isEnabled) ? {
+                guard admit() else { return }
                 showSponsorBlock = true
             } : nil,
             onCast: player.mode != .offline ? {
+                guard admit() else { return }
                 PlayerCastingController.shared.presentPicker()
             } : nil
         )
-        .accessibilityIdentifier("player.portrait.more")
     }
 
     // MARK: - Zone 3: Bottom-Left Metadata + Lower-Right Action Rail
 
-    private var bottomSplitArea: some View {
-        HStack(alignment: .bottom, spacing: 12) {
-            bottomMetadataStack
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if let context, player.mode == .vod {
-                rightActionRail(context: context)
-                    .frame(width: 48)
-                    .padding(.bottom, PlayerPortraitChromePolicy.rightRailExtraBottomLift)
-            }
+    private var bottomMetadata: PortraitMetadataView.Content {
+        let admit = admitPortraitAction
+        let author = context?.upMid ?? 0
+        var data = PortraitMetadataView.Content(owner: resolvedUpName, avatar: context?.upAvatarURL.portraitNonEmpty ?? "",
+                                                title: resolvedTitle, expanded: sheets.isTitleExpanded)
+        data.badge = context?.summaryBadgeText?.portraitNonEmpty
+        data.description = context?.descriptionPreview?.portraitNonEmpty
+        data.stats = context?.statsSummary?.portraitNonEmpty
+        if let tap = context?.onTapOwner {
+            data.onOwner = { if admit(), context?.upMid == author { tap() } }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, PlayerPortraitChromePolicy.bottomSplitBottomPadding)
-    }
-
-    private var bottomMetadataStack: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let upName = resolvedUpName {
-                ownerIdentityRow(upName: upName)
-            }
-
-            if let title = resolvedTitle {
-                titleRow(title: title)
-            }
-
-            portraitSummarySubRow
-        }
-    }
-
-    private func ownerIdentityRow(upName: String) -> some View {
-        let displayHandle = upName.hasPrefix("@") ? upName : "@\(upName)"
-        let avatarURL = context?.upAvatarURL.portraitNonEmpty ?? ""
-        return HStack(spacing: 8) {
-            Button {
-                context?.onTapOwner?()
-            } label: {
-                HStack(spacing: 7) {
-                    PortraitChromeAvatarView(urlString: avatarURL, size: 28)
-                    Text(verbatim: displayHandle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(context?.onTapOwner == nil)
-            .accessibilityIdentifier("player.portrait.owner")
-
-            followSlotView
-        }
-        .frame(height: 28, alignment: .leading)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: context?.isFollowing)
-    }
-
-    @ViewBuilder
-    private var followSlotView: some View {
-        let shouldReserveWidth = context?.isFollowing == nil
-            && context?.onToggleFollow != nil
-            && AuthManager.shared.isLoggedIn
-            && ((context?.upMid ?? 0) == 0 || String(context?.upMid ?? 0) != AuthManager.shared.dedeUserID)
-
-        if context?.isFollowing == false, let toggleFollow = context?.onToggleFollow {
-            Button {
-                guard !followRequestInFlight else { return }
-                Task {
-                    followRequestInFlight = true
-                    await toggleFollow()
-                    followRequestInFlight = false
-                }
-            } label: {
-                followPillLabel
-            }
-            .buttonStyle(.plain)
-            .disabled(followRequestInFlight)
-            .transition(.opacity)
-            .accessibilityIdentifier("player.portrait.follow")
-        } else if shouldReserveWidth {
-            followPillLabel
-                .hidden()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private var followPillLabel: some View {
-        Text("+ Follow")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Color.biliAccent, in: Capsule())
-    }
-
-    @ViewBuilder
-    private func titleRow(title: String) -> some View {
-        if canOpenDetails {
-            Button {
-                openDetailsSheet()
-            } label: {
-                titleLabel(title, lineLimit: 2)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.portrait.title")
-        } else {
-            titleLabel(title, lineLimit: isTitleExpanded ? 4 : 2)
-                .onTapGesture {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
-                        isTitleExpanded.toggle()
+        if let toggle = context?.onToggleFollow {
+            data.reserveFollow = context?.isFollowing == nil && AuthManager.shared.isLoggedIn
+                && (author == 0 || String(author) != AuthManager.shared.dedeUserID)
+            data.showFollow = context?.isFollowing == false
+            if sheets.canStart(.follow) {
+                data.onFollow = {
+                    guard admit(), context?.upMid == author, context?.isFollowing == false, sheets.canStart(.follow) else { return }
+                    sheets.run(.follow, admit: admit) {
+                        guard admit(), context?.upMid == author else { return }
+                        await toggle()
                     }
                 }
-                .accessibilityIdentifier("player.portrait.title")
-        }
-    }
-
-    private func titleLabel(_ title: String, lineLimit: Int) -> some View {
-        Text(verbatim: title)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(.white.opacity(0.95))
-            .lineLimit(lineLimit)
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-            .contentShape(Rectangle())
-    }
-
-    private var portraitSummarySubRow: some View {
-        let badge = context?.summaryBadgeText?.portraitNonEmpty
-        let descPreview = context?.descriptionPreview?.portraitNonEmpty
-        let statsSummary = context?.statsSummary?.portraitNonEmpty
-        let hasCapsule = badge != nil || descPreview != nil || canOpenDetails
-        let accessibilityID = (badge != nil && descPreview == nil)
-            ? "player.portrait.episodesBadge"
-            : "player.portrait.descriptionEntry"
-
-        return ZStack(alignment: .leading) {
-            if hasCapsule {
-                portraitSummaryCapsuleHost(
-                    badge: badge,
-                    descPreview: descPreview,
-                    statsSummary: statsSummary,
-                    accessibilityID: accessibilityID
-                )
-                .transition(.opacity)
-            } else if let statsSummary {
-                Text(verbatim: statsSummary)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.74))
-                    .lineLimit(1)
-                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-                    .transition(.opacity)
-            } else {
-                Color.clear
-                    .frame(height: 24)
-                    .accessibilityHidden(true)
             }
         }
-        .frame(height: 24, alignment: .leading)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: canOpenDetails)
-    }
-
-    @ViewBuilder
-    private func portraitSummaryCapsuleHost(
-        badge: String?,
-        descPreview: String?,
-        statsSummary: String?,
-        accessibilityID: String
-    ) -> some View {
-        let row = portraitSummaryCapsuleContent(
-            badge: badge,
-            descPreview: descPreview,
-            statsSummary: statsSummary
-        )
-        .padding(.horizontal, 10)
-        .frame(height: 24)
-        .background { summaryCapsuleSurface }
-        .contentShape(Capsule())
-
         if canOpenDetails {
-            Button(action: openDetailsSheet) {
-                row
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier(accessibilityID)
+            data.onDetails = { if admit() { openDetailsSheet() } }
+            data.onTitle = data.onDetails
         } else {
-            row
-                .accessibilityIdentifier(accessibilityID)
-        }
-    }
-
-    private var summaryCapsuleSurface: some View {
-        Capsule()
-            .fill(Color.black.opacity(0.32))
-            .overlay {
-                Capsule()
-                    .strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
-            }
-    }
-
-    private func portraitSummaryCapsuleContent(
-        badge: String?,
-        descPreview: String?,
-        statsSummary: String?
-    ) -> some View {
-        let middleText = descPreview ?? statsSummary
-        return HStack(spacing: 6) {
-            if let badge {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.stack.3d.up.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(verbatim: badge)
-                        .font(.caption2.weight(.semibold))
-                        .monospacedDigit()
-                    if middleText == nil && !canOpenDetails {
-                        Text("Episodes")
-                            .font(.caption2.weight(.medium))
-                    }
-                }
-                .foregroundStyle(.white.opacity(0.92))
-                .fixedSize()
-            }
-
-            if let middleText {
-                if badge != nil {
-                    Rectangle()
-                        .fill(.white.opacity(0.22))
-                        .frame(width: 1, height: 11)
-                }
-                Text(verbatim: middleText)
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.84))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-
-            if canOpenDetails {
-                HStack(spacing: 2) {
-                    Text(badge != nil && descPreview == nil ? "Episodes" : "Details")
-                        .font(.caption2.weight(.semibold))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .bold))
-                }
-                .foregroundStyle(.white.opacity(0.9))
-                .fixedSize()
+            data.onTitle = {
+                guard admit() else { return }
+                sheets.isTitleExpanded.toggle()
             }
         }
+        return data
     }
 
-    private func rightActionRail(context: PlayerPortraitFullscreenContext) -> some View {
-        VStack(spacing: PlayerPortraitChromePolicy.rightRailItemSpacing) {
-            PortraitRailLikeButton(
-                isLiked: context.isLiked,
-                count: context.likeCount,
-                externalActionInFlight: tripleRequestInFlight,
-                holdProgress: $tripleHoldProgress,
-                onTap: {
-                    await context.onToggleLike?()
-                },
-                onTripleCombo: {
-                    guard !tripleRequestInFlight, let triple = context.onTripleCombo else { return }
-                    tripleRequestInFlight = true
-                    _ = await triple()
-                    tripleRequestInFlight = false
-                }
-            )
-
-            railActionButton(
-                systemName: (context.isCoined || tripleHoldProgress > 0.35) ? "b.circle.fill" : "b.circle",
-                isActive: context.isCoined || tripleHoldProgress > 0.35,
-                caption: context.coinCount > 0 ? FormatUtils.viewCount(context.coinCount) : String(localized: "Coin"),
-                accessibilityTitle: "Coin",
-                accessibilityValue: Text(context.coinCount, format: .number),
-                accessibilityID: "player.portrait.coin",
-                disabled: coinRequestInFlight || tripleRequestInFlight || context.onGiveCoin == nil
-            ) {
-                if context.canGiveTwoCoins {
-                    showCoinDialog = true
-                } else {
-                    giveCoin(1)
+    private func rightActionRail(context: PlayerPortraitFullscreenContext) -> PortraitActionRailView.Content {
+        let admit = admitPortraitAction
+        let identity = PortraitActionRailView.Identity(owner: context.ownerLease, generation: player.loadGeneration,
+                                                       aid: context.aid, session: AuthManager.shared.sessionGeneration)
+        var data = PortraitActionRailView.Content(identity: identity, liked: context.isLiked, coined: context.isCoined,
+            favorited: context.isFavorited, commentsClosed: context.commentsClosed, likes: context.likeCount,
+            coins: context.coinCount, favorites: context.favoriteCount, comments: context.replyCount, shares: context.shareCount)
+        if sheets.canStart(.like) {
+            if let like = context.onToggleLike {
+                data.onLike = {
+                    sheets.run(.like, admit: admit) { await like() }
                 }
             }
-
-            railActionButton(
-                systemName: (context.isFavorited || tripleHoldProgress > 0.65) ? "star.fill" : "star",
-                isActive: context.isFavorited || tripleHoldProgress > 0.65,
-                caption: context.favoriteCount > 0
-                    ? FormatUtils.viewCount(context.favoriteCount)
-                    : String(localized: "Favorite"),
-                accessibilityTitle: "Favorite",
-                accessibilityValue: Text(context.favoriteCount, format: .number),
-                accessibilityID: "player.portrait.favorite",
-                disabled: favoriteRequestInFlight || tripleRequestInFlight || context.onRequestFavoriteSheet == nil
-            ) {
-                openFavoriteSheet(context: context)
+            if let triple = context.onTripleCombo, sheets.canStart(.triple) {
+                data.onTriple = {
+                    sheets.run(.triple, admit: admit) { _ = await triple() }
+                }
             }
-
-            railActionButton(
-                systemName: "text.bubble",
-                isActive: false,
-                caption: context.replyCount > 0
-                    ? FormatUtils.viewCount(context.replyCount)
-                    : String(localized: "Comments"),
-                accessibilityTitle: "Comments",
-                accessibilityValue: Text(context.replyCount, format: .number),
-                accessibilityID: "player.portrait.comments",
-                disabled: onOpenComments == nil,
-                action: { onOpenComments?() }
-            )
-            .opacity(context.commentsClosed ? 0.45 : 1.0)
-
-            railShareMenu(context: context)
         }
-    }
-
-    private func railActionButton(
-        systemName: String,
-        isActive: Bool,
-        caption: String,
-        accessibilityTitle: LocalizedStringKey,
-        accessibilityValue: Text,
-        accessibilityID: String,
-        disabled: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: systemName)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(isActive ? Color.biliAccent : .white)
-                    .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
-                Text(verbatim: caption)
-                    .font(.caption2.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.92))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+        if sheets.canStart(.coin), context.onGiveCoin != nil {
+            data.onCoin = {
+                guard admit(), sheets.canStart(.coin) else { return }
+                if context.canGiveTwoCoins { sheets.present(.coin) } else { sheets.giveCoin(1, context: context, admit: admit) }
             }
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .accessibilityIdentifier(accessibilityID)
-        .accessibilityLabel(Text(accessibilityTitle))
-        .accessibilityValue(accessibilityValue)
-        .accessibilityAddTraits(isActive ? .isSelected : [])
-    }
-
-    private func railShareMenu(context: PlayerPortraitFullscreenContext) -> some View {
-        let caption = context.shareCount > 0
-            ? FormatUtils.viewCount(context.shareCount)
-            : String(localized: "Share")
-
-        return Button {
+        if sheets.canStart(.favorite), context.onRequestFavoriteSheet != nil {
+            data.onFavorite = {
+                sheets.openFavorite(context: context, admit: admit)
+            }
+        }
+        if let onOpenComments { data.onComments = { if admit() { onOpenComments() } } }
+        data.onShare = {
+            guard admit() else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            if context.makeShareSheetView != nil {
-                showShareSheet = true
-            } else {
-                let shareURLString = context.bvid.portraitNonEmpty.map { "https://www.bilibili.com/video/\($0)" }
-                if let shareURLString, let url = URL(string: shareURLString) {
-                    let accent = UIColor(Color.biliAccent).resolvedColor(with: UITraitCollection.current)
-                    let source = SwiftPiliLinkActivityItemSource(
-                        url: url,
-                        title: resolvedTitle ?? "",
-                        uploader: resolvedUpName ?? "",
-                        accent: accent
-                    )
-                    ActivitySharePresenter.present(items: [source]) { completed in
-                        guard completed else { return }
-                        Task { await context.onRecordShare?() }
-                    }
+            if context.sharePayload != nil {
+                sheets.present(.share)
+            } else if let bvid = context.bvid.portraitNonEmpty, let url = URL(string: "https://www.bilibili.com/video/\(bvid)") {
+                let source = SwiftPiliLinkActivityItemSource(url: url, title: resolvedTitle ?? "", uploader: resolvedUpName ?? "",
+                                                             accent: accent)
+                ActivitySharePresenter.present(items: [source]) { completed in
+                    guard completed else { return }
+                    sheets.recordShare(admit: admit, record: context.onRecordShare)
                 }
             }
-        } label: {
-            VStack(spacing: 4) {
-                Image(systemName: "arrowshape.turn.up.right")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
-                Text(verbatim: caption)
-                    .font(.caption2.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.92))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-            }
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("player.portrait.share")
-        .accessibilityLabel(Text("Share"))
-        .accessibilityValue(Text(context.shareCount, format: .number))
+        return data
     }
 
-    // MARK: - Zone 4b: Floating Bottom Danmaku Dock
-
-    @ViewBuilder
-    private var bottomDanmakuDock: some View {
-        let bottomPadding = PlayerPortraitChromePolicy.bottomDockBottomPadding(bottomSafeArea: chromeInsets.bottom)
-        if player.mode.usesOnlineVODServices || hasDanmakuSupport {
-            HStack(spacing: 10) {
-                if player.mode.usesOnlineVODServices {
-                    if AuthManager.shared.isLoggedIn {
-                        let draftPreview = inlineDanmakuDraft.portraitNonEmpty
-                        Button {
-                            if !danmakuEnabled {
-                                danmakuEnabled = true
-                            }
-                            player.fullscreenDanmakuComposerPresented = true
-                        } label: {
-                            if let draftPreview {
-                                danmakuDockDraftCapsuleLabel(draft: draftPreview)
-                            } else {
-                                danmakuDockCapsuleLabel(
-                                    text: danmakuEnabled ? "Send a friendly danmaku..." : "Danmaku Off"
-                                )
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("player.portrait.sendDanmaku")
-                        .accessibilityLabel(Text("Send danmaku"))
-                    } else {
-                        Button {
-                            if player.isFullscreen {
-                                player.requestLoginFromFullscreen(sceneID: appSceneID)
-                            } else {
-                                context?.onRequestLogin?()
-                            }
-                        } label: {
-                            danmakuDockCapsuleLabel(text: "Log in to send danmaku")
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("player.portrait.sendDanmaku")
-                        .accessibilityLabel(Text("Log in to send danmaku"))
-                    }
+    private var bottomDanmakuDock: PortraitChromeLayoutView.Dock? {
+        let online = player.mode.usesOnlineVODServices
+        guard online || hasDanmakuSupport else { return nil }
+        let admit = admitPortraitAction
+        return .init(
+            online: online, supportsToggle: hasDanmakuSupport, enabled: danmakuEnabled,
+            loggedIn: AuthManager.shared.isLoggedIn, draft: sheets.draft.portraitNonEmpty,
+            onCompose: {
+                guard admit(), player.mode.usesOnlineVODServices else { return }
+                if AuthManager.shared.isLoggedIn {
+                    if !danmakuEnabled { danmakuEnabled = true }
+                    player.fullscreenDanmakuComposerPresented = true
+                } else if player.isFullscreen {
+                    player.requestLoginFromFullscreen(sceneID: appSceneID)
                 } else {
-                    Spacer(minLength: 0)
+                    context?.onRequestLogin?()
                 }
-
-                if hasDanmakuSupport {
-                    Button {
-                        danmakuEnabled.toggle()
-                    } label: {
-                        DanmakuSymbolIcon(
-                            isOn: danmakuEnabled,
-                            fontSize: 13.5,
-                            activeColor: Color.biliAccent,
-                            inactiveColor: .white.opacity(0.88)
-                        )
-                        .frame(width: 38, height: 38)
-                        .background { danmakuDockSurface(Circle()) }
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .danmakuToggleAccessibility(isOn: danmakuEnabled)
-                    .accessibilityIdentifier("player.portrait.danmakuToggle")
-                }
+            },
+            onToggle: {
+                guard admit(), hasDanmakuSupport else { return }
+                danmakuEnabled.toggle()
             }
-            .padding(.horizontal, PlayerPortraitChromePolicy.bottomDockHorizontalPadding)
-            .padding(.top, PlayerPortraitChromePolicy.bottomDockTopPadding)
-            .padding(.bottom, bottomPadding)
-        } else {
-            Color.clear
-                .frame(height: max(PlayerPortraitChromePolicy.noDanmakuBottomFloor, chromeInsets.bottom))
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private func danmakuDockDraftCapsuleLabel(draft: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "pencil.line")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(Color.biliAccent)
-            Text(verbatim: draft)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity)
-        .frame(height: 38)
-        .background { danmakuDockSurface(Capsule()) }
-        .frame(minHeight: PlayerPortraitChromePolicy.bottomDockHeight)
-        .contentShape(Rectangle())
-    }
-
-    private func danmakuDockCapsuleLabel(text: LocalizedStringKey) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: DanmakuSymbolIcon.inactiveSymbolName)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.72))
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.68))
-                .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity)
-        .frame(height: 38)
-        .background { danmakuDockSurface(Capsule()) }
-        .frame(minHeight: PlayerPortraitChromePolicy.bottomDockHeight)
-        .contentShape(Rectangle())
-    }
-
-    private func danmakuDockSurface<S: InsettableShape>(_ shape: S) -> some View {
-        ZStack {
-            shape.fill(.ultraThinMaterial)
-            shape.fill(Color.black.opacity(0.28))
-        }
-        .overlay {
-            shape.strokeBorder(.white.opacity(0.16), lineWidth: 0.5)
-        }
-        .environment(\.colorScheme, .dark)
-    }
-
-    // MARK: - Zone 5: Center Pause Indicator
-
-    private var centerPauseIndicator: some View {
-        ZStack {
-            Circle()
-                .fill(Color.black.opacity(0.38))
-                .frame(width: 54, height: 54)
-            Image(systemName: "play.fill")
-                .font(.title2)
-                .foregroundStyle(.white.opacity(0.92))
-                .offset(x: 2)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        )
     }
 
     // MARK: - Actions & Enhancement Scope
 
     private func openDetailsSheet() {
-        if context?.makeDetailsSheetView != nil {
+        if context?.detailsRequest != nil {
+            guard sheets.present(.details) else { return }
             context?.onOpenDetailsSheet?()
-            showDetailsSheet = true
         } else if let onOpen = context?.onOpenDetailsSheet {
             onOpen()
         }
     }
 
-    private func submitInlineImmersiveDanmaku() {
-        guard isCurrentOwner,
-              context?.isInRouteImmersiveStage == true,
-              player.mode.usesOnlineVODServices,
-              !inlineDanmakuSend.isSending else { return }
-        let submittedLoadGeneration = player.loadGeneration
-        let submittedOwnerLease = screenLease
-        let submittedSession = AuthManager.shared.sessionGeneration
-        guard let text = inlineDanmakuSend.begin(draft: inlineDanmakuDraft) else {
-            dismissInlineImmersiveDanmakuComposer(clearDraft: true)
+}
+
+@MainActor
+@Observable
+final class PortraitChromeSheetCoordinator {
+    let seekSession = PortraitSeekSession()
+    private(set) var inputHostID: UUID?
+    private var detachedHostID: UUID?
+    // Keep the last applied state across presenter replacement, not the last scheduled update.
+    private var appliedSnapshot: Snapshot?
+
+    func needsUpdate(_ snapshot: Snapshot, host: UUID) -> Bool {
+        guard inputHostID == host else { return false }
+        guard let appliedSnapshot else {
+            self.appliedSnapshot = snapshot
+            return false
+        }
+        return appliedSnapshot != snapshot
+    }
+
+    func applySnapshot(_ snapshot: Snapshot, host: UUID,
+                       onInputChange: (Bool, Bool) -> Void) -> Snapshot? {
+        guard inputHostID == host, let previous = appliedSnapshot, previous != snapshot else { return nil }
+        appliedSnapshot = snapshot
+        applyChange(from: previous, to: snapshot, onInputChange: onInputChange)
+        return previous
+    }
+
+    func attachHost(_ id: UUID) {
+        detachedHostID = nil
+        inputHostID = id
+    }
+
+    func replaceWindowHost(_ id: UUID) {
+        attachHost(id)
+        resetVideoScope()
+        dismiss(.playlist)
+    }
+
+    fileprivate func detachHost(_ id: UUID) {
+        guard inputHostID == id else { return }
+        inputHostID = nil
+        detachedHostID = id
+    }
+
+    fileprivate func finishDetach(_ id: UUID, input: Input) {
+        guard detachedHostID == id else { return }
+        detachedHostID = nil
+        disappear(input)
+    }
+
+    @MainActor
+    struct Input {
+        let player: PlayerViewModel
+        let lease: PlayerOwnerLease?
+        let current: Bool
+        let immersive: Bool
+        let mounted: Bool
+        let panel: Binding<Bool>
+        let dragging: Binding<Bool>
+
+        var ownsPlayer: Bool {
+            guard current, let lease else { return false }
+            return player.isCurrentOwner(lease)
+        }
+    }
+
+    var draft = ""
+    var notice: DanmakuNotice?
+    private(set) var sendGate = DanmakuComposerSendGate()
+    private var sendID = 0
+
+    func submit(_ input: Input) {
+        let player = input.player
+        guard input.ownsPlayer, input.immersive, player.mode.usesOnlineVODServices,
+              !player.isFullscreen, player.fullscreenDanmakuComposerPresented, !sendGate.isSending else { return }
+        guard let text = sendGate.begin(draft: draft) else {
+            dismissInput(input, clearDraft: true)
             return
         }
-        Task {
+        let generation = player.loadGeneration
+        let session = AuthManager.shared.sessionGeneration
+        let id = sendID
+        Task { [weak self] in
+            guard self?.sendID == id else { return }
+            defer { if self?.sendID == id { self?.sendGate.settle() } }
+            guard input.ownsPlayer, player.loadGeneration == generation,
+                  AuthManager.shared.sessionGeneration == session else { return }
             let message = await player.sendDanmaku(text: text)
-            inlineDanmakuSend.settle()
-            guard isCurrentOwner,
-                  let submittedOwnerLease,
-                  player.isCurrentOwner(submittedOwnerLease),
-                  player.loadGeneration == submittedLoadGeneration,
-                  AuthManager.shared.sessionGeneration == submittedSession else {
-                inlineDanmakuDraft = ""
-                return
-            }
-            if let message {
-                inlineDanmakuDraft = text
-                player.fullscreenDanmakuComposerPresented = false
-                inlineDanmakuNotice = DanmakuNotice(text: message)
-            } else {
-                inlineDanmakuDraft = ""
-                player.fullscreenDanmakuComposerPresented = false
-                inlineDanmakuNotice = DanmakuNotice(text: String(localized: "Danmaku sent"))
-            }
-        }
-    }
-
-    private func inlineImmersiveDanmakuFocusLost() {
-        guard isCurrentOwner,
-              context?.isInRouteImmersiveStage == true,
-              !inlineDanmakuSend.isSending,
-              player.fullscreenDanmakuComposerPresented else { return }
-        dismissInlineImmersiveDanmakuComposer(clearDraft: false)
-    }
-
-    private func dismissInlineImmersiveDanmakuComposer(clearDraft: Bool) {
-        if clearDraft, !inlineDanmakuSend.isSending {
-            inlineDanmakuDraft = ""
-        }
-        if isCurrentOwner, !player.isFullscreen, player.fullscreenDanmakuComposerPresented {
+            guard let self, sendID == id, input.ownsPlayer, player.loadGeneration == generation,
+                  AuthManager.shared.sessionGeneration == session else { return }
+            draft = message == nil ? "" : text
+            guard !player.isFullscreen else { return }
             player.fullscreenDanmakuComposerPresented = false
+            notice = DanmakuNotice(text: message ?? String(localized: "Danmaku sent"))
         }
     }
 
-    private func giveCoin(_ count: Int) {
-        guard !coinRequestInFlight, let onGiveCoin = context?.onGiveCoin else { return }
-        Task {
-            coinRequestInFlight = true
-            await onGiveCoin(count)
-            coinRequestInFlight = false
+    func focusLost(_ input: Input) {
+        guard input.immersive, !sendGate.isSending, input.player.fullscreenDanmakuComposerPresented else { return }
+        dismissInput(input, clearDraft: false)
+    }
+
+    func dismissInput(_ input: Input, clearDraft: Bool) {
+        if clearDraft && !sendGate.isSending { draft = "" }
+        if input.ownsPlayer, !input.player.isFullscreen, input.player.fullscreenDanmakuComposerPresented {
+            input.player.fullscreenDanmakuComposerPresented = false
         }
     }
 
-    private func openFavoriteSheet(context: PlayerPortraitFullscreenContext) {
-        guard !favoriteRequestInFlight,
-              let requestFolders = context.onRequestFavoriteSheet else { return }
-        Task {
-            favoriteRequestInFlight = true
-            let fetched = await requestFolders()
-            favoriteRequestInFlight = false
-            let mapped = fetched.map { folder in
-                FavFolderListResult.FavFolder(
-                    id: folder.id,
-                    title: folder.title,
-                    mediaCount: folder.mediaCount,
-                    favState: folder.attr
-                )
+    func resetInput() {
+        sendID &+= 1
+        sendGate.settle()
+        draft = ""
+        notice = nil
+    }
+
+    func disappear(_ input: Input) {
+        input.dragging.wrappedValue = false
+        if input.immersive {
+            resetInput()
+            dismissInput(input, clearDraft: true)
+        } else {
+            notice = nil
+        }
+    }
+
+    var isTitleExpanded = false
+
+    struct Snapshot: Equatable {
+        let owner: PlayerOwnerLease?
+        let aid: Int?
+        let generation: Int
+        let loggedIn: Bool
+        let title: String?
+        let hasQueue: Bool
+        var immersive = false
+        var enabled = false
+        var session: UUID? = nil
+
+        func exitedImmersion(since old: Self) -> Bool { old.immersive && !immersive }
+        func disabledDanmaku(since old: Self) -> Bool { old.enabled && !enabled }
+    }
+
+    func applyChange(from old: Snapshot, to new: Snapshot, onInputChange: (Bool, Bool) -> Void) {
+        let videoChanged = old.owner != new.owner || old.aid != new.aid || old.generation != new.generation
+        let loginChanged = old.loggedIn != new.loggedIn || old.session != new.session
+        if videoChanged || loginChanged {
+            resetVideoScope()
+            resetInput()
+        } else if old.title != new.title {
+            isTitleExpanded = false
+        }
+        if old.hasQueue && !new.hasQueue { dismiss(.playlist) }
+        if videoChanged || loginChanged { onInputChange(videoChanged, loginChanged) }
+    }
+
+    @discardableResult
+    func recordShare(admit: @escaping @MainActor () -> Bool,
+                     record: (@MainActor () async -> Void)?) -> Task<Void, Never>? {
+        guard let record, admit() else { return nil }
+        return Task {
+            guard admit() else { return }
+            await record()
+        }
+    }
+
+    enum Request { case follow, like, coin, favorite, triple }
+    private var pending: [Request: UUID] = [:]
+    private(set) var favoriteSheetFolders: [FavFolderListResult.FavFolder] = []
+    private(set) var favoriteSheetInitialSelection: Set<Int> = []
+
+    func canStart(_ request: Request) -> Bool {
+        guard pending[request] == nil else { return false }
+        switch request {
+        case .follow: return true
+        case .triple: return pending[.like] == nil && pending[.coin] == nil && pending[.favorite] == nil
+        default: return pending[.triple] == nil
+        }
+    }
+
+    @discardableResult
+    func run(_ request: Request, admit: @escaping @MainActor () -> Bool,
+             operation: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
+        guard canStart(request), admit() else { return nil }
+        let id = UUID()
+        pending[request] = id
+        return Task { [weak self] in
+            guard let self, pending[request] == id else { return }
+            defer {
+                if pending[request] == id { pending[request] = nil }
             }
-            favoriteSheetFolders = mapped
-            favoriteSheetInitialSelection = Set(mapped.filter(\.containsVideo).map(\.id))
-            showFavoriteSheet = true
+            guard !Task.isCancelled, admit() else { return }
+            await operation()
         }
     }
 
-    private func reloadFavoriteSheetFolders() async -> [FavFolderListResult.FavFolder] {
-        if let requestFolders = context?.onRequestFavoriteSheet {
+    func giveCoin(_ count: Int, context: PlayerPortraitFullscreenContext, admit: @escaping @MainActor () -> Bool) {
+        guard let give = context.onGiveCoin else { return }
+        run(.coin, admit: admit) {
+            guard count == 1 || context.canGiveTwoCoins else { return }
+            await give(count)
+        }
+    }
+
+    func openFavorite(context: PlayerPortraitFullscreenContext, admit: @escaping @MainActor () -> Bool) {
+        guard let fetch = context.onRequestFavoriteSheet else { return }
+        let expected = revision
+        run(.favorite, admit: admit) { [weak self] in
+            let fetched = await fetch()
+            guard let self, admit(), active == nil, revision == expected else { return }
+            favoriteSheetFolders = fetched.map {
+                .init(id: $0.id, title: $0.title, mediaCount: $0.mediaCount, favState: $0.attr)
+            }
+            favoriteSheetInitialSelection = Set(favoriteSheetFolders.filter(\.containsVideo).map(\.id))
+            present(.favorite, ifUnchangedSince: expected)
+        }
+    }
+
+    func reloadFolders(context: PlayerPortraitFullscreenContext, current: () -> Bool, admit: @MainActor () -> Bool) async -> [FavFolderListResult.FavFolder] {
+        guard admit() else { return [] }
+        if let requestFolders = context.onRequestFavoriteSheet {
             let fetched = await requestFolders()
+            guard current(), admit() else { return [] }
             let mapped = fetched.map { folder in
                 FavFolderListResult.FavFolder(
                     id: folder.id,
@@ -1246,295 +712,833 @@ struct PlayerPortraitFullscreenChrome: View {
             favoriteSheetFolders = mapped
             return mapped
         }
-        if let aid = context?.aid, aid > 0,
-           let fetched = try? await VideoAPI.getFavFolders(aid: aid) {
+        let aid: Int? = context.aid
+        if let aid, aid > 0,
+           let fetched = try? await VideoAPI.getFavFolders(aid: aid), current(), admit() {
             favoriteSheetFolders = fetched
             return fetched
         }
         return favoriteSheetFolders
     }
-}
 
-// MARK: - Portrait Rail Like + Triple-Combo Hold Button
+    enum Route { case playlist, details, coin, favorite, share }
 
-private struct PortraitRailLikeButton: View {
-    let isLiked: Bool
-    let count: Int
-    let externalActionInFlight: Bool
-    @Binding var holdProgress: CGFloat
-    let onTap: () async -> Void
-    let onTripleCombo: () async -> Void
-
-    @AppMotion private var motion
-    @State private var tapInFlight = false
-    @State private var holdTask: Task<Void, Never>?
-    @State private var activePressID: UUID?
-    @State private var didFireLongPress = false
-    @State private var pressCancelledByDrag = false
-    @State private var didEngageHoldHaptics = false
-    @GestureState private var isPressing = false
-
-    private static let holdDurationSeconds: Double = 0.85
-    private static let ringDelayMs = 150
-    private static let maxHoldDistance: CGFloat = 24
-
-    var body: some View {
-        let isCharging = holdProgress > 0.01
-        let active = isLiked || isCharging
-        let caption = count > 0 ? FormatUtils.viewCount(count) : String(localized: "Like")
-
-        let base = VStack(spacing: 4) {
-            likeIcon(isCharging: isCharging, active: active)
-            Text(verbatim: caption)
-                .font(.caption2.weight(.medium))
-                .monospacedDigit()
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-        }
-        .frame(minWidth: 44, minHeight: 44)
-        .contentShape(Rectangle())
-        .gesture(pressHoldGesture)
-        .onChange(of: isPressing) { _, pressing in
-            handlePressStateChange(pressing: pressing)
-        }
-        .onDisappear {
-            cancelHoldAnimation(resetInstantly: true)
-        }
-
-        return applyAccessibility(to: base)
-    }
-
-    private func likeIcon(isCharging: Bool, active: Bool) -> some View {
-        ZStack {
-            if isCharging {
-                Circle()
-                    .stroke(Color.biliAccent.opacity(0.28), lineWidth: 2.2)
-                    .frame(width: 28, height: 28)
-                Circle()
-                    .trim(from: 0, to: holdProgress)
-                    .stroke(
-                        Color.biliAccent,
-                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .frame(width: 28, height: 28)
-            }
-
-            Image(systemName: active ? "hand.thumbsup.fill" : "hand.thumbsup")
-                .font(.system(size: isCharging ? 17 : 22, weight: .semibold))
-                .foregroundStyle(active ? Color.biliAccent : .white)
-                .scaleEffect(isCharging ? (1.0 + 0.08 * holdProgress) : 1.0)
-                .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
-        }
-        .frame(width: 30, height: 30)
-    }
-
-    private var pressHoldGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($isPressing) { _, pressing, _ in
-                pressing = true
-            }
-            .onChanged { value in
-                let distance = hypot(value.translation.width, value.translation.height)
-                if distance > Self.maxHoldDistance, !pressCancelledByDrag {
-                    pressCancelledByDrag = true
-                    cancelHoldAnimation(resetInstantly: false)
-                }
-            }
-            .onEnded { value in
-                let distance = hypot(value.translation.width, value.translation.height)
-                cancelHoldAnimation(resetInstantly: false)
-                guard !didFireLongPress,
-                      !pressCancelledByDrag,
-                      distance <= Self.maxHoldDistance else {
-                    return
-                }
-                triggerLikeTap()
-            }
-    }
-
-    private func applyAccessibility<Content: View>(to content: Content) -> some View {
-        content
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("player.portrait.like")
-            .accessibilityAddTraits(isLiked ? [.isButton, .isSelected] : .isButton)
-            .accessibilityLabel(Text("Like"))
-            .accessibilityHint(Text("Hold for Triple Combo"))
-            .accessibilityValue(Text(count, format: .number))
-            .accessibilityAction {
-                triggerLikeTap()
-            }
-            .accessibilityAction(named: Text("Triple Combo")) {
-                Task { await onTripleCombo() }
-            }
-    }
-
-    private func handlePressStateChange(pressing: Bool) {
-        if pressing {
-            let pressID = UUID()
-            activePressID = pressID
-            didFireLongPress = false
-            pressCancelledByDrag = false
-            startHoldAnimation(pressID: pressID)
-        } else {
-            activePressID = nil
-            cancelHoldAnimation(resetInstantly: false)
+    func admission(for route: Route) -> () -> Bool {
+        let id = presentationID
+        let host = inputHostID
+        let generation = revision
+        return { [weak self] in
+            self?.inputHostID == host && self?.active == route && self?.presentationID == id && self?.revision == generation
         }
     }
 
-    private func triggerLikeTap() {
-        guard !tapInFlight, !externalActionInFlight else { return }
-        Task {
-            tapInFlight = true
-            await onTap()
-            tapInFlight = false
+    static func coinAlert(select: @escaping (Int?) -> Void) -> UIAlertController {
+        let alert = UIAlertController(title: String(localized: "Coin this video"), message: nil, preferredStyle: .actionSheet)
+        alert.addAction(UIAlertAction(title: String(localized: "Give 1 Coin"), style: .default) { _ in select(1) })
+        alert.addAction(UIAlertAction(title: String(localized: "Give 2 Coins"), style: .default) { _ in select(2) })
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel) { _ in select(nil) })
+        return alert
+    }
+
+    private(set) var active: Route?
+    private(set) var revision = 0
+    // Unlike request revisions, this stays stable across a retained playlist's video changes.
+    private(set) var presentationID = 0
+
+    func closeAction(for route: Route) -> () -> Void {
+        let id = presentationID
+        let host = inputHostID
+        return { [weak self] in
+            guard let self, inputHostID == host, presentationID == id else { return }
+            dismiss(route)
         }
     }
 
-    private func startHoldAnimation(pressID: UUID) {
-        holdTask?.cancel()
-        holdTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(Self.ringDelayMs))
-            guard !Task.isCancelled, activePressID == pressID, !pressCancelledByDrag else { return }
-            didEngageHoldHaptics = true
-            let remaining = max(0.2, Self.holdDurationSeconds - Double(Self.ringDelayMs) / 1000.0)
-            let totalSteps = 10
-            let stepDuration = remaining / Double(totalSteps)
-            let stepMilliseconds = max(16, Int((stepDuration * 1000).rounded()))
-            for step in 1...totalSteps {
-                let progress = CGFloat(step) / CGFloat(totalSteps)
-                PlayerHapticsManager.shared.updateTripleComboHold(progress: progress)
-                withAnimation(motion.animation(normal: .linear(duration: stepDuration))) {
-                    holdProgress = progress
-                }
-                try? await Task.sleep(for: .milliseconds(stepMilliseconds))
-                guard !Task.isCancelled, activePressID == pressID, !pressCancelledByDrag else { return }
-            }
-            didFireLongPress = true
-            didEngageHoldHaptics = false
-            activePressID = nil
-            cancelHoldAnimation(resetInstantly: false, notifyHapticsCancel: false)
-            PlayerHapticsManager.shared.playTripleComboSuccess()
-            await onTripleCombo()
-        }
+    @discardableResult
+    func present(_ route: Route, ifUnchangedSince expected: Int? = nil) -> Bool {
+        guard active == nil, expected == nil || expected == revision else { return false }
+        revision += 1
+        presentationID += 1
+        active = route
+        return true
     }
 
-    private func cancelHoldAnimation(resetInstantly: Bool, notifyHapticsCancel: Bool = true) {
-        holdTask?.cancel()
-        holdTask = nil
-        if notifyHapticsCancel, didEngageHoldHaptics {
-            didEngageHoldHaptics = false
-            PlayerHapticsManager.shared.cancelTripleComboHold()
-        }
-        if resetInstantly {
-            holdProgress = 0
-        } else {
-            withAnimation(motion.animation(normal: .easeOut(duration: 0.16))) {
-                holdProgress = 0
+    func dismiss(_ route: Route) {
+        if active == route { active = nil }
+    }
+
+    func resetVideoScope() {
+        isTitleExpanded = false
+        invalidatePendingRequests()
+        favoriteSheetFolders = []
+        favoriteSheetInitialSelection = []
+        if let active, active != .playlist { dismiss(active) }
+    }
+
+    func binding(_ route: Route) -> Binding<Bool> {
+        var id = presentationID
+        let host = inputHostID
+        return Binding(get: { self.inputHostID == host && self.active == route }, set: { presented in
+            guard self.inputHostID == host else { return }
+            if presented {
+                if self.present(route) { id = self.presentationID }
+            } else if id == self.presentationID {
+                self.dismiss(route)
             }
-        }
+        })
+    }
+
+    func invalidatePendingRequests() {
+        revision += 1
+        if !pending.isEmpty { pending.removeAll() }
     }
 }
 
-// MARK: - Double-Tap Like Burst
+private typealias PortraitActionPanelFactory = @MainActor (PortraitChromeSheetCoordinator.Route, @escaping () -> Void) -> UIViewController?
 
-private struct PortraitDoubleTapLikeBurstView: View {
-    let pulse: PortraitDoubleTapPulse
+@MainActor
+final class PlayerPortraitChromeController: UIViewController, UIAdaptivePresentationControllerDelegate {
+    struct Configuration {
+        let player: PlayerViewModel
+        let owner: String
+        let isCurrentOwner: Bool
+        let screenLease: PlayerOwnerLease?
+        let presentationReceipt: PlayerPresentationReceipt?
+        let fullscreenHostIdentity: UUID?
+        let gestureDisplay: PlayerGestureDisplay
+        let chromeInsets: PlayerChromeInsets
+        let isScrubbingOrFastForwarding: Bool
+        let isPlaybackUnavailable: Bool
+        let isPlaybackEnded: Bool
+        let doubleTapLikePulse: PortraitDoubleTapPulse?
+        @Binding var danmakuPanelPresented: Bool
+        @Binding var subtitlePanelPresented: Bool
+        @Binding var showSponsorBlock: Bool
+        @Binding var isDraggingHairlineBar: Bool
+        var onOpenComments: (() -> Void)? = nil
+    }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var scale: CGFloat = 0.45
-    @State private var opacity: Double = 0.0
-    @State private var yRise: CGFloat = 0
+    private lazy var nativeSheets = PortraitChromeSheetCoordinator()
 
-    var body: some View {
-        GeometryReader { proxy in
-            let point = clampedPosition(in: proxy.size)
-            Image(systemName: "hand.thumbsup.fill")
-                .font(.system(size: 56, weight: .bold))
-                .foregroundStyle(Color.biliAccent)
-                .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
-                .scaleEffect(scale)
-                .opacity(opacity)
-                .offset(y: yRise)
-                .position(point)
+    /// Reconfigure the same child when the parent's playback, bindings or environment change.
+    func configure(_ configuration: Configuration, environment env: AppServiceEnvironment,
+                   danmakuEnabled: Binding<Bool>, motion: AppMotionPreferences = .current) {
+        let defaults = UserDefaults.standard
+        let key = VideoEpisodeDrawerDisplayMode.storageKey
+        let display = PlayerControlsDisplay(env, motion: motion)
+        let currentWindow = chrome.window.map(ObjectIdentifier.init)
+        if sheets != nil, configuredScene != display.sceneID ||
+            (currentWindow != nil && attachedWindow != nil && attachedWindow != currentWindow) {
+            replaceWindowHost()
         }
-        .task(id: pulse.id) {
-            if reduceMotion {
-                scale = 1.0
-                opacity = 0.95
-                try? await Task.sleep(for: .milliseconds(360))
-                guard !Task.isCancelled else { return }
-                opacity = 0
-            } else {
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.56)) {
-                    scale = 1.12
-                    opacity = 1.0
+        configuredScene = display.sceneID
+        attachedWindow = currentWindow
+        chrome.onWindowAttached = { [weak self] window in
+            guard let self else { return }
+            let next = ObjectIdentifier(window)
+            let changed = self.attachedWindow.map { $0 != next } ?? false
+            self.attachedWindow = next
+            guard changed else { return }
+            self.replaceWindowHost()
+            // Only the parent can supply the destination scene's environment.
+            self.chrome.reset()
+        }
+        let inputs = PortraitChromeInputs(
+            player: configuration.player, owner: configuration.owner, isCurrentOwner: configuration.isCurrentOwner,
+            screenLease: configuration.screenLease,
+            presentationReceipt: configuration.presentationReceipt, fullscreenHostIdentity: configuration.fullscreenHostIdentity,
+            gestureDisplay: configuration.gestureDisplay, chromeInsets: configuration.chromeInsets,
+            isScrubbingOrFastForwarding: configuration.isScrubbingOrFastForwarding,
+            isPlaybackUnavailable: configuration.isPlaybackUnavailable, isPlaybackEnded: configuration.isPlaybackEnded,
+            doubleTapLikePulse: configuration.doubleTapLikePulse, danmakuPanelPresented: configuration.$danmakuPanelPresented,
+            subtitlePanelPresented: configuration.$subtitlePanelPresented, showSponsorBlock: configuration.$showSponsorBlock,
+            isDraggingHairlineBar: configuration.$isDraggingHairlineBar, onOpenComments: configuration.onOpenComments,
+            scenePhase: env.scenePhase, displayScale: display.scale,
+            highEnergyBarEnabled: PlayerPlaybackPreferences.highEnergyBarEnabled,
+            speedCapsulePersistenceRaw: PlayerPlaybackPreferences.speedCapsulePersistence.rawValue,
+            motion: display.motion, appSceneID: display.sceneID, accent: display.accent, danmakuEnabled: danmakuEnabled,
+            effectiveLoadingDisplayMode: PlayerPlaybackPreferences.loadingDisplayMode, sheets: nativeSheets)
+        let animated = !display.motion.reducesGeometry
+        let enabled = PlayerPlaybackPreferences.aiVideoSummaryEnabled && display.enabled
+        let displayMode = defaults.string(forKey: key).flatMap(VideoEpisodeDrawerDisplayMode.init(rawValue:)) ?? .list
+        bind(inputs, reduceMotion: display.motion.reducesGeometry, enabled: display.enabled,
+             accent: display.accent) { host, request in
+            let sheets = inputs.sheets
+            let player = inputs.player
+            let makeActionPanel: PortraitActionPanelFactory = inputs.makeActionPanel
+            let route = sheets.active
+            let id = sheets.presentationID
+            let tint = AccentStore.shared.contentTint.map { UIColor($0) }
+            host.update = { [weak host, hostID = host.hostID, player, request, sheets, makeActionPanel] in
+                guard let host, host.hostID == hostID, sheets.active == route, sheets.presentationID == id else { return }
+                host.sync(route: route, id: id, player: player, request: request, makeActionPanel: makeActionPanel) { controller, request, close in
+                    controller.applyHostEnvironment(.init(isActive: display.active))
+                    controller.update(request: request, summaryEnabled: enabled, mode: displayMode,
+                        style: env.colorScheme == .dark ? .dark : .light, tint: tint,
+                        accent: display.accent,
+                        border: env.resolve(AppStroke.cardBorder(for: env.colorScheme)),
+                        animated: animated, linkContext: env.contentLinkContext,
+                        openExternal: { env.openURL($0) }, onMode: { defaults.set($0.rawValue, forKey: key) },
+                        onClose: close)
                 }
-                try? await Task.sleep(for: .milliseconds(260))
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.34)) {
-                    scale = 1.24
-                    yRise = -24
-                    opacity = 0.0
+            }
+            host.update?()
+        }
+    }
+
+    func detach() {
+        chrome.onWindowAttached = nil
+        attachedWindow = nil
+        configuredScene = nil
+        update = nil
+        endSession()
+        hostID = UUID()
+        sheets = nil
+        retire(animated: false)
+        chrome.reset()
+        wasPure = nil
+    }
+    let chrome = PortraitChromeLayoutView()
+    weak var sheets: PortraitChromeSheetCoordinator?
+    private var observationID = 0
+
+    // Invalidate both one-shot registrations when the parent replaces its inputs.
+    @Observable fileprivate final class Revision { var value = 0 }
+    private let revision = Revision()
+    private var renderControls: (() -> Void)?
+    private var renderSeek: (() -> Void)?
+
+    private func bind(_ inputs: PortraitChromeInputs, reduceMotion: Bool, enabled: Bool, accent: UIColor,
+                      panels: @escaping (PlayerPortraitChromeController, PortraitDetailsRequest?) -> Void) {
+        if self.sheets !== inputs.sheets {
+            inputs.sheets.attachHost(hostID)
+            self.sheets = inputs.sheets
+        }
+        revision.value &+= 1
+        let token = revision.value
+        renderControls = { [weak self] in
+            guard let self else { return }
+            let (content, more, snapshot, input, request) = withObservationTracking {
+                _ = self.revision.value
+                _ = inputs.sheets.active
+                _ = inputs.sheets.presentationID
+                _ = inputs.sheets.notice
+                _ = inputs.sheets.draft
+                _ = inputs.sheets.sendGate.isSending
+                let content = inputs.chromeContent
+                return (content, content.mode == .pure ? nil : inputs.topMoreMenu,
+                        inputs.snapshot, inputs.inputSession, inputs.request)
+            } onChange: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.revision.value == token, self.sheets?.inputHostID == self.hostID else { return }
+                    self.renderControls?()
+                }
+            }
+            self.chrome.setMoreMenu(more)
+            self.chrome.configure(content, reduceMotion: reduceMotion)
+            self.observe(snapshot, sheets: inputs.sheets, input: input)
+            self.updateComposer(input: input, reduceMotion: reduceMotion)
+            panels(self, request)
+        }
+        renderSeek = { [weak self] in
+            guard let self else { return }
+            let seek = withObservationTracking {
+                _ = self.revision.value
+                _ = inputs.sheets.seekSession.scrub.interactionID
+                return inputs.showsSeekBar ? inputs.seekSurface : nil
+            } onChange: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.revision.value == token, self.sheets?.inputHostID == self.hostID else { return }
+                    self.renderSeek?()
+                }
+            }
+            self.updateSeek(seek, enabled: enabled, accent: accent, reduceMotion: reduceMotion)
+        }
+        renderControls?()
+        renderSeek?()
+    }
+
+    func observe(_ snapshot: PortraitChromeSheetCoordinator.Snapshot, sheets: PortraitChromeSheetCoordinator,
+                 input: PortraitChromeSheetCoordinator.Input) {
+        self.input = input
+        observationID += 1
+        let id = observationID
+        guard sheets.needsUpdate(snapshot, host: hostID) else { return }
+        // Publish only after the representable update, using the latest mounted host inputs.
+        Task { @MainActor [weak self, weak sheets] in
+            guard let self, let sheets, self.sheets === sheets, self.observationID == id,
+                  sheets.inputHostID == self.hostID else { return }
+            guard let previous = sheets.applySnapshot(snapshot, host: self.hostID, onInputChange: { video, login in
+                if (video && input.immersive) || (login && input.mounted) {
+                    sheets.dismissInput(input, clearDraft: true)
+                }
+            }) else { return }
+            let disabled = snapshot.disabledDanmaku(since: previous)
+            if disabled {
+                input.panel.wrappedValue = false
+                if input.ownsPlayer { input.player.setDanmakuSettingsHold(false) }
+            }
+            if snapshot.exitedImmersion(since: previous) || (disabled && snapshot.immersive) {
+                sheets.resetInput()
+                sheets.dismissInput(input, clearDraft: true)
+            }
+        }
+    }
+
+    private var input: PortraitChromeSheetCoordinator.Input?
+    private var hostID = UUID()
+    private var configuredScene: UUID?
+    private var attachedWindow: ObjectIdentifier?
+
+    private func replaceWindowHost() {
+        revision.value &+= 1
+        renderControls = nil
+        renderSeek = nil
+        hostID = UUID()
+        observationID &+= 1
+        update = nil
+        nativeSheets.replaceWindowHost(hostID)
+        chrome.setMoreMenu(nil)
+        retire(animated: false)
+    }
+    private var wasPure: Bool?
+
+    private func updateSeek(_ seek: PortraitSeekSurface?, enabled: Bool, accent: UIColor, reduceMotion: Bool) {
+        guard let sheets, sheets.inputHostID == hostID else { return }
+        let animated = chrome.window != nil && !reduceMotion
+        let pure = chrome.isPure
+        chrome.setSeekBar(visible: seek != nil, source: seek?.source,
+                          animated: animated && wasPure != nil && wasPure != pure) { bar in
+            seek?.apply(to: bar, enabled: enabled, accent: accent)
+        }
+        wasPure = pure
+    }
+
+    private func updateComposer(input: PortraitChromeSheetCoordinator.Input, reduceMotion: Bool) {
+        guard let sheets, sheets.inputHostID == hostID else { return }
+        let animated = chrome.window != nil && !reduceMotion
+        let current = { [weak self, weak sheets, hostID] in
+            guard let self, let sheets else { return false }
+            return self.sheets === sheets && sheets.inputHostID == hostID
+        }
+        chrome.setComposer(visible: input.mounted, animated: animated) { field in
+            field.configure(draft: sheets.draft, isSending: sheets.sendGate.isSending,
+                            onEdit: { if current() { sheets.draft = $0 } },
+                            onSubmit: { if current() { sheets.submit(input) } },
+                            onClose: { if current() { sheets.dismissInput(input, clearDraft: true) } },
+                            onDismissKeepingDraft: { if current() { sheets.dismissInput(input, clearDraft: false) } },
+                            onFocusLost: { if current() { sheets.focusLost(input) } })
+        }
+        chrome.showNotice(sheets.notice) { expired in
+            if current(), sheets.notice == expired { sheets.notice = nil }
+        }
+    }
+
+    func endSession() {
+        revision.value &+= 1
+        renderControls = nil
+        renderSeek = nil
+        observationID &+= 1
+        guard let input, let sheets, sheets.inputHostID == hostID else { return }
+        sheets.detachHost(hostID)
+        sheets.invalidatePendingRequests()
+        self.input = nil
+        Task { @MainActor [hostID] in
+            sheets.finishDetach(hostID, input: input)
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if presentedViewController == nil, let input, let sheets, sheets.inputHostID == hostID {
+            sheets.disappear(input)
+        }
+    }
+
+    var update: (() -> Void)?
+    private var panel: UIViewController?
+    private var panelID: Int?
+    private var modelID: ObjectIdentifier?
+    private var coordinatorID: ObjectIdentifier?
+    private var close: (() -> Void)?
+    private var dismissing = false
+
+    override func loadView() { view = chrome }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        update?()
+    }
+
+    private func sync(route: PortraitChromeSheetCoordinator.Route?, id: Int, player: PlayerViewModel,
+              request: PortraitDetailsRequest?, makeActionPanel: PortraitActionPanelFactory,
+              configure: (PortraitFullscreenDetailsController, PortraitDetailsRequest, @escaping () -> Void) -> Void) {
+        guard !dismissing, let sheets, sheets.inputHostID == hostID else { return }
+        guard let route else {
+            retire(animated: true)
+            return
+        }
+        let action = sheets.closeAction(for: route)
+        if route == .details && request == nil {
+            retire(animated: true)
+            Task { @MainActor in action() }
+            return
+        }
+        let model = route == .details ? request.map { ObjectIdentifier($0.model) } : nil
+        let coordinator = route == .details ? request.map { ObjectIdentifier($0.coordinator) } : nil
+        if let panel {
+            guard panelID == id, modelID == model, coordinatorID == coordinator else {
+                retire(animated: true)
+                return
+            }
+            if let details = panel as? PortraitFullscreenDetailsController, let request, let close {
+                configure(details, request, close)
+            }
+            return
+        }
+        guard let window = viewIfLoaded?.window else { return }
+        guard presentedViewController == nil else {
+            Task { @MainActor in action() }
+            return
+        }
+        let navigation: UIViewController
+        if route == .details, let request {
+            navigation = PortraitFullscreenDetailsController(request: request)
+        } else if route == .playlist {
+            navigation = PlayerDrawerNavigation.make(root: PlaylistDrawerController(player: player), overlay: false)
+        } else if let page = makeActionPanel(route, action) {
+            navigation = page
+        } else {
+            Task { @MainActor in action() }
+            return
+        }
+        panel = navigation
+        panelID = id
+        modelID = model
+        coordinatorID = coordinator
+        let finish = { [weak self, weak navigation] in
+            guard let navigation, self?.panel === navigation else { return }
+            action()
+        }
+        close = finish
+        if let alert = navigation as? UIAlertController {
+            if let popover = alert.popoverPresentationController {
+                if route == .coin, let button = chrome.visibleCoinButton {
+                    popover.sourceView = button
+                    popover.sourceRect = button.bounds
+                    popover.permittedArrowDirections = .any
+                } else {
+                    popover.sourceView = chrome
+                    popover.sourceRect = CGRect(x: chrome.bounds.midX, y: chrome.bounds.midY, width: 1, height: 1)
+                    popover.permittedArrowDirections = []
+                }
+            }
+            alert.presentationController?.delegate = self
+            present(alert, animated: true)
+            return
+        }
+        let regular = PageNavigationSheet.usesRegularSizing(
+            width: window.traitCollection.horizontalSizeClass,
+            supportsPadForm: DeviceCapability.supportsPadFormSheetPresentation)
+        navigation.modalPresentationStyle = regular ? .formSheet : .pageSheet
+        if let sheet = navigation.sheetPresentationController {
+            sheet.prefersGrabberVisible = true
+            if !regular {
+                switch route {
+                case .share:
+                    sheet.detents = [.custom { $0.maximumDetentValue * 0.85 }, .large()]
+                case .playlist, .details:
+                    sheet.detents = [.medium(), .large()]
+                case .favorite:
+                    sheet.detents = [.medium()]
+                case .coin: break
+                }
+                if route == .playlist {
+                    sheet.largestUndimmedDetentIdentifier = .medium
+                    sheet.prefersScrollingExpandsWhenScrolledToEdge = false
                 }
             }
         }
-        .accessibilityHidden(true)
+        navigation.presentationController?.delegate = self
+        if let details = navigation as? PortraitFullscreenDetailsController, let request {
+            configure(details, request, finish)
+        } else if route == .playlist {
+            navigation.view.tintColor = .biliAccent
+            ((navigation as? UINavigationController)?.viewControllers.first as? PlaylistDrawerController)?.onClose = finish
+        }
+        present(navigation, animated: true)
     }
 
-    private func clampedPosition(in size: CGSize) -> CGPoint {
-        PlayerPortraitChromePolicy.clampedBurstPosition(pulse.location, in: size)
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        guard presentationController.presentedViewController === panel else { return }
+        close?()
+        clearPanel()
+    }
+
+    func retire(animated: Bool) {
+        guard let panel else { return }
+        let presenter = panel.presentingViewController
+        clearPanel()
+        guard let presenter, presenter.presentedViewController === panel, !panel.isBeingDismissed else { return }
+        dismissing = true
+        presenter.dismiss(animated: animated) { [weak self] in
+            self?.dismissing = false
+            self?.update?()
+        }
+    }
+
+    private func clearPanel() {
+        let old = panel
+        panel = nil
+        close = nil
+        old?.presentationController?.delegate = nil
+        (old as? PortraitFullscreenDetailsController)?.tearDown()
+        (old as? VideoShareStudioController)?.stop()
+        let root = (old as? UINavigationController)?.viewControllers.first
+        (root as? VideoActionSheetFavoritesController)?.tearDown()
+        (root as? PlaylistDrawerController)?.detach()
+    }
+}
+
+final class PortraitChromeEffectsView: UIView {
+    private let shading = UIView()
+    private let top = CAGradientLayer()
+    private let bottom = PagerBackdropDecoration.bottomGradient()
+    private let indicator = UIView()
+    private let burst = UIImageView()
+    private var insets = PlayerChromeInsets.zero
+    private var pulse: PortraitDoubleTapPulse?
+    private var playedID: UUID?
+    private var reduceMotion = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        clipsToBounds = true
+        addSubview(shading)
+        top.colors = [UIColor.black.withAlphaComponent(0.38).cgColor, UIColor.clear.cgColor]
+        shading.layer.addSublayer(top)
+        shading.layer.addSublayer(bottom)
+        addSubview(indicator)
+        indicator.bounds.size = CGSize(width: 54, height: 54)
+        indicator.layer.cornerRadius = 27
+        indicator.backgroundColor = .black.withAlphaComponent(0.38)
+        indicator.alpha = 0
+        let play = UIImageView(image: UIImage(systemName: "play.fill", withConfiguration: UIImage.SymbolConfiguration(textStyle: .title2)))
+        play.tintColor = .white.withAlphaComponent(0.92)
+        play.center = CGPoint(x: 29, y: 27)
+        indicator.addSubview(play)
+        addSubview(burst)
+        burst.image = UIImage(systemName: "hand.thumbsup.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 56, weight: .bold))
+        burst.sizeToFit()
+        burst.layer.shadowOpacity = 0.45
+        burst.layer.shadowRadius = 10
+        burst.layer.shadowOffset = CGSize(width: 0, height: 4)
+        burst.layer.opacity = 0
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(insets: PlayerChromeInsets, gradients: Bool, interacting: Bool, paused: Bool,
+                   pulse: PortraitDoubleTapPulse?, reduceMotion: Bool) {
+        self.insets = insets
+        if self.pulse?.id != pulse?.id || self.reduceMotion != reduceMotion {
+            burst.layer.removeAnimation(forKey: "like")
+        }
+        self.pulse = pulse
+        self.reduceMotion = reduceMotion
+        let alpha: CGFloat = gradients ? (interacting ? PlayerPortraitChromePolicy.interactionGradientOpacity : 1) : 0
+        let pauseAlpha: CGFloat = paused ? 1 : 0
+        if reduceMotion || window == nil {
+            shading.layer.removeAllAnimations()
+            indicator.layer.removeAllAnimations()
+            shading.alpha = alpha
+            indicator.alpha = pauseAlpha
+            indicator.transform = .identity
+        } else if shading.alpha != alpha || indicator.alpha != pauseAlpha {
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut]) {
+                self.shading.alpha = alpha
+                self.indicator.alpha = pauseAlpha
+                self.indicator.transform = paused ? .identity : CGAffineTransform(scaleX: 0.84, y: 0.84)
+            }
+        }
+        setNeedsLayout()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            for view in [shading, indicator, burst] { view.layer.removeAllAnimations() }
+        } else {
+            setNeedsLayout()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        shading.frame = bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        top.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(100, insets.top + 56))
+        bottom.frame = PagerBackdropDecoration.bottomFrame(in: shading.bounds, safeBottom: insets.bottom)
+        CATransaction.commit()
+        indicator.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        guard let pulse, window != nil, bounds.width > 1, bounds.height > 1 else { return }
+        burst.center = PlayerPortraitChromePolicy.clampedBurstPosition(pulse.location, in: bounds.size)
+        guard pulse.id != playedID else { return }
+        playedID = pulse.id
+        burst.tintColor = .biliAccent
+        let opacity = CAKeyframeAnimation(keyPath: "opacity")
+        if reduceMotion {
+            opacity.values = [0.95, 0.95]
+            opacity.duration = 0.36
+            burst.layer.add(opacity, forKey: "like")
+            return
+        }
+        opacity.values = [0, 1, 1, 0]
+        opacity.keyTimes = [0, 0.16, 0.43, 1]
+        let scale = CAKeyframeAnimation(keyPath: "transform.scale")
+        scale.values = [0.45, 1.22, 1.12, 1.24]
+        scale.keyTimes = [0, 0.26, 0.43, 1]
+        let rise = CAKeyframeAnimation(keyPath: "transform.translation.y")
+        rise.values = [0, 0, -24]
+        rise.keyTimes = [0, 0.43, 1]
+        let group = CAAnimationGroup()
+        group.duration = 0.6
+        group.animations = [opacity, scale, rise]
+        for animation in group.animations ?? [] { animation.duration = group.duration }
+        burst.layer.add(group, forKey: "like")
     }
 }
 
 // MARK: - Zone 4: Edge-to-Edge Portrait Hairline Seek Bar
 
-private struct PortraitHairlineSeekBar: View {
-    let player: PlayerViewModel
-    let owner: String
-    let isCurrentOwner: Bool
-    let gestureDisplay: PlayerGestureDisplay
-    @Binding var isDraggingBar: Bool
+final class PortraitHairlineSeekBar: UIView {
+    let track = CompactSeekBar()
+    let preview = PlayerSeekPreviewView()
+    private var previewOffset: CGFloat = 28
 
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.displayScale) private var displayScale
-    @AppStorage(PlayerPlaybackPreferences.highEnergyBarEnabledKey) private var highEnergyBarEnabled = true
-    @AppStorage(PlayerPlaybackPreferences.loadingDisplayModeKey) private var loadingDisplayModeRaw = ""
-    @AppStorage(PlayerPlaybackPreferences.speedCapsulePersistenceKey) private var speedCapsulePersistenceRaw = ""
-    @AppStorage("show_network_speed") private var legacyShowNetworkSpeed = false
-    @AppMotion private var motion
-
-    @State private var barWidth: CGFloat = 0
-    @State private var isVisible = false
-    @State private var scrubInteraction: ScrubInteraction?
-    @State private var scrubProgress: Double?
-    @State private var lastDragX: CGFloat?
-    @State private var currentSpeedMultiplier: Double = 1.0
-    @State private var dragRejectedForVerticalPaging = false
-    @State private var lastScrubFraction: Double?
-    @State private var retainedSpeedCapsuleText: String?
-    @State private var speedCapsuleCollapseTask: Task<Void, Never>?
-    @State private var measuredSpeedCapsuleText: String?
-    @State private var measuredSpeedCapsuleWidth: CGFloat = 0
-    @GestureState private var isTouchingBar = false
-
-    private static let speedCapsuleHeight: CGFloat = 16
-    private static let speedCapsuleFontSize: CGFloat = 9.5
-    private static let speedCapsuleHorizontalPadding: CGFloat = 7.5
-    private static let speedCapsuleEdgeInset: CGFloat = 4
-
-    private var isOwner: Bool { isCurrentOwner && player.ownerKey == owner }
-
-    private var isActiveScrub: Bool {
-        isDraggingBar || gestureDisplay.isSeeking
+    struct Sampling {
+        let generation: Int
+        let live: String?
+        let retain: Bool
+        let allowed: Bool
+        let interval: (CGFloat) -> TimeInterval?
+        let position: (Bool) -> (Double, Double)
+        var cancel: () -> Void = {}
+        var refreshEnergy: (@MainActor (SeekStripRuntime, Bool) -> Void)? = nil
     }
 
-    private var effectiveLoadingDisplayMode: PlayerLoadingDisplayMode {
-        _ = loadingDisplayModeRaw
-        _ = legacyShowNetworkSpeed
-        return PlayerPlaybackPreferences.loadingDisplayMode
+    private let runtime = SeekStripRuntime()
+    private var sampling: Sampling?
+    private var base: CompactSeekBar.Configuration?
+    private var sampledWidth: CGFloat?
+    private var observing = false
+    private(set) var energyUpdate: Task<Void, Never>?
+
+    func update(_ config: CompactSeekBar.Configuration, sampling next: Sampling,
+                animated: Bool = true, scrubAnimation: Animation? = nil) {
+        if sampling?.generation != next.generation { runtime.retainSpeed(nil, allowed: false) }
+        sampling = next
+        base = config
+        scheduleEnergyUpdate()
+        render(scrubAnimation: animated ? scrubAnimation : nil)
+    }
+
+    private func render(scrubAnimation: Animation? = nil) {
+        guard let sampling, var config = base else { return }
+        sampledWidth = bounds.width
+        let interval = window == nil ? nil : sampling.interval(bounds.width)
+        runtime.sample(every: interval)
+        runtime.retainSpeed(sampling.live, allowed: window != nil && sampling.retain)
+        if window != nil && !observing {
+            observing = true
+            withObservationTracking {
+                _ = runtime.tick
+                _ = runtime.retainedSpeed
+            } onChange: { [weak self] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.observing = false
+                    if self.window != nil { self.render() }
+                }
+            }
+        }
+        (config.progress, config.buffered) = sampling.position(interval != nil)
+        config.speedText = sampling.allowed ? (sampling.live ?? runtime.retainedSpeed) : nil
+        configure(config, scrubAnimation: scrubAnimation)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { stopSampling(); return }
+        scheduleEnergyUpdate()
+        render()
+    }
+
+    // Defer store writes until after updateUIView, independently of clock ticks.
+    private func scheduleEnergyUpdate() {
+        guard window != nil, energyUpdate == nil, sampling != nil else { return }
+        energyUpdate = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            self.energyUpdate = nil
+            guard self.window != nil, let config = self.base else { return }
+            self.sampling?.refreshEnergy?(self.runtime, config.scrubbing)
+        }
+    }
+
+    private func stopSampling() {
+        energyUpdate?.cancel()
+        energyUpdate = nil
+        runtime.stop()
+        sampling?.cancel()
+    }
+
+    func reset() {
+        stopSampling()
+        sampling = nil
+        base = nil
+        track.reset()
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(track)
+        preview.alpha = 0
+        preview.isUserInteractionEnabled = false
+        addSubview(preview)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    func configure(_ config: CompactSeekBar.Configuration, animated: Bool = true,
+                   scrubAnimation: Animation? = nil) {
+        track.configure(config)
+        isUserInteractionEnabled = track.isUserInteractionEnabled
+        previewOffset = config.points.count >= 2 ? 34 : 28
+        setNeedsLayout()
+        let alpha: CGFloat = config.scrubbing ? 1 : 0
+        guard preview.alpha != alpha else { return }
+        if animated, let scrubAnimation {
+            UIView.animate(scrubAnimation) { self.preview.alpha = alpha }
+        } else {
+            preview.layer.removeAllAnimations()
+            UIView.performWithoutAnimation { self.preview.alpha = alpha }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if sampledWidth != bounds.width { render() }
+        track.frame = bounds
+        guard preview.alpha > 0 else { return }
+        let size = preview.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
+        preview.frame = CGRect(x: bounds.midX - size.width / 2,
+                               y: bounds.maxY - previewOffset - size.height,
+                               width: size.width, height: size.height)
+    }
+}
+
+@MainActor @Observable
+final class PortraitSeekSession {
+    private(set) var scrub = PlayerBarScrub()
+
+    func update(_ fraction: Double, source: PlayerBarScrub.Source?, duration: Double,
+                display: PlayerGestureDisplay) -> Bool {
+        scrub.update(fraction, from: source, duration: duration, display: display)
+    }
+
+    func cancel(_ id: UUID, display: PlayerGestureDisplay) -> Bool {
+        guard scrub.interactionID == id else { return false }
+        _ = scrub.cancelObserved(id, display: display)
+        return true
+    }
+
+    func finish(_ source: PlayerBarScrub.Source?, current: PlayerBarScrub.Source?,
+                display: PlayerGestureDisplay, seek: (TimeInterval) -> Void) -> Bool {
+        scrub.finish(from: source, current: current, display: display, seek: seek)
+    }
+}
+
+@MainActor
+private struct PortraitSeekSurface {
+    let session: PortraitSeekSession
+    let player: PlayerViewModel
+    let source: PlayerBarScrub.Source?
+    let gestureDisplay: PlayerGestureDisplay
+    @Binding var isDraggingBar: Bool
+    let chapters: [Double]
+    let points: [CGFloat]
+    let buffering: Bool
+    let reduceMotion: Bool
+    let sampling: PortraitHairlineSeekBar.Sampling
+    let preview: PlayerScrubPreviewBubble?
+    let scrubAnimation: Animation?
+
+    func apply(to view: PortraitHairlineSeekBar, enabled: Bool, accent: UIColor) {
+        var config = configuration(session)
+        var sampling = self.sampling
+        let observedID = session.scrub.interactionID
+        sampling.cancel = {
+            guard let observedID else { return }
+            Task { @MainActor in
+                if session.cancel(observedID, display: gestureDisplay) { isDraggingBar = false }
+            }
+        }
+        config.enabled = config.enabled && enabled
+        config.accent = accent
+        if let p = preview {
+            view.preview.configure(style: p.style, target: p.seekTime, duration: p.duration, title: p.title,
+                                   image: p.image, aspect: p.aspect, fullscreen: p.fullscreen,
+                                   speed: p.scrubSpeedMultiplier, accent: p.accent)
+        }
+        view.update(config, sampling: sampling, scrubAnimation: scrubAnimation)
+    }
+
+
+    private var currentSource: PlayerBarScrub.Source? {
+        guard let source else { return nil }
+        return .current(player: player, owner: source.owner)
+    }
+
+    private func configuration(_ session: PortraitSeekSession) -> CompactSeekBar.Configuration {
+        CompactSeekBar.Configuration(
+            chapters: chapters, points: points, scrubbing: preview != nil, prominent: false,
+            buffering: buffering, style: .portrait, reduceMotion: reduceMotion,
+            enabled: session.scrub.accepts(source, display: gestureDisplay),
+            onScrub: { fraction in
+                guard source == currentSource,
+                      session.update(fraction, source: source, duration: player.duration, display: gestureDisplay) else { return }
+                if !isDraggingBar { isDraggingBar = true }
+            },
+            onCommit: {
+                if session.finish(source, current: currentSource, display: gestureDisplay, seek: { player.seek(to: $0) }) {
+                    isDraggingBar = false
+                }
+            },
+            onSpeed: { speed in
+                guard source == currentSource, session.scrub.accepts(source, display: gestureDisplay) else { return }
+                gestureDisplay.scrubSpeedMultiplier = speed
+            },
+            onTap: { fraction in
+                guard let source, source == currentSource, !gestureDisplay.isSeeking, session.scrub.active == nil else { return }
+                player.seek(to: fraction * player.duration)
+            },
+            onCancel: {
+                guard source == session.scrub.active, let id = session.scrub.interactionID else { return }
+                if session.cancel(id, display: gestureDisplay) { isDraggingBar = false }
+            }
+        )
+    }
+
+}
+
+private extension PortraitChromeInputs {
+    var isOwner: Bool { isCurrentOwner && player.ownerKey == owner }
+
+    var isActiveScrub: Bool {
+        isDraggingHairlineBar || gestureDisplay.isSeeking
     }
 
     private var isLoadingTrack: Bool {
@@ -1571,170 +1575,16 @@ private struct PortraitHairlineSeekBar: View {
         )
     }
 
-    private var displayedSpeedCapsuleText: String? {
-        guard isSpeedCapsuleAllowed else {
-            return nil
-        }
-        return liveSpeedCapsuleText ?? retainedSpeedCapsuleText
-    }
 
     private var scrubAnimation: Animation? {
         motion.animation(normal: .easeInOut(duration: 0.16))
     }
 
-    private var thumbMorphAnimation: Animation? {
-        motion.animation(normal: .spring(response: 0.28, dampingFraction: 0.84))
-    }
-
-    private struct HighEnergyFetchIdentity: Equatable {
-        let key: PlayerHighEnergyStore.ContentKey?
-        let hasDuration: Bool
-        let isOffline: Bool
-        let enabled: Bool
-    }
-
-    private var highEnergyFetchIdentity: HighEnergyFetchIdentity {
-        HighEnergyFetchIdentity(
-            key: highEnergyKey,
-            hasDuration: player.duration.isFinite && player.duration > 0,
-            isOffline: player.mode == .offline,
-            enabled: highEnergyBarEnabled
+    var seekSurface: PortraitSeekSurface {
+        trackStrip(
+            chapterFractions: VideoChapter.tickFractions(for: player.videoChapters, duration: player.duration),
+            highEnergyPoints: currentHighEnergyPoints
         )
-    }
-
-    var body: some View {
-        let interval = samplingInterval(
-            sceneIsActive: scenePhase == .active,
-            isVisible: isVisible,
-            width: barWidth,
-            displayScale: displayScale
-        )
-        let chapterFractions = VideoChapter.tickFractions(
-            for: player.videoChapters,
-            duration: player.duration
-        )
-        let highEnergyPoints = currentHighEnergyPoints
-
-        let timeline = TimelineView(.animation(minimumInterval: interval ?? 0.25, paused: interval == nil)) { _ in
-            let shown = projection(samplingClock: interval != nil)
-            trackStrip(
-                progress: shown.progress,
-                buffered: shown.buffered,
-                chapterFractions: chapterFractions,
-                highEnergyPoints: highEnergyPoints
-            )
-        }
-        .overlay(alignment: .bottom) {
-            if isActiveScrub {
-                scrubPreviewOverlay
-                    .padding(.bottom, (highEnergyBarEnabled && highEnergyPoints.count >= 2) ? 34 : 28)
-                    .transition(.opacity)
-            }
-        }
-        .animation(scrubAnimation, value: isActiveScrub)
-
-        return applySpeedCapsuleModifiers(to: applySeekLifecycleModifiers(to: timeline))
-    }
-
-    private func applySpeedCapsuleModifiers<Content: View>(to content: Content) -> some View {
-        content
-            .onChange(of: liveSpeedCapsuleText, initial: true) { _, nextText in
-                syncSpeedCapsuleText(nextText)
-            }
-            .onChange(of: effectiveLoadingDisplayMode) { _, mode in
-                if mode != .seekBarCapsule {
-                    cancelSpeedCapsuleHold(clearRetained: true)
-                } else {
-                    syncSpeedCapsuleText(liveSpeedCapsuleText)
-                }
-            }
-            .onChange(of: player.loadGeneration) { _, _ in
-                cancelSpeedCapsuleHold(clearRetained: true)
-                if let live = liveSpeedCapsuleText {
-                    retainedSpeedCapsuleText = live
-                }
-            }
-            .onDisappear {
-                cancelSpeedCapsuleHold(clearRetained: true)
-            }
-    }
-
-    private func syncSpeedCapsuleText(_ liveText: String?) {
-        guard effectiveLoadingDisplayMode == .seekBarCapsule,
-              player.mode != .offline else {
-            cancelSpeedCapsuleHold(clearRetained: true)
-            return
-        }
-        if let liveText {
-            cancelSpeedCapsuleHold(clearRetained: false)
-            retainedSpeedCapsuleText = liveText
-            return
-        }
-        guard retainedSpeedCapsuleText != nil, speedCapsuleCollapseTask == nil else { return }
-        speedCapsuleCollapseTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(PlayerBufferingPresentationPolicy.thumbSpeedCollapseDelay))
-            guard !Task.isCancelled else { return }
-            retainedSpeedCapsuleText = nil
-            speedCapsuleCollapseTask = nil
-        }
-    }
-
-    private func cancelSpeedCapsuleHold(clearRetained: Bool) {
-        speedCapsuleCollapseTask?.cancel()
-        speedCapsuleCollapseTask = nil
-        if clearRetained {
-            retainedSpeedCapsuleText = nil
-        }
-    }
-
-    private func applySeekLifecycleModifiers<Content: View>(to content: Content) -> some View {
-        content
-            .task(id: highEnergyFetchIdentity) {
-                guard highEnergyBarEnabled, let key = highEnergyKey else { return }
-                triggerHighEnergyFetch()
-                while !Task.isCancelled {
-                    guard PlayerHighEnergyStore.shared.canAcceptDanmakuFallback(
-                        aid: key.aid,
-                        cid: key.cid
-                    ) else {
-                        break
-                    }
-                    PlayerHighEnergyStore.shared.syncDanmakuFallback(
-                        aid: key.aid,
-                        cid: key.cid,
-                        danmakuStore: player.danmakuStore,
-                        duration: player.duration
-                    )
-                    try? await Task.sleep(for: .seconds(1.5))
-                }
-            }
-            .onChange(of: isActiveScrub) { _, scrubbing in
-                if scrubbing, highEnergyBarEnabled {
-                    triggerHighEnergyFetch()
-                }
-            }
-            .onAppear { isVisible = true }
-            .onChange(of: isTouchingBar) { _, touching in
-                if !touching {
-                    finishScrub()
-                }
-            }
-            .onChange(of: scrubSource) { _, current in
-                guard case .active(let source) = scrubInteraction, source != current else { return }
-                scrubInteraction = .retired
-                resetLocalScrubState()
-                isDraggingBar = false
-                gestureDisplay.cancelSeek()
-            }
-            .onDisappear {
-                isVisible = false
-                if case .active = scrubInteraction {
-                    gestureDisplay.cancelSeek()
-                }
-                scrubInteraction = nil
-                resetLocalScrubState()
-                isDraggingBar = false
-            }
     }
 
     private var highEnergyKey: PlayerHighEnergyStore.ContentKey? {
@@ -1758,523 +1608,56 @@ private struct PortraitHairlineSeekBar: View {
         return PlayerHighEnergyStore.shared.points(aid: key.aid, cid: key.cid)
     }
 
-    private func triggerHighEnergyFetch() {
-        guard highEnergyBarEnabled, let key = highEnergyKey else { return }
-        PlayerHighEnergyStore.shared.loadIfNeeded(
-            aid: key.aid,
-            cid: key.cid,
-            danmakuStore: player.danmakuStore,
-            duration: player.duration,
-            isOffline: player.mode == .offline
-        )
-    }
 
     private func trackStrip(
-        progress: Double,
-        buffered: Double,
         chapterFractions: [Double],
         highEnergyPoints: [CGFloat]
-    ) -> some View {
-        let clampedProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
-        let clampedBuffered = buffered.isFinite ? min(max(buffered, 0), 1) : 0
-        let displayedBuffered = isActiveScrub ? clampedBuffered : max(clampedProgress, clampedBuffered)
-        let knobSize: CGFloat = 15
-
-        return GeometryReader { geo in
-            let width = max(geo.size.width, 1)
-            let playedWidth = CGFloat(clampedProgress) * width
-            let bufferedWidth = CGFloat(displayedBuffered) * width
-            let chapterSegments = PlayerFineScrubbingPolicy.chapterSegments(
-                fractions: chapterFractions,
-                totalWidth: width,
-                gapWidth: 2.5
-            )
-            let hasChapters = chapterSegments.count > 1
-            let maxTrackHeight: CGFloat = if isActiveScrub {
-                hasChapters ? 7.5 : 7.0
-            } else {
-                2.5
-            }
-            let activeChapterIndex = (isActiveScrub && hasChapters)
-                ? PlayerFineScrubbingPolicy.activeChapterIndex(at: clampedProgress, segments: chapterSegments)
-                : nil
-            let activeSpeedText = displayedSpeedCapsuleText
-            let isCapsule = activeSpeedText != nil
-            let thumbCenterX = resolvedThumbCenterX(
-                playedWidth: playedWidth,
-                totalWidth: width,
-                knobSize: knobSize,
-                speedText: activeSpeedText
-            )
-
-            trackCapsule(
-                width: width,
-                playedWidth: playedWidth,
-                bufferedWidth: bufferedWidth,
-                maxTrackHeight: maxTrackHeight,
-                chapterSegments: chapterSegments,
-                activeChapterIndex: activeChapterIndex
-            )
-            .overlay(alignment: .bottom) {
-                portraitHighEnergyOverlay(
-                    points: highEnergyPoints,
-                    playedWidth: playedWidth,
-                    totalWidth: width,
-                    trackHeight: maxTrackHeight
-                )
-            }
-            .overlay(alignment: .leading) {
-                ZStack {
-                    if isActiveScrub || isCapsule {
-                        portraitPlayheadThumb(
-                            centerX: thumbCenterX,
-                            knobSize: knobSize,
-                            speedText: activeSpeedText
-                        )
-                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                    }
-                }
-                .animation(thumbMorphAnimation, value: isCapsule)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            .contentShape(Rectangle())
-            .gesture(seekBarGesture(width: width, clampedProgress: clampedProgress, chapterFractions: chapterFractions))
-            .onAppear { barWidth = width }
-            .onChange(of: width) { _, newWidth in barWidth = newWidth }
-        }
-        .frame(height: PlayerPortraitChromePolicy.seekBarHeight)
-        .accessibilityElement(children: .ignore)
-        .accessibilityIdentifier("player.portrait.seekBar")
-        .accessibilityLabel(Text("Playback position"))
-        .accessibilityValue(Text("\(Int((clampedProgress * 100).rounded()))%"))
-        .accessibilityAdjustableAction { direction in
-            let next: Double
-            switch direction {
-            case .increment:
-                next = min(1, clampedProgress + 0.05)
-            case .decrement:
-                next = max(0, clampedProgress - 0.05)
-            @unknown default:
-                return
-            }
-            updateScrub(next, chapterFractions: chapterFractions)
-            finishScrub()
-        }
+    ) -> PortraitSeekSurface {
+        let source = scrubSource
+        let active = scenePhase == .active
+        let scale = displayScale
+        // Read observable clock eligibility even when UIKit has not measured the bar yet.
+        let cadence = samplingCadence(sceneIsActive: active, displayScale: scale)
+        let resting = projection(samplingClock: false)
+        let generation = player.loadGeneration
+        let live = liveSpeedCapsuleText
+        let enabled = highEnergyBarEnabled && isOwner
+        let lease = player.currentOwnerLease
+        let retain = effectiveLoadingDisplayMode == .seekBarCapsule && player.mode != .offline
+        let sampling = PortraitHairlineSeekBar.Sampling(
+            generation: generation, live: live,
+            retain: retain,
+            allowed: isSpeedCapsuleAllowed, interval: cadence,
+            position: { sampling in
+                let value = sampling ? projection(samplingClock: true) : resting
+                return (value.progress, value.buffered)
+            }, refreshEnergy: { [player] runtime, seeking in
+                let current = player.loadGeneration == generation && player.currentOwnerLease == lease
+                runtime.refresh(player: player, source: source, energyEnabled: enabled && current,
+                                seeking: seeking, speed: live, allowed: retain)
+            })
+        return PortraitSeekSurface(session: sheets.seekSession, player: player, source: source,
+                                   gestureDisplay: gestureDisplay, isDraggingBar: $isDraggingHairlineBar,
+                                   chapters: chapterFractions, points: highEnergyPoints,
+                                   buffering: isLoadingTrack, reduceMotion: motion.reducesGeometry,
+                                   sampling: sampling,
+                                   preview: isActiveScrub ? scrubPreviewOverlay : nil,
+                                   scrubAnimation: scrubAnimation)
     }
 
-    @ViewBuilder
-    private func portraitHighEnergyOverlay(
-        points: [CGFloat],
-        playedWidth: CGFloat,
-        totalWidth: CGFloat,
-        trackHeight: CGFloat
-    ) -> some View {
-        if isActiveScrub, highEnergyBarEnabled, points.count >= 2 {
-            HighEnergyCurveOverlay(
-                points: points,
-                playedWidth: playedWidth,
-                totalWidth: totalWidth,
-                height: 13,
-                showsTopContrastStroke: true
-            )
-            .padding(.bottom, trackHeight + 1)
-            .allowsHitTesting(false)
-            .transition(.opacity)
-        }
-    }
-
-    private func resolvedThumbCenterX(
-        playedWidth: CGFloat,
-        totalWidth: CGFloat,
-        knobSize: CGFloat,
-        speedText: String?
-    ) -> CGFloat {
-        guard let speedText else {
-            return PlayerFineScrubbingPolicy.clampedKnobCenterX(
-                playedWidth: playedWidth,
-                totalWidth: totalWidth,
-                knobSize: knobSize
-            )
-        }
-        let estimated = Self.estimatedSpeedCapsuleWidth(for: speedText)
-        let measured = (measuredSpeedCapsuleText == speedText && measuredSpeedCapsuleWidth > 1)
-            ? measuredSpeedCapsuleWidth
-            : 0
-        return Self.clampedSpeedCapsuleCenterX(
-            playedWidth: playedWidth,
-            totalWidth: totalWidth,
-            capsuleWidth: max(estimated, measured)
+    private var scrubPreviewOverlay: PlayerScrubPreviewBubble {
+        PlayerScrubPreviewBubble(
+            player: player, seekTime: gestureDisplay.seekValue,
+            scrubSpeedMultiplier: gestureDisplay.scrubSpeedMultiplier, style: .portrait
         )
-    }
-
-    private static func estimatedSpeedCapsuleWidth(for text: String) -> CGFloat {
-        let font = UIFont.monospacedDigitSystemFont(ofSize: speedCapsuleFontSize, weight: .bold)
-        let textWidth = (text as NSString).size(withAttributes: [.font: font]).width
-        return max(speedCapsuleHeight, ceil(textWidth) + speedCapsuleHorizontalPadding * 2 + 2)
-    }
-
-    private static func clampedSpeedCapsuleCenterX(
-        playedWidth: CGFloat,
-        totalWidth: CGFloat,
-        capsuleWidth: CGFloat
-    ) -> CGFloat {
-        let safeTotal = totalWidth.isFinite ? max(0, totalWidth) : 0
-        let safeWidth = capsuleWidth.isFinite ? max(0, capsuleWidth) : 0
-        let safePlayed = playedWidth.isFinite ? playedWidth : 0
-        let halfWidth = safeWidth * 0.5
-        let minCenter = min(halfWidth + speedCapsuleEdgeInset, safeTotal * 0.5)
-        let maxCenter = max(minCenter, safeTotal - halfWidth - speedCapsuleEdgeInset)
-        return min(max(safePlayed, minCenter), maxCenter)
-    }
-
-    private func portraitPlayheadThumb(
-        centerX: CGFloat,
-        knobSize: CGFloat,
-        speedText: String?
-    ) -> some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .overlay {
-                if let speedText {
-                    portraitSpeedCapsuleSurface(speedText: speedText)
-                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                } else {
-                    portraitPlayheadDot(knobSize: knobSize)
-                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                }
-            }
-            .offset(x: centerX)
-            .animation(thumbMorphAnimation, value: speedText)
-            .transaction(value: centerX) { $0.animation = nil }
-    }
-
-    private func portraitPlayheadDot(knobSize: CGFloat) -> some View {
-        ZStack {
-            Circle()
-                .fill(.white.opacity(0.22))
-                .frame(width: 22, height: 22)
-            Circle()
-                .fill(.white)
-                .frame(width: knobSize, height: knobSize)
-                .shadow(color: .black.opacity(0.45), radius: 2.5, y: 1)
-        }
-    }
-
-    private func portraitSpeedCapsuleSurface(speedText: String) -> some View {
-        portraitSpeedCapsuleLabel(speedText)
-            .padding(.horizontal, Self.speedCapsuleHorizontalPadding)
-            .frame(
-                minWidth: Self.speedCapsuleHeight,
-                minHeight: Self.speedCapsuleHeight,
-                maxHeight: Self.speedCapsuleHeight
-            )
-            .fixedSize(horizontal: true, vertical: true)
-            .background { portraitSpeedCapsuleBackground }
-            .overlay { portraitSpeedCapsuleBorder }
-            .shadow(color: .black.opacity(0.36), radius: 3, x: 0, y: 1)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured in
-                guard measured.isFinite, measured > 1 else { return }
-                if measuredSpeedCapsuleText != speedText || abs(measuredSpeedCapsuleWidth - measured) > 0.5 {
-                    measuredSpeedCapsuleText = speedText
-                    measuredSpeedCapsuleWidth = measured
-                }
-            }
-    }
-
-    private func portraitSpeedCapsuleLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: Self.speedCapsuleFontSize, weight: .bold))
-            .monospacedDigit()
-            .foregroundStyle(Color.black.opacity(0.88))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: true)
-    }
-
-    private var portraitSpeedCapsuleBackground: some View {
-        ZStack {
-            if isActiveScrub {
-                Capsule(style: .continuous)
-                    .fill(.white.opacity(0.22))
-                    .padding(-3.5)
-            }
-            Capsule(style: .continuous)
-                .fill(Color.white)
-        }
-    }
-
-    private var portraitSpeedCapsuleBorder: some View {
-        Capsule(style: .continuous)
-            .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
-    }
-
-    private func trackCapsule(
-        width: CGFloat,
-        playedWidth: CGFloat,
-        bufferedWidth: CGFloat,
-        maxTrackHeight: CGFloat,
-        chapterSegments: [PlayerFineScrubbingPolicy.ChapterSegmentLayout],
-        activeChapterIndex: Int?
-    ) -> some View {
-        ZStack(alignment: .leading) {
-            Rectangle()
-                .fill(Color.white.opacity(isActiveScrub ? 0.28 : 0.22))
-            Rectangle()
-                .fill(Color.white.opacity(isActiveScrub ? 0.45 : 0.38))
-                .frame(width: max(0, bufferedWidth - playedWidth))
-                .offset(x: playedWidth)
-            Rectangle()
-                .fill(Color.biliAccent.opacity(isActiveScrub ? 1.0 : 0.90))
-                .frame(width: playedWidth)
-            PlayerSeekBarBufferingShimmer(
-                isActive: isLoadingTrack && !isActiveScrub,
-                cornerRadius: maxTrackHeight * 0.5
-            )
-        }
-        .frame(height: maxTrackHeight)
-        .mask {
-            chapterSegmentMask(
-                segments: chapterSegments,
-                activeIndex: activeChapterIndex,
-                width: width,
-                maxTrackHeight: maxTrackHeight
-            )
-        }
-        .animation(scrubAnimation, value: isActiveScrub)
-        .animation(scrubAnimation, value: activeChapterIndex)
-    }
-
-    @ViewBuilder
-    private func chapterSegmentMask(
-        segments: [PlayerFineScrubbingPolicy.ChapterSegmentLayout],
-        activeIndex: Int?,
-        width: CGFloat,
-        maxTrackHeight: CGFloat
-    ) -> some View {
-        if segments.count <= 1 {
-            Capsule()
-                .frame(width: width, height: maxTrackHeight)
-        } else {
-            ZStack(alignment: .leading) {
-                ForEach(segments, id: \.index) { seg in
-                    let segHeight: CGFloat = if isActiveScrub {
-                        seg.index == activeIndex ? 7.5 : 5.0
-                    } else {
-                        2.5
-                    }
-                    RoundedRectangle(cornerRadius: segHeight * 0.5, style: .continuous)
-                        .frame(width: max(1, seg.width), height: segHeight)
-                        .offset(x: seg.minX)
-                }
-            }
-            .frame(width: width, height: maxTrackHeight, alignment: .leading)
-            .transaction(value: width) { $0.animation = nil }
-        }
-    }
-
-    private func seekBarGesture(
-        width: CGFloat,
-        clampedProgress: Double,
-        chapterFractions: [Double]
-    ) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($isTouchingBar) { _, touching, _ in touching = true }
-            .onChanged { gesture in
-                guard !dragRejectedForVerticalPaging else { return }
-                if case .retired = scrubInteraction { return }
-                let dx = abs(gesture.translation.width)
-                let dy = abs(gesture.translation.height)
-                if scrubInteraction == nil {
-                    if dy >= 6, dy > dx {
-                        dragRejectedForVerticalPaging = true
-                        return
-                    }
-                    guard dx >= 6, dx >= dy else { return }
-                    scrubProgress = clampedProgress
-                    lastDragX = gesture.location.x
-                    currentSpeedMultiplier = 1.0
-                    gestureDisplay.scrubSpeedMultiplier = 1.0
-                    updateScrub(clampedProgress, chapterFractions: chapterFractions)
-                    return
-                }
-                let upwardOffset = max(0, -gesture.translation.height)
-                let nextSpeed = PlayerFineScrubbingPolicy.speedMultiplier(forUpwardOffset: upwardOffset)
-                if nextSpeed != currentSpeedMultiplier {
-                    currentSpeedMultiplier = nextSpeed
-                    gestureDisplay.scrubSpeedMultiplier = nextSpeed
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                }
-                let previousX = lastDragX ?? gesture.location.x
-                let deltaX = gesture.location.x - previousX
-                lastDragX = gesture.location.x
-                let deltaFraction = Double(deltaX / width) * nextSpeed
-                let baseProgress = scrubProgress ?? clampedProgress
-                let fraction = min(max(baseProgress + deltaFraction, 0), 1)
-                scrubProgress = fraction
-                updateScrub(fraction, chapterFractions: chapterFractions)
-            }
-            .onEnded { gesture in
-                if case .active = scrubInteraction {
-                    finishScrub()
-                    return
-                }
-                let isShortTap = !dragRejectedForVerticalPaging
-                    && abs(gesture.translation.width) < 6
-                    && abs(gesture.translation.height) < 6
-                resetLocalScrubState()
-                guard isShortTap,
-                      scrubSource != nil,
-                      !gestureDisplay.isSeeking,
-                      player.duration.isFinite,
-                      player.duration > 0 else {
-                    return
-                }
-                let fraction = min(max(Double(gesture.location.x / width), 0), 1)
-                UISelectionFeedbackGenerator().selectionChanged()
-                player.seek(to: fraction * player.duration)
-            }
-    }
-
-    private func resetLocalScrubState() {
-        scrubProgress = nil
-        lastDragX = nil
-        currentSpeedMultiplier = 1.0
-        dragRejectedForVerticalPaging = false
-        lastScrubFraction = nil
-    }
-
-    private var scrubPreviewOverlay: some View {
-        let loader = PlayerStoryboardPreviewLoader.shared
-        let seekTime = gestureDisplay.seekValue
-        let chapter = player.chapter(at: seekTime)
-        let fineScrubBadge = PlayerFineScrubbingPolicy.localizedBadgeText(
-            for: gestureDisplay.scrubSpeedMultiplier
-        )
-        return VStack(spacing: 6) {
-            if let image = loader.previewImage {
-                PlayerStoryboardThumbnailView(
-                    image: image,
-                    aspectRatio: loader.previewAspectRatio,
-                    isFullscreen: true
-                )
-            }
-
-            portraitTimeAndChapterPill(seekTime: seekTime, chapter: chapter)
-
-            if let fineScrubBadge {
-                PlayerFineScrubBadge(text: fineScrubBadge)
-                    .transition(.opacity)
-            }
-        }
-        .allowsHitTesting(false)
-    }
-
-    private func portraitTimeAndChapterPill(
-        seekTime: TimeInterval,
-        chapter: VideoChapter?
-    ) -> some View {
-        VStack(spacing: 2) {
-            Text(verbatim:
-                "\(FormatUtils.duration(Int(seekTime))) / \(FormatUtils.duration(Int(player.duration)))"
-            )
-            .font(.subheadline.weight(.semibold))
-            .monospacedDigit()
-            .foregroundStyle(.white)
-
-            if let chapter {
-                Text(verbatim: chapter.title)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .lineLimit(1)
-                    .frame(maxWidth: 240)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .environment(\.colorScheme, .dark)
     }
 
     // MARK: - Scrubbing State & Projection
 
-    private struct ScrubSource: Equatable {
-        let owner: PlayerOwnerLease
-        let load: Int
-        let backend: ObjectIdentifier
-        let runtime: UInt64
+    private var scrubSource: PlayerBarScrub.Source? {
+        isOwner ? .current(player: player, owner: owner) : nil
     }
 
-    private enum ScrubInteraction {
-        case active(ScrubSource)
-        case retired
-    }
-
-    private var scrubSource: ScrubSource? {
-        guard isOwner,
-              let lease = player.currentOwnerLease,
-              lease.owner == owner,
-              player.currentURL != nil,
-              player.duration.isFinite,
-              player.duration > 0,
-              player.mode.isSeekable else {
-            return nil
-        }
-        _ = player.playerGeneration
-        let backend = player.backend
-        return ScrubSource(
-            owner: lease,
-            load: player.loadGeneration,
-            backend: ObjectIdentifier(backend),
-            runtime: backend.runtimeGeneration
-        )
-    }
-
-    private func updateScrub(_ fraction: Double, chapterFractions: [Double]) {
-        guard let source = scrubSource else { return }
-        switch scrubInteraction {
-        case .none:
-            guard !gestureDisplay.isSeeking else { return }
-            scrubInteraction = .active(source)
-            lastScrubFraction = fraction
-            isDraggingBar = true
-        case .active(let accepted):
-            guard source == accepted, gestureDisplay.isSeeking else { return }
-            if let previous = lastScrubFraction,
-               Self.crossedChapterTick(from: previous, to: fraction, ticks: chapterFractions) {
-                UISelectionFeedbackGenerator().selectionChanged()
-            }
-            lastScrubFraction = fraction
-        case .retired:
-            return
-        }
-        gestureDisplay.scrub(fraction: fraction, duration: player.duration)
-    }
-
-    private static func crossedChapterTick(
-        from previous: Double,
-        to current: Double,
-        ticks: [Double]
-    ) -> Bool {
-        guard previous != current, !ticks.isEmpty else { return false }
-        return ticks.contains { tick in
-            guard tick > 0.005, tick < 0.995 else { return false }
-            return (previous < tick && current >= tick)
-                || (previous > tick && current <= tick)
-        }
-    }
-
-    private func finishScrub() {
-        defer {
-            scrubInteraction = nil
-            resetLocalScrubState()
-            isDraggingBar = false
-        }
-        guard case .active(let source) = scrubInteraction, gestureDisplay.isSeeking else { return }
-        guard source == scrubSource else {
-            gestureDisplay.cancelSeek()
-            return
-        }
-        gestureDisplay.commitSeek { player.seek(to: $0) }
-    }
 
     private struct Projection: Equatable {
         let progress: Double
@@ -2293,26 +1676,22 @@ private struct PortraitHairlineSeekBar: View {
         return Projection(progress: position / player.duration, buffered: end / player.duration)
     }
 
-    private func samplingInterval(
-        sceneIsActive: Bool,
-        isVisible: Bool,
-        width: CGFloat,
-        displayScale: CGFloat
-    ) -> TimeInterval? {
-        guard sceneIsActive, isVisible, isOwner,
-              player.mode.isSeekable, player.currentURL != nil,
-              player.duration.isFinite, player.duration > 0,
-              width.isFinite, width > 0, displayScale.isFinite, displayScale > 0 else {
-            return nil
+    private func samplingCadence(sceneIsActive: Bool, displayScale: CGFloat) -> (CGFloat) -> TimeInterval? {
+        guard sceneIsActive, isOwner, player.mode.isSeekable, player.currentURL != nil,
+              player.duration.isFinite, player.duration > 0, displayScale.isFinite, displayScale > 0 else {
+            return { _ in nil }
         }
-        if gestureDisplay.isSeeking { return BufferedTimeUIProjection.defaultCadence }
-        guard player.canSampleSeekStripClock,
-              player.playbackRate.isFinite, player.playbackRate > 0 else {
-            return nil
+        let seeking = gestureDisplay.isSeeking
+        guard seeking || (player.canSampleSeekStripClock && player.playbackRate.isFinite && player.playbackRate > 0)
+        else { return { _ in nil } }
+        let duration = player.duration
+        let rate = Double(player.playbackRate)
+        return { width in
+            guard width.isFinite, width > 0 else { return nil }
+            if seeking { return BufferedTimeUIProjection.defaultCadence }
+            let interval = duration / Double(width * displayScale) / rate
+            return min(max(interval, 1.0 / 60), BufferedTimeUIProjection.defaultCadence)
         }
-        let pixels = Double(width * displayScale)
-        let interval = player.duration / pixels / Double(player.playbackRate)
-        return min(max(interval, 1.0 / 60), BufferedTimeUIProjection.defaultCadence)
     }
 }
 

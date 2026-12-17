@@ -1,6 +1,35 @@
 import Kingfisher
-import SwiftUI
+import Observation
 import UIKit
+
+/// A row can move when the same conversation is laid out in a narrower pane.
+@MainActor
+struct MessageReadingAnchor<ID: Equatable> {
+    private let id: ID
+    private let offset: CGFloat
+
+    init?<Row>(table: UITableView, rows: [Row], id: KeyPath<Row, ID>) {
+        let top = table.contentOffset.y + table.adjustedContentInset.top
+        guard let path = table.indexPathForRow(at: CGPoint(x: table.bounds.midX, y: top))
+            ?? table.indexPathsForVisibleRows?.first, rows.indices.contains(path.row) else { return nil }
+        self.id = rows[path.row][keyPath: id]
+        offset = table.rectForRow(at: path).minY - top
+    }
+
+    func restore<Row>(table: UITableView, rows: [Row], id: KeyPath<Row, ID>) {
+        guard let row = rows.firstIndex(where: { $0[keyPath: id] == self.id }) else { return }
+        let path = IndexPath(row: row, section: 0)
+        table.layoutIfNeeded()
+        if table.indexPathsForVisibleRows?.contains(path) != true {
+            table.scrollToRow(at: path, at: .top, animated: false)
+            table.layoutIfNeeded()
+        }
+        let top = table.rectForRow(at: path).minY - table.adjustedContentInset.top
+        let bottom = table.contentSize.height - table.bounds.height + table.adjustedContentInset.bottom
+        let target = max(-table.adjustedContentInset.top, min(bottom, top - offset))
+        table.setContentOffset(CGPoint(x: 0, y: target), animated: false)
+    }
+}
 
 // MARK: - Normalized Models
 
@@ -24,7 +53,7 @@ struct UIKitMessageSessionRowModel: Equatable {
     let isClickable: Bool
 }
 
-struct UIKitMessageNotificationRowModel: Equatable {
+struct UIKitMessageNotificationRowModel: Equatable, Identifiable {
     let id: String
     let avatarURL: String?
     let hasAvatarSlot: Bool
@@ -38,7 +67,8 @@ struct UIKitMessageNotificationRowModel: Equatable {
     let bodyLineLimit: Int
     let quoteText: String?
     let actionLabel: String?
-    let isInteractive: Bool
+    let destination: MessageNotificationDestination?
+    var isInteractive: Bool { destination != nil }
 
     init(
         id: String,
@@ -54,7 +84,7 @@ struct UIKitMessageNotificationRowModel: Equatable {
         bodyLineLimit: Int,
         quoteText: String?,
         actionLabel: String?,
-        isInteractive: Bool
+        destination: MessageNotificationDestination?
     ) {
         self.id = id
         self.avatarURL = avatarURL
@@ -67,9 +97,9 @@ struct UIKitMessageNotificationRowModel: Equatable {
         self.bodyText = bodyText
         self.bodyIsSecondary = bodyIsSecondary
         self.bodyLineLimit = bodyLineLimit
-        self.quoteText = quoteText
+        self.quoteText = quoteText?.isEmpty == true ? nil : quoteText
         self.actionLabel = actionLabel
-        self.isInteractive = isInteractive
+        self.destination = destination
     }
 }
 
@@ -80,165 +110,174 @@ private final class MessageScrollFriendlyTableView: UITableView {
     }
 }
 
-// MARK: - Sidebar Table View (Categories + Direct Message Sessions)
+// A pushed notification page may outlive the center's window attachment.
+final class MessageSceneActivity: UIView {
+    private(set) var active = true
+    var onChange: (() -> Void)?
 
-struct UIKitMessageSidebarTableView: View {
-    enum SessionsState: Equatable {
-        case signedOut
-        case loading
-        case error(String)
-        case empty
-        case loaded
-    }
-
-    let categories: [UIKitMessageCategoryRowModel]
-    let sessions: [UIKitMessageSessionRowModel]
-    let sessionsState: SessionsState
-    let usesSplit: Bool
-    let onSelectCategory: (MessageTab) -> Void
-    let onSelectSession: (UIKitMessageSessionRowModel) -> Void
-    let onTapAvatar: (Int) -> Void
-    let onRetrySessions: () -> Void
-    let onRefresh: @MainActor () async -> Void
-
-    @State private var bottomSafeAreaInset: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateBottomInset(proxy.safeAreaInsets.bottom) }
-                    .onChange(of: proxy.safeAreaInsets.bottom) { _, inset in
-                        updateBottomInset(inset)
-                    }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            MessageSidebarTableRepresentable(
-                categories: categories,
-                sessions: sessions,
-                sessionsState: sessionsState,
-                usesSplit: usesSplit,
-                bottomSafeAreaInset: bottomSafeAreaInset,
-                onSelectCategory: onSelectCategory,
-                onSelectSession: onSelectSession,
-                onTapAvatar: onTapAvatar,
-                onRetrySessions: onRetrySessions,
-                onRefresh: onRefresh
-            )
-            .ignoresSafeArea(.container, edges: .bottom)
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        let center = NotificationCenter.default
+        center.removeObserver(self)
+        guard let scene = window?.windowScene else {
+            setActive(window != nil)
+            return
         }
-    }
-
-    private func updateBottomInset(_ inset: CGFloat) {
-        let clamped = max(0, inset)
-        if abs(bottomSafeAreaInset - clamped) > 0.5 {
-            bottomSafeAreaInset = clamped
+        for name in [UIScene.didActivateNotification, UIScene.willDeactivateNotification,
+                     UIScene.didEnterBackgroundNotification, UIScene.didDisconnectNotification] {
+            center.addObserver(self, selector: #selector(changed(_:)), name: name, object: scene)
         }
-    }
-}
-
-private struct MessageSidebarTableRepresentable: UIViewControllerRepresentable {
-    let categories: [UIKitMessageCategoryRowModel]
-    let sessions: [UIKitMessageSessionRowModel]
-    let sessionsState: UIKitMessageSidebarTableView.SessionsState
-    let usesSplit: Bool
-    let bottomSafeAreaInset: CGFloat
-    let onSelectCategory: (MessageTab) -> Void
-    let onSelectSession: (UIKitMessageSessionRowModel) -> Void
-    let onTapAvatar: (Int) -> Void
-    let onRetrySessions: () -> Void
-    let onRefresh: @MainActor () async -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
-    func makeUIViewController(context: Context) -> MessageSidebarTableViewController {
-        MessageSidebarTableViewController()
+        setActive(scene.activationState == .foregroundActive)
     }
 
-    func updateUIViewController(_ controller: MessageSidebarTableViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            categories: categories,
-            sessions: sessions,
-            sessionsState: sessionsState,
-            usesSplit: usesSplit,
-            isRegularWidth: sizeClass == .regular,
-            bottomSafeAreaInset: bottomSafeAreaInset,
-            onSelectCategory: onSelectCategory,
-            onSelectSession: onSelectSession,
-            onTapAvatar: onTapAvatar,
-            onRetrySessions: onRetrySessions,
-            onRefresh: onRefresh
-        )
+    @objc private func changed(_ note: Notification) {
+        setActive(note.name == UIScene.didActivateNotification)
+    }
+
+    func setActive(_ value: Bool) {
+        guard active != value else { return }
+        active = value
+        onChange?()
+    }
+
+    func stop() {
+        onChange = nil
+        removeFromSuperview()
+        NotificationCenter.default.removeObserver(self)
     }
 }
 
 @MainActor
-final class MessageSidebarTableViewController: UIViewController,
-    UITableViewDataSource,
-    UITableViewDelegate,
-    UITableViewDataSourcePrefetching
-{
-    private let tableView = MessageScrollFriendlyTableView(frame: .zero, style: .plain)
+class MessageTablePageController: UIViewController, UIKitCollectionControllable {
+    let model: MessageCenterViewModel
+    let coordinator: AppCoordinator
+    let tableView: UITableView = MessageScrollFriendlyTableView(frame: .zero, style: .plain)
+    let prefetchCoordinator = UIKitPrefetchCoordinator()
     private let refreshControl = UIRefreshControl()
-    private let prefetchCoordinator = UIKitPrefetchCoordinator()
-
-    private var categories: [UIKitMessageCategoryRowModel] = []
-    private var sessions: [UIKitMessageSessionRowModel] = []
-    private var sessionsState: UIKitMessageSidebarTableView.SessionsState = .loading
-    private var usesSplit = false
-    private var isRegularWidth = false
     private var desiredBottomSafeAreaInset: CGFloat = 0
+    private var request: Task<Void, Never>?
+    private var visible = false
+    private let activity = MessageSceneActivity()
+    private var hostActive = false
+    private var active = false
+    var canRequest: Bool { visible && active && !isTornDown }
+    private(set) var isTornDown = false
+    var isRequesting: Bool { request != nil }
+    var isRegularWidth: Bool { traitCollection.horizontalSizeClass == .regular }
 
-    private var onSelectCategory: ((MessageTab) -> Void)?
-    private var onSelectSession: ((UIKitMessageSessionRowModel) -> Void)?
-    private var onTapAvatar: ((Int) -> Void)?
-    private var onRetrySessions: (() -> Void)?
-    private var onRefresh: (@MainActor () async -> Void)?
-    private var refreshTask: Task<Void, Never>?
-    private var activeRefreshToken: UUID?
+    init(model: MessageCenterViewModel, coordinator: AppCoordinator) {
+        self.model = model
+        self.coordinator = coordinator
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        activity.onChange = { [weak self] in self?.syncActivity() }
+        view.addSubview(activity)
         view.backgroundColor = .clear
-
+        navigationItem.largeTitleDisplayMode = .never
         tableView.backgroundColor = .clear
         tableView.separatorStyle = .none
         tableView.canCancelContentTouches = true
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 68
         tableView.sectionHeaderTopPadding = 0
-        tableView.contentInset = UIEdgeInsets(top: AppSpacing.l, left: 0, bottom: AppSpacing.l, right: 0)
-        tableView.dataSource = self
-        tableView.delegate = self
-        tableView.prefetchDataSource = self
         tableView.translatesAutoresizingMaskIntoConstraints = false
-
-        tableView.register(MessageCategoryCardCell.self, forCellReuseIdentifier: MessageCategoryCardCell.reuseIdentifier)
-        tableView.register(MessageChatsHeaderCell.self, forCellReuseIdentifier: MessageChatsHeaderCell.reuseIdentifier)
-        tableView.register(MessageSessionTableCell.self, forCellReuseIdentifier: MessageSessionTableCell.reuseIdentifier)
-        tableView.register(MessageStatusPlaceholderCell.self, forCellReuseIdentifier: MessageStatusPlaceholderCell.reuseIdentifier)
-
         refreshControl.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
         tableView.refreshControl = refreshControl
-
         view.addSubview(tableView)
+        let top = configureTable()
         NSLayoutConstraint.activate([
-            tableView.topAnchor.constraint(equalTo: view.topAnchor),
+            tableView.topAnchor.constraint(equalTo: top),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: MessageSidebarTableViewController, _) in
-            UIView.performWithoutAnimation {
-                self.tableView.reloadData()
-            }
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]) {
+            (self: MessageTablePageController, _) in
+            guard !self.isTornDown else { return }
+            self.updateFonts()
+            UIView.performWithoutAnimation { self.tableView.reloadData() }
         }
+        observe()
+    }
+
+    func configureTable() -> NSLayoutYAxisAnchor { view.topAnchor }
+    func updateFonts() {}
+    func render() {}
+    func load(refresh: Bool) {}
+    func requestDidFinish() {}
+
+    private func observe() {
+        guard !isTornDown else { return }
+        withObservationTracking {
+            render()
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observe() }
+        }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        visible = true
+        if canRequest && !isRequesting { load(refresh: false) }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        visible = false
+        cancelWork()
+    }
+
+    @objc private func handleRefresh() {
+        guard canRequest else {
+            if refreshControl.isRefreshing { refreshControl.endRefreshing() }
+            return
+        }
+        load(refresh: true)
+    }
+
+    // Refresh supersedes any previous request. Only the current task may finish the control.
+    func run(_ operation: @escaping @MainActor () async -> Void) {
+        guard canRequest else { return }
+        request?.cancel()
+        request = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            await operation()
+            guard !Task.isCancelled else { return }
+            self?.request = nil
+            if self?.refreshControl.isRefreshing == true { self?.refreshControl.endRefreshing() }
+            self?.requestDidFinish()
+        }
+    }
+
+    func openProfile(_ mid: Int) {
+        guard !isTornDown else { return }
+        coordinator.navigate(to: .userSpace(mid))
+    }
+
+    func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
+        guard !isTornDown else { return }
+        desiredBottomSafeAreaInset = environment.bottomSafeAreaInset
+        loadViewIfNeeded()
+        tableView.keyboardDismissMode = environment.keyboardDismissMode
         syncAdditionalSafeAreaInsets()
+        hostActive = environment.isActive && environment.isTabSelected
+        syncActivity()
+    }
+
+    private func syncActivity() {
+        let next = hostActive && activity.active
+        guard active != next else { return }
+        active = next
+        if !active {
+            cancelWork()
+        } else if visible && !isRequesting {
+            load(refresh: false)
+        }
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -251,52 +290,98 @@ final class MessageSidebarTableViewController: UIViewController,
         syncAdditionalSafeAreaInsets()
     }
 
-    deinit {
-        refreshTask?.cancel()
-    }
-
     private func syncAdditionalSafeAreaInsets() {
-        guard isViewLoaded else { return }
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, desiredBottomSafeAreaInset - naturalBottom)
+        guard isViewLoaded, !isTornDown else { return }
+        let desiredAdditional = CollectionBottomInset.additional(
+            required: desiredBottomSafeAreaInset, safeArea: view.safeAreaInsets.bottom, applied: additionalSafeAreaInsets.bottom
+        )
         if abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 {
             additionalSafeAreaInsets.bottom = desiredAdditional
         }
     }
 
-    func update(
-        categories: [UIKitMessageCategoryRowModel],
-        sessions: [UIKitMessageSessionRowModel],
-        sessionsState: UIKitMessageSidebarTableView.SessionsState,
-        usesSplit: Bool,
-        isRegularWidth: Bool,
-        bottomSafeAreaInset: CGFloat,
-        onSelectCategory: @escaping (MessageTab) -> Void,
-        onSelectSession: @escaping (UIKitMessageSessionRowModel) -> Void,
-        onTapAvatar: @escaping (Int) -> Void,
-        onRetrySessions: @escaping () -> Void,
-        onRefresh: @escaping @MainActor () async -> Void
-    ) {
-        self.onSelectCategory = onSelectCategory
-        self.onSelectSession = onSelectSession
-        self.onTapAvatar = onTapAvatar
-        self.onRetrySessions = onRetrySessions
-        self.onRefresh = onRefresh
-        self.desiredBottomSafeAreaInset = bottomSafeAreaInset
-        syncAdditionalSafeAreaInsets()
+    private func cancelWork() {
+        request?.cancel()
+        request = nil
+        prefetchCoordinator.cancelAll()
+        if refreshControl.isRefreshing { refreshControl.endRefreshing() }
+    }
 
+    func tearDown() {
+        guard !isTornDown else { return }
+        isTornDown = true
+        activity.stop()
+        cancelWork()
+        tableView.refreshControl = nil
+        tableView.prefetchDataSource = nil
+        tableView.delegate = nil
+        tableView.dataSource = nil
+    }
+
+    deinit { request?.cancel() }
+}
+
+// MARK: - Sidebar Table View (Categories + Direct Message Sessions)
+
+@MainActor
+final class MessageSidebarTableViewController: MessageTablePageController,
+    UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching
+{
+    private let page: MessageCenterPage
+    private var categories: [UIKitMessageCategoryRowModel] = []
+    private var sessions: [UIKitMessageSessionRowModel] = []
+    private var sessionsState: MessageSidebarSnapshot.SessionsState = .loading
+    private var usesSplit = false
+
+    init(page: MessageCenterPage, coordinator: AppCoordinator) {
+        self.page = page
+        super.init(model: page.model, coordinator: coordinator)
+    }
+
+    override func configureTable() -> NSLayoutYAxisAnchor {
+        title = String(localized: "Messages")
+        tableView.estimatedRowHeight = 68
+        tableView.contentInset = UIEdgeInsets(top: AppSpacing.l, left: 0, bottom: AppSpacing.l, right: 0)
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.prefetchDataSource = self
+        tableView.register(MessageCategoryCardCell.self, forCellReuseIdentifier: MessageCategoryCardCell.reuseIdentifier)
+        tableView.register(MessageChatsHeaderCell.self, forCellReuseIdentifier: MessageChatsHeaderCell.reuseIdentifier)
+        tableView.register(MessageSessionTableCell.self, forCellReuseIdentifier: MessageSessionTableCell.reuseIdentifier)
+        tableView.register(MessageStatusPlaceholderCell.self, forCellReuseIdentifier: MessageStatusPlaceholderCell.reuseIdentifier)
+        return view.topAnchor
+    }
+
+    override func load(refresh: Bool) {
+        run { [model] in await model.loadInitial() }
+    }
+
+    func setSplit(_ split: Bool) {
+        guard !isTornDown, usesSplit != split else { return }
+        usesSplit = split
+        if isViewLoaded { applySnapshot(layoutChanged: true) }
+    }
+
+    override func render() {
+        applySnapshot(layoutChanged: false)
+    }
+
+    private func applySnapshot(layoutChanged: Bool) {
+        let selection = page.selection
+        let snapshot = MessageSidebarSnapshot(model: model, selection: usesSplit ? selection : nil,
+                                              signedIn: AuthManager.shared.isLoggedIn)
+        let categories = snapshot.categories
+        let sessions = snapshot.sessions
+        let sessionsState = snapshot.state
         let categoriesChanged = self.categories != categories
         let hadCategories = !self.categories.isEmpty
         let sessionsOrLayoutChanged = self.sessions != sessions
             || self.sessionsState != sessionsState
-            || self.usesSplit != usesSplit
-            || self.isRegularWidth != isRegularWidth
+            || layoutChanged
 
         self.categories = categories
         self.sessions = sessions
         self.sessionsState = sessionsState
-        self.usesSplit = usesSplit
-        self.isRegularWidth = isRegularWidth
 
         guard categoriesChanged || sessionsOrLayoutChanged else { return }
 
@@ -304,13 +389,14 @@ final class MessageSidebarTableViewController: UIViewController,
            !sessionsOrLayoutChanged,
            hadCategories,
            !categories.isEmpty,
+           tableView.window != nil,
            let cardCell = tableView.cellForRow(at: IndexPath(row: 0, section: 0)) as? MessageCategoryCardCell
         {
             cardCell.configure(
                 categories: categories,
                 usesSplit: usesSplit,
                 isRegularWidth: isRegularWidth,
-                onSelect: { [weak self] tab in self?.onSelectCategory?(tab) }
+                onSelect: { [weak self] tab in self?.select(.category(tab)) }
             )
             return
         }
@@ -339,20 +425,14 @@ final class MessageSidebarTableViewController: UIViewController,
         prefetchCoordinator.cancelPrefetching(at: indexPaths)
     }
 
-    @objc private func handleRefresh() {
-        refreshTask?.cancel()
-        let token = UUID()
-        activeRefreshToken = token
-        refreshTask = Task { @MainActor [weak self] in
-            defer {
-                if let self, self.activeRefreshToken == token {
-                    self.activeRefreshToken = nil
-                    self.refreshControl.endRefreshing()
-                }
-            }
-            guard let self else { return }
-            await self.onRefresh?()
-        }
+    private func retrySessions() {
+        guard !isRequesting else { return }
+        run { [model] in await model.retrySessions() }
+    }
+
+    private func select(_ item: MessageSelection) {
+        guard !isTornDown else { return }
+        page.select(item, split: usesSplit, coordinator: coordinator)
     }
 
     // MARK: - UITableViewDataSource
@@ -388,7 +468,7 @@ final class MessageSidebarTableViewController: UIViewController,
                 categories: categories,
                 usesSplit: usesSplit,
                 isRegularWidth: isRegularWidth,
-                onSelect: { [weak self] tab in self?.onSelectCategory?(tab) }
+                onSelect: { [weak self] tab in self?.select(.category(tab)) }
             )
             return cell
         }
@@ -417,7 +497,7 @@ final class MessageSidebarTableViewController: UIViewController,
                 model: model,
                 usesSplit: usesSplit,
                 isRegularWidth: isRegularWidth,
-                onTapAvatar: { [weak self] in self?.onTapAvatar?(model.talkerID) }
+                onTapAvatar: { [weak self] in self?.openProfile(model.talkerID) }
             )
             return cell
         }
@@ -431,7 +511,7 @@ final class MessageSidebarTableViewController: UIViewController,
         cell.configure(
             state: sessionsState,
             usesSplit: usesSplit,
-            onRetry: { [weak self] in self?.onRetrySessions?() }
+            onRetry: { [weak self] in self?.retrySessions() }
         )
         return cell
     }
@@ -445,290 +525,229 @@ final class MessageSidebarTableViewController: UIViewController,
         guard sessionIndex < sessions.count else { return }
         let session = sessions[sessionIndex]
         guard session.isClickable else { return }
-        onSelectSession?(session)
+        select(.chat(talkerId: session.talkerID, name: session.displayName, face: session.face))
     }
 }
 
 // MARK: - Notification List Table View (Replies / Mentions / Likes / System)
 
-struct UIKitMessageNotificationTableView: View {
-    let items: [UIKitMessageNotificationRowModel]
-    let isLoading: Bool
-    let isRefreshing: Bool
-    let hasMore: Bool
-    let attempted: Bool
-    let loaded: Bool
-    let failureMessage: String?
-    let emptyTitle: String
-    let emptyIcon: String
-    let onSelectRow: (Int) -> Void
-    let onTapAvatar: (Int) -> Void
-    let onRefresh: @MainActor () async -> Void
-    let onLoadMore: @MainActor () async -> Void
-    let onRetry: @MainActor () async -> Void
-
-    @State private var bottomSafeAreaInset: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { updateBottomInset(proxy.safeAreaInsets.bottom) }
-                    .onChange(of: proxy.safeAreaInsets.bottom) { _, inset in
-                        updateBottomInset(inset)
-                    }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            MessageNotificationTableRepresentable(
-                items: items,
-                isLoading: isLoading,
-                isRefreshing: isRefreshing,
-                hasMore: hasMore,
-                attempted: attempted,
-                loaded: loaded,
-                failureMessage: failureMessage,
-                emptyTitle: emptyTitle,
-                emptyIcon: emptyIcon,
-                bottomSafeAreaInset: bottomSafeAreaInset,
-                onSelectRow: onSelectRow,
-                onTapAvatar: onTapAvatar,
-                onRefresh: onRefresh,
-                onLoadMore: onLoadMore,
-                onRetry: onRetry
-            )
-            .ignoresSafeArea(.container, edges: .bottom)
-        }
-    }
-
-    private func updateBottomInset(_ inset: CGFloat) {
-        let clamped = max(0, inset)
-        if abs(bottomSafeAreaInset - clamped) > 0.5 {
-            bottomSafeAreaInset = clamped
-        }
-    }
-}
-
-private struct MessageNotificationTableRepresentable: UIViewControllerRepresentable {
-    let items: [UIKitMessageNotificationRowModel]
-    let isLoading: Bool
-    let isRefreshing: Bool
-    let hasMore: Bool
-    let attempted: Bool
-    let loaded: Bool
-    let failureMessage: String?
-    let emptyTitle: String
-    let emptyIcon: String
-    let bottomSafeAreaInset: CGFloat
-    let onSelectRow: (Int) -> Void
-    let onTapAvatar: (Int) -> Void
-    let onRefresh: @MainActor () async -> Void
-    let onLoadMore: @MainActor () async -> Void
-    let onRetry: @MainActor () async -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
-    func makeUIViewController(context: Context) -> MessageNotificationTableViewController {
-        MessageNotificationTableViewController()
-    }
-
-    func updateUIViewController(_ controller: MessageNotificationTableViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            items: items,
-            isLoading: isLoading,
-            isRefreshing: isRefreshing,
-            hasMore: hasMore,
-            attempted: attempted,
-            loaded: loaded,
-            failureMessage: failureMessage,
-            emptyTitle: emptyTitle,
-            emptyIcon: emptyIcon,
-            isRegularWidth: sizeClass == .regular,
-            bottomSafeAreaInset: bottomSafeAreaInset,
-            onSelectRow: onSelectRow,
-            onTapAvatar: onTapAvatar,
-            onRefresh: onRefresh,
-            onLoadMore: onLoadMore,
-            onRetry: onRetry
-        )
-    }
-}
-
 @MainActor
-final class MessageNotificationTableViewController: UIViewController,
-    UITableViewDataSource,
-    UITableViewDelegate,
-    UITableViewDataSourcePrefetching
+final class MessageNotificationTableViewController: MessageTablePageController,
+    UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching
 {
-    private struct FooterState: Equatable {
-        let hasItems: Bool
-        let isLoading: Bool
-        let failureMessage: String?
-        let hasMore: Bool
-        let isRegularWidth: Bool
-        let sizeCategory: UIContentSizeCategory
-    }
-
-    private let tableView = MessageScrollFriendlyTableView(frame: .zero, style: .plain)
-    private let refreshControl = UIRefreshControl()
-    private let prefetchCoordinator = UIKitPrefetchCoordinator()
+    let category: MessageTab
+    let backButton = UIButton(type: .system)
+    private var pendingReadingAnchor: MessageReadingAnchor<String>?
+    private let execute: @MainActor (MessageTab.Request) async -> Void
+    private let split: Bool
+    private let supportsPadSplit: Bool
+    private var pendingExpansion: Task<Void, Never>?
+    var onExpand: (() -> Void)?
+    private let headerTitle = UILabel()
     private let footerView = MessageNotificationFooterView()
     private let overlayStateView = MessageNotificationOverlayView()
-    private var lastFooterState: FooterState?
-
-    private var items: [UIKitMessageNotificationRowModel] = []
-    private var isLoading = false
-    private var isRefreshing = false
-    private var hasMore = false
-    private var attempted = false
-    private var loaded = false
-    private var failureMessage: String?
-    private var emptyTitle = ""
-    private var emptyIcon = ""
-    private var isRegularWidth = false
-    private var desiredBottomSafeAreaInset: CGFloat = 0
     private var lastLayoutWidth: CGFloat = 0
-    private var isPaginationInFlight = false
     private var lastPaginatedKey: (count: Int, lastID: String?)?
+    private var items: [UIKitMessageNotificationRowModel] = []
+    private var failure: MessageCenterViewModel.PageFailure?
+    private var feedback: MessageNotificationFeedback?
+    var linkContext: ContentLinkContext?
 
-    private var onSelectRow: ((Int) -> Void)?
-    private var onTapAvatar: ((Int) -> Void)?
-    private var onRefresh: (@MainActor () async -> Void)?
-    private var onLoadMore: (@MainActor () async -> Void)?
-    private var onRetry: (@MainActor () async -> Void)?
-    private var refreshTask: Task<Void, Never>?
-    private var activeRefreshToken: UUID?
-    private var loadMoreTask: Task<Void, Never>?
+    init(tab: MessageTab, model: MessageCenterViewModel, coordinator: AppCoordinator, split: Bool,
+         supportsPadSplit: Bool = true,
+         execute: (@MainActor (MessageTab.Request) async -> Void)? = nil) {
+        self.category = tab
+        self.execute = execute ?? { request in await tab.perform(request, on: model) }
+        self.split = split
+        self.supportsPadSplit = supportsPadSplit
+        super.init(model: model, coordinator: coordinator)
+    }
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .clear
-
-        tableView.backgroundColor = .clear
-        tableView.separatorStyle = .none
-        tableView.canCancelContentTouches = true
-        tableView.rowHeight = UITableView.automaticDimension
+    override func configureTable() -> NSLayoutYAxisAnchor {
+        title = category.localizedTitle
+        registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (self: MessageNotificationTableViewController, _) in
+            self.view.setNeedsLayout()
+        }
         tableView.estimatedRowHeight = 96
-        tableView.sectionHeaderTopPadding = 0
         tableView.contentInset = UIEdgeInsets(top: AppSpacing.m, left: 0, bottom: AppSpacing.m, right: 0)
         tableView.dataSource = self
         tableView.delegate = self
         tableView.prefetchDataSource = self
-        tableView.translatesAutoresizingMaskIntoConstraints = false
-
         tableView.register(MessageNotificationTableCell.self, forCellReuseIdentifier: MessageNotificationTableCell.reuseIdentifier)
-
-        refreshControl.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
-        tableView.refreshControl = refreshControl
-
-        view.addSubview(tableView)
-        NSLayoutConstraint.activate([
-            tableView.topAnchor.constraint(equalTo: view.topAnchor),
-            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: MessageNotificationTableViewController, _) in
-            self.lastFooterState = nil
-            UIView.performWithoutAnimation {
-                self.tableView.reloadData()
-            }
-            self.updateFooterState()
+        guard split else {
+            view.trackDivisionLayout()
+            return view.topAnchor
         }
-        syncAdditionalSafeAreaInsets()
+
+        let icon = UIImageView(image: UIImage(systemName: category.icon))
+        icon.contentMode = .center
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption1)
+        icon.tintColor = category.uiTint
+        icon.backgroundColor = category.uiTint.withAlphaComponent(0.15)
+        icon.layer.cornerRadius = 15
+        headerTitle.text = title
+        headerTitle.accessibilityTraits = .header
+        headerTitle.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
+        backButton.setImage(UIImage(systemName: "chevron.backward"), for: .normal)
+        backButton.accessibilityLabel = String(localized: "Messages")
+        let backWidth = backButton.widthAnchor.constraint(equalToConstant: 44)
+        backWidth.priority = .defaultHigh
+        backWidth.isActive = true
+        let header = UIStackView(arrangedSubviews: [backButton, icon, headerTitle])
+        header.alignment = .center
+        header.spacing = AppSpacing.m
+        header.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(header)
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 30),
+            icon.heightAnchor.constraint(equalToConstant: 30),
+            header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: AppSpacing.xl),
+            header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -AppSpacing.xl),
+            header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: AppSpacing.m),
+        ])
+        return header.bottomAnchor
     }
 
-    override func viewSafeAreaInsetsDidChange() {
-        super.viewSafeAreaInsetsDidChange()
-        syncAdditionalSafeAreaInsets()
+    override func updateFonts() {
+        headerTitle.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
+        if let feedback { show(feedback) }
+    }
+
+    func resumeReading(from source: MessageNotificationTableViewController) {
+        pendingReadingAnchor = MessageReadingAnchor(table: source.tableView, rows: source.items, id: \.id)
+        view.setNeedsLayout()
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        guard pendingReadingAnchor == nil, lastLayoutWidth > 0, view.bounds.width > 0,
+              abs(view.bounds.width - lastLayoutWidth) > 0.5, !tableView.isTracking else { return }
+        pendingReadingAnchor = MessageReadingAnchor(table: tableView, rows: items, id: \.id)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        syncAdditionalSafeAreaInsets()
+        guard !isTornDown, tableView.window != nil else { return }
         let width = tableView.bounds.width
         if width > 0, abs(width - lastLayoutWidth) > 0.5 {
             lastLayoutWidth = width
             layoutFooterIfNeeded()
         }
-    }
-
-    deinit {
-        refreshTask?.cancel()
-        loadMoreTask?.cancel()
-    }
-
-    private func syncAdditionalSafeAreaInsets() {
-        guard isViewLoaded else { return }
-        let naturalBottom = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let desiredAdditional = max(0, desiredBottomSafeAreaInset - naturalBottom)
-        if abs(additionalSafeAreaInsets.bottom - desiredAdditional) > 0.5 {
-            additionalSafeAreaInsets.bottom = desiredAdditional
+        if let anchor = pendingReadingAnchor, width > 0, !items.isEmpty {
+            pendingReadingAnchor = nil
+            anchor.restore(table: tableView, rows: items, id: \.id)
+        }
+        // The root can be offscreen while this compact destination is on top.
+        guard !split, onExpand != nil, pendingExpansion == nil,
+              MessageCenterPage.usesSplit(in: self, supportsPadSplit: supportsPadSplit) else { return }
+        pendingExpansion = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.pendingExpansion = nil
+            guard !Task.isCancelled, !self.isTornDown, self.viewIfLoaded?.window != nil,
+                  MessageCenterPage.usesSplit(in: self, supportsPadSplit: self.supportsPadSplit) else { return }
+            let expand = self.onExpand
+            self.onExpand = nil
+            expand?()
         }
     }
 
-    func update(
-        items: [UIKitMessageNotificationRowModel],
-        isLoading: Bool,
-        isRefreshing: Bool,
-        hasMore: Bool,
-        attempted: Bool,
-        loaded: Bool,
-        failureMessage: String?,
-        emptyTitle: String,
-        emptyIcon: String,
-        isRegularWidth: Bool,
-        bottomSafeAreaInset: CGFloat,
-        onSelectRow: @escaping (Int) -> Void,
-        onTapAvatar: @escaping (Int) -> Void,
-        onRefresh: @escaping @MainActor () async -> Void,
-        onLoadMore: @escaping @MainActor () async -> Void,
-        onRetry: @escaping @MainActor () async -> Void
-    ) {
-        self.onSelectRow = onSelectRow
-        self.onTapAvatar = onTapAvatar
-        self.onRefresh = onRefresh
-        self.onLoadMore = onLoadMore
-        self.onRetry = onRetry
-        self.desiredBottomSafeAreaInset = bottomSafeAreaInset
-        syncAdditionalSafeAreaInsets()
+    override func tearDown() {
+        pendingExpansion?.cancel()
+        pendingExpansion = nil
+        onExpand = nil
+        linkContext = nil
+        super.tearDown()
+    }
 
-        let wasEmpty = self.items.isEmpty
-        if self.items.count != items.count || self.items.last?.id != items.last?.id {
-            lastPaginatedKey = nil
-        }
-        let itemsChanged = self.items != items || self.isRegularWidth != isRegularWidth
-        self.items = items
-        self.isLoading = isLoading
-        self.isRefreshing = isRefreshing
-        self.hasMore = hasMore
-        self.attempted = attempted
-        self.loaded = loaded
-        self.failureMessage = failureMessage
-        self.emptyTitle = emptyTitle
-        self.emptyIcon = emptyIcon
-        self.isRegularWidth = isRegularWidth
+    override func load(refresh: Bool) {
+        lastPaginatedKey = nil
+        perform(refresh ? .refresh : .initial)
+    }
 
-        if itemsChanged {
+    // The last rows can appear before the request ends or before Observation
+    // delivers the final non-loading snapshot. Recheck both edges.
+    override func requestDidFinish() {
+        paginateVisibleTail()
+    }
+
+    private func paginateVisibleTail() {
+        guard canRequest, !isRequesting, !items.isEmpty,
+              tableView.indexPathsForVisibleRows?.contains(where: { $0.row >= items.count - 3 }) == true else { return }
+        loadMore(automatic: true)
+    }
+
+    private func perform(_ request: MessageTab.Request) {
+        run { [execute] in await execute(request) }
+    }
+
+    private func retry() {
+        guard !isRequesting else { return }
+        lastPaginatedKey = nil
+        perform(failure.map(MessageTab.Request.retry) ?? .initial)
+    }
+
+    override func render() {
+        apply(AuthManager.shared.isLoggedIn ? category.snapshot(model) : nil)
+    }
+
+    func apply(_ snapshot: MessageNotificationSnapshot?) {
+        guard !isTornDown else { return }
+        let next = snapshot?.items ?? []
+        let nextFeedback = snapshot?.feedback ?? .signedOut
+        failure = snapshot?.failure
+        let changed = feedback != nextFeedback
+        feedback = nextFeedback
+        if items != next {
+            let wasEmpty = items.isEmpty
+            if items.count != next.count || items.last?.id != next.last?.id {
+                lastPaginatedKey = nil
+            }
+            items = next
             prefetchCoordinator.cancelAll()
-            if wasEmpty && !items.isEmpty && !UIAccessibility.isReduceMotionEnabled {
+            if wasEmpty && !items.isEmpty && tableView.window != nil && !UIAccessibility.isReduceMotionEnabled {
                 let transition = CATransition()
                 transition.type = .fade
                 transition.duration = 0.2
                 transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 tableView.layer.add(transition, forKey: "messageNotifFade")
             }
-            UIView.performWithoutAnimation {
-                tableView.reloadData()
-            }
+            UIView.performWithoutAnimation { tableView.reloadData() }
+            if pendingReadingAnchor != nil { view.setNeedsLayout() }
         }
+        if changed {
+            show(nextFeedback)
+            paginateVisibleTail()
+        }
+    }
 
-        updateOverlayState()
-        updateFooterState()
+    private func show(_ state: MessageNotificationFeedback) {
+        switch state {
+        case .signedOut:
+            overlayStateView.configureEmpty(title: String(localized: "Sign In Required"),
+                                            icon: "person.crop.circle.badge.exclamationmark")
+        case .loading:
+            overlayStateView.configureLoading()
+        case .failed(let message):
+            overlayStateView.configureFailure(message: message) { [weak self] in self?.retry() }
+        case .empty:
+            overlayStateView.configureEmpty(title: category.emptyState.title, icon: category.emptyState.icon)
+        case .content(let loadingMore, let message, let hasMore):
+            tableView.backgroundView = nil
+            footerView.configure(
+                isLoading: loadingMore, failureMessage: message, hasMore: hasMore,
+                isRegularWidth: isRegularWidth,
+                onLoadMore: { [weak self] in self?.loadMore(automatic: false) },
+                onRetry: { [weak self] in self?.retry() }
+            )
+            if tableView.window != nil {
+                layoutFooterIfNeeded()
+            } else {
+                lastLayoutWidth = 0
+            }
+            return
+        }
+        tableView.tableFooterView = nil
+        tableView.backgroundView = overlayStateView
     }
 
     // MARK: - UITableViewDataSourcePrefetching
@@ -745,61 +764,6 @@ final class MessageNotificationTableViewController: UIViewController,
 
     func tableView(_ tableView: UITableView, cancelPrefetchingForRowsAt indexPaths: [IndexPath]) {
         prefetchCoordinator.cancelPrefetching(at: indexPaths)
-    }
-
-    private func updateOverlayState() {
-        guard items.isEmpty else {
-            tableView.backgroundView = nil
-            return
-        }
-        if isLoading || !attempted {
-            overlayStateView.configureLoading()
-        } else if !loaded {
-            overlayStateView.configureFailure(message: failureMessage) { [weak self] in
-                self?.lastPaginatedKey = nil
-                Task { @MainActor in await self?.onRetry?() }
-            }
-        } else {
-            overlayStateView.configureEmpty(title: emptyTitle, icon: emptyIcon)
-        }
-        tableView.backgroundView = overlayStateView
-    }
-
-    private func updateFooterState() {
-        let nextState = FooterState(
-            hasItems: !items.isEmpty,
-            isLoading: isLoading && !isRefreshing,
-            failureMessage: failureMessage,
-            hasMore: hasMore,
-            isRegularWidth: isRegularWidth,
-            sizeCategory: traitCollection.preferredContentSizeCategory
-        )
-        guard lastFooterState != nextState else { return }
-        lastFooterState = nextState
-
-        guard nextState.hasItems else {
-            tableView.tableFooterView = nil
-            return
-        }
-        footerView.configure(
-            isLoading: nextState.isLoading,
-            failureMessage: nextState.failureMessage,
-            hasMore: nextState.hasMore,
-            isRegularWidth: nextState.isRegularWidth,
-            onLoadMore: { [weak self] in
-                guard let self, !self.isPaginationInFlight else { return }
-                self.isPaginationInFlight = true
-                self.loadMoreTask = Task { @MainActor [weak self] in
-                    defer { self?.isPaginationInFlight = false }
-                    await self?.onLoadMore?()
-                }
-            },
-            onRetry: { [weak self] in
-                self?.lastPaginatedKey = nil
-                Task { @MainActor in await self?.onRetry?() }
-            }
-        )
-        layoutFooterIfNeeded()
     }
 
     private func layoutFooterIfNeeded() {
@@ -827,23 +791,6 @@ final class MessageNotificationTableViewController: UIViewController,
         }
     }
 
-    @objc private func handleRefresh() {
-        refreshTask?.cancel()
-        lastPaginatedKey = nil
-        let token = UUID()
-        activeRefreshToken = token
-        refreshTask = Task { @MainActor [weak self] in
-            defer {
-                if let self, self.activeRefreshToken == token {
-                    self.activeRefreshToken = nil
-                    self.refreshControl.endRefreshing()
-                }
-            }
-            guard let self else { return }
-            await self.onRefresh?()
-        }
-    }
-
     // MARK: - UITableViewDataSource
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -861,9 +808,10 @@ final class MessageNotificationTableViewController: UIViewController,
         cell.configure(
             item: item,
             isRegularWidth: isRegularWidth,
+            traits: tableView.traitCollection,
             onTapAvatar: { [weak self] in
                 if let uid = item.avatarUID {
-                    self?.onTapAvatar?(uid)
+                    self?.openProfile(uid)
                 }
             }
         )
@@ -873,26 +821,23 @@ final class MessageNotificationTableViewController: UIViewController,
     // MARK: - UITableViewDelegate
 
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        guard hasMore, !isLoading, !isPaginationInFlight, failureMessage == nil, !items.isEmpty else { return }
         guard indexPath.row >= max(0, items.count - 3) else { return }
+        loadMore(automatic: true)
+    }
+
+    private func loadMore(automatic: Bool) {
+        guard canRequest, !isRequesting, !items.isEmpty,
+              feedback == .content(loadingMore: false, failure: nil, hasMore: true) else { return }
         let key = (count: items.count, lastID: items.last?.id)
-        if let last = lastPaginatedKey, last.count == key.count, last.lastID == key.lastID {
-            return
-        }
+        if automatic, let last = lastPaginatedKey, last == key { return }
         lastPaginatedKey = key
-        isPaginationInFlight = true
-        loadMoreTask = Task { @MainActor [weak self] in
-            defer {
-                self?.isPaginationInFlight = false
-            }
-            await self?.onLoadMore?()
-        }
+        perform(.more)
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.row < items.count, items[indexPath.row].isInteractive else { return }
-        onSelectRow?(indexPath.row)
+        guard !isTornDown, items.indices.contains(indexPath.row) else { return }
+        items[indexPath.row].destination?.open(coordinator: coordinator, context: linkContext)
     }
 }
 
@@ -970,7 +915,7 @@ private final class UIKitMessageUnreadBadgeView: UIView {
 }
 
 @MainActor
-private final class UIKitMessageAvatarView: UIView {
+final class UIKitMessageAvatarView: UIView {
     private let imageView = UIImageView()
     private let fallbackIcon = UIImageView()
     private let size: CGFloat
@@ -1173,12 +1118,9 @@ private final class MessageCategoryCardCell: UITableViewCell {
         }
 
         for (index, item) in categories.enumerated() {
-            let nextSelected = index + 1 < categories.count && categories[index + 1].isSelected
-            let showDivider = index < categories.count - 1 && !item.isSelected && !nextSelected
             rowControls[index].configure(
                 model: item,
                 usesSplit: usesSplit,
-                showDivider: showDivider,
                 onTap: { onSelect(item.tab) }
             )
         }
@@ -1193,13 +1135,11 @@ private final class MessageCategoryRowControl: UIControl {
     private let titleLabel = UILabel()
     private let unreadBadge = UIKitMessageUnreadBadgeView()
     private let chevron = UIImageView()
-    private let divider = UIView()
 
     private var bgLeading: NSLayoutConstraint!
     private var bgTrailing: NSLayoutConstraint!
     private var stackLeading: NSLayoutConstraint!
     private var stackTrailing: NSLayoutConstraint!
-    private var dividerLeading: NSLayoutConstraint!
 
     private var currentIconName: String?
     private var onTap: (() -> Void)?
@@ -1243,16 +1183,11 @@ private final class MessageCategoryRowControl: UIControl {
         hStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hStack)
 
-        divider.backgroundColor = .separator.withAlphaComponent(0.35)
-        divider.isUserInteractionEnabled = false
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(divider)
 
         bgLeading = highlightBg.leadingAnchor.constraint(equalTo: leadingAnchor)
         bgTrailing = highlightBg.trailingAnchor.constraint(equalTo: trailingAnchor)
         stackLeading = hStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14)
         stackTrailing = hStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14)
-        dividerLeading = divider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 66)
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(greaterThanOrEqualToConstant: 62),
@@ -1271,10 +1206,6 @@ private final class MessageCategoryRowControl: UIControl {
             stackLeading,
             stackTrailing,
 
-            divider.heightAnchor.constraint(equalToConstant: 0.5),
-            dividerLeading,
-            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
-            divider.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
         addTarget(self, action: #selector(handleTouchUp), for: .touchUpInside)
@@ -1288,11 +1219,14 @@ private final class MessageCategoryRowControl: UIControl {
     func configure(
         model: UIKitMessageCategoryRowModel,
         usesSplit: Bool,
-        showDivider: Bool,
         onTap: @escaping () -> Void
     ) {
         self.onTap = onTap
 
+        isAccessibilityElement = true
+        accessibilityLabel = model.title
+        accessibilityValue = MessageUnreadCenter.formattedBadgeText(for: model.unreadCount)
+        accessibilityTraits = model.isSelected ? [.button, .selected] : .button
         highlightBg.backgroundColor = model.isSelected
             ? UIColor.biliAccent.withAlphaComponent(0.14)
             : .clear
@@ -1331,8 +1265,6 @@ private final class MessageCategoryRowControl: UIControl {
         stackLeading.constant = 14 + bgInset
         stackTrailing.constant = -(14 + bgInset)
 
-        divider.isHidden = !showDivider
-        dividerLeading.constant = usesSplit ? 70 : 66
     }
 
     override var isHighlighted: Bool {
@@ -1441,7 +1373,6 @@ private final class MessageSessionTableCell: UITableViewCell {
     private let timeLabel = UILabel()
     private let previewLabel = UILabel()
     private let unreadBadge = UIKitMessageUnreadBadgeView()
-    private let divider = UIView()
 
     private var columnMaxWidth: NSLayoutConstraint!
     private var columnLeading: NSLayoutConstraint!
@@ -1449,7 +1380,6 @@ private final class MessageSessionTableCell: UITableViewCell {
     private var columnFullWidth: NSLayoutConstraint!
     private var rowLeading: NSLayoutConstraint!
     private var rowTrailing: NSLayoutConstraint!
-    private var dividerLeading: NSLayoutConstraint!
     private var isRowSelected = false
     private var isRowClickable = true
 
@@ -1511,13 +1441,9 @@ private final class MessageSessionTableCell: UITableViewCell {
         mainRow.translatesAutoresizingMaskIntoConstraints = false
         columnContainer.addSubview(mainRow)
 
-        divider.backgroundColor = .separator.withAlphaComponent(0.35)
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        columnContainer.addSubview(divider)
 
         rowLeading = mainRow.leadingAnchor.constraint(equalTo: columnContainer.leadingAnchor)
         rowTrailing = mainRow.trailingAnchor.constraint(equalTo: columnContainer.trailingAnchor)
-        dividerLeading = divider.leadingAnchor.constraint(equalTo: columnContainer.leadingAnchor, constant: 60)
 
         NSLayoutConstraint.activate([
             columnContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -1538,10 +1464,6 @@ private final class MessageSessionTableCell: UITableViewCell {
             rowLeading,
             rowTrailing,
 
-            divider.heightAnchor.constraint(equalToConstant: 0.5),
-            dividerLeading,
-            divider.trailingAnchor.constraint(equalTo: columnContainer.trailingAnchor),
-            divider.bottomAnchor.constraint(equalTo: columnContainer.bottomAnchor),
         ])
     }
 
@@ -1596,7 +1518,6 @@ private final class MessageSessionTableCell: UITableViewCell {
         columnMaxWidth.constant = usesSplit ? 10_000 : ReadableWidth.feed
         rowLeading.constant = usesSplit ? 10 : 0
         rowTrailing.constant = usesSplit ? -10 : 0
-        dividerLeading.constant = usesSplit ? 70 : 60
 
         isRowSelected = model.isSelected
         isRowClickable = model.isClickable
@@ -1604,7 +1525,6 @@ private final class MessageSessionTableCell: UITableViewCell {
         selectionBg.backgroundColor = model.isSelected
             ? UIColor.biliAccent.withAlphaComponent(0.14)
             : .clear
-        divider.isHidden = model.isSelected
 
         nameLabel.font = UIKitFeedFont.font(
             for: .messageTitle,
@@ -1711,7 +1631,7 @@ private final class MessageStatusPlaceholderCell: UITableViewCell {
     }
 
     func configure(
-        state: UIKitMessageSidebarTableView.SessionsState,
+        state: MessageSidebarSnapshot.SessionsState,
         usesSplit: Bool,
         onRetry: @escaping () -> Void
     ) {
@@ -1772,21 +1692,19 @@ private final class MessageNotificationTableCell: UITableViewCell {
 
     private let columnContainer = UIView()
     private let mainRow = UIStackView()
-    private let avatarView = UIKitMessageAvatarView(size: 42)
+    private let avatarView = UIKitMessageAvatarView(size: 38)
     private let titleLabel = UILabel()
     private let timeLabel = UILabel()
     private let bodyLabel = UILabel()
-    private let quoteContainer = UIView()
+    private let quoteContainer = UIStackView()
     private let quoteLabel = UILabel()
     private let actionRow = UIStackView()
     private let actionLabel = UILabel()
     private let actionChevron = UIImageView()
-    private let divider = UIView()
 
     private var columnLeading: NSLayoutConstraint!
     private var columnTrailing: NSLayoutConstraint!
     private var columnFullWidth: NSLayoutConstraint!
-    private var dividerLeading: NSLayoutConstraint!
     private var isRowInteractive = true
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -1802,41 +1720,37 @@ private final class MessageNotificationTableCell: UITableViewCell {
         columnLeading.priority = UILayoutPriority(999)
         columnTrailing = columnContainer.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -AppSpacing.l)
         columnTrailing.priority = UILayoutPriority(999)
-        let maxColWidth = columnContainer.widthAnchor.constraint(lessThanOrEqualToConstant: ReadableWidth.feed)
+        let maxColWidth = columnContainer.widthAnchor.constraint(lessThanOrEqualToConstant: ReadableWidth.form)
         maxColWidth.priority = UILayoutPriority(999)
         columnFullWidth = columnContainer.widthAnchor.constraint(equalTo: contentView.widthAnchor, constant: -2 * AppSpacing.l)
         columnFullWidth.priority = .defaultHigh
 
         titleLabel.textColor = .label
-        titleLabel.numberOfLines = 1
+        titleLabel.numberOfLines = 2
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        timeLabel.textColor = .tertiaryLabel
-        timeLabel.numberOfLines = 1
-        timeLabel.setContentHuggingPriority(.required, for: .horizontal)
-        timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        timeLabel.textColor = .secondaryLabel
+        timeLabel.numberOfLines = 0
 
         let headerRow = UIStackView(arrangedSubviews: [titleLabel, timeLabel])
-        headerRow.axis = .horizontal
-        headerRow.alignment = .firstBaseline
-        headerRow.spacing = 8
+        headerRow.axis = .vertical
+        headerRow.spacing = 2
 
         bodyLabel.numberOfLines = 3
 
-        quoteContainer.backgroundColor = .quaternarySystemFill
-        quoteContainer.layer.cornerRadius = AppRadius.control
-        quoteContainer.layer.cornerCurve = .continuous
+        let quoteMark = UIImageView(image: UIImage(systemName: "quote.opening"))
+        quoteMark.preferredSymbolConfiguration = .init(textStyle: .caption1)
+        quoteMark.tintColor = .secondaryLabel
+        quoteMark.isAccessibilityElement = false
+        quoteMark.setContentHuggingPriority(.required, for: .horizontal)
+        quoteMark.setContentCompressionResistancePriority(.required, for: .horizontal)
+        quoteContainer.alignment = .top
+        quoteContainer.spacing = 6
         quoteLabel.textColor = .secondaryLabel
         quoteLabel.numberOfLines = 2
-        quoteLabel.translatesAutoresizingMaskIntoConstraints = false
-        quoteContainer.addSubview(quoteLabel)
-        NSLayoutConstraint.activate([
-            quoteLabel.topAnchor.constraint(equalTo: quoteContainer.topAnchor, constant: 10),
-            quoteLabel.bottomAnchor.constraint(equalTo: quoteContainer.bottomAnchor, constant: -10),
-            quoteLabel.leadingAnchor.constraint(equalTo: quoteContainer.leadingAnchor, constant: 10),
-            quoteLabel.trailingAnchor.constraint(equalTo: quoteContainer.trailingAnchor, constant: -10),
-        ])
+        quoteContainer.addArrangedSubview(quoteMark)
+        quoteContainer.addArrangedSubview(quoteLabel)
 
         actionLabel.textColor = .biliAccent
         actionLabel.numberOfLines = 1
@@ -1856,24 +1770,19 @@ private final class MessageNotificationTableCell: UITableViewCell {
         actionRow.addArrangedSubview(actionChevron)
         actionRow.addArrangedSubview(actionSpacer)
 
-        let contentStack = UIStackView(arrangedSubviews: [headerRow, bodyLabel, quoteContainer, actionRow])
+        mainRow.axis = .horizontal
+        mainRow.alignment = .center
+        mainRow.spacing = 10
+        mainRow.addArrangedSubview(avatarView)
+        mainRow.addArrangedSubview(headerRow)
+
+        let contentStack = UIStackView(arrangedSubviews: [mainRow, bodyLabel, quoteContainer, actionRow])
         contentStack.axis = .vertical
         contentStack.alignment = .fill
-        contentStack.spacing = 6
-
-        mainRow.axis = .horizontal
-        mainRow.alignment = .top
-        mainRow.spacing = 12
-        mainRow.addArrangedSubview(avatarView)
-        mainRow.addArrangedSubview(contentStack)
-        mainRow.translatesAutoresizingMaskIntoConstraints = false
-        columnContainer.addSubview(mainRow)
-
-        divider.backgroundColor = .separator.withAlphaComponent(0.35)
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        columnContainer.addSubview(divider)
-
-        dividerLeading = divider.leadingAnchor.constraint(equalTo: columnContainer.leadingAnchor, constant: 54)
+        contentStack.spacing = 8
+        contentStack.setCustomSpacing(10, after: mainRow)
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        columnContainer.addSubview(contentStack)
 
         NSLayoutConstraint.activate([
             columnContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -1884,15 +1793,11 @@ private final class MessageNotificationTableCell: UITableViewCell {
             maxColWidth,
             columnFullWidth,
 
-            mainRow.topAnchor.constraint(equalTo: columnContainer.topAnchor, constant: 12),
-            mainRow.bottomAnchor.constraint(equalTo: columnContainer.bottomAnchor, constant: -12),
-            mainRow.leadingAnchor.constraint(equalTo: columnContainer.leadingAnchor),
-            mainRow.trailingAnchor.constraint(equalTo: columnContainer.trailingAnchor),
+            contentStack.topAnchor.constraint(equalTo: columnContainer.topAnchor, constant: 16),
+            contentStack.bottomAnchor.constraint(equalTo: columnContainer.bottomAnchor, constant: -16),
+            contentStack.leadingAnchor.constraint(equalTo: columnContainer.leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: columnContainer.trailingAnchor),
 
-            divider.heightAnchor.constraint(equalToConstant: 0.5),
-            dividerLeading,
-            divider.trailingAnchor.constraint(equalTo: columnContainer.trailingAnchor),
-            divider.bottomAnchor.constraint(equalTo: columnContainer.bottomAnchor),
         ])
     }
 
@@ -1928,13 +1833,13 @@ private final class MessageNotificationTableCell: UITableViewCell {
     func configure(
         item: UIKitMessageNotificationRowModel,
         isRegularWidth: Bool,
+        traits: UITraitCollection,
         onTapAvatar: @escaping () -> Void
     ) {
         let hPad = isRegularWidth ? AppSpacing.xl : AppSpacing.l
         columnLeading.constant = hPad
         columnTrailing.constant = -hPad
         columnFullWidth.constant = -2 * hPad
-        dividerLeading.constant = item.hasAvatarSlot ? 54 : 0
 
         isRowInteractive = item.isInteractive
         contentView.backgroundColor = .clear
@@ -1955,25 +1860,19 @@ private final class MessageNotificationTableCell: UITableViewCell {
         titleLabel.font = UIKitFeedFont.font(
             for: .messageTitle,
             weight: .semibold,
-            traitCollection: traitCollection
+            traitCollection: traits
         )
         titleLabel.text = item.title
 
-        timeLabel.font = UIKitFeedFont.font(
-            for: .messageMeta,
-            traitCollection: traitCollection
-        )
+        timeLabel.font = .preferredFont(forTextStyle: .footnote, compatibleWith: traits)
         timeLabel.text = item.timeText
         timeLabel.isHidden = (item.timeText ?? "").isEmpty
 
         if let body = item.bodyText, !body.isEmpty {
             bodyLabel.isHidden = false
-            bodyLabel.font = UIKitFeedFont.font(
-                for: .messageBody,
-                traitCollection: traitCollection
-            )
+            bodyLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traits)
             bodyLabel.textColor = item.bodyIsSecondary ? .secondaryLabel : .label
-            bodyLabel.numberOfLines = item.bodyLineLimit
+            bodyLabel.numberOfLines = traits.preferredContentSizeCategory.isAccessibilityCategory ? 0 : item.bodyLineLimit
             bodyLabel.text = body
         } else {
             bodyLabel.isHidden = true
@@ -1981,10 +1880,8 @@ private final class MessageNotificationTableCell: UITableViewCell {
 
         if let quote = item.quoteText, !quote.isEmpty {
             quoteContainer.isHidden = false
-            quoteLabel.font = UIKitFeedFont.font(
-                for: .messageMeta,
-                traitCollection: traitCollection
-            )
+            quoteLabel.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: traits)
+            quoteLabel.numberOfLines = traits.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
             quoteLabel.text = quote
         } else {
             quoteContainer.isHidden = true
@@ -1994,7 +1891,7 @@ private final class MessageNotificationTableCell: UITableViewCell {
             actionRow.isHidden = false
             actionLabel.font = UIKitFeedFont.font(
                 for: .messageMeta,
-                traitCollection: traitCollection
+                traitCollection: traits
             )
             actionLabel.text = action
         } else {

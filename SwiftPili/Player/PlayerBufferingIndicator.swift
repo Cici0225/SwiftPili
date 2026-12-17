@@ -1,5 +1,6 @@
 import Foundation
-import SwiftUI
+import Observation
+import UIKit
 
 struct PlayerBufferingPresentationPolicy: Sendable {
     static let centerSpinnerDelay: TimeInterval = 0.18
@@ -80,637 +81,323 @@ struct PlayerBufferingPresentationPolicy: Sendable {
     }
 }
 
-struct PlayerDebouncedBufferingOverlay: View {
-    let isBuffering: Bool
-    let isSuppressed: Bool
-    let networkSpeedBytesPerSecond: Double
-    let mode: PlayerMode
-    let compact: Bool
-    let delaySeconds: TimeInterval
-    let reportsCenterVisibility: Bool
+@MainActor
+final class PlayerStageLoadingView: UIView {
+    private let indicator = PlayerBufferingView(frame: .zero)
+    private weak var player: PlayerViewModel?
+    private var buffering = false
+    private var suppressed = false
+    private var reports = false
+    private var reduceMotion = false
+    private var speed: String?
+    private var observationID: UUID?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(PlayerPlaybackPreferences.loadingDisplayModeKey) private var loadingDisplayModeRaw = ""
-    @AppStorage("show_network_speed") private var legacyShowNetworkSpeed = false
-
-    @State private var overlayID = UUID()
-    @State private var isPresented = false
-    @State private var presentedAt: ContinuousClock.Instant?
-    @State private var transitionTask: Task<Void, Never>?
-
-    init(
-        isBuffering: Bool,
-        isSuppressed: Bool = false,
-        networkSpeedBytesPerSecond: Double = 0,
-        mode: PlayerMode = .vod,
-        compact: Bool = false,
-        delaySeconds: TimeInterval = PlayerBufferingPresentationPolicy.centerSpinnerDelay,
-        reportsCenterVisibility: Bool = false
-    ) {
-        self.isBuffering = isBuffering
-        self.isSuppressed = isSuppressed
-        self.networkSpeedBytesPerSecond = networkSpeedBytesPerSecond
-        self.mode = mode
-        self.compact = compact
-        self.delaySeconds = delaySeconds
-        self.reportsCenterVisibility = reportsCenterVisibility
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        addSubview(indicator)
     }
 
-    private var effectiveLoadingDisplayMode: PlayerLoadingDisplayMode {
-        if let parsed = PlayerLoadingDisplayMode(rawValue: loadingDisplayModeRaw) {
-            return parsed
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func bind(player: PlayerViewModel, isBuffering: Bool, isSuppressed: Bool,
+              reportsCenterVisibility: Bool, showNetworkSpeed: Bool, reduceMotion: Bool) {
+        if self.player !== player { detach() }
+        self.player = player
+        buffering = isBuffering
+        suppressed = PlayerBufferingPresentationPolicy.shouldSuppressCenterOverlay(
+            isSuppressed: isSuppressed, compact: false,
+            loadingDisplayMode: showNetworkSpeed ? .seekBarCapsule : .centerOverlay)
+        reports = reportsCenterVisibility
+        self.reduceMotion = reduceMotion
+        refresh()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            observationID = nil
+            speed = nil
+            indicator.reset()
+        } else {
+            refresh()
         }
-        return legacyShowNetworkSpeed ? .seekBarCapsule : .centerOverlay
     }
 
-    private var effectiveIsSuppressed: Bool {
-        PlayerBufferingPresentationPolicy.shouldSuppressCenterOverlay(
-            isSuppressed: isSuppressed,
-            compact: compact,
-            loadingDisplayMode: effectiveLoadingDisplayMode
-        )
-    }
-
-    private var displayedSpeedText: String? {
-        guard !compact, mode != .offline else { return nil }
-        let passed = networkSpeedBytesPerSecond.isFinite ? networkSpeedBytesPerSecond : 0
-        let live = PlayerViewModel.shared.stats.networkSpeed
-        let resolvedSpeed = max(passed, live.isFinite ? live : 0)
-        return PlayerBufferingPresentationPolicy.formattedNetworkSpeed(
-            resolvedSpeed,
-            mode: mode
-        )
-    }
-
-    private var showAnimation: Animation? {
-        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)
-    }
-
-    private var hideAnimation: Animation? {
-        reduceMotion ? nil : .easeOut(duration: 0.18)
-    }
-
-    var body: some View {
-        ZStack {
-            if isPresented && !effectiveIsSuppressed {
-                PlayerBufferingPill(
-                    compact: compact,
-                    speedText: displayedSpeedText
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.92)))
-            }
-        }
-        .allowsHitTesting(false)
-        .onAppear {
-            syncPresentationState()
-        }
-        .onChange(of: isBuffering) { _, _ in
-            syncPresentationState()
-        }
-        .onChange(of: effectiveIsSuppressed) { _, _ in
-            syncPresentationState()
-        }
-        .onChange(of: reportsCenterVisibility) { _, reports in
-            if reports {
-                if isPresented && !effectiveIsSuppressed {
-                    PlayerViewModel.shared.setCenterBufferingOverlayPresented(true, id: overlayID)
+    private func refresh() {
+        guard let player, window != nil else { return }
+        if buffering && !suppressed && player.mode != .offline {
+            if observationID == nil {
+                let id = UUID()
+                observationID = id
+                let bytes = withObservationTracking {
+                    player.stats.networkSpeed
+                } onChange: { [weak self] in
+                    Task { @MainActor in
+                        guard let self, self.observationID == id else { return }
+                        self.observationID = nil
+                        self.refresh()
+                    }
                 }
+                speed = PlayerBufferingPresentationPolicy.formattedNetworkSpeed(bytes, mode: player.mode)
+            }
+        } else {
+            observationID = nil
+            // Keep the capsule width stable during the minimum visible interval.
+            if suppressed || player.mode == .offline || !indicator.isPresented { speed = nil }
+        }
+        indicator.configure(style: .center, buffering: buffering, suppressed: suppressed,
+                            speed: speed, reports: reports, reduceMotion: reduceMotion, accent: .biliAccent)
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        indicator.bounds.size = indicator.sizeThatFits(bounds.size)
+        indicator.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    }
+
+    func detach() {
+        observationID = nil
+        player = nil
+        speed = nil
+        indicator.reset()
+    }
+}
+
+@MainActor
+final class PlayerBufferingView: UIView {
+    enum Style { case center, mini, corner }
+
+    private let overlayID = UUID()
+    private let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let ring = UIView()
+    private let track = CAShapeLayer()
+    private let gradient = CAGradientLayer()
+    private let arc = CAShapeLayer()
+    private let label = PlayerHUDCapsule.label(.caption1, digits: true, alpha: 0.94)
+    private var style = Style.center
+    private var buffering = false
+    private var suppressed = false
+    private var reports = false
+    private var reported = false
+    private var reduceMotion = false
+    private var presentedAt: ContinuousClock.Instant?
+    private var pending: Task<Void, Never>?
+    var isPresented: Bool { presentedAt != nil }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        material.clipsToBounds = true
+        material.layer.cornerCurve = .continuous
+        material.alpha = 0
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.28
+        applyStyle()
+        addSubview(material)
+        material.contentView.addSubview(ring)
+        material.contentView.addSubview(label)
+        track.strokeColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        track.fillColor = nil
+        arc.strokeColor = UIColor.white.cgColor
+        arc.fillColor = nil
+        arc.lineCap = .round
+        arc.strokeStart = 0.08
+        arc.strokeEnd = 0.83
+        gradient.type = .conic
+        gradient.startPoint = CGPoint(x: 0.5, y: 0.5)
+        gradient.endPoint = CGPoint(x: 0.5, y: 0)
+        gradient.locations = [0, 0.08, 0.48, 0.76, 0.83, 0.92, 0.98]
+        gradient.mask = arc
+        ring.layer.addSublayer(track)
+        ring.layer.addSublayer(gradient)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(style: Style, buffering: Bool, suppressed: Bool, speed: String?,
+                   reports: Bool, reduceMotion: Bool, accent: UIColor) {
+        let changed = self.style != style || self.buffering != buffering || self.suppressed != suppressed
+        if self.style != style {
+            stop()
+            self.style = style
+            applyStyle()
+        }
+        self.buffering = buffering
+        self.suppressed = suppressed
+        self.reports = reports && style != .corner
+        self.reduceMotion = reduceMotion
+        let visibleSpeed = style == .mini ? nil : speed
+        label.text = visibleSpeed
+        label.isHidden = visibleSpeed == nil
+        let base = String(localized: "Buffering")
+        accessibilityLabel = visibleSpeed.map { "\(base), \($0)" } ?? base
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let clear = UIColor.clear.cgColor, white = UIColor.white.cgColor
+        gradient.colors = [clear, clear, accent.withAlphaComponent(0.85).cgColor, accent.cgColor, white, white, clear]
+        CATransaction.commit()
+        if changed { reconcile() }
+        updateReporting()
+        updateRotation()
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+    }
+
+    private func applyStyle() {
+        let corner = style == .corner
+        material.layer.borderColor = UIColor.white.withAlphaComponent(corner ? 0.22 : 0.16).cgColor
+        material.layer.borderWidth = corner ? 0.5 : 0.75
+        material.contentView.backgroundColor = .black.withAlphaComponent(corner ? 0.32 : 0.36)
+        layer.shadowOffset = CGSize(width: 0, height: corner ? 3 : 4)
+        layer.shadowRadius = corner ? 8 : 12
+        label.adjustsFontForContentSizeCategory = !corner
+        label.font = corner ? .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+                            : PlayerHUDCapsule.font(.caption1, digits: true)
+        label.textColor = .white.withAlphaComponent(corner ? 0.95 : 0.94)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stop() } else { reconcile() }
+    }
+
+    func reset() {
+        buffering = false
+        reports = false
+        stop()
+    }
+
+    private func stop() {
+        pending?.cancel()
+        pending = nil
+        presentedAt = nil
+        isAccessibilityElement = false
+        material.layer.removeAllAnimations()
+        material.alpha = 0
+        material.transform = .identity
+        updateRotation()
+        updateReporting()
+    }
+
+    private func reconcile() {
+        pending?.cancel()
+        pending = nil
+        guard window != nil, !suppressed else { stop(); return }
+        guard buffering != isPresented else { return }
+        let delay: TimeInterval
+        if buffering {
+            delay = style == .corner ? PlayerBufferingPresentationPolicy.fullscreenLongStallCornerDelay
+                                     : PlayerBufferingPresentationPolicy.centerSpinnerDelay
+        } else if let presentedAt, style != .corner {
+            let elapsed = presentedAt.duration(to: .now).components
+            delay = PlayerBufferingPresentationPolicy.minimumVisibleDuration
+                - Double(elapsed.seconds) - Double(elapsed.attoseconds) * 1e-18
+        } else {
+            delay = 0
+        }
+        pending = Task { @MainActor [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard !Task.isCancelled, let self, self.window != nil, !self.suppressed else { return }
+            self.pending = nil
+            self.setPresented(self.buffering)
+        }
+    }
+
+    private func setPresented(_ visible: Bool) {
+        presentedAt = visible ? .now : nil
+        isAccessibilityElement = visible
+        updateReporting()
+        updateRotation()
+        let cornerScale = Self.cornerTransition(size: bounds.size,
+            rtl: effectiveUserInterfaceLayoutDirection == .rightToLeft)
+        if visible && !reduceMotion {
+            material.transform = style == .corner ? cornerScale : CGAffineTransform(scaleX: 0.92, y: 0.92)
+        }
+        UIView.animate(withDuration: reduceMotion ? 0 : (visible ? 0.28 : 0.18), delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseOut]) {
+            self.material.alpha = visible ? 1 : 0
+            self.material.transform = self.style == .corner && !visible && !self.reduceMotion ? cornerScale : .identity
+        }
+    }
+
+    static func cornerTransition(size: CGSize, rtl: Bool) -> CGAffineTransform {
+        // UIView transforms use the center; offset it to keep the bottom leading corner fixed.
+        let scale: CGFloat = 0.94
+        let delta = (1 - scale) / 2
+        return CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                 tx: (rtl ? 1 : -1) * size.width * delta, ty: size.height * delta)
+    }
+
+    private func updateReporting() {
+        let next = reports && isPresented
+        guard next != reported else { return }
+        reported = next
+        // Defer model mutations out of SwiftUI's representable update and teardown passes.
+        Task { @MainActor [weak self, overlayID] in
+            if self?.reported == true {
+                PlayerViewModel.shared.setCenterBufferingOverlayPresented(true, id: overlayID)
             } else {
                 PlayerViewModel.existingShared?.setCenterBufferingOverlayPresented(false, id: overlayID)
             }
         }
-        .onDisappear {
-            cancelPendingTransition()
-            presentedAt = nil
-            isPresented = false
-            PlayerViewModel.existingShared?.setCenterBufferingOverlayPresented(false, id: overlayID)
-        }
     }
 
-    private func syncPresentationState() {
-        if effectiveIsSuppressed {
-            hideImmediately()
+    private func updateRotation() {
+        guard isPresented, !reduceMotion, window != nil else {
+            gradient.removeAnimation(forKey: "spin")
             return
         }
+        guard gradient.animation(forKey: "spin") == nil else { return }
+        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+        spin.fromValue = 0
+        spin.toValue = 2 * Double.pi
+        spin.duration = 0.92
+        spin.repeatCount = .infinity
+        gradient.add(spin, forKey: "spin")
+    }
 
-        if isBuffering {
-            schedulePresentation()
-        } else {
-            scheduleDismissalRespectingMinimumDwell()
+    private var diameter: CGFloat { style == .corner ? 28 : style == .mini ? 30 : 44 }
+    private var ringSize: CGFloat { style == .corner ? 14 : style == .mini ? 16 : label.isHidden ? 22 : 20 }
+    private var gap: CGFloat { style == .corner ? 7 : 8 }
+    private var inset: CGFloat { style == .corner ? 11 : 14 }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let minimum = style == .corner ? inset * 2 + ringSize : diameter
+        let width = label.isHidden ? minimum : inset * 2 + ringSize + gap + ceil(label.intrinsicContentSize.width)
+        return CGSize(width: min(size.width, width), height: diameter)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        material.bounds = bounds
+        material.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        material.layer.cornerRadius = bounds.height / 2
+        let side = ringSize
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let leading = rtl ? bounds.width - inset - side : inset
+        ring.frame = CGRect(x: label.isHidden ? (bounds.width - side) / 2 : leading,
+                            y: (bounds.height - side) / 2, width: side, height: side)
+        label.frame = CGRect(x: rtl ? inset : inset + side + gap, y: 0,
+                             width: max(0, bounds.width - inset * 2 - side - gap), height: bounds.height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let line: CGFloat = style == .corner ? 2 : style == .mini ? 2.2 : 2.8
+        // SwiftUI's Circle.stroke straddles the specified diameter, unlike strokeBorder.
+        let strokeBounds = ring.bounds.insetBy(dx: -line / 2, dy: -line / 2)
+        let center = CGPoint(x: strokeBounds.width / 2, y: strokeBounds.height / 2)
+        let path = UIBezierPath(arcCenter: center, radius: side / 2,
+                                startAngle: -.pi / 2, endAngle: 1.5 * .pi, clockwise: true).cgPath
+        gradient.frame = strokeBounds
+        track.frame = strokeBounds
+        arc.frame = gradient.bounds
+        for shape in [track, arc] {
+            shape.lineWidth = line
+            shape.path = path
         }
-    }
-
-    private func schedulePresentation() {
-        cancelPendingTransition()
-        guard !isPresented else { return }
-
-        let delay = max(0, delaySeconds)
-        if delay <= 0.001 {
-            presentNow()
-            return
-        }
-
-        transitionTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled else { return }
-            presentNow()
-            transitionTask = nil
-        }
-    }
-
-    private func scheduleDismissalRespectingMinimumDwell() {
-        cancelPendingTransition()
-        guard isPresented else {
-            presentedAt = nil
-            return
-        }
-
-        let remaining = remainingVisibleDuration()
-        if remaining <= 0.005 {
-            dismissNow(animation: hideAnimation)
-            return
-        }
-
-        transitionTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(remaining))
-            guard !Task.isCancelled else { return }
-            dismissNow(animation: hideAnimation)
-            transitionTask = nil
-        }
-    }
-
-    private func hideImmediately() {
-        cancelPendingTransition()
-        let quickAnimation: Animation? = reduceMotion ? nil : .easeOut(duration: 0.12)
-        dismissNow(animation: quickAnimation)
-    }
-
-    private func presentNow() {
-        guard !effectiveIsSuppressed else { return }
-        presentedAt = .now
-        if reportsCenterVisibility {
-            PlayerViewModel.shared.setCenterBufferingOverlayPresented(true, id: overlayID)
-        }
-        withAnimation(showAnimation) {
-            isPresented = true
-        }
-    }
-
-    private func dismissNow(animation: Animation?) {
-        presentedAt = nil
-        PlayerViewModel.existingShared?.setCenterBufferingOverlayPresented(false, id: overlayID)
-        guard isPresented else { return }
-        withAnimation(animation) {
-            isPresented = false
-        }
-    }
-
-    private func remainingVisibleDuration() -> TimeInterval {
-        let minimum = PlayerBufferingPresentationPolicy.minimumVisibleDuration
-        guard let presentedAt else { return 0 }
-        let elapsedDuration = presentedAt.duration(to: .now)
-        let elapsed = TimeInterval(elapsedDuration.components.seconds)
-            + TimeInterval(elapsedDuration.components.attoseconds) * 1e-18
-        return max(0, minimum - elapsed)
-    }
-
-    private func cancelPendingTransition() {
-        transitionTask?.cancel()
-        transitionTask = nil
-    }
-}
-
-struct PlayerSeekBarBufferingShimmer: View {
-    let isActive: Bool
-    let cornerRadius: CGFloat
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let sweepPeriod: TimeInterval = 1.35
-    private static let breathingPeriod: TimeInterval = 2.0
-
-    init(isActive: Bool, cornerRadius: CGFloat = 3) {
-        self.isActive = isActive
-        self.cornerRadius = cornerRadius
-    }
-
-    var body: some View {
-        Group {
-            if isActive {
-                shimmerCanvas
-                    .clipShape(
-                        RoundedRectangle(
-                            cornerRadius: max(0, cornerRadius),
-                            style: .continuous
-                        )
-                    )
-                    .transition(.opacity)
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isActive)
-    }
-
-    private var shimmerCanvas: some View {
-        let accent = Color.biliAccent
-        return GeometryReader { proxy in
-            if proxy.size.width > 0, proxy.size.height > 0 {
-                if reduceMotion {
-                    TimelineView(.animation(minimumInterval: 1.0 / 15.0)) { context in
-                        breathingBand(date: context.date, accent: accent)
-                    }
-                } else {
-                    TimelineView(.animation) { context in
-                        sweepingBand(in: proxy.size, date: context.date, accent: accent)
-                    }
-                }
-            }
-        }
-    }
-
-    private func sweepingBand(in size: CGSize, date: Date, accent: Color) -> some View {
-        let seconds = date.timeIntervalSinceReferenceDate
-        let rawPhase = seconds.truncatingRemainder(dividingBy: Self.sweepPeriod) / Self.sweepPeriod
-        let phase = rawPhase < 0 ? rawPhase + 1 : rawPhase
-        let bandWidth = max(48, size.width * 0.42)
-        let offsetX = -bandWidth + (size.width + bandWidth) * phase
-
-        return ZStack(alignment: .leading) {
-            Color.white.opacity(0.08)
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.00),
-                    .init(color: Color.white.opacity(0.20), location: 0.28),
-                    .init(color: Color.white.opacity(0.68), location: 0.50),
-                    .init(color: accent.opacity(0.42), location: 0.64),
-                    .init(color: Color.white.opacity(0.18), location: 0.80),
-                    .init(color: .clear, location: 1.00)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(width: bandWidth, height: size.height)
-            .offset(x: offsetX)
-        }
-        .frame(width: size.width, height: size.height)
-    }
-
-    private func breathingBand(date: Date, accent: Color) -> some View {
-        let seconds = date.timeIntervalSinceReferenceDate
-        let wave = 0.5 + 0.5 * sin(seconds * (2 * .pi / Self.breathingPeriod))
-        let opacity = 0.14 + 0.22 * wave
-
-        return LinearGradient(
-            colors: [
-                Color.white.opacity(opacity),
-                accent.opacity(opacity * 0.72),
-                Color.white.opacity(opacity)
-            ],
-            startPoint: .leading,
-            endPoint: .trailing
-        )
-    }
-}
-
-private struct PlayerBufferingPill: View {
-    let compact: Bool
-    let speedText: String?
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var diameter: CGFloat { compact ? 30 : 44 }
-
-    private var ringDiameter: CGFloat {
-        if compact { return 16 }
-        return speedText == nil ? 22 : 20
-    }
-
-    private var lineWidth: CGFloat { compact ? 2.2 : 2.8 }
-
-    private var horizontalPadding: CGFloat { speedText == nil ? 0 : 14 }
-
-    private var morphAnimation: Animation? {
-        reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)
-    }
-
-    private var accessibilityText: String {
-        let base = String(localized: "Buffering")
-        if let speedText {
-            return "\(base), \(speedText)"
-        }
-        return base
-    }
-
-    var body: some View {
-        pillContent
-            .background { pillBackground }
-            .overlay { pillBorder }
-            .shadow(color: Color.black.opacity(0.28), radius: 12, x: 0, y: 4)
-            .environment(\.colorScheme, .dark)
-            .animation(morphAnimation, value: speedText != nil)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(accessibilityText)
-    }
-
-    private var pillContent: some View {
-        HStack(spacing: 8) {
-            PlayerBufferingRing(
-                diameter: ringDiameter,
-                lineWidth: lineWidth
-            )
-            if let speedText {
-                PlayerBufferingSpeedLabel(text: speedText, reduceMotion: reduceMotion)
-                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            }
-        }
-        .padding(.horizontal, horizontalPadding)
-        .frame(minWidth: diameter, minHeight: diameter, maxHeight: diameter)
-    }
-
-    private var pillBackground: some View {
-        ZStack {
-            Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-            Capsule(style: .continuous)
-                .fill(Color.black.opacity(0.36))
-        }
-    }
-
-    private var pillBorder: some View {
-        Capsule(style: .continuous)
-            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
-    }
-}
-
-struct PlayerNetworkSpeedCapsuleBadge: View {
-    let bytesPerSecond: Double
-    let mode: PlayerMode
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(bytesPerSecond: Double, mode: PlayerMode = .vod) {
-        self.bytesPerSecond = bytesPerSecond
-        self.mode = mode
-    }
-
-    private var isActive: Bool {
-        bytesPerSecond.isFinite && bytesPerSecond >= 1
-    }
-
-    private var speedText: String? {
-        PlayerBufferingPresentationPolicy.formattedNetworkSpeed(
-            bytesPerSecond,
-            mode: mode
-        )
-    }
-
-    private var numberAnimation: Animation? {
-        reduceMotion ? nil : .easeInOut(duration: 0.18)
-    }
-
-    var body: some View {
-        if let speedText {
-            badgeContent(text: speedText)
-                .background { badgeBackground }
-                .overlay { badgeBorder }
-                .shadow(color: Color.black.opacity(0.24), radius: 6, x: 0, y: 2)
-                .environment(\.colorScheme, .dark)
-                .animation(numberAnimation, value: speedText)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(speedText)
-        }
-    }
-
-    private func badgeContent(text: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: "arrow.down.circle.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(isActive ? Color.biliAccent : Color.white.opacity(0.55))
-            badgeLabel(text: text)
-        }
-        .padding(.horizontal, 7)
-        .frame(height: 21)
-    }
-
-    private func badgeLabel(text: String) -> some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .monospacedDigit()
-            .foregroundStyle(isActive ? Color.white.opacity(0.94) : Color.white.opacity(0.76))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .contentTransition(.numericText())
-    }
-
-    private var badgeBackground: some View {
-        ZStack {
-            Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-            Capsule(style: .continuous)
-                .fill(Color.black.opacity(0.32))
-        }
-    }
-
-    private var badgeBorder: some View {
-        Capsule(style: .continuous)
-            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.65)
-    }
-}
-
-private struct PlayerBufferingSpeedLabel: View {
-    let text: String
-    let reduceMotion: Bool
-
-    var body: some View {
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .monospacedDigit()
-            .foregroundStyle(Color.white.opacity(0.94))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .contentTransition(.numericText())
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: text)
-    }
-}
-
-private struct PlayerBufferingRing: View {
-    let diameter: CGFloat
-    let lineWidth: CGFloat
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let rotationPeriod: TimeInterval = 0.92
-
-    var body: some View {
-        let accent = Color.biliAccent
-        if reduceMotion {
-            arcLayers(rotation: .degrees(-90), accent: accent)
-        } else {
-            TimelineView(.animation) { context in
-                arcLayers(rotation: rotationAngle(for: context.date), accent: accent)
-            }
-        }
-    }
-
-    private func rotationAngle(for date: Date) -> Angle {
-        let seconds = date.timeIntervalSinceReferenceDate
-        let rawPhase = seconds.truncatingRemainder(dividingBy: Self.rotationPeriod) / Self.rotationPeriod
-        let phase = rawPhase < 0 ? rawPhase + 1 : rawPhase
-        return .degrees(phase * 360)
-    }
-
-    private func arcLayers(rotation: Angle, accent: Color) -> some View {
-        ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.14), lineWidth: lineWidth)
-            Circle()
-                .trim(from: 0.08, to: 0.83)
-                .stroke(
-                    arcGradient(accent: accent),
-                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                )
-                .rotationEffect(rotation)
-        }
-        .frame(width: diameter, height: diameter)
-    }
-
-    private func arcGradient(accent: Color) -> AngularGradient {
-        AngularGradient(
-            gradient: Gradient(stops: [
-                .init(color: .clear, location: 0.00),
-                .init(color: .clear, location: 0.08),
-                .init(color: accent.opacity(0.85), location: 0.48),
-                .init(color: accent, location: 0.76),
-                .init(color: .white, location: 0.83),
-                .init(color: .white, location: 0.92),
-                .init(color: .clear, location: 0.98)
-            ]),
-            center: .center
-        )
-    }
-}
-
-struct PlayerFullscreenLongStallCornerBadge: View {
-    let isStalled: Bool
-    let isFullscreen: Bool
-    let isPortraitImmersive: Bool
-    let controlsOrSeekVisible: Bool
-    let isSuppressed: Bool
-    let networkSpeedBytesPerSecond: Double
-    let mode: PlayerMode
-    let chromeInsets: PlayerChromeInsets
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(PlayerPlaybackPreferences.loadingDisplayModeKey) private var loadingDisplayModeRaw = ""
-    @AppStorage("show_network_speed") private var legacyShowNetworkSpeed = false
-
-    @State private var isPresented = false
-    @State private var delayTask: Task<Void, Never>?
-
-    private var effectiveLoadingDisplayMode: PlayerLoadingDisplayMode {
-        if let parsed = PlayerLoadingDisplayMode(rawValue: loadingDisplayModeRaw) {
-            return parsed
-        }
-        return legacyShowNetworkSpeed ? .seekBarCapsule : .centerOverlay
-    }
-
-    private var isEligible: Bool {
-        PlayerBufferingPresentationPolicy.shouldShowFullscreenCornerStallBadge(
-            isFullscreen: isFullscreen,
-            isPortraitImmersive: isPortraitImmersive,
-            loadingDisplayMode: effectiveLoadingDisplayMode,
-            controlsOrSeekVisible: controlsOrSeekVisible,
-            isSuppressed: isSuppressed
-        )
-    }
-
-    private var displayedSpeedText: String? {
-        let passed = networkSpeedBytesPerSecond.isFinite ? networkSpeedBytesPerSecond : 0
-        let live = PlayerViewModel.shared.stats.networkSpeed
-        let resolved = max(passed, live.isFinite ? live : 0)
-        return PlayerBufferingPresentationPolicy.formattedNetworkSpeed(resolved, mode: mode)
-    }
-
-    var body: some View {
-        ZStack {
-            if isPresented && isEligible {
-                badgeCapsule
-                    .padding(.leading, max(16, chromeInsets.horizontal + 12))
-                    .padding(.bottom, max(14, chromeInsets.bottom + 8))
-                    .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottomLeading)))
-            }
-        }
-        .allowsHitTesting(false)
-        .onAppear { syncState() }
-        .onChange(of: isStalled) { _, _ in syncState() }
-        .onChange(of: isEligible) { _, _ in syncState() }
-        .onDisappear {
-            cancelTask()
-            isPresented = false
-        }
-    }
-
-    private var badgeCapsule: some View {
-        HStack(spacing: 7) {
-            PlayerBufferingRing(diameter: 14, lineWidth: 2.0)
-            if let speedText = displayedSpeedText {
-                Text(speedText)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.white.opacity(0.95))
-                    .lineLimit(1)
-            }
-        }
-        .padding(.horizontal, 11)
-        .frame(height: 28)
-        .background { badgeBackground }
-        .overlay { badgeBorder }
-        .shadow(color: .black.opacity(0.28), radius: 8, x: 0, y: 3)
-        .environment(\.colorScheme, .dark)
-    }
-
-    private var badgeBackground: some View {
-        ZStack {
-            Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-            Capsule(style: .continuous)
-                .fill(Color.black.opacity(0.32))
-        }
-    }
-
-    private var badgeBorder: some View {
-        Capsule(style: .continuous)
-            .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
-    }
-
-    private func syncState() {
-        guard isEligible, isStalled else {
-            cancelTask()
-            if isPresented {
-                let anim: Animation? = controlsOrSeekVisible || reduceMotion ? nil : .easeOut(duration: 0.16)
-                withAnimation(anim) {
-                    isPresented = false
-                }
-            }
-            return
-        }
-        guard !isPresented, delayTask == nil else { return }
-        delayTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(PlayerBufferingPresentationPolicy.fullscreenLongStallCornerDelay))
-            guard !Task.isCancelled, isEligible, isStalled else {
-                delayTask = nil
-                return
-            }
-            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
-                isPresented = true
-            }
-            delayTask = nil
-        }
-    }
-
-    private func cancelTask() {
-        delayTask?.cancel()
-        delayTask = nil
+        CATransaction.commit()
     }
 }

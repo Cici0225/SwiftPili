@@ -20,6 +20,7 @@ extension VideoDetailViewModel {
     }
 
     struct CommentSnapshot: Sendable {
+        let sort: CommentSort
         let rows: [CommentResult.CommentItem]
         let total: Int
         let page: Int
@@ -68,6 +69,7 @@ extension VideoDetailViewModel {
         guard !Task.isCancelled, let source, source == currentCommentSource,
               sort != commentSort else { return nil }
         let snapshot = CommentSnapshot(
+            sort: commentSort,
             rows: comments, total: commentTotal, page: commentPage,
             haveMore: commentsHaveMore, closed: commentsClosed,
             loadedAid: commentsLoadedAid, receipt: commentListReceipt
@@ -172,9 +174,29 @@ extension VideoDetailViewModel {
     }
 
     func finishCommentRequest(_ request: PreparedCommentRequest, succeeded: Bool) {
+        let wasCurrent = commentLoadingToken == request.token
         commentAdmission.finish(request.token, succeeded: succeeded)
-        guard commentLoadingToken == request.token else { return }
+        guard wasCurrent else { return }
         commentLoadingToken = nil
+        // If a sort-switch request was cancelled (not superseded by a newer request),
+        // restore the previous list and sort so the comment section does not strand empty.
+        if !succeeded, request.purpose == .sort,
+           request.source == currentCommentSource,
+           comments.isEmpty, !commentsClosed,
+           let snapshot = request.rollback {
+            restoreCommentSnapshot(snapshot)
+        }
+    }
+
+    private func restoreCommentSnapshot(_ snapshot: CommentSnapshot) {
+        commentSort = snapshot.sort
+        comments = snapshot.rows
+        commentTotal = snapshot.total
+        commentPage = snapshot.page
+        commentsHaveMore = snapshot.haveMore
+        commentsClosed = snapshot.closed
+        commentsLoadedAid = snapshot.loadedAid
+        commentListReceipt = snapshot.receipt
     }
 
     @discardableResult
@@ -194,17 +216,15 @@ extension VideoDetailViewModel {
             if request.purpose == .acceptedPost { return false }
             if request.purpose == .append {
                 PlayerLog.log("[VideoDetailVM] comments page \(request.page) failed: \(error)")
-            } else if Self.isClosedCommentsError(error) || request.purpose == .initial {
+            } else if Self.isClosedCommentsError(error) {
                 settleUnavailableComments(error, for: request)
+            } else if request.purpose == .initial {
+                // Keep commentsLoadedAid/commentListReceipt unset on transient initial failures so
+                // retention recovery and retry remain possible instead of locking comments as ready.
+                PlayerLog.log("[VideoDetailVM] initial comments failed: \(error)")
             } else if request.purpose == .sort, comments.isEmpty, !commentsClosed,
                       let snapshot = request.rollback {
-                comments = snapshot.rows
-                commentTotal = snapshot.total
-                commentPage = snapshot.page
-                commentsHaveMore = snapshot.haveMore
-                commentsClosed = snapshot.closed
-                commentsLoadedAid = snapshot.loadedAid
-                commentListReceipt = snapshot.receipt
+                restoreCommentSnapshot(snapshot)
             }
             return false
         }
@@ -355,12 +375,19 @@ extension VideoDetailViewModel {
         }
 
         if let verification, ExperimentalSettingsStore.shared.isCurrentAutoVerification(verification) {
-            showToast(String(localized: "Comment posted — verifying visibility…"), style: .progress)
-            Task { [weak self] in
-                await self?.verifyCommentVisibility(
-                    aid: aid, generation: generation, rpid: rpid, root: root, verification: verification
-                )
-            }
+            CommentVisibilityChecker.verifyAfterPosting(
+                oid: aid,
+                type: 1,
+                rpid: rpid,
+                root: root,
+                verification: verification,
+                isStillRelevant: { [weak self] in
+                    self?.isCurrentCommentSource(aid: aid, generation: generation) == true
+                },
+                present: { [weak self] text, style in
+                    self?.showToast(text, style: style)
+                }
+            )
         } else {
             showToast(String(localized: "Comment posted"), style: .success)
         }
@@ -369,41 +396,5 @@ extension VideoDetailViewModel {
 
     private func isCurrentCommentSource(aid: Int, generation: UInt64) -> Bool {
         !Task.isCancelled && currentCommentSource?.aid == aid && currentCommentSource?.generation == generation
-    }
-
-    private func verifyCommentVisibility(
-        aid: Int, generation: UInt64, rpid: Int, root: Int?, verification: ExperimentalAutoVerifyReceipt
-    ) async {
-        let delays: [Double] = [3, 12, 30]
-        var sawError = false
-        for (attempt, delay) in delays.enumerated() {
-            guard isCurrentCommentSource(aid: aid, generation: generation),
-                  ExperimentalSettingsStore.shared.isCurrentAutoVerification(verification) else { return }
-            try? await Task.sleep(for: .seconds(delay))
-            guard isCurrentCommentSource(aid: aid, generation: generation),
-                  ExperimentalSettingsStore.shared.isCurrentAutoVerification(verification) else { return }
-            let visibility = await CommentAPI.checkCommentVisibleAnonymously(
-                oid: aid, rpid: rpid, root: root, access: verification.access, operation: verification.permit
-            )
-            guard isCurrentCommentSource(aid: aid, generation: generation),
-                  ExperimentalSettingsStore.shared.isCurrentAutoVerification(verification) else { return }
-            switch visibility {
-            case .visible:
-                showToast(String(localized: "Comment is publicly visible"), style: .success)
-                return
-            case .hidden:
-                PlayerLog.log("[CommentCheck] rpid \(rpid) not visible yet (attempt \(attempt + 1)/\(delays.count))")
-            case .unknown:
-                PlayerLog.log("[CommentCheck] rpid \(rpid) check errored (attempt \(attempt + 1)/\(delays.count))")
-                sawError = true
-            }
-        }
-        guard isCurrentCommentSource(aid: aid, generation: generation),
-                  ExperimentalSettingsStore.shared.isCurrentAutoVerification(verification) else { return }
-        if sawError {
-            showToast(String(localized: "Posted, but visibility check failed"), style: .warning)
-        } else {
-            showToast(String(localized: "Comment is hidden for others (shadow ban)"), style: .error)
-        }
     }
 }

@@ -50,6 +50,51 @@ final class UIKitFolderIconView: UIView {
     }
 }
 
+/// One title and one metadata line across browsing, management and folder selection.
+@MainActor
+final class FavoriteFolderHeading: UIStackView {
+    private let name = UILabel()
+    private let metadata = UILabel()
+    private let lock = UIImageView(image: UIImage(systemName: "lock.fill"))
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        axis = .vertical
+        spacing = 3
+        name.font = UIKitFeedFont.systemFont(textStyle: .body, weight: .semibold, traitCollection: traitCollection)
+        name.numberOfLines = 0
+        name.textColor = .label
+        metadata.font = .preferredFont(forTextStyle: .footnote)
+        metadata.textColor = .secondaryLabel
+        metadata.numberOfLines = 0
+        for label in [name, metadata] {
+            label.adjustsFontForContentSizeCategory = true
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        lock.tintColor = .secondaryLabel
+        lock.preferredSymbolConfiguration = .init(textStyle: .caption1)
+        lock.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let heading = UIStackView(arrangedSubviews: [name, lock, UIView()])
+        heading.alignment = .firstBaseline
+        heading.spacing = 6
+        addArrangedSubview(heading)
+        addArrangedSubview(metadata)
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(title: String, count: Int?, isPrivate: Bool, kind: String?) {
+        name.text = title
+        lock.isHidden = !isPrivate
+        let countText = count.map { String(format: String(localized: "%lld items"), $0) }
+        let details = [kind, countText].compactMap { $0 }
+        metadata.text = details.joined(separator: "  ")
+        metadata.isHidden = details.isEmpty
+        accessibilityLabel = ([title, isPrivate ? String(localized: "Private Folder") : nil]
+            .compactMap { $0 } + details).joined(separator: ", ")
+    }
+}
+
 @MainActor
 final class FavoriteFolderShelfCell: UICollectionViewListCell {
     private enum ShelfItem {
@@ -60,7 +105,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 
     private enum ShelfItemIdentity: Equatable {
         case skeleton(Int)
-        case media(resourceKey: String, title: String, cover: String?, duration: Int?, playCount: Int?)
+        case media(FavoritePreviewIdentity)
         case seeMore
     }
 
@@ -77,13 +122,10 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
     private static let compactStatusHeight: CGFloat = 44
 
     private let headerButton = UIButton(type: .custom)
-    private let folderIcon = UIKitFolderIconView(size: 28)
-    private let titleLabel = UILabel()
-    private let privateIconView = UIImageView(image: UIImage(systemName: "lock.fill"))
-    private let countLabel = UILabel()
-    private let countPill = UIView()
-    private let seeMoreLabel = UILabel()
-    private let chevronView = UIImageView(image: UIImage(systemName: "chevron.right"))
+    private let folderIcon = UIKitFolderIconView(size: 36)
+    private let heading = FavoriteFolderHeading(frame: .zero)
+    private let divider = UIView()
+    private let chevronView = UIImageView(image: UIImage(systemName: "chevron.forward"))
     private let statusContainer = UIView()
     private let statusStack = UIStackView()
     private let statusIcon = UIImageView()
@@ -93,8 +135,8 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
     private lazy var shelfLayout: UICollectionViewFlowLayout = {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
-        layout.minimumInteritemSpacing = 10
-        layout.minimumLineSpacing = 10
+        layout.minimumInteritemSpacing = 12
+        layout.minimumLineSpacing = 12
         layout.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
         return layout
     }()
@@ -149,6 +191,15 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         backgroundConfiguration = background
 
         setupHeader()
+        divider.backgroundColor = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(divider)
+        NSLayoutConstraint.activate([
+            divider.leadingAnchor.constraint(equalTo: headerButton.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            divider.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 0.5),
+        ])
         setupShelf()
         registerShelfCells()
         activateConstraints()
@@ -169,57 +220,17 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         row.translatesAutoresizingMaskIntoConstraints = false
         row.axis = .horizontal
         row.alignment = .center
-        row.spacing = 8
+        row.spacing = 12
         row.isUserInteractionEnabled = false
         headerButton.addSubview(row)
-
-        titleLabel.numberOfLines = 1
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.textColor = .label
-        titleLabel.adjustsFontForContentSizeCategory = true
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        privateIconView.tintColor = .secondaryLabel
-        privateIconView.contentMode = .scaleAspectFit
-        privateIconView.isHidden = true
-        privateIconView.setContentCompressionResistancePriority(.required, for: .horizontal)
-        privateIconView.setContentHuggingPriority(.required, for: .horizontal)
-
-        countPill.backgroundColor = .tertiarySystemFill
-        countPill.layer.cornerCurve = .continuous
-        countLabel.translatesAutoresizingMaskIntoConstraints = false
-        countLabel.textColor = .secondaryLabel
-        countLabel.numberOfLines = 1
-        countLabel.adjustsFontForContentSizeCategory = true
-        countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        countLabel.setContentHuggingPriority(.required, for: .horizontal)
-        countPill.addSubview(countLabel)
-        NSLayoutConstraint.activate([
-            countLabel.topAnchor.constraint(equalTo: countPill.topAnchor, constant: 2),
-            countLabel.bottomAnchor.constraint(equalTo: countPill.bottomAnchor, constant: -2),
-            countLabel.leadingAnchor.constraint(equalTo: countPill.leadingAnchor, constant: 6),
-            countLabel.trailingAnchor.constraint(equalTo: countPill.trailingAnchor, constant: -6),
-        ])
-
-        let spacer = UIView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        seeMoreLabel.text = String(localized: "See More")
-        seeMoreLabel.textColor = .secondaryLabel
-        seeMoreLabel.numberOfLines = 1
-        seeMoreLabel.adjustsFontForContentSizeCategory = true
-        seeMoreLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
+        headerButton.accessibilityTraits = [.header, .button]
+        headerButton.accessibilityIdentifier = "favoriteFolder.open"
         chevronView.tintColor = .secondaryLabel
         chevronView.contentMode = .scaleAspectFit
+        chevronView.setContentHuggingPriority(.required, for: .horizontal)
         chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
-
         row.addArrangedSubview(folderIcon)
-        row.addArrangedSubview(titleLabel)
-        row.addArrangedSubview(privateIconView)
-        row.addArrangedSubview(countPill)
-        row.addArrangedSubview(spacer)
-        row.addArrangedSubview(seeMoreLabel)
+        row.addArrangedSubview(heading)
         row.addArrangedSubview(chevronView)
 
         NSLayoutConstraint.activate([
@@ -325,7 +336,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
             headerButton.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
             headerLeading,
             headerTrailing,
-            headerButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
+            headerButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
             shelfCollectionView.topAnchor.constraint(equalTo: headerButton.bottomAnchor, constant: 10),
             shelfCollectionView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -344,6 +355,8 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         row: FavoriteFolderRowData,
         containerWidth: CGFloat,
         coverPresentation: CoverPresentation,
+        showsDivider: Bool = false,
+        showsCollectionLabel: Bool = true,
         onOpenFolder: @escaping () -> Void,
         onSelectVideo: @escaping (VideoRouteTarget) -> Void,
         onRetryPreview: (() -> Void)? = nil
@@ -352,6 +365,12 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         self.onSelectVideo = onSelectVideo
         self.onRetryPreview = onRetryPreview
         self.coverPresentation = coverPresentation
+        divider.isHidden = !showsDivider
+        let folder = row.folder
+        let kind = showsCollectionLabel && folder.isCollectedSeason ? String(localized: "Collection") : nil
+        heading.configure(title: folder.title, count: folder.mediaCount, isPrivate: folder.isPrivate, kind: kind)
+        headerButton.accessibilityLabel = heading.accessibilityLabel
+        headerButton.accessibilityHint = String(localized: "See More")
 
         folderIcon.refreshAccent()
         headerButton.alpha = 1.0
@@ -369,7 +388,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         cardWidth = FeedColumnPolicy.shelfCardWidth(availableWidth: availableShelfWidth)
         cardHeight = coverPresentation.height(forWidth: cardWidth)
 
-        configureHeaderLabels(row: row, traits: traits)
+        configureHeaderLabels(traits: traits)
         configureShelfItems(row: row, traits: traits)
 
         let nextRenderKey = ShelfRenderKey(
@@ -378,13 +397,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
                 case .skeleton(let index):
                     return .skeleton(index)
                 case .media(let media):
-                    return .media(
-                        resourceKey: media.resourceKey,
-                        title: media.title,
-                        cover: media.cover,
-                        duration: media.duration,
-                        playCount: media.cntInfo?.play
-                    )
+                    return .media(FavoritePreviewIdentity(media))
                 case .seeMore:
                     return .seeMore
                 }
@@ -404,33 +417,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         shelfCollectionView.reloadData()
     }
 
-    private func configureHeaderLabels(row: FavoriteFolderRowData, traits: UITraitCollection) {
-        titleLabel.text = row.folder.title
-        titleLabel.font = UIKitFeedFont.systemFont(textStyle: .subheadline, weight: .semibold, traitCollection: traits)
-
-        let showsPrivate = row.folder.isPrivate
-        privateIconView.isHidden = !showsPrivate
-        if showsPrivate {
-            privateIconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
-                font: UIKitFeedFont.systemFont(textStyle: .caption2, weight: .semibold, traitCollection: traits)
-            )
-        }
-
-        if let count = row.folder.mediaCount {
-            countPill.isHidden = false
-            countLabel.text = "\(count)"
-            countLabel.font = UIKitFeedFont.systemFont(
-                textStyle: .caption,
-                weight: .medium,
-                monospacedDigit: true,
-                traitCollection: traits
-            )
-            countPill.layer.cornerRadius = ceil(countLabel.font.lineHeight + 4) / 2
-        } else {
-            countPill.isHidden = true
-        }
-
-        seeMoreLabel.font = UIKitFeedFont.systemFont(textStyle: .caption, weight: .medium, traitCollection: traits)
+    private func configureHeaderLabels(traits: UITraitCollection) {
         chevronView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
             font: UIKitFeedFont.systemFont(textStyle: .caption2, weight: .semibold, traitCollection: traits)
         )
@@ -439,17 +426,13 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
             font: UIKitFeedFont.systemFont(textStyle: .caption, weight: .medium, traitCollection: traits)
         )
         retryButton.tintColor = UIColor(AccentStore.shared.semanticAccent)
-
-        var accessibilityParts = [row.folder.title]
-        if showsPrivate { accessibilityParts.append(String(localized: "Private")) }
-        accessibilityParts.append(String(localized: "See More"))
-        headerButton.accessibilityLabel = accessibilityParts.joined(separator: ", ")
     }
 
     private func configureShelfItems(row: FavoriteFolderRowData, traits: UITraitCollection) {
         let titleFont = UIKitFeedFont.font(for: .shelfCardTitle, weight: .medium, traitCollection: traits)
         let metaFont = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
-        let cardTotalHeight = cardHeight + 5 + ceil(titleFont.lineHeight * 2) + 5 + ceil(metaFont.lineHeight) + 2
+        let cardTotalHeight = cardHeight + FavoriteShelfPreviewCell.titleGap
+            + ceil(titleFont.lineHeight * 2) + FavoriteShelfPreviewCell.metaGap + ceil(metaFont.lineHeight) + 2
 
         if row.isPreviewFailed && row.previews.isEmpty {
             statusContainer.isHidden = false

@@ -148,7 +148,11 @@ enum PlayerCastState: Equatable, Sendable {
 final class PlayerCastingController {
     static let shared = PlayerCastingController()
 
-    var isPickerPresented = false
+    let pickerSession = CastPickerSession()
+    var isPickerPresented: Bool {
+        get { pickerSession.request != nil }
+        set { pickerSession.setPresented(newValue) }
+    }
     private(set) var state: PlayerCastState = .idle {
         didSet {
             handleCastStateDidChange()
@@ -262,7 +266,7 @@ final class PlayerCastingController {
     @ObservationIgnored private var castBackgroundTaskGeneration: UInt64 = 0
 
     @ObservationIgnored private var dlnaDevicesRequiringMP4Fallback: Set<String> = []
-    @ObservationIgnored private var sessionGeneration: UInt64 = 0
+    private(set) var sessionGeneration: UInt64 = 0
     @ObservationIgnored private var contentObservationGeneration: UInt64 = 0
     @ObservationIgnored private var lastPushedMediaKey: CastMediaKey?
     @ObservationIgnored private var lastSeekCommandAt: ContinuousClock.Instant?

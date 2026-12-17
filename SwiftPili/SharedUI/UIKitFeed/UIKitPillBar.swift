@@ -1,11 +1,14 @@
 import SwiftUI
 import UIKit
 
-/// Pure UIKit horizontal tab & pill selector bar (`UIScrollView` + reusable UIKit buttons)
-/// matching the app's exact native styles with smooth auto-centering and zero SwiftUI scroll jitter:
-/// - `.sectionTabs`: Matches `SectionTabBar` (plain text tabs + 18×3 sliding bottom capsule indicator)
-/// - `.compact`: Matches `HomeSubTabPillBar` (solid accent capsule pills)
-/// - `.filterChip`: Matches `UnifiedFilterChipLabel` (light tinted caption filter chips)
+enum UnifiedFilterBarMetrics {
+    static let barHeight: CGFloat = 36
+    static let chipVerticalPadding: CGFloat = 6
+    static let chipHorizontalPadding: CGFloat = 2
+    static let itemSpacing: CGFloat = 16
+    static let horizontalInset: CGFloat = AppSpacing.l
+}
+
 struct UIKitPillBar<Item: Hashable>: View {
     struct Entry: Equatable {
         let id: Item
@@ -375,6 +378,7 @@ final class PillBarView<Item: Hashable>: UIView {
     private var lastDynamicTypeSize: DynamicTypeSize?
     private var lastAccentToken: PillBarAccentToken?
     private var onSelect: ((Item) -> Void)?
+    var menuForItem: ((Item) -> UIMenu?)?
 
     private var cachedBarHeight: CGFloat?
     private var cachedIdealWidth: CGFloat?
@@ -453,6 +457,7 @@ final class PillBarView<Item: Hashable>: UIView {
 
         registerForTraitChanges([
             UITraitUserInterfaceStyle.self,
+            UITraitAccessibilityContrast.self,
             UITraitPreferredContentSizeCategory.self,
         ]) { (self: Self, _) in
             self.cachedBarHeight = nil
@@ -524,7 +529,7 @@ final class PillBarView<Item: Hashable>: UIView {
         switch style {
         case .sectionTabs:
             let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3).pointSize, weight: .bold)
-            baselineButtonHeight = max(AppTopBarCircleButton.visualDiameter, ceil(font.lineHeight * 1.22) + subtitleExtra + 14)
+            baselineButtonHeight = max(44, ceil(font.lineHeight * 1.22) + subtitleExtra + 14)
         case .compact:
             let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
             baselineButtonHeight = max(34, ceil(font.lineHeight * 1.2) + subtitleExtra + 14)
@@ -669,6 +674,7 @@ final class PillBarView<Item: Hashable>: UIView {
 
         for index in entries.indices {
             let button = PillButton(type: .custom)
+            button.menu = menuForItem?(entries[index].id)
             button.tag = index
             button.addAction(UIAction { [weak self] _ in
                 guard let self, self.renderedEntries.indices.contains(index) else { return }
@@ -710,12 +716,13 @@ final class PillBarView<Item: Hashable>: UIView {
     }
 
     private func applyStyles(animated: Bool) {
-        let accent = UIColor.biliAccent
+        let highContrast = traitCollection.accessibilityContrast == .high
+        let accent: UIColor = highContrast ? .label : .biliAccent
         let badgeFill = UIColor(AccentStore.shared.badgeFill)
         let subtitleFont = UIFont.preferredFont(forTextStyle: .caption2)
 
         indicatorView.isHidden = !usesIndicator
-        indicatorView.backgroundColor = badgeFill
+        indicatorView.backgroundColor = highContrast ? .label : badgeFill
 
         switch currentStyle {
         case .sectionTabs:
@@ -747,8 +754,8 @@ final class PillBarView<Item: Hashable>: UIView {
                         horizontalPadding: 0,
                         topPadding: 4,
                         bottomPadding: 8,
-                        minWidth: boldWidth,
-                        minHeight: AppTopBarCircleButton.visualDiameter,
+                        minWidth: max(44, boldWidth),
+                        minHeight: 44,
                         isActive: active
                     ),
                     animated: false
@@ -777,7 +784,7 @@ final class PillBarView<Item: Hashable>: UIView {
                 let titleColor: UIColor = active
                     ? accent
                     : (hasSubtitle ? .label : .secondaryLabel)
-                let subtitleColor: UIColor = active ? accent : .tertiaryLabel
+                let subtitleColor: UIColor = active ? accent : (highContrast ? .secondaryLabel : .tertiaryLabel)
 
                 button.apply(
                     PillButton.Appearance(

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import SwiftPili
 
 @Suite("Track 3: Local Content Filter, Cloud Import & Undo Toast")
@@ -274,6 +275,88 @@ struct Track3ContentFilterTests {
 
         try await Task.sleep(for: .milliseconds(160))
         #expect(toastCenter.currentToast == nil)
+    }
+
+    @Test("Native undo capsule respects padding, passes through outside touches and exposes message before action")
+    @MainActor
+    func undoToastNativeLayoutAndDismissal() throws {
+        let center = ContentFilterUndoToastCenter()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = ContentFilterUndoToastHost(center: center)
+        host.frame = CGRect(x: 0, y: 0, width: 768, height: 600)
+        host.configure(bottomPadding: 92, reduceTransparency: true, reduceMotion: true)
+        window.addSubview(host)
+        defer { host.removeFromSuperview(); center.dismiss() }
+        #expect(host.hitTest(CGPoint(x: 100, y: 100), with: nil) == nil)
+        let item = center.show(message: "Hidden locally", undoLabel: "Restore") {
+            Issue.record("Dragging must not perform undo")
+        }
+        host.layoutIfNeeded()
+        let capsule = try #require(host.subviews.compactMap { $0 as? ContentFilterUndoCapsule }.first)
+        #expect(capsule.frame.width == 420)
+        #expect(capsule.frame.midX == host.bounds.midX)
+        #expect(capsule.frame.maxY == 508)
+        #expect(host.hitTest(CGPoint(x: 20, y: 490), with: nil) == nil)
+        #expect(host.hitTest(capsule.center, with: nil) != nil)
+        let elements = try #require(capsule.accessibilityElements)
+        #expect(elements.count == 2)
+        #expect((elements.first as? UILabel)?.text == item.message)
+        let undo = try #require(elements.last as? UIButton)
+        #expect(undo.accessibilityLabel == item.undoLabel)
+        #expect(undo.accessibilityTraits.contains(.button))
+        host.frame.size.width = 320
+        host.configure(bottomPadding: 16, reduceTransparency: false, reduceMotion: true)
+        host.layoutIfNeeded()
+        #expect(capsule.frame.width == 320 - 2 * AppSpacing.l)
+        #expect(capsule.frame.maxY == 584)
+        #expect(capsule.gestureRecognizers?.contains { $0 is UIPanGestureRecognizer } == true)
+        capsule.endDrag(translation: CGPoint(x: 0, y: -40))
+        capsule.endDrag(translation: CGPoint(x: 100, y: 18))
+        #expect(center.currentToast == item)
+        capsule.endDrag(translation: CGPoint(x: 0, y: 19))
+        #expect(center.currentToast == nil)
+        #expect(host.hitTest(capsule.center, with: nil) == nil)
+    }
+
+    @Test("A single native host owns undo; detached and replaced controls cannot consume a newer toast")
+    @MainActor
+    func undoToastHostHandoffAndReplacement() throws {
+        let center = ContentFilterUndoToastCenter()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let root = ContentFilterUndoToastHost(center: center)
+        let overlay = ContentFilterUndoToastHost(center: center)
+        for host in [root, overlay] { host.frame = CGRect(x: 0, y: 0, width: 390, height: 700) }
+        defer { root.removeFromSuperview(); overlay.removeFromSuperview(); center.dismiss() }
+        var calls: [String] = []
+        let first = center.show(message: "First") { calls.append("first") }
+        #expect(center.activeHostID == nil)
+        window.addSubview(root)
+        #expect(center.activeHostID == root.id)
+        window.addSubview(overlay)
+        #expect(center.activeHostID == overlay.id)
+        #expect(root.subviews.isEmpty)
+        let detached = try #require(overlay.subviews.first as? ContentFilterUndoCapsule)
+        let stale = try #require(detached.accessibilityElements?.last as? UIButton)
+        overlay.removeFromSuperview()
+        #expect(center.activeHostID == root.id)
+        stale.sendActions(for: .primaryActionTriggered)
+        #expect(center.currentToast == first)
+        let replaced = try #require(root.subviews.first as? ContentFilterUndoCapsule)
+        let second = center.show(message: "Second") { calls.append("second") }
+        replaced.endDrag(translation: CGPoint(x: 0, y: 32))
+        (replaced.accessibilityElements?.last as? UIButton)?.sendActions(for: .primaryActionTriggered)
+        #expect(center.currentToast == second)
+        let active = try #require(root.subviews.first as? ContentFilterUndoCapsule)
+        let undo = try #require(active.accessibilityElements?.last as? UIButton)
+        undo.sendActions(for: .primaryActionTriggered)
+        undo.sendActions(for: .primaryActionTriggered)
+        #expect(calls == ["second"])
+        #expect(center.currentToast == nil)
+        root.dismantle()
+        center.show(message: "After teardown") { Issue.record("Retired host") }
+        #expect(center.activeHostID == nil)
     }
 
     @Test("Undo restoration works for session cloud dislike and local video hide")

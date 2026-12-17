@@ -1,82 +1,15 @@
 import Kingfisher
-import SwiftUI
 import UIKit
-
-/// Pure UIKit direct-message conversation list (`UITableView`) replacing SwiftUI
-/// `ScrollViewReader + ScrollView + LazyVStack` in `ChatView`.
-/// Preserves viewport anchor when prepending older messages, anchors at bottom
-/// on initial load, supports interactive keyboard dismissal, inline links,
-/// image/sticker/card bubbles, and native `UIContextMenuInteraction` for Copy/Recall.
-struct UIKitChatTableView: UIViewControllerRepresentable {
-    let rows: [ChatViewModel.DisplayRow]
-    var rowsRevision: UInt64? = nil
-    let talkerID: Int
-    let face: String?
-    let myUID: Int?
-    let bubbleMaxWidth: CGFloat
-    let hasMore: Bool
-    let isLoadingOlder: Bool
-    let isReading: Bool
-    let loadedOnce: Bool
-    let historyFailure: String?
-    let scrollTargetID: Int?
-    let animateScroll: Bool
-    let onLoadOlder: () -> Void
-    let onRetryHistory: () -> Void
-    let onOpenUser: (Int) -> Void
-    let onOpenURL: (URL) -> Void
-    let onRecall: (SessionMsgsResult.ChatMessage) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
-    func makeUIViewController(context: Context) -> ChatTableViewController {
-        ChatTableViewController()
-    }
-
-    func updateUIViewController(_ controller: ChatTableViewController, context: Context) {
-        controller.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-        controller.update(
-            rows: rows,
-            rowsRevision: rowsRevision,
-            talkerID: talkerID,
-            face: face,
-            myUID: myUID,
-            bubbleMaxWidth: bubbleMaxWidth,
-            isRegularWidth: sizeClass == .regular,
-            hasMore: hasMore,
-            isLoadingOlder: isLoadingOlder,
-            isReading: isReading,
-            loadedOnce: loadedOnce,
-            historyFailure: historyFailure,
-            scrollTargetID: scrollTargetID,
-            animateScroll: animateScroll,
-            onLoadOlder: onLoadOlder,
-            onRetryHistory: onRetryHistory,
-            onOpenUser: onOpenUser,
-            onOpenURL: onOpenURL,
-            onRecall: onRecall
-        )
-    }
-}
 
 // MARK: - ChatTableViewController
 
 @MainActor
 final class ChatTableViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
-    private struct RowModel {
-        let row: ChatViewModel.DisplayRow
-        let payload: ChatMessagePayload
-        let timestampChip: String?
-
-        var isSystemNotice: Bool {
-            if case .systemNotice = payload { return true }
-            return false
-        }
-    }
+    private typealias RowModel = ChatMessageRow
 
     private struct RowSignature: Hashable {
         let id: Int
+        let senderUid: Int?
         let msgType: Int?
         let msgStatus: Int?
         let content: String?
@@ -93,7 +26,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
         let isRegularWidth: Bool
     }
 
-    private let tableView = UITableView(frame: .zero, style: .plain)
+    let tableView = UITableView(frame: .zero, style: .plain)
     private let headerContainer = ChatTableHeaderView()
 
     private var models: [RowModel] = []
@@ -107,6 +40,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
     private var onRetryHistory: (() -> Void)?
     private var onOpenUser: ((Int) -> Void)?
     private var onOpenURL: ((URL) -> Void)?
+    private var onPreviewImage: ((URL) -> Void)?
     private var onRecall: ((SessionMsgsResult.ChatMessage) -> Void)?
 
     private var lastScrollTargetID: Int?
@@ -124,14 +58,8 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
     private var lastLayoutWidth: CGFloat = 0
     private var lastBoundsHeight: CGFloat = 0
     private var lastAdjustedBottomInset: CGFloat = 0
-
-    private static let chipFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .short
-        formatter.timeStyle = .short
-        formatter.doesRelativeDateFormatting = true
-        return formatter
-    }()
+    private typealias ReadingAnchor = MessageReadingAnchor<Int>
+    private var widthChangeAnchor: ReadingAnchor?
 
     private var maxOffsetY: CGFloat {
         let insets = tableView.adjustedContentInset
@@ -175,9 +103,19 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
         handleViewportHeightChangeIfNeeded()
     }
 
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        // The history can reflow between panes while its height stays unchanged.
+        guard lastLayoutWidth > 0, view.bounds.width > 0, abs(view.bounds.width - lastLayoutWidth) > 0.5,
+              hasPerformedInitialScroll, !isPinnedToBottom, !tableView.isTracking else { return }
+        widthChangeAnchor = captureReadingAnchor()
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let width = tableView.bounds.width
+        let anchor = widthChangeAnchor
+        widthChangeAnchor = nil
         if width > 0, abs(width - lastLayoutWidth) > 0.5 {
             let hadWidth = lastLayoutWidth > 0
             lastLayoutWidth = width
@@ -186,6 +124,12 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
                 measurementGeneration &+= 1
             }
             layoutTableHeaderIfNeeded()
+            if hadWidth, hasPerformedInitialScroll, !tableView.isTracking, !models.isEmpty {
+                lastBoundsHeight = tableView.bounds.height
+                lastAdjustedBottomInset = tableView.adjustedContentInset.bottom
+                if let anchor { restoreReadingAnchor(anchor) }
+                else if isPinnedToBottom { scrollToBottom(animated: false) }
+            }
         }
         if !hasPerformedInitialScroll, !models.isEmpty, tableView.bounds.height > 0 {
             hasPerformedInitialScroll = true
@@ -196,6 +140,17 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
             return
         }
         handleViewportHeightChangeIfNeeded()
+    }
+
+    private func captureReadingAnchor() -> ReadingAnchor? {
+        ReadingAnchor(table: tableView, rows: models, id: \.row.id)
+    }
+
+    private func restoreReadingAnchor(_ anchor: ReadingAnchor) {
+        isProgrammaticScroll = true
+        anchor.restore(table: tableView, rows: models, id: \.row.id)
+        isProgrammaticScroll = false
+        isPinnedToBottom = (maxOffsetY - tableView.contentOffset.y) <= 36
     }
 
     private func handleContentSizeCategoryChanged() {
@@ -283,6 +238,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
         onRetryHistory: @escaping () -> Void,
         onOpenUser: @escaping (Int) -> Void,
         onOpenURL: @escaping (URL) -> Void,
+        onPreviewImage: @escaping (URL) -> Void,
         onRecall: @escaping (SessionMsgsResult.ChatMessage) -> Void
     ) {
         let oldTalkerID = self.talkerID
@@ -301,6 +257,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
         self.onRetryHistory = onRetryHistory
         self.onOpenUser = onOpenUser
         self.onOpenURL = onOpenURL
+        self.onPreviewImage = onPreviewImage
         self.onRecall = onRecall
 
         let talkerChanged = oldTalkerID != talkerID
@@ -336,6 +293,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
             let built = rows.map { row in
                 RowSignature(
                     id: row.id,
+                    senderUid: row.message.senderUid,
                     msgType: row.message.msgType,
                     msgStatus: row.message.msgStatus,
                     content: row.message.content,
@@ -369,14 +327,8 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
             && rows.first?.id != previousFirstID
             && rows.contains(where: { $0.id == previousFirstID })
 
-        var preservedAnchor: (id: Int, offsetY: CGFloat)?
-        if isPrepend,
-           let topPath = tableView.indexPathsForVisibleRows?.first,
-           topPath.row < models.count
-        {
-            let rect = tableView.rectForRow(at: topPath)
-            preservedAnchor = (models[topPath.row].row.id, rect.minY - tableView.contentOffset.y)
-        }
+        let preservedAnchor = isPrepend || (styleChanged && !talkerChanged && !uidChanged && !isPinnedToBottom)
+            ? captureReadingAnchor() : nil
 
         if !isPrepend, headerChanged {
             applyHeaderState(headerState, shouldLayout: true)
@@ -397,26 +349,12 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
                 for (index, row) in rows.enumerated() {
                     let signature = newSignatures[index]
                     if let cached = rowModelCache[row.id], cached.signature == signature {
-                        let reused = RowModel(
-                            row: row,
-                            payload: cached.model.payload,
-                            timestampChip: cached.model.timestampChip
-                        )
+                        let reused = RowModel(row, reusing: cached.model)
                         nextCache[row.id] = (signature, reused)
                         builtModels.append(reused)
                     } else {
                         measuredRowHeights.removeValue(forKey: row.id)
-                        let payload = BiliIMMessageParser.parse(
-                            msgType: row.message.msgType,
-                            rawContent: row.message.content
-                        )
-                        let chip: String?
-                        if let ts = row.message.timestamp, ts - (row.previousTimestamp ?? 0) > 300 {
-                            chip = Self.chipFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
-                        } else {
-                            chip = nil
-                        }
-                        let model = RowModel(row: row, payload: payload, timestampChip: chip)
+                        let model = RowModel(row)
                         nextCache[row.id] = (signature, model)
                         builtModels.append(model)
                     }
@@ -528,16 +466,8 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
                         applyHeaderState(headerState, shouldLayout: true)
                     }
                     tableView.reloadData()
-                    if let anchor = preservedAnchor,
-                       let newIndex = models.firstIndex(where: { $0.row.id == anchor.id })
-                    {
-                        isProgrammaticScroll = true
-                        tableView.layoutIfNeeded()
-                        let rect = tableView.rectForRow(at: IndexPath(row: newIndex, section: 0))
-                        let targetY = max(-tableView.adjustedContentInset.top, rect.minY - anchor.offsetY)
-                        tableView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
-                        isProgrammaticScroll = false
-                        isPinnedToBottom = (maxOffsetY - tableView.contentOffset.y) <= 36
+                    if let anchor = preservedAnchor {
+                        restoreReadingAnchor(anchor)
                     } else if !hasPerformedInitialScroll, !models.isEmpty, tableView.bounds.height > 0 {
                         hasPerformedInitialScroll = true
                         lastScrollTargetID = scrollTargetID
@@ -637,7 +567,8 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
               !isProgrammaticScroll,
               !isAnimatingScrollToBottom,
               scrollView.bounds.height > 0 else { return }
-        guard abs(scrollView.bounds.height - lastBoundsHeight) <= 0.5,
+        guard abs(scrollView.bounds.width - lastLayoutWidth) <= 0.5,
+              abs(scrollView.bounds.height - lastBoundsHeight) <= 0.5,
               abs(scrollView.adjustedContentInset.bottom - lastAdjustedBottomInset) <= 0.5 else { return }
         isPinnedToBottom = (maxOffsetY - scrollView.contentOffset.y) <= 36
     }
@@ -736,6 +667,9 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
                 self.onOpenUser?(self.talkerID)
             },
             onOpenURL: { [weak self] url in self?.onOpenURL?(url) },
+            onPreviewImage: model.previewURL.map { url in
+                { [weak self] in self?.onPreviewImage?(url) }
+            },
             onRecall: { [weak self] in self?.onRecall?(message) }
         )
         return cell
@@ -1172,6 +1106,7 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
     private var currentTextForCopy: String?
     private var canRecall = false
     private var onTapAvatar: (() -> Void)?
+    private var onPreviewImage: (() -> Void)?
     private var onOpenURL: ((URL) -> Void)?
     private var onRecall: (() -> Void)?
 
@@ -1285,6 +1220,7 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
 
         // Media image view
         mediaImageView.contentMode = .scaleAspectFit
+        mediaImageView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleImageTap)))
         mediaImageView.clipsToBounds = true
         mediaImageView.layer.cornerCurve = .continuous
         mediaImageView.translatesAutoresizingMaskIntoConstraints = false
@@ -1345,6 +1281,7 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
         currentTextForCopy = nil
         canRecall = false
         onTapAvatar = nil
+        onPreviewImage = nil
         onOpenURL = nil
         onRecall = nil
     }
@@ -1359,10 +1296,14 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
         canRecall: Bool,
         onTapAvatar: @escaping () -> Void,
         onOpenURL: @escaping (URL) -> Void,
+        onPreviewImage: (() -> Void)?,
         onRecall: @escaping () -> Void
     ) {
         self.canRecall = canRecall
         self.onTapAvatar = onTapAvatar
+        self.onPreviewImage = onPreviewImage
+        mediaImageView.isUserInteractionEnabled = onPreviewImage != nil
+        mediaImageView.accessibilityTraits = onPreviewImage == nil ? .image : [.image, .button]
         self.onOpenURL = onOpenURL
         self.onRecall = onRecall
 
@@ -1616,6 +1557,10 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
 
     @objc private func handleAvatarTap() {
         onTapAvatar?()
+    }
+
+    @objc private func handleImageTap() {
+        onPreviewImage?()
     }
 
     @objc private func handleTextTap(_ recognizer: UITapGestureRecognizer) {

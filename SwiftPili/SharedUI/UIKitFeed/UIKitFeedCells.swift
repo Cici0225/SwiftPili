@@ -2,6 +2,12 @@ import UIKit
 
 @MainActor
 final class UIKitGridVideoCell: UICollectionViewCell {
+    static func captionHeight(traits: UITraitCollection) -> CGFloat {
+        let title = UIKitFeedFont.font(for: .cardTitle, weight: .semibold, traitCollection: traits)
+        let owner = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
+        return 7 + ceil(title.lineHeight * 2) + 4 + ceil(owner.lineHeight)
+    }
+
     struct Model {
         let title: String
         let sources: VideoCoverSources

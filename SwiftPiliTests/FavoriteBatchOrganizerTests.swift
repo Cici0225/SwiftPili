@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import SwiftPili
 
 @Suite("Favorite Smart Batch Organizer")
@@ -446,10 +447,9 @@ struct FavoriteBatchOrganizerTests {
             sourceTitle: "Main",
             sourceOwnerMid: 42,
             accountID: "42",
-            dependencies: dependencies
-        ) { outcome in
-            await recorder.recordOutcome(outcome)
-        }
+            dependencies: dependencies,
+            onDidCompleteMutation: { outcome in await recorder.recordOutcome(outcome) }
+        )
 
         // Default fast scan
         vm.rule.slice = .first(6)
@@ -497,6 +497,181 @@ struct FavoriteBatchOrganizerTests {
     @MainActor
     private final class ViewModelBox {
         weak var value: FavoriteBatchOrganizerViewModel?
+        var current = true
+    }
+
+    @MainActor
+    private func makeOrganizer(_ recorder: Recorder, account: ViewModelBox? = nil) -> FavoriteBatchOrganizerViewModel {
+        let dependencies = FavoriteBatchOrganizerViewModel.Dependencies(
+            fetchResourceIDs: { _ in (1...3).map { FavoriteResourceBrief(id: $0, type: 2, bvid: nil) } },
+            fetchContentPage: { _, pn, _, keyword, order, tid in
+                await recorder.recordDeepPage(page: pn, order: order, tid: tid, keyword: keyword)
+                return FavoriteContentResult(info: nil, medias: [], hasMore: false)
+            },
+            fetchFolders: { _ in [] },
+            createFolder: { _, _, _ in throw CancellationError() },
+            transferChunk: { _, _, _, _, _ in },
+            removeChunk: { aids, _ in
+                await recorder.recordRemove(aids: aids)
+                await MainActor.run { account?.current = false }
+            },
+            addToWatchLater: { aid in await recorder.recordWatchLater(aid: aid) },
+            chunkSize: 2, throttle: .zero, deepScanThrottle: .zero
+        )
+        return FavoriteBatchOrganizerViewModel(
+            sourceMediaID: 1, sourceTitle: "Source", sourceOwnerMid: 42, accountID: "42",
+            dependencies: dependencies, isCurrent: { account?.current ?? true }
+        ) { outcome in await recorder.recordOutcome(outcome) }
+    }
+
+    @MainActor
+    @Test("Starting a rescan immediately disallows the old selection, including after cancellation")
+    func invalidateOldSelection() async {
+        let vm = makeOrganizer(Recorder())
+        await vm.scanIfNeeded()
+        #expect(vm.canStartExecution)
+        vm.rule.keyword = "new"
+        vm.triggerScan()
+        #expect(vm.isScanning)
+        #expect(!vm.canStartExecution)
+        #expect(vm.summary == .empty)
+        vm.cancelScan()
+        await Task.yield()
+        #expect(vm.scanState == .cancelled)
+        #expect(!vm.canStartExecution)
+    }
+
+    @MainActor
+    @Test("A batch freezes the submitted IDs and rejects double taps and replay after completion")
+    func freezeSubmittedSelection() async throws {
+        let recorder = Recorder()
+        let vm = makeOrganizer(recorder)
+        vm.action = .removeFromCurrent
+        await vm.scanIfNeeded()
+        let work = try #require(vm.startExecution())
+        #expect(vm.isExecuting)
+        #expect(vm.startExecution() == nil)
+        vm.rule.slice = .first(1)
+        vm.action = .addToWatchLater
+        await work.value
+        #expect(await recorder.removedChunks == [[1, 2], [3]])
+        #expect(await recorder.watchLaterAIDs.isEmpty)
+        #expect(!vm.canStartExecution)
+    }
+
+    @MainActor
+    @Test("Changing accounts after the first chunk stops writes and suppresses stale callbacks")
+    func accountChangeStopsBatch() async {
+        let account = ViewModelBox()
+        let recorder = Recorder()
+        let vm = makeOrganizer(recorder, account: account)
+        vm.action = .removeFromCurrent
+        await vm.scanIfNeeded()
+        await vm.executeAndAwait()
+        #expect(await recorder.removedChunks == [[1, 2]])
+        #expect(await recorder.mutationOutcomes.isEmpty)
+        #expect(!vm.isCurrentAccount)
+        #expect(!vm.canStartExecution)
+    }
+
+    @MainActor
+    private func find(_ id: String, in view: UIView) -> UIView? {
+        if view.accessibilityIdentifier == id { return view }
+        for child in view.subviews {
+            if let result = find(id, in: child) { return result }
+        }
+        return nil
+    }
+
+    @MainActor
+    @Test("Narrow layout retains new-folder drafts and dismissal cancels pending search")
+    func destinationDraftAndDismissal() async throws {
+        let recorder = Recorder()
+        let vm = makeOrganizer(recorder)
+        let controller = FavoriteSmartBatchController(organizer: vm)
+        let view = try #require(controller.view)
+        view.frame = CGRect(x: 0, y: 0, width: 320, height: 568)
+        let scroll = try #require(view.subviews.compactMap { $0 as? UIScrollView }.first)
+        let title = try #require(find("favoriteBatch.folderTitle", in: view) as? UITextField)
+        let mode = try #require(find("favoriteBatch.destination", in: view) as? UISegmentedControl)
+        title.text = "草稿"
+        title.sendActions(for: .editingChanged)
+        for index in [0, 1] {
+            mode.selectedSegmentIndex = index
+            mode.sendActions(for: .valueChanged)
+            await Task.yield()
+            view.layoutIfNeeded()
+            #expect(scroll.contentSize.width <= 320)
+            #expect(scroll.contentSize.height > 568)
+            #expect(vm.destinationMode == (index == 0 ? .existing : .createNew))
+        }
+        #expect(vm.newFolderTitle == "草稿")
+        #expect(find("favoriteBatch.folderTitle", in: view) === title)
+        let keyword = try #require(find("favoriteBatch.keyword", in: view) as? UITextField)
+        keyword.text = "pending"
+        keyword.sendActions(for: .editingChanged)
+        let close = try #require(controller.navigationItem.leftBarButtonItem?.primaryAction)
+        UIButton().sendAction(close)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(vm.rule.keyword.isEmpty)
+        #expect(await recorder.deepPages.isEmpty)
+    }
+
+    @MainActor
+    @Test("A pending keyword disables execution, keeps the field mounted and commits only the latest draft")
+    func pendingKeyword() async throws {
+        let recorder = Recorder()
+        let vm = makeOrganizer(recorder)
+        let controller = FavoriteSmartBatchController(organizer: vm)
+        controller.loadViewIfNeeded()
+        func enabled() -> Bool {
+            (find("favoriteBatch.execute", in: controller.view) as? UIButton)?.isEnabled == true
+        }
+        let field = try #require(find("favoriteBatch.keyword", in: controller.view) as? UITextField)
+        for _ in 0..<100 where !enabled() { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(enabled())
+        for draft in ["旧", " 新词 "] {
+            field.text = draft
+            field.sendActions(for: .editingChanged)
+            #expect(!enabled())
+            #expect(vm.rule.keyword.isEmpty)
+        }
+        for _ in 0..<150 where vm.rule.keyword.isEmpty || !vm.isScanReady { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(vm.rule.keyword == "新词")
+        #expect(await recorder.deepPages.map(\.keyword) == ["新词"])
+        #expect(find("favoriteBatch.keyword", in: controller.view) === field)
+        #expect(field.text == " 新词 ")
+        field.text = ""
+        field.sendActions(for: .editingChanged)
+        #expect(vm.rule.keyword.isEmpty)
+        vm.cancelAllWork()
+    }
+
+    @MainActor
+    @Test("Preview exclusions update the shared selection and can be restored")
+    func previewExclusions() async throws {
+        let vm = makeOrganizer(Recorder())
+        await vm.scanIfNeeded()
+        let preview = FavoriteSmartBatchPreviewController(organizer: vm)
+        preview.loadViewIfNeeded()
+        let path = IndexPath(row: 1, section: 0)
+        let table = try #require(preview.tableView)
+        #expect(preview.tableView(table, numberOfRowsInSection: 0) == 3)
+        preview.tableView(table, didSelectRowAt: path)
+        #expect(vm.summary.executableCandidates.map(\.aid) == [1, 3])
+        let cell = preview.tableView(table, cellForRowAt: path)
+        #expect(!cell.accessibilityTraits.contains(.selected))
+        let restore = try #require(preview.navigationItem.leftBarButtonItem?.primaryAction)
+        UIButton().sendAction(restore)
+        #expect(vm.summary.excludedCount == 0)
+        #expect(vm.effectiveExecutionCount == 3)
+        #expect(preview.navigationItem.leftBarButtonItem == nil)
+    }
+
+    @Test("Extreme custom durations do not overflow seconds")
+    func extremeDuration() {
+        #expect(!FavoriteBatchDurationFilter.custom(minMinutes: .max, maxMinutes: nil).matches(durationSeconds: 100))
+        #expect(FavoriteBatchDurationFilter.custom(minMinutes: nil, maxMinutes: .max).matches(durationSeconds: 100))
     }
 
     @MainActor
@@ -534,10 +709,9 @@ struct FavoriteBatchOrganizerTests {
             sourceTitle: "Main",
             sourceOwnerMid: 42,
             accountID: "42",
-            dependencies: dependencies
-        ) { outcome in
-            await recorder.recordOutcome(outcome)
-        }
+            dependencies: dependencies,
+            onDidCompleteMutation: { outcome in await recorder.recordOutcome(outcome) }
+        )
         vmBox.value = vm
 
         vm.action = .removeFromCurrent

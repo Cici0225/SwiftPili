@@ -1,1136 +1,857 @@
-import SwiftUI
+import Observation
 import UIKit
 
-struct FavoriteSmartBatchSheet: View {
-    private enum SliceMode: String, CaseIterable, Identifiable {
-        case first
-        case last
-        case range
-        case all
+@MainActor
+final class FavoriteSmartBatchController: UIViewController, UITextFieldDelegate, UITextViewDelegate {
+    typealias Organizer = FavoriteBatchOrganizerViewModel
+    private let organizer: Organizer
+    private let scroll = UIScrollView()
+    private let form = UIStackView()
+    private let rules = UIStackView()
+    private let filters = UIStackView()
+    private let filterFields = UIStackView()
+    private let summary = UIStackView()
+    private let actions = UIStackView()
+    private let destination = UIStackView()
+    private let newFolder = UIStackView()
+    private let existing = UIStackView()
+    private let plan = UIStackView()
+    private let execution = UIStackView()
+    private let scope = UISegmentedControl(items: [String(localized: "First N"), String(localized: "Last N"),
+                                                  String(localized: "Range"), String(localized: "All Matches")])
+    private let presets = UISegmentedControl(items: FavoriteBatchLimits.presetCounts.map(String.init))
+    private let count = UITextField()
+    private let start = UITextField()
+    private let end = UITextField()
+    private let minimum = UITextField()
+    private let maximum = UITextField()
+    private let keyword = UITextField()
+    private let folderTitle = UITextField()
+    private let intro = UITextView()
+    private let introHint = UILabel()
+    private let filterToggle = UIButton(type: .system)
+    private let durationRow = UIStackView()
+    private let rangeRow = UIStackView()
+    private let countRow = UIStackView()
+    private let destinationMode = UISegmentedControl(items: Organizer.DestinationMode.allCases.map(\.label))
+    private let rescan = UIBarButtonItem()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private var keywordTask: Task<Void, Never>?
+    private var foldersTask: Task<Void, Never>?
+    private var closed = false
+    private lazy var loadingItem = UIBarButtonItem(customView: spinner)
 
-        var id: String { rawValue }
+    init(organizer: Organizer) {
+        self.organizer = organizer
+        super.init(nibName: nil, bundle: nil)
+    }
 
-        var label: String {
-            switch self {
-            case .first: String(localized: "First N")
-            case .last: String(localized: "Last N")
-            case .range: String(localized: "Range")
-            case .all: String(localized: "All Matches")
-            }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = String(localized: "Smart Batch Organize")
+        navigationItem.largeTitleDisplayMode = .never
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
+            self?.close()
+        })
+        rescan.primaryAction = UIAction(image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
+            self?.commitKeyword(forceReload: true)
+        }
+        rescan.accessibilityLabel = String(localized: "Rescan Folder")
+        view.backgroundColor = .systemGroupedBackground
+        scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        form.axis = .vertical
+        form.spacing = 18
+        form.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(form)
+        let guide = scroll.contentLayoutGuide
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            form.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
+            form.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -24),
+            form.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            form.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+            form.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
+        ])
+        for stack in [filterFields, newFolder, existing, plan] {
+            stack.axis = .vertical
+            stack.spacing = 10
+        }
+        buildRules()
+        buildFilters()
+        section(summary)
+        section(actions, String(localized: "Batch Action"))
+        menu(actions, String(localized: "Action"), FavoriteBatchActionKind.allCases, organizer.action,
+             label: { $0.title }, icon: { $0.systemImage }) { controller, action in
+            controller.organizer.action = action
+        }
+        buildDestination()
+        section(execution)
+        observe()
+        guard !closed else { return }
+        observeFolders()
+        loadFolders()
+        organizer.triggerScan()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // The preview may cover the organizer completely in compact height.
+        if isBeingDismissed || navigationController?.isBeingDismissed == true || presentingViewController == nil {
+            tearDown()
         }
     }
 
-    private enum DurationMode: String, CaseIterable, Identifiable {
-        case any
-        case underFiveMinutes
-        case fiveToThirtyMinutes
-        case overThirtyMinutes
-        case custom
+    private func close() {
+        guard !organizer.isExecuting else { return }
+        tearDown()
+        dismiss(animated: true)
+    }
 
-        var id: String { rawValue }
+    private func tearDown() {
+        guard !closed else { return }
+        closed = true
+        keywordTask?.cancel()
+        foldersTask?.cancel()
+        organizer.cancelAllWork()
+    }
 
-        var label: String {
-            switch self {
+    private func loadFolders() {
+        foldersTask = Task { [organizer] in await organizer.loadFoldersIfNeeded(force: true) }
+    }
+
+    private func observe() {
+        guard !closed else { return }
+        withObservationTracking {
+            guard organizer.isCurrentAccount else {
+                tearDown()
+                navigationController?.presentingViewController?.dismiss(animated: true)
+                return
+            }
+            render()
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observe() }
+        }
+    }
+
+    // Keep editors mounted while scan results and progress change, including during IME composition.
+    private func section(_ stack: UIStackView, _ heading: String? = nil) {
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.backgroundColor = .secondarySystemGroupedBackground
+        stack.layer.cornerRadius = 8
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = .init(top: 14, leading: 14, bottom: 14, trailing: 14)
+        form.addArrangedSubview(stack)
+        if let heading { label(stack, heading, .headline, .label) }
+    }
+
+    private func label(_ stack: UIStackView, _ text: String, _ style: UIFont.TextStyle = .footnote,
+                       _ color: UIColor = .secondaryLabel) {
+        let label = UILabel()
+        label.font = .preferredFont(forTextStyle: style)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
+        label.textColor = color
+        label.text = text
+        if style == .headline { label.accessibilityTraits.insert(.header) }
+        stack.addArrangedSubview(label)
+    }
+
+    private func button(_ stack: UIStackView, _ text: String, _ icon: String, destructive: Bool = false,
+                        enabled: Bool = true, primary: Bool = false,
+                        perform: @escaping (FavoriteSmartBatchController, UIButton) -> Void) {
+        var config: UIButton.Configuration = primary ? .filled() : .tinted()
+        config.title = text
+        config.image = UIImage(systemName: icon)
+        config.imagePadding = 8
+        config.titleLineBreakMode = .byWordWrapping
+        config.baseBackgroundColor = destructive ? .systemRed : .biliAccent
+        if !primary { config.baseForegroundColor = destructive ? .systemRed : .biliAccent }
+        let button = UIButton(configuration: config)
+        button.isEnabled = enabled
+        button.addAction(UIAction { [weak self, weak button] _ in
+            guard let self, let button, !closed, organizer.isCurrentAccount else { return }
+            perform(self, button)
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(button)
+    }
+
+    private func menu<T: Equatable>(_ stack: UIStackView, _ title: String, _ options: [T], _ selected: T,
+                                    label: (T) -> String, icon: (T) -> String? = { _ in nil },
+                                    choose: @escaping (FavoriteSmartBatchController, T) -> Void) {
+        var config = UIButton.Configuration.plain()
+        config.subtitle = title
+        config.titleLineBreakMode = .byWordWrapping
+        config.imagePadding = 6
+        config.contentInsets = .zero
+        let picker = UIButton(configuration: config)
+        picker.contentHorizontalAlignment = .leading
+        picker.showsMenuAsPrimaryAction = true
+        picker.changesSelectionAsPrimaryAction = true
+        picker.menu = UIMenu(options: .singleSelection, children: options.map { option in
+            UIAction(title: label(option), image: icon(option).flatMap { UIImage(systemName: $0) },
+                     state: selected == option ? .on : .off) { [weak self] _ in
+                guard let self, !closed, organizer.isCurrentAccount, !organizer.isExecuting else { return }
+                view.endEditing(true)
+                choose(self, option)
+            }
+        })
+        picker.accessibilityLabel = title
+        stack.addArrangedSubview(picker)
+    }
+
+    private func toggle(_ stack: UIStackView, _ title: String, _ hint: String, _ key: ReferenceWritableKeyPath<Organizer, Bool>) {
+        let control = UISwitch()
+        control.isOn = organizer[keyPath: key]
+        control.accessibilityLabel = title
+        control.accessibilityHint = hint
+        control.addAction(UIAction { [weak organizer, weak control] _ in
+            if let control { organizer?[keyPath: key] = control.isOn }
+        }, for: .valueChanged)
+        let text = UIStackView()
+        text.axis = .vertical
+        text.spacing = 3
+        label(text, title, .body, .label)
+        label(text, hint)
+        let row = UIStackView(arrangedSubviews: [text, control])
+        row.spacing = 10
+        row.alignment = .center
+        stack.addArrangedSubview(row)
+    }
+
+    private func field(_ stack: UIStackView, _ input: UITextField, _ prompt: String, value: String = "", numeric: Bool = false) {
+        input.text = value
+        input.placeholder = prompt
+        input.accessibilityLabel = prompt
+        input.font = .preferredFont(forTextStyle: .body)
+        input.adjustsFontForContentSizeCategory = true
+        input.borderStyle = .roundedRect
+        input.autocorrectionType = .no
+        input.autocapitalizationType = .none
+        input.delegate = self
+        if numeric { input.keyboardType = .numberPad }
+        input.addAction(UIAction { [weak self, weak input] _ in
+            if let input { self?.inputChanged(input) }
+        }, for: .editingChanged)
+        stack.addArrangedSubview(input)
+    }
+
+    private func buildRules() {
+        section(rules, String(localized: "Selection Rule"))
+        menu(rules, String(localized: "Sort Order"), FavoriteBatchSortBasis.allCases, organizer.rule.sortBasis,
+             label: { $0.label }) { controller, basis in
+            controller.organizer.rule.sortBasis = basis
+            controller.organizer.triggerScan()
+        }
+        scope.accessibilityLabel = String(localized: "Selection Scope")
+        scope.apportionsSegmentWidthsByContent = true
+        scope.selectedSegmentIndex = 0
+        scope.addAction(UIAction { [weak self] _ in self?.syncSlice() }, for: .valueChanged)
+        rules.addArrangedSubview(scope)
+        presets.addAction(UIAction { [weak self] _ in
+            guard let self, FavoriteBatchLimits.presetCounts.indices.contains(presets.selectedSegmentIndex) else { return }
+            count.text = String(FavoriteBatchLimits.presetCounts[presets.selectedSegmentIndex])
+            syncSlice()
+        }, for: .valueChanged)
+        rules.addArrangedSubview(presets)
+        countRow.spacing = 8
+        label(countRow, String(localized: "Custom Count"), .body, .label)
+        field(countRow, count, "100", value: "100", numeric: true)
+        count.accessibilityLabel = String(localized: "Custom Count")
+        count.textAlignment = .right
+        rules.addArrangedSubview(countRow)
+        label(rangeRow, String(localized: "Index Range (1-based)"))
+        rangeRow.axis = .vertical
+        rangeRow.spacing = 6
+        let pair = UIStackView()
+        pair.distribution = .fillEqually
+        pair.spacing = 10
+        field(pair, start, "1", value: "1", numeric: true)
+        field(pair, end, "100", value: "100", numeric: true)
+        start.accessibilityLabel = String(localized: "Min")
+        end.accessibilityLabel = String(localized: "Max")
+        rangeRow.addArrangedSubview(pair)
+        rules.addArrangedSubview(rangeRow)
+        if let total = organizer.reportedTotalCount, total > 0 {
+            label(rules, String(format: String(localized: "Current folder: %@ (%lld items)"), organizer.sourceTitle, total))
+        } else { label(rules, organizer.sourceTitle) }
+        syncSlice()
+    }
+
+    private func syncSlice() {
+        let index = scope.selectedSegmentIndex
+        countRow.isHidden = index > 1
+        presets.isHidden = countRow.isHidden
+        rangeRow.isHidden = index != 2
+        let n = max(1, count.number ?? 100)
+        presets.selectedSegmentIndex = FavoriteBatchLimits.presetCounts.firstIndex(of: count.number ?? 0) ?? UISegmentedControl.noSegment
+        switch index {
+        case 0: organizer.rule.slice = .first(n)
+        case 1: organizer.rule.slice = .last(n)
+        case 2:
+            let first = max(1, start.number ?? 1)
+            organizer.rule.slice = .range(start: first, end: max(1, end.number ?? first))
+        default: organizer.rule.slice = .all
+        }
+    }
+
+    private func buildFilters() {
+        section(filters)
+        filterFields.isHidden = true
+        filterToggle.contentHorizontalAlignment = .leading
+        filterToggle.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if !filterFields.isHidden { filterFields.endEditing(true) }
+            filterFields.isHidden.toggle()
+            updateFilterTitle()
+        }, for: .touchUpInside)
+        filters.addArrangedSubview(filterToggle)
+        filters.addArrangedSubview(filterFields)
+        if !organizer.partitions.isEmpty {
+            let partitions = organizer.partitions
+            menu(filterFields, String(localized: "Partition"), [0] + partitions.map(\.tid), organizer.rule.tid, label: { tid in
+                guard let item = partitions.first(where: { $0.tid == tid }) else { return String(localized: "All Partitions") }
+                return "\(item.name) (\(item.count))"
+            }) { controller, tid in
+                controller.organizer.rule.tid = tid
+                controller.organizer.triggerScan()
+            }
+        }
+        field(filterFields, keyword, String(localized: "Keyword (title or uploader)"), value: organizer.rule.keyword)
+        keyword.accessibilityIdentifier = "favoriteBatch.keyword"
+        keyword.returnKeyType = .search
+        keyword.clearButtonMode = .whileEditing
+        let durations: [FavoriteBatchDurationFilter] = [.any, .underFiveMinutes, .fiveToThirtyMinutes, .overThirtyMinutes,
+                                                        .custom(minMinutes: nil, maxMinutes: nil)]
+        menu(filterFields, String(localized: "Duration"), durations, organizer.rule.duration, label: { mode in
+            switch mode {
             case .any: String(localized: "Any Duration")
             case .underFiveMinutes: String(localized: "Under 5 min")
             case .fiveToThirtyMinutes: String(localized: "5-30 min")
             case .overThirtyMinutes: String(localized: "Over 30 min")
             case .custom: String(localized: "Custom")
             }
-        }
-    }
-
-    @State private var organizer: FavoriteBatchOrganizerViewModel
-    @State private var sliceMode: SliceMode = .first
-    @State private var sliceCountText = "100"
-    @State private var rangeStartText = "1"
-    @State private var rangeEndText = "100"
-    @State private var durationMode: DurationMode = .any
-    @State private var customMinMinutesText = ""
-    @State private var customMaxMinutesText = ""
-    @State private var keywordDraft = ""
-    @State private var showFiltersExpanded = false
-    @State private var showPreviewSheet = false
-    @State private var showRemoveConfirm = false
-    @Environment(\.dismiss) private var dismiss
-
-    init(
-        sourceMediaID: Int,
-        sourceTitle: String,
-        sourceOwnerMid: Int,
-        accountID: String,
-        partitions: [FavoritePartitionCount],
-        reportedTotalCount: Int?,
-        onDidCompleteMutation: @escaping @MainActor (FavoriteBatchOrganizerViewModel.ExecutionOutcome) async -> Void
-    ) {
-        _organizer = State(
-            initialValue: FavoriteBatchOrganizerViewModel(
-                sourceMediaID: sourceMediaID,
-                sourceTitle: sourceTitle,
-                sourceOwnerMid: sourceOwnerMid,
-                accountID: accountID,
-                partitions: partitions,
-                reportedTotalCount: reportedTotalCount,
-                onDidCompleteMutation: onDidCompleteMutation
-            )
-        )
-    }
-
-    private var activeFilterCount: Int {
-        var count = 0
-        if organizer.rule.tid > 0 { count += 1 }
-        if !organizer.rule.normalizedKeyword.isEmpty { count += 1 }
-        if organizer.rule.duration.isActive { count += 1 }
-        if organizer.rule.availability.isActive { count += 1 }
-        return count
-    }
-
-    var body: some View {
-        let nav = NavigationStack {
-            applyFormChrome(to: organizerForm)
-        }
-        return applySheetPresentation(to: applyChangeObservers(to: nav))
-    }
-
-    private var organizerForm: some View {
-        Form {
-            ruleAndSliceSection
-                .disabled(organizer.isExecuting)
-            optionalFiltersSection
-                .disabled(organizer.isExecuting)
-            scanSummarySection
-                .disabled(organizer.isExecuting)
-            actionSection
-                .disabled(organizer.isExecuting)
-            if organizer.action.requiresDestination {
-                destinationSection
-                    .disabled(organizer.isExecuting)
-            }
-            executionSection
-        }
-    }
-
-    private func applyFormChrome<Content: View>(to content: Content) -> some View {
-        content
-            .readableFormWidth(.grouped)
-            .navigationTitle("Smart Batch Organize")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { sheetToolbar }
-            .sheet(isPresented: $showPreviewSheet) {
-                FavoriteSmartBatchPreviewSheet(organizer: organizer)
-            }
-            .confirmationDialog(
-                String(
-                    format: String(localized: "Remove %lld videos from this folder?"),
-                    organizer.effectiveExecutionCount
-                ),
-                isPresented: $showRemoveConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("Remove from Folder", role: .destructive) {
-                    organizer.startExecution()
-                }
-            }
-    }
-
-    private func applyChangeObservers<Content: View>(to content: Content) -> some View {
-        content
-            .task { await organizer.prepareInitialData() }
-            .task(id: keywordDraft) {
-                let normalizedDraft = keywordDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard normalizedDraft != organizer.rule.normalizedKeyword else { return }
-                try? await Task.sleep(for: .milliseconds(420))
-                guard !Task.isCancelled else { return }
-                organizer.rule.keyword = normalizedDraft
-                organizer.triggerScan()
-            }
-            .onChange(of: organizer.rule.sortBasis) { _, _ in
-                organizer.triggerScan()
-            }
-            .onChange(of: organizer.rule.tid) { _, _ in
-                organizer.triggerScan()
-            }
-            .onChange(of: organizer.rule.availability) { _, _ in
-                organizer.triggerScan()
-            }
-            .onChange(of: organizer.rule.duration) { _, _ in
-                organizer.triggerScan()
-            }
-            .onDisappear { organizer.cancelAllWork() }
-    }
-
-    private func applySheetPresentation<Content: View>(to content: Content) -> some View {
-        content
-            .accentContentBoundary()
-            .appAdaptiveSheet(padSizing: .form)
-            .interactiveDismissDisabled(organizer.isExecuting)
-    }
-
-    @ToolbarContentBuilder
-    private var sheetToolbar: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button("Close") { dismiss() }
-                .disabled(organizer.isExecuting)
-        }
-        ToolbarItem(placement: .primaryAction) {
-            if organizer.isScanning {
-                ProgressView()
+        }) { controller, mode in
+            if case .custom = mode {
+                controller.durationRow.isHidden = false
+                controller.syncDuration()
             } else {
-                Button {
-                    organizer.triggerScan(forceReload: true)
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .disabled(organizer.isExecuting)
-                .accessibilityLabel(Text("Rescan Folder"))
+                controller.durationRow.isHidden = true
+                controller.organizer.rule.duration = mode
+                controller.organizer.triggerScan()
             }
+        }
+        durationRow.isHidden = true
+        durationRow.spacing = 8
+        durationRow.alignment = .center
+        label(durationRow, String(localized: "Minutes"))
+        field(durationRow, minimum, String(localized: "Min"), numeric: true)
+        field(durationRow, maximum, String(localized: "Max"), numeric: true)
+        minimum.widthAnchor.constraint(equalTo: maximum.widthAnchor).isActive = true
+        filterFields.addArrangedSubview(durationRow)
+        menu(filterFields, String(localized: "Video Status"), FavoriteBatchAvailabilityFilter.allCases,
+             organizer.rule.availability, label: { $0.label }) { controller, status in
+            controller.organizer.rule.availability = status
+            controller.organizer.triggerScan()
         }
     }
 
-    // MARK: - Section 1: Rule & Slice
+    private func syncDuration() {
+        organizer.rule.duration = .custom(minMinutes: minimum.number, maxMinutes: maximum.number)
+        organizer.triggerScan()
+    }
 
-    private var ruleAndSliceSection: some View {
-        Section {
-            Picker("Sort Order", selection: $organizer.rule.sortBasis) {
-                ForEach(FavoriteBatchSortBasis.allCases) { basis in
-                    Text(basis.label).tag(basis)
+    private func updateFilterTitle() {
+        let rule = organizer.rule
+        let active = [rule.tid > 0, !rule.normalizedKeyword.isEmpty, rule.duration.isActive, rule.availability.isActive].filter { $0 }.count
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: filterFields.isHidden ? "chevron.forward" : "chevron.down")
+        config.imagePadding = 8
+        config.contentInsets = .zero
+        config.title = String(localized: "Optional Filters")
+        config.subtitle = active == 0 ? String(localized: "None") : String(format: String(localized: "%lld active"), active)
+        filterToggle.configuration = config
+    }
+
+    private var keywordDraft: String {
+        (keyword.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var inputsCommitted: Bool {
+        keywordDraft == organizer.rule.normalizedKeyword && intro.markedTextRange == nil &&
+            [keyword, folderTitle, count, start, end, minimum, maximum].allSatisfy { $0.markedTextRange == nil }
+    }
+
+    private func inputChanged(_ input: UITextField) {
+        guard !closed, !organizer.isExecuting else { return }
+        if input === keyword { keywordTask?.cancel() }
+        guard input.markedTextRange == nil else { render(); return }
+        switch input {
+        case keyword:
+            if keywordDraft.isEmpty {
+                commitKeyword()
+            } else if keywordDraft != organizer.rule.normalizedKeyword {
+                keywordTask = Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(420)) } catch { return }
+                    guard !Task.isCancelled else { return }
+                    self?.commitKeyword()
                 }
             }
-
-            Picker("Selection Scope", selection: $sliceMode) {
-                ForEach(SliceMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .onChange(of: sliceMode) { _, _ in
-                syncSliceRule()
-            }
-
-            if sliceMode == .first || sliceMode == .last {
-                presetCountRow
-                customCountRow
-            } else if sliceMode == .range {
-                rangeInputRow
-            }
-        } header: {
-            Text("Selection Rule")
-        } footer: {
-            Text(ruleFooterText)
+            render()
+        case folderTitle: organizer.newFolderTitle = input.text ?? ""
+        case minimum, maximum: syncDuration()
+        default: syncSlice()
         }
     }
 
-    private var presetCountRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(FavoriteBatchLimits.presetCounts, id: \.self) { count in
-                    let isSelected = Int(sliceCountText) == count
-                    Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        sliceCountText = String(count)
-                        syncSliceRule()
-                    } label: {
-                        Text(verbatim: "\(count)")
-                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(
-                                isSelected ? AnyShapeStyle(Color.biliAccent) : AnyShapeStyle(AppFill.inset),
-                                in: Capsule()
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.vertical, 2)
-        }
-        .listRowBackground(AppFill.card)
+    private func commitKeyword(forceReload: Bool = false) {
+        guard !closed, !organizer.isExecuting, keyword.markedTextRange == nil else { return }
+        keywordTask?.cancel()
+        guard forceReload || keywordDraft != organizer.rule.normalizedKeyword else { return }
+        organizer.rule.keyword = keywordDraft
+        organizer.triggerScan(forceReload: forceReload)
     }
 
-    private var customCountRow: some View {
-        HStack {
-            Text("Custom Count")
-            Spacer()
-            TextField("", text: $sliceCountText, prompt: Text(verbatim: "100"))
-                .keyboardType(.numberPad)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 96)
-                .onChange(of: sliceCountText) { _, _ in
-                    syncSliceRule()
-                }
-        }
-        .listRowBackground(AppFill.card)
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        guard textField.markedTextRange == nil else { return false }
+        if textField === keyword { commitKeyword() }
+        return textField.resignFirstResponder()
     }
 
-    private var rangeInputRow: some View {
-        HStack(spacing: 12) {
-            Text("Index Range (1-based)")
-            Spacer()
-            TextField("", text: $rangeStartText, prompt: Text(verbatim: "1"))
-                .keyboardType(.numberPad)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 64)
-                .onChange(of: rangeStartText) { _, _ in syncSliceRule() }
-            Text(verbatim: "~")
-                .foregroundStyle(.secondary)
-            TextField("", text: $rangeEndText, prompt: Text(verbatim: "100"))
-                .keyboardType(.numberPad)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 64)
-                .onChange(of: rangeEndText) { _, _ in syncSliceRule() }
-        }
-        .listRowBackground(AppFill.card)
+    func textViewDidChange(_ textView: UITextView) {
+        introHint.isHidden = !textView.text.isEmpty
+        guard textView.markedTextRange == nil else { render(); return }
+        organizer.newFolderIntro = textView.text
     }
 
-    private var ruleFooterText: String {
-        if let total = organizer.reportedTotalCount, total > 0 {
-            return String(
-                format: String(localized: "Current folder: %@ (%lld items)"),
-                organizer.sourceTitle,
-                total
-            )
-        }
-        return organizer.sourceTitle
+    private func buildDestination() {
+        section(destination, String(localized: "Destination & Capacity"))
+        destinationMode.accessibilityLabel = String(localized: "Target")
+        destinationMode.accessibilityIdentifier = "favoriteBatch.destination"
+        destinationMode.selectedSegmentIndex = Organizer.DestinationMode.allCases.firstIndex(of: organizer.destinationMode) ?? 0
+        destinationMode.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            destination.endEditing(true)
+            organizer.destinationMode = Organizer.DestinationMode.allCases[destinationMode.selectedSegmentIndex]
+        }, for: .valueChanged)
+        destination.addArrangedSubview(destinationMode)
+        destination.addArrangedSubview(existing)
+        destination.addArrangedSubview(newFolder)
+        field(newFolder, folderTitle, String(localized: "Folder Title"), value: organizer.newFolderTitle)
+        folderTitle.accessibilityIdentifier = "favoriteBatch.folderTitle"
+        intro.delegate = self
+        intro.text = organizer.newFolderIntro
+        intro.font = .preferredFont(forTextStyle: .body)
+        intro.adjustsFontForContentSizeCategory = true
+        intro.backgroundColor = .tertiarySystemFill
+        intro.layer.cornerRadius = 6
+        introHint.text = String(localized: "Description (optional)")
+        introHint.font = intro.font
+        introHint.adjustsFontForContentSizeCategory = true
+        introHint.textColor = .placeholderText
+        introHint.isHidden = !intro.text.isEmpty
+        introHint.isAccessibilityElement = false
+        intro.accessibilityLabel = introHint.text
+        introHint.translatesAutoresizingMaskIntoConstraints = false
+        intro.addSubview(introHint)
+        let introHeight = intro.heightAnchor.constraint(equalToConstant: 92)
+        introHeight.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            introHeight,
+            introHint.leadingAnchor.constraint(equalTo: intro.frameLayoutGuide.leadingAnchor, constant: 5),
+            introHint.trailingAnchor.constraint(equalTo: intro.frameLayoutGuide.trailingAnchor, constant: -5),
+            introHint.topAnchor.constraint(equalTo: intro.frameLayoutGuide.topAnchor, constant: 8),
+        ])
+        newFolder.addArrangedSubview(intro)
+        toggle(newFolder, String(localized: "Private Folder"), String(localized: "Only visible to you"), \.newFolderIsPrivate)
+        toggle(destination, String(localized: "Auto-Split Over 1,000 Items"),
+               String(localized: "Creates numbered folders with the same privacy when full"), \.autoSplitOverflow)
+        destination.addArrangedSubview(plan)
     }
 
-    // MARK: - Section 2: Optional Deep Filters
-
-    private var optionalFiltersSection: some View {
-        Section {
-            DisclosureGroup(isExpanded: $showFiltersExpanded) {
-                if !organizer.partitions.isEmpty {
-                    Picker("Partition", selection: $organizer.rule.tid) {
-                        Text("All Partitions").tag(0)
-                        ForEach(organizer.partitions) { partition in
-                            Text(verbatim: "\(partition.name) (\(partition.count))").tag(partition.tid)
-                        }
-                    }
-                }
-
-                HStack {
-                    TextField("Keyword (title or uploader)", text: $keywordDraft)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.search)
-                        .onSubmit {
-                            organizer.rule.keyword = keywordDraft
-                            organizer.triggerScan()
-                        }
-                    if !keywordDraft.isEmpty {
-                        Button {
-                            keywordDraft = ""
-                            organizer.rule.keyword = ""
-                            organizer.triggerScan()
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Picker("Duration", selection: $durationMode) {
-                    ForEach(DurationMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .onChange(of: durationMode) { _, _ in
-                    syncDurationFilter()
-                }
-
-                if durationMode == .custom {
-                    customDurationRow
-                }
-
-                Picker("Video Status", selection: $organizer.rule.availability) {
-                    ForEach(FavoriteBatchAvailabilityFilter.allCases) { filter in
-                        Text(filter.label).tag(filter)
-                    }
-                }
-            } label: {
-                HStack {
-                    Label("Optional Filters", systemImage: "line.3.horizontal.decrease.circle")
-                    Spacer()
-                    if activeFilterCount > 0 {
-                        Text(String(format: String(localized: "%lld active"), activeFilterCount))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.biliAccent)
-                    } else {
-                        Text("None")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .listRowBackground(AppFill.card)
-        }
-    }
-
-    private var customDurationRow: some View {
-        HStack(spacing: 10) {
-            Text("Minutes")
-            Spacer()
-            TextField("Min", text: $customMinMinutesText)
-                .keyboardType(.numberPad)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 60)
-                .onChange(of: customMinMinutesText) { _, _ in syncDurationFilter() }
-            Text(verbatim: "-")
-                .foregroundStyle(.secondary)
-            TextField("Max", text: $customMaxMinutesText)
-                .keyboardType(.numberPad)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 60)
-                .onChange(of: customMaxMinutesText) { _, _ in syncDurationFilter() }
-        }
-    }
-
-    // MARK: - Section 3: Scan Summary & Preview
-
-    private var scanSummarySection: some View {
-        Section("Match Summary") {
-            switch organizer.scanState {
-            case .idle, .scanningFast:
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Fast-scanning folder ID snapshot…")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .listRowBackground(AppFill.card)
-
-            case .scanningDeep(let page, let scanned):
-                HStack(spacing: 10) {
-                    ProgressView()
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(format: String(localized: "Scanning page %lld…"), page))
-                            .font(.subheadline.weight(.medium))
-                        Text(String(format: String(localized: "%lld items scanned"), scanned))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                    Spacer()
-                    Button("Cancel", role: .destructive) {
-                        organizer.cancelScan()
-                    }
-                    .font(.subheadline)
-                }
-                .listRowBackground(AppFill.card)
-
-            case .cancelled:
-                HStack {
-                    Label("Scan Cancelled", systemImage: "stop.circle")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Rescan") {
-                        organizer.triggerScan()
-                    }
-                    .font(.subheadline.weight(.medium))
-                }
-                .listRowBackground(AppFill.card)
-
-            case .failed(let message):
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("Scan Failed", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button("Retry") {
-                        organizer.triggerScan(forceReload: true)
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .listRowBackground(AppFill.card)
-
-            case .ready(let usedFastChannel, let totalScanned):
-                readySummaryRows(usedFastChannel: usedFastChannel, totalScanned: totalScanned)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func readySummaryRows(usedFastChannel: Bool, totalScanned: Int) -> some View {
-        let summary = organizer.summary
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(
-                    String(
-                        format: String(localized: "%lld ready to process"),
-                        organizer.effectiveExecutionCount
-                    )
-                )
-                .font(.headline)
-                .monospacedDigit()
-                Spacer()
-                Text(
-                    usedFastChannel
-                        ? String(localized: "Fast ID Channel")
-                        : String(localized: "Full Scan")
-                )
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(usedFastChannel ? Color.biliAccent : Color.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(AppFill.inset, in: Capsule())
-            }
-
-            Text(
-                String(
-                    format: String(localized: "Scanned %lld / Matched %lld / Excluded %lld"),
-                    totalScanned,
-                    summary.matchedCandidates.count,
-                    summary.excludedCount
-                )
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .monospacedDigit()
-
-            if summary.skippedUnavailableCount > 0 {
-                Label(
-                    String(
-                        format: String(localized: "Skipping %lld unavailable or non-video items"),
-                        summary.skippedUnavailableCount
-                    ),
-                    systemImage: "exclamationmark.circle"
-                )
-                .font(.caption)
-                .foregroundStyle(.orange)
-            }
-
-            if organizer.action == .addToWatchLater && summary.truncatedWatchLaterCount > 0 {
-                Label(
-                    String(
-                        format: String(
-                            localized: "Watch Later supports up to 100 items (%lld truncated)"
-                        ),
-                        summary.truncatedWatchLaterCount
-                    ),
-                    systemImage: "clock.badge.exclamationmark"
-                )
-                .font(.caption)
-                .foregroundStyle(.orange)
-            }
-        }
-        .listRowBackground(AppFill.card)
-
-        Button {
-            showPreviewSheet = true
-            Task { await organizer.enableDetailedPreviewAndScan() }
-        } label: {
-            HStack {
-                Label("Preview & Fine-Tune Matches", systemImage: "checklist")
-                Spacer()
-                if summary.excludedCount > 0 {
-                    Text(String(format: String(localized: "%lld excluded"), summary.excludedCount))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .listRowBackground(AppFill.card)
-    }
-
-    // MARK: - Section 4: Action
-
-    private var actionSection: some View {
-        Section("Batch Action") {
-            Picker("Action", selection: $organizer.action) {
-                ForEach(FavoriteBatchActionKind.allCases) { kind in
-                    Label(kind.title, systemImage: kind.systemImage).tag(kind)
-                }
-            }
-            .listRowBackground(AppFill.card)
-        }
-    }
-
-    // MARK: - Section 5: Destination & Volume Planner
-
-    private var destinationSection: some View {
-        Section {
-            Picker("Target", selection: $organizer.destinationMode) {
-                ForEach(FavoriteBatchOrganizerViewModel.DestinationMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .listRowBackground(AppFill.card)
-
-            if organizer.destinationMode == .existing {
-                existingFolderPickerRows
+    // Keep an open folder menu intact as pages of scan results arrive.
+    private func observeFolders() {
+        guard !closed else { return }
+        withObservationTracking {
+            existing.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            if organizer.isLoadingFolders {
+                label(existing, String(localized: "Loading folders…"))
+            } else if let error = organizer.foldersError {
+                label(existing, error, .body, .systemRed)
+                button(existing, String(localized: "Retry"), "arrow.clockwise") { controller, _ in controller.loadFolders() }
+            } else if organizer.availableFolders.isEmpty {
+                label(existing, String(localized: "No other folders available. Switch to New Folder above."))
             } else {
-                newFolderInputRows
-            }
-
-            Toggle(isOn: $organizer.autoSplitOverflow) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Auto-Split Over 1,000 Items")
-                    Text("Creates numbered folders with the same privacy when full")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                let folders = organizer.availableFolders
+                let selected = folders.firstIndex { $0.id == organizer.selectedExistingFolderID } ?? 0
+                menu(existing, String(localized: "Existing Folder"), Array(folders.indices), selected,
+                     label: { folders[$0].title }, icon: { folders[$0].isPrivate ? "lock.fill" : "folder" }) { controller, index in
+                    controller.organizer.selectedExistingFolderID = folders[index].id
+                }
+                if let folder = organizer.selectedExistingFolder {
+                    let saved = max(0, folder.mediaCount ?? 0)
+                    label(existing, String(format: String(localized: "Saved %lld / 1000 / %lld slots left"),
+                                           saved, max(0, FavoriteBatchLimits.folderCapacity - saved)))
                 }
             }
-            .listRowBackground(AppFill.card)
-
-            if let plan = organizer.volumePlan, (!plan.segments.isEmpty || plan.droppedOverflowCount > 0) {
-                volumePlanPreviewRow(plan)
-            }
-        } header: {
-            Text("Destination & Capacity")
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeFolders() }
         }
     }
 
-    @ViewBuilder
-    private var existingFolderPickerRows: some View {
-        if organizer.isLoadingFolders {
-            HStack(spacing: 10) {
-                ProgressView()
-                Text("Loading folders…")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .listRowBackground(AppFill.card)
-        } else if let error = organizer.foldersError {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("Retry") {
-                    Task { await organizer.loadFoldersIfNeeded(force: true) }
-                }
-            }
-            .listRowBackground(AppFill.card)
-        } else if organizer.availableFolders.isEmpty {
-            Text("No other folders available. Switch to New Folder above.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .listRowBackground(AppFill.card)
-        } else {
-            ForEach(organizer.availableFolders) { folder in
-                existingFolderRow(folder)
-            }
+    private func renderDestination(_ volume: FavoriteBatchVolumePlan?) {
+        destination.isHidden = !organizer.action.requiresDestination
+        guard !destination.isHidden else { return }
+        newFolder.isHidden = organizer.destinationMode != .createNew
+        existing.isHidden = !newFolder.isHidden
+        plan.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        plan.isHidden = volume == nil || !organizer.isScanReady || !inputsCommitted
+        guard !plan.isHidden, let volume else { return }
+        label(plan, String(localized: "Transfer Plan"), .headline, .label)
+        for segment in volume.segments {
+            let target = segment.target
+            var parts = [target.title, String(format: String(localized: "%lld items"), segment.count)]
+            if target.isNewFolder { parts.append(String(localized: "New Folder")) }
+            if target.isPrivate { parts.append(String(localized: "Private")) }
+            label(plan, parts.joined(separator: " / "), .subheadline, .label)
         }
-    }
-
-    private func existingFolderRow(_ folder: FavoriteFolderResult.FavoriteFolder) -> some View {
-        let count = max(0, folder.mediaCount ?? 0)
-        let remaining = max(0, FavoriteBatchLimits.folderCapacity - count)
-        let isSelected = organizer.selectedExistingFolderID == folder.id
-        return Button {
-            UISelectionFeedbackGenerator().selectionChanged()
-            organizer.selectedExistingFolderID = folder.id
-        } label: {
-            HStack(spacing: 10) {
-                FolderIconView(size: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(folder.title)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if folder.isPrivate {
-                            Image(systemName: "lock.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Text(
-                        String(
-                            format: String(localized: "Saved %lld / 1000 / %lld slots left"),
-                            count,
-                            remaining
-                        )
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(remaining == 0 ? Color.orange : Color.secondary)
-                    .monospacedDigit()
-                }
-                Spacer()
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Color.biliAccent)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .listRowBackground(AppFill.card)
-    }
-
-    @ViewBuilder
-    private var newFolderInputRows: some View {
-        TextField("Folder Title", text: $organizer.newFolderTitle)
-            .listRowBackground(AppFill.card)
-
-        TextField("Description (optional)", text: $organizer.newFolderIntro, axis: .vertical)
-            .lineLimit(2 ... 4)
-            .listRowBackground(AppFill.card)
-
-        Toggle(isOn: $organizer.newFolderIsPrivate) {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Private Folder")
-                        .fontWeight(.medium)
-                    Text("Only visible to you")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } icon: {
-                Image(systemName: organizer.newFolderIsPrivate ? "lock.fill" : "lock.open")
-                    .foregroundStyle(organizer.newFolderIsPrivate ? Color.biliAccent : Color.secondary)
-            }
-        }
-        .listRowBackground(AppFill.card)
-    }
-
-    private func volumePlanPreviewRow(_ plan: FavoriteBatchVolumePlan) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Transfer Plan")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            ForEach(plan.segments) { segment in
-                HStack(spacing: 6) {
-                    Image(systemName: segment.target.isNewFolder ? "folder.badge.plus" : "folder")
-                        .font(.caption)
-                        .foregroundStyle(Color.biliAccent)
-                    Text(segment.target.title)
-                        .font(.caption)
-                        .lineLimit(1)
-                    if segment.target.isPrivate {
-                        Image(systemName: "lock.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text(String(format: String(localized: "%lld items"), segment.count))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-            }
-
-            if plan.droppedOverflowCount > 0 {
-                Label(
-                    String(
-                        format: String(
-                            localized: "%lld overflow items skipped (folder 1,000-item limit)"
-                        ),
-                        plan.droppedOverflowCount
-                    ),
-                    systemImage: "exclamationmark.triangle"
-                )
-                .font(.caption)
-                .foregroundStyle(.orange)
-            }
-        }
-        .listRowBackground(AppFill.card)
-    }
-
-    // MARK: - Section 6: Execution State & Action
-
-    private var executionSection: some View {
-        Section {
-            switch organizer.executionPhase {
-            case .idle:
-                Button(role: organizer.action == .removeFromCurrent ? .destructive : nil) {
-                    if organizer.action.requiresConfirmation {
-                        showRemoveConfirm = true
-                    } else {
-                        organizer.startExecution()
-                    }
-                } label: {
-                    HStack {
-                        Spacer()
-                        Label(primaryActionButtonTitle, systemImage: organizer.action.systemImage)
-                            .fontWeight(.semibold)
-                        Spacer()
-                    }
-                }
-                .disabled(!organizer.canStartExecution)
-                .listRowBackground(AppFill.card)
-
-            case .running(
-                let completedCount,
-                let totalCount,
-                let currentTargetTitle,
-                let completedBatches,
-                let totalBatches,
-                let stoppingAfterCurrentBatch
-            ):
-                runningProgressContent(
-                    completedCount: completedCount,
-                    totalCount: totalCount,
-                    currentTargetTitle: currentTargetTitle,
-                    completedBatches: completedBatches,
-                    totalBatches: totalBatches,
-                    stoppingAfterCurrentBatch: stoppingAfterCurrentBatch
-                )
-
-            case .finished(let outcome):
-                finishedOutcomeContent(outcome)
-
-            case .failed(let message, let completedCount, let totalCount):
-                failedExecutionContent(
-                    message: message,
-                    completedCount: completedCount,
-                    totalCount: totalCount
-                )
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func runningProgressContent(
-        completedCount: Int,
-        totalCount: Int,
-        currentTargetTitle: String?,
-        completedBatches: Int,
-        totalBatches: Int,
-        stoppingAfterCurrentBatch: Bool
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ProgressView(value: Double(completedCount), total: Double(max(1, totalCount)))
-                .tint(Color.biliAccent)
-
-            HStack {
-                Text(
-                    String(
-                        format: String(localized: "Processed %lld / %lld"),
-                        completedCount,
-                        totalCount
-                    )
-                )
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
-                Spacer()
-                Text(
-                    String(
-                        format: String(localized: "Batch %lld / %lld"),
-                        completedBatches,
-                        totalBatches
-                    )
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            }
-
-            if let target = currentTargetTitle, !target.isEmpty {
-                Text(String(format: String(localized: "Target: %@"), target))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Button(role: .destructive) {
-                organizer.stopAfterCurrentBatch()
-            } label: {
-                HStack {
-                    Spacer()
-                    Text(
-                        stoppingAfterCurrentBatch
-                            ? String(localized: "Stopping after current batch…")
-                            : String(localized: "Stop Remaining Batches")
-                    )
-                    .fontWeight(.medium)
-                    Spacer()
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(stoppingAfterCurrentBatch)
-        }
-        .listRowBackground(AppFill.card)
-    }
-
-    @ViewBuilder
-    private func finishedOutcomeContent(_ outcome: FavoriteBatchOrganizerViewModel.ExecutionOutcome) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(
-                outcome.stoppedEarly
-                    ? String(localized: "Batch Stopped Early")
-                    : String(localized: "Batch Completed"),
-                systemImage: outcome.stoppedEarly ? "pause.circle.fill" : "checkmark.circle.fill"
-            )
-            .font(.headline)
-            .foregroundStyle(outcome.stoppedEarly ? .orange : .green)
-
-            Text(
-                String(
-                    format: String(localized: "Succeeded %lld / %lld items"),
-                    outcome.completedCount,
-                    outcome.totalCount
-                )
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .monospacedDigit()
-
-            if !outcome.createdFolderTitles.isEmpty {
-                Text(
-                    String(
-                        format: String(localized: "Created folders: %@"),
-                        outcome.createdFolderTitles.joined(separator: " / ")
-                    )
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 12) {
-                Button("Done") {
-                    dismiss()
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button("Run Another Rule") {
-                    organizer.resetExecutionState()
-                    organizer.triggerScan(forceReload: true)
-                }
-                .buttonStyle(.bordered)
-            }
-            .padding(.top, 4)
-        }
-        .listRowBackground(AppFill.card)
-    }
-
-    @ViewBuilder
-    private func failedExecutionContent(
-        message: String,
-        completedCount: Int,
-        totalCount: Int
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Operation Failed", systemImage: "exclamationmark.triangle.fill")
-                .font(.headline)
-                .foregroundStyle(.red)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if completedCount > 0 {
-                Text(
-                    String(
-                        format: String(localized: "Completed %lld / %lld before error"),
-                        completedCount,
-                        totalCount
-                    )
-                )
-                .font(.caption)
-                .foregroundStyle(.orange)
-                .monospacedDigit()
-            }
-            Button("Reset") {
-                organizer.resetExecutionState()
-                organizer.triggerScan(forceReload: true)
-            }
-            .buttonStyle(.bordered)
-        }
-        .listRowBackground(AppFill.card)
-    }
-
-    private var primaryActionButtonTitle: String {
-        let count = organizer.effectiveExecutionCount
-        switch organizer.action {
-        case .moveToFolder:
-            return String(format: String(localized: "Move %lld Items"), count)
-        case .copyToFolder:
-            return String(format: String(localized: "Copy %lld Items"), count)
-        case .removeFromCurrent:
-            return String(format: String(localized: "Remove %lld Items"), count)
-        case .addToWatchLater:
-            return String(format: String(localized: "Add %lld Items to Watch Later"), count)
-        }
-    }
-
-    // MARK: - Rule Sync Helpers
-
-    private func syncSliceRule() {
-        switch sliceMode {
-        case .first:
-            let value = max(1, Int(sliceCountText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 100)
-            organizer.rule.slice = .first(value)
-        case .last:
-            let value = max(1, Int(sliceCountText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 100)
-            organizer.rule.slice = .last(value)
-        case .range:
-            let start = max(1, Int(rangeStartText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1)
-            let end = max(1, Int(rangeEndText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? start)
-            organizer.rule.slice = .range(start: start, end: end)
-        case .all:
-            organizer.rule.slice = .all
-        }
-    }
-
-    private func syncDurationFilter() {
-        switch durationMode {
-        case .any:
-            organizer.rule.duration = .any
-        case .underFiveMinutes:
-            organizer.rule.duration = .underFiveMinutes
-        case .fiveToThirtyMinutes:
-            organizer.rule.duration = .fiveToThirtyMinutes
-        case .overThirtyMinutes:
-            organizer.rule.duration = .overThirtyMinutes
-        case .custom:
-            let minVal = Int(customMinMinutesText.trimmingCharacters(in: .whitespacesAndNewlines))
-            let maxVal = Int(customMaxMinutesText.trimmingCharacters(in: .whitespacesAndNewlines))
-            organizer.rule.duration = .custom(minMinutes: minVal, maxMinutes: maxVal)
+        if volume.droppedOverflowCount > 0 {
+            label(plan, String(format: String(localized: "%lld overflow items skipped (folder 1,000-item limit)"),
+                               volume.droppedOverflowCount), .footnote, .systemOrange)
         }
     }
 }
 
-// MARK: - Detailed Preview & Manual Fine-Tune Sheet
+private extension UITextField {
+    var number: Int? { Int((text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) }
+}
 
-private struct FavoriteSmartBatchPreviewSheet: View {
-    let organizer: FavoriteBatchOrganizerViewModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            previewContent
-                .navigationTitle("Preview Matches")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { previewToolbar }
-        }
-        .accentContentBoundary()
-        .appAdaptiveSheet(padSizing: .form)
-    }
-
-    @ViewBuilder
-    private var previewContent: some View {
-        switch organizer.scanState {
+private extension FavoriteBatchOrganizerViewModel.ScanState {
+    var status: (text: String, action: String?)? {
+        switch self {
         case .idle, .scanningFast:
-            ProgressView("Loading video details…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            return (String(localized: "Fast-scanning folder ID snapshot…"), nil)
+        case let .scanningDeep(page, scanned):
+            let progress = String(format: String(localized: "Scanning page %lld…"), page)
+            let count = String(format: String(localized: "%lld items scanned"), scanned)
+            return ("\(progress)\n\(count)", String(localized: "Cancel"))
+        case .cancelled: return (String(localized: "Scan Cancelled"), String(localized: "Rescan"))
+        case let .failed(message): return (String(localized: "Scan Failed") + "\n" + message, String(localized: "Retry"))
+        case .ready: return nil
+        }
+    }
+}
 
-        case .scanningDeep(let page, let scanned):
-            VStack(spacing: 14) {
-                ProgressView()
-                Text(String(format: String(localized: "Scanning page %lld…"), page))
-                    .font(.headline)
-                Text(String(format: String(localized: "%lld items scanned"), scanned))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                Button("Cancel", role: .destructive) {
-                    organizer.cancelScan()
-                }
-                .buttonStyle(.bordered)
-            }
-            .padding()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+private extension FavoriteSmartBatchController {
+    func render() {
+        let running = organizer.isExecuting
+        navigationController?.isModalInPresentation = running
+        navigationItem.leftBarButtonItem?.isEnabled = !running
+        rescan.isEnabled = !running
+        if organizer.isScanning {
+            spinner.startAnimating()
+            navigationItem.rightBarButtonItem = loadingItem
+        } else {
+            spinner.stopAnimating()
+            navigationItem.rightBarButtonItem = rescan
+        }
+        for group in [rules, filters, summary, actions, destination] {
+            group.isUserInteractionEnabled = !running
+            group.alpha = running ? 0.55 : 1
+        }
+        if !running {
+            updateFilterTitle()
+            renderSummary()
+            renderDestination(organizer.volumePlan)
+        }
+        renderExecution()
+    }
 
-        case .cancelled:
-            ContentUnavailableView {
-                Label("Scan Cancelled", systemImage: "stop.circle")
-            } actions: {
-                Button("Rescan") {
-                    Task { await organizer.enableDetailedPreviewAndScan() }
-                }
-                .buttonStyle(.borderedProminent)
-            }
-
-        case .failed(let message):
-            ContentUnavailableView {
-                Label("Scan Failed", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message)
-            } actions: {
-                Button("Retry") {
-                    organizer.triggerScan(forceReload: true)
-                }
-                .buttonStyle(.borderedProminent)
-            }
-
-        case .ready:
-            let items = organizer.summary.matchedCandidates
-            if items.isEmpty {
-                ContentUnavailableView("No Matching Videos", systemImage: "line.3.horizontal.decrease.circle")
-            } else {
-                List(items) { candidate in
-                    previewRow(candidate)
+    func renderSummary() {
+        summary.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        label(summary, String(localized: "Match Summary"), .headline, .label)
+        if let status = organizer.scanState.status {
+            label(summary, status.text, .body, .label)
+            if let action = status.action {
+                let scanning = organizer.isScanning
+                button(summary, action, scanning ? "stop.circle" : "arrow.clockwise", destructive: scanning) { controller, _ in
+                    if scanning { controller.organizer.cancelScan() }
+                    else { controller.commitKeyword(forceReload: true) }
                 }
             }
+            return
+        }
+        guard case let .ready(fast, scanned) = organizer.scanState else { return }
+        let matches = organizer.summary
+        label(summary, String(format: String(localized: "%lld ready to process"), matches.executableCandidates.count), .body, .label)
+        label(summary, fast ? String(localized: "Fast ID Channel") : String(localized: "Full Scan"))
+        label(summary, String(format: String(localized: "Scanned %lld / Matched %lld / Excluded %lld"),
+                              scanned, matches.matchedCandidates.count, matches.excludedCount))
+        if matches.skippedUnavailableCount > 0 {
+            label(summary, String(format: String(localized: "Skipping %lld unavailable or non-video items"),
+                                  matches.skippedUnavailableCount), .footnote, .systemOrange)
+        }
+        if matches.truncatedWatchLaterCount > 0 {
+            label(summary, String(format: String(localized: "Watch Later supports up to 100 items (%lld truncated)"),
+                                  matches.truncatedWatchLaterCount), .footnote, .systemOrange)
+        }
+        button(summary, String(localized: "Preview & Fine-Tune Matches"), "checklist", enabled: inputsCommitted) { controller, _ in
+            let model = controller.organizer
+            guard controller.inputsCommitted, model.isScanReady, !model.isExecuting else { return }
+            controller.view.endEditing(true)
+            model.wantsDetailedPreview = true
+            model.triggerScan()
+            controller.presentFolderSheet(FavoriteSmartBatchPreviewController(organizer: model))
         }
     }
 
-    private func previewRow(_ candidate: FavoriteBatchCandidate) -> some View {
-        let isIncluded = !organizer.excludedResourceKeys.contains(candidate.resourceKey)
-        return Button {
-            UISelectionFeedbackGenerator().selectionChanged()
-            organizer.toggleExclusion(for: candidate.resourceKey)
-        } label: {
-            previewRowContent(candidate, isIncluded: isIncluded)
+    func renderExecution() {
+        execution.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        switch organizer.executionPhase {
+        case .idle:
+            let action = organizer.action
+            let n = organizer.effectiveExecutionCount
+            let format = switch action {
+            case .moveToFolder: String(localized: "Move %lld Items")
+            case .copyToFolder: String(localized: "Copy %lld Items")
+            case .removeFromCurrent: String(localized: "Remove %lld Items")
+            case .addToWatchLater: String(localized: "Add %lld Items to Watch Later")
+            }
+            button(execution, String(format: format, n), action.systemImage, destructive: action.requiresConfirmation,
+                   enabled: inputsCommitted && organizer.canStartExecution, primary: true) { controller, sender in
+                guard controller.organizer.action == action, controller.organizer.effectiveExecutionCount == n else { return }
+                controller.requestExecution(sender)
+            }
+            execution.arrangedSubviews.last?.accessibilityIdentifier = "favoriteBatch.execute"
+        case .starting:
+            let progress = UIActivityIndicatorView(style: .medium)
+            progress.startAnimating()
+            execution.addArrangedSubview(progress)
+        case let .running(done, total, target, batches, batchCount, stopping):
+            let progress = UIProgressView(progressViewStyle: .default)
+            progress.progress = Float(done) / Float(max(1, total))
+            execution.addArrangedSubview(progress)
+            label(execution, String(format: String(localized: "Processed %lld / %lld"), done, total), .headline, .label)
+            label(execution, String(format: String(localized: "Batch %lld / %lld"), batches, batchCount))
+            if let target { label(execution, String(format: String(localized: "Target: %@"), target)) }
+            button(execution, stopping ? String(localized: "Stopping after current batch…") : String(localized: "Stop Remaining Batches"),
+                   "stop.circle", destructive: true, enabled: !stopping) { controller, _ in controller.organizer.stopAfterCurrentBatch() }
+        case let .finished(outcome):
+            label(execution, outcome.stoppedEarly ? String(localized: "Batch Stopped Early") : String(localized: "Batch Completed"),
+                  .headline, .label)
+            label(execution, String(format: String(localized: "Succeeded %lld / %lld items"), outcome.completedCount, outcome.totalCount))
+            if !outcome.createdFolderTitles.isEmpty {
+                label(execution, String(format: String(localized: "Created folders: %@"), outcome.createdFolderTitles.joined(separator: " / ")))
+            }
+            button(execution, String(localized: "Done"), "checkmark", primary: true) { controller, _ in controller.close() }
+            button(execution, String(localized: "Run Another Rule"), "arrow.clockwise") { controller, _ in controller.restart() }
+        case let .failed(message, done, total):
+            label(execution, String(localized: "Operation Failed"), .headline, .systemRed)
+            label(execution, message, .body, .label)
+            label(execution, String(format: String(localized: "Completed %lld / %lld before error"), done, total))
+            button(execution, String(localized: "Reset"), "arrow.clockwise") { controller, _ in controller.restart() }
         }
-        .buttonStyle(.plain)
-        .listRowBackground(AppFill.card)
     }
 
-    private func previewRowContent(_ candidate: FavoriteBatchCandidate, isIncluded: Bool) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: isIncluded ? "checkmark.circle.fill" : "circle")
-                .font(.title3)
-                .foregroundStyle(isIncluded ? Color.biliAccent : Color.secondary)
-
-            if let cover = candidate.cover, !cover.isEmpty {
-                VideoCoverImage(sources: VideoCoverSources(widescreen: cover), width: 92)
-                    .opacity(candidate.isKnownUnavailable ? 0.55 : 1.0)
-                    .videoCoverFrame(cornerRadius: AppRadius.thumbnail)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: candidate.title ?? candidate.bvid ?? "av\(candidate.aid)")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .opacity(isIncluded ? 1.0 : 0.55)
-
-                previewRowMeta(candidate)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .contentShape(Rectangle())
+    func restart() {
+        organizer.resetExecutionState()
+        commitKeyword(forceReload: true)
+        loadFolders()
     }
 
-    private func previewRowMeta(_ candidate: FavoriteBatchCandidate) -> some View {
-        HStack(spacing: 6) {
-            if let upper = candidate.upperName, !upper.isEmpty {
-                Text(upper)
-                    .lineLimit(1)
-            }
-            if let duration = candidate.duration, duration > 0 {
-                Text(verbatim: "/")
-                Text(FormatUtils.duration(duration))
-                    .monospacedDigit()
-            }
-            if candidate.isKnownUnavailable {
-                Text("Unavailable")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.orange)
-            }
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+    func requestExecution(_ sender: UIButton) {
+        guard inputsCommitted, organizer.canStartExecution else { return }
+        view.endEditing(true)
+        guard organizer.action.requiresConfirmation else { execute(); return }
+        let aids = organizer.summary.executableCandidates.map(\.aid)
+        let alert = UIAlertController(title: String(format: String(localized: "Remove %lld videos from this folder?"), aids.count),
+                                      message: nil, preferredStyle: .actionSheet)
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: String(localized: "Remove from Folder"), style: .destructive) { [weak self] _ in
+            guard let self, organizer.action == .removeFromCurrent, organizer.summary.executableCandidates.map(\.aid) == aids else { return }
+            execute()
+        })
+        alert.popoverPresentationController?.sourceView = execution
+        alert.popoverPresentationController?.sourceRect = sender.convert(sender.bounds, to: execution)
+        present(alert, animated: true)
     }
 
-    @ToolbarContentBuilder
-    private var previewToolbar: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            if !organizer.excludedResourceKeys.isEmpty {
-                Button("Restore All") {
-                    organizer.clearExclusions()
+    func execute() {
+        guard !closed, inputsCommitted, organizer.canStartExecution else { return }
+        keywordTask?.cancel()
+        organizer.startExecution()
+        render()
+    }
+}
+
+@MainActor
+final class FavoriteSmartBatchPreviewController: UITableViewController {
+    private let organizer: FavoriteBatchOrganizerViewModel
+    private var items: [FavoriteBatchCandidate] = []
+    private let restore = UIBarButtonItem()
+
+    init(organizer: FavoriteBatchOrganizerViewModel) {
+        self.organizer = organizer
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = String(localized: "Preview Matches")
+        navigationItem.largeTitleDisplayMode = .never
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+            self?.dismiss(animated: true)
+        })
+        restore.primaryAction = UIAction(title: String(localized: "Restore All")) { [weak self] _ in
+            guard let self, organizer.isCurrentAccount else { return }
+            organizer.clearExclusions()
+            updateSelection()
+        }
+        tableView.register(FavoriteBatchPreviewCell.self, forCellReuseIdentifier: "match")
+        tableView.estimatedRowHeight = 80
+        observeScan()
+    }
+
+    private func observeScan() {
+        let state = withObservationTracking {
+            organizer.scanState
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeScan() }
+        }
+        items = organizer.summary.matchedCandidates
+        if let status = state.status {
+            var config = organizer.isScanning ? UIContentUnavailableConfiguration.loading() : .empty()
+            config.text = status.text
+            if let action = status.action {
+                let scanning = organizer.isScanning
+                config.button = .tinted()
+                config.button.title = action
+                config.buttonProperties.primaryAction = UIAction { [weak self] _ in
+                    guard let self, !organizer.isScanReady, scanning == organizer.isScanning else { return }
+                    if scanning { organizer.cancelScan() }
+                    else { organizer.triggerScan(forceReload: true) }
                 }
             }
+            contentUnavailableConfiguration = config
+        } else if items.isEmpty {
+            var config = UIContentUnavailableConfiguration.empty()
+            config.image = UIImage(systemName: "line.3.horizontal.decrease.circle")
+            config.text = String(localized: "No Matching Videos")
+            contentUnavailableConfiguration = config
+        } else {
+            contentUnavailableConfiguration = nil
         }
-        ToolbarItem(placement: .confirmationAction) {
-            Button("Done") { dismiss() }
-                .fontWeight(.semibold)
+        tableView.reloadData()
+        updateSelection()
+    }
+
+    private func updateSelection() {
+        navigationItem.leftBarButtonItem = organizer.excludedResourceKeys.isEmpty ? nil : restore
+        for path in tableView.indexPathsForVisibleRows ?? [] where items.indices.contains(path.row) {
+            let cell = tableView.cellForRow(at: path) as? FavoriteBatchPreviewCell
+            cell?.setIncluded(!organizer.excludedResourceKeys.contains(items[path.row].resourceKey))
         }
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "match", for: indexPath) as! FavoriteBatchPreviewCell
+        let item = items[indexPath.row]
+        cell.configure(item, included: !organizer.excludedResourceKeys.contains(item.resourceKey))
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard organizer.isCurrentAccount, organizer.isScanReady, !organizer.isExecuting, items.indices.contains(indexPath.row) else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        organizer.toggleExclusion(for: items[indexPath.row].resourceKey)
+        updateSelection()
+    }
+}
+
+private final class FavoriteBatchPreviewCell: UITableViewCell {
+    private let check = UIImageView()
+    private let cover = UIKitCoverBoxView()
+    private let name = UILabel()
+    private let meta = UILabel()
+    private let size = CGSize(width: 92, height: 52)
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        check.contentMode = .scaleAspectFit
+        cover.layer.cornerRadius = 6
+        cover.clipsToBounds = true
+        name.font = .preferredFont(forTextStyle: .subheadline)
+        name.adjustsFontForContentSizeCategory = true
+        name.numberOfLines = 2
+        meta.font = .preferredFont(forTextStyle: .caption1)
+        meta.adjustsFontForContentSizeCategory = true
+        meta.numberOfLines = 0
+        let text = UIStackView(arrangedSubviews: [name, meta])
+        text.axis = .vertical
+        text.spacing = 4
+        let row = UIStackView(arrangedSubviews: [check, cover, text])
+        row.alignment = .center
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(row)
+        let margins = contentView.layoutMarginsGuide
+        let width = cover.widthAnchor.constraint(equalToConstant: size.width)
+        width.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            check.widthAnchor.constraint(equalToConstant: 22), width, cover.heightAnchor.constraint(equalToConstant: size.height),
+            row.leadingAnchor.constraint(equalTo: margins.leadingAnchor), row.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+            row.topAnchor.constraint(equalTo: margins.topAnchor), row.bottomAnchor.constraint(equalTo: margins.bottomAnchor),
+        ])
+        isAccessibilityElement = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        cover.resetCover()
+    }
+
+    func configure(_ item: FavoriteBatchCandidate, included: Bool) {
+        name.text = item.title ?? item.bvid ?? "av\(item.aid)"
+        var details: [String] = []
+        if let upper = item.upperName, !upper.isEmpty { details.append(upper) }
+        if let duration = item.duration, duration > 0 { details.append(FormatUtils.duration(duration)) }
+        if item.isKnownUnavailable { details.append(String(localized: "Unavailable")) }
+        meta.text = details.joined(separator: " / ")
+        meta.textColor = item.isKnownUnavailable ? .systemOrange : .secondaryLabel
+        meta.isHidden = details.isEmpty
+        accessibilityLabel = ([name.text ?? ""] + details).joined(separator: ", ")
+        if let url = item.cover, !url.isEmpty {
+            cover.isHidden = false
+            cover.alpha = item.isKnownUnavailable ? 0.55 : 1
+            cover.setCover(request: UIKitCoverPipeline.request(
+                urlString: url.httpsURL, drawnBox: size, requestsServerCrop: true,
+                scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)
+            ))
+        } else {
+            cover.resetCover()
+            cover.isHidden = true
+        }
+        setIncluded(included)
+    }
+
+    func setIncluded(_ included: Bool) {
+        check.image = UIImage(systemName: included ? "checkmark.circle.fill" : "circle")
+        check.tintColor = included ? .biliAccent : .secondaryLabel
+        name.textColor = included ? .label : .secondaryLabel
+        accessibilityTraits = included ? [.button, .selected] : .button
     }
 }

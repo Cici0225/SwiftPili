@@ -2,7 +2,6 @@ import AVFoundation
 import Foundation
 import QuartzCore
 import SwiftData
-import SwiftUI
 import UIKit
 
 extension PlayerViewModel {
@@ -467,88 +466,6 @@ extension PlayerViewModel {
     }
 }
 
-struct OfflineDanmakuOverlay: View {
-    let player: PlayerViewModel
-    let folderURL: URL
-    let cid: Int
-
-    var body: some View {
-        GeometryReader { proxy in
-            let picture = PlayerDanmakuPicture.rect(
-                in: proxy.size,
-                scaleMode: player.scaleMode,
-                resolution: player.videoResolution,
-                isPortraitContent: player.isPortraitContent,
-                portraitHint: nil
-            )
-            OfflineDanmakuCanvasView(
-                aid: player.currentAid ?? 0,
-                cid: cid,
-                folderURL: folderURL,
-                scaleMode: player.scaleMode,
-                picture: picture,
-                isFullscreen: player.isFullscreen,
-                mediaTime: player.mediaTime,
-                duration: player.duration,
-                playbackRate: player.playbackRate,
-                isPlaying: player.isPlaying,
-                isBuffering: player.isBuffering,
-                isSeekInFlight: player.isSeekInFlight,
-                playbackEnded: player.playbackEnded
-            )
-            .frame(width: proxy.size.width, height: proxy.size.height)
-            .allowsHitTesting(false)
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-private struct OfflineDanmakuCanvasView: UIViewRepresentable {
-    let aid: Int
-    let cid: Int
-    let folderURL: URL
-    let scaleMode: VideoScaleMode
-    let picture: CGRect
-    let isFullscreen: Bool
-    let mediaTime: TimeInterval
-    let duration: TimeInterval
-    let playbackRate: Float
-    let isPlaying: Bool
-    let isBuffering: Bool
-    let isSeekInFlight: Bool
-    let playbackEnded: Bool
-
-    func makeUIView(context _: Context) -> OfflineDanmakuHostView {
-        let view = OfflineDanmakuHostView()
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ uiView: OfflineDanmakuHostView, context _: Context) {
-        uiView.configure(
-            aid: aid,
-            cid: cid,
-            folderURL: folderURL,
-            scaleMode: scaleMode,
-            picture: picture,
-            isFullscreen: isFullscreen
-        )
-        uiView.syncPlayback(
-            mediaTime: mediaTime,
-            duration: duration,
-            rate: playbackRate,
-            isPlaying: isPlaying,
-            isBuffering: isBuffering,
-            isSeekInFlight: isSeekInFlight,
-            playbackEnded: playbackEnded
-        )
-    }
-
-    static func dismantleUIView(_ uiView: OfflineDanmakuHostView, coordinator _: ()) {
-        uiView.teardown()
-    }
-}
-
 private final class OfflineDanmakuPreferenceObserver: @unchecked Sendable {
     private let lock = NSLock()
     private let center: NotificationCenter
@@ -596,7 +513,7 @@ private final class OfflineDanmakuPreferenceObserver: @unchecked Sendable {
 }
 
 @MainActor
-private final class OfflineDanmakuHostView: UIView {
+final class OfflineDanmakuHostView: UIView {
     private struct SyncSnapshot: Equatable {
         let bounds: CGRect
         let picture: CGRect?
@@ -605,7 +522,7 @@ private final class OfflineDanmakuHostView: UIView {
         let preferences: DanmakuRenderPreferences
     }
 
-    private struct PlaybackSnapshot {
+    struct PlaybackSnapshot {
         var mediaTime: TimeInterval = 0
         var duration: TimeInterval = 0
         var rate: Float = 1
@@ -621,7 +538,9 @@ private final class OfflineDanmakuHostView: UIView {
     private var activeCid: Int?
     private var activeFolderURL: URL?
     private var scaleMode: VideoScaleMode = .fit
-    private var picture: CGRect?
+    private var resolution = ""
+    private var isPortraitContent = false
+    private(set) var picture: CGRect = .zero
     private var presentation: DanmakuPresentation = .inline
     private var appliedPreferences = DanmakuRenderPreferences.load()
     private var lastSync: SyncSnapshot?
@@ -680,7 +599,8 @@ private final class OfflineDanmakuHostView: UIView {
         cid: Int,
         folderURL: URL,
         scaleMode: VideoScaleMode,
-        picture: CGRect?,
+        resolution: String,
+        isPortraitContent: Bool,
         isFullscreen: Bool
     ) {
         activeAid = aid
@@ -696,34 +616,20 @@ private final class OfflineDanmakuHostView: UIView {
             admittedIDs.removeAll()
             timing = nil
             realignPending = true
+            lastSync = nil
             controller.teardown()
         }
         self.scaleMode = scaleMode
-        self.picture = picture
+        self.resolution = resolution
+        self.isPortraitContent = isPortraitContent
         self.presentation = nextPresentation
         syncBounds()
     }
 
-    func syncPlayback(
-        mediaTime: TimeInterval,
-        duration: TimeInterval,
-        rate: Float,
-        isPlaying: Bool,
-        isBuffering: Bool,
-        isSeekInFlight: Bool,
-        playbackEnded: Bool
-    ) {
-        let normalizedTime = mediaTime.isFinite ? max(0, mediaTime) : 0
-        let normalizedDuration = duration.isFinite ? max(0, duration) : 0
-        playback = PlaybackSnapshot(
-            mediaTime: normalizedTime,
-            duration: normalizedDuration,
-            rate: rate,
-            isPlaying: isPlaying,
-            isBuffering: isBuffering,
-            isSeekInFlight: isSeekInFlight,
-            playbackEnded: playbackEnded
-        )
+    func syncPlayback(_ snapshot: PlaybackSnapshot) {
+        playback = snapshot
+        playback.mediaTime = snapshot.mediaTime.isFinite ? max(0, snapshot.mediaTime) : 0
+        playback.duration = snapshot.duration.isFinite ? max(0, snapshot.duration) : 0
         pumpClock()
     }
 
@@ -745,6 +651,9 @@ private final class OfflineDanmakuHostView: UIView {
     }
 
     private func syncBounds() {
+        picture = PlayerDanmakuPicture.rect(
+            in: bounds.size, scaleMode: scaleMode, resolution: resolution, isPortraitContent: isPortraitContent
+        )
         let preferences = DanmakuRenderPreferences.load()
         let snapshot = SyncSnapshot(
             bounds: bounds,

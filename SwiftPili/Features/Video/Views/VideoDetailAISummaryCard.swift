@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import SwiftUI
 import UIKit
 
 // MARK: - AI Conclusion Response Model
@@ -325,12 +324,20 @@ final class VideoAISummaryStore {
     @ObservationIgnored private var lruOrder: [String] = []
     @ObservationIgnored private var inFlightTasks: [String: Task<VideoConclusionFetchResult, Never>] = [:]
     @ObservationIgnored private let fetcher: Fetcher
+    @ObservationIgnored private let identity: @MainActor () -> UInt64
+    @ObservationIgnored private var account: UInt64
 
-    init(
+    convenience init(
         fetcher: @escaping Fetcher = { bvid, cid, upMid in
             await VideoAPI.fetchConclusion(bvid: bvid, cid: cid, upMid: upMid)
         }
     ) {
+        self.init(identity: { AccountManager.shared.identityRevision }, fetcher: fetcher)
+    }
+
+    init(identity: @escaping @MainActor () -> UInt64, fetcher: @escaping Fetcher) {
+        self.identity = identity
+        account = identity()
         self.fetcher = fetcher
     }
 
@@ -339,29 +346,30 @@ final class VideoAISummaryStore {
     }
 
     var cachedCount: Int {
-        cache.count
+        identity() == account ? cache.count : 0
     }
 
     func summary(bvid: String, cid: Int) -> VideoConclusionResponse.ModelResult? {
         _ = revision
-        guard !bvid.isEmpty, cid > 0 else { return nil }
+        guard identity() == account, !bvid.isEmpty, cid > 0 else { return nil }
         return cache[Self.cacheKey(bvid: bvid, cid: cid)]?.result
     }
 
     func isLoading(bvid: String, cid: Int) -> Bool {
         _ = revision
-        guard !bvid.isEmpty, cid > 0 else { return false }
+        guard identity() == account, !bvid.isEmpty, cid > 0 else { return false }
         return inFlightTasks[Self.cacheKey(bvid: bvid, cid: cid)] != nil
     }
 
     func isExplicitlyUnavailable(bvid: String, cid: Int) -> Bool {
         _ = revision
-        guard !bvid.isEmpty, cid > 0 else { return false }
+        guard identity() == account, !bvid.isEmpty, cid > 0 else { return false }
         return cache[Self.cacheKey(bvid: bvid, cid: cid)] == .unavailable
     }
 
     func record(_ result: VideoConclusionResponse.ModelResult?, bvid: String, cid: Int) {
         guard !bvid.isEmpty, cid > 0 else { return }
+        if identity() != account { clear() }
         let key = Self.cacheKey(bvid: bvid, cid: cid)
         let wrapped: CachedValue = result.map { .available($0) } ?? .unavailable
         storeValue(wrapped, for: key)
@@ -369,7 +377,9 @@ final class VideoAISummaryStore {
 
     @discardableResult
     func load(bvid: String, cid: Int, upMid: Int) async -> VideoConclusionResponse.ModelResult? {
-        guard !bvid.isEmpty, cid > 0, upMid > 0 else { return nil }
+        guard !Task.isCancelled, !bvid.isEmpty, cid > 0, upMid > 0 else { return nil }
+        if identity() != account { clear() }
+        let expectedAccount = account
         let key = Self.cacheKey(bvid: bvid, cid: cid)
 
         if let cached = cache[key] {
@@ -378,21 +388,23 @@ final class VideoAISummaryStore {
         }
 
         if let existingTask = inFlightTasks[key] {
-            return await existingTask.value.modelResult
+            let result = await existingTask.value.modelResult
+            guard !existingTask.isCancelled, !Task.isCancelled, identity() == expectedAccount else { return nil }
+            return result
         }
 
         let fetch = fetcher
         let task = Task<VideoConclusionFetchResult, Never> {
-            await fetch(bvid, cid, upMid)
+            guard !Task.isCancelled, identity() == expectedAccount else { return .transientFailure }
+            return await fetch(bvid, cid, upMid)
         }
         inFlightTasks[key] = task
         revision &+= 1
 
         let outcome = await task.value
-        if inFlightTasks[key] == task {
-            inFlightTasks.removeValue(forKey: key)
-        }
-        guard !task.isCancelled else {
+        guard inFlightTasks[key] == task else { return nil }
+        inFlightTasks.removeValue(forKey: key)
+        guard !task.isCancelled, identity() == expectedAccount else {
             revision &+= 1
             return nil
         }
@@ -416,6 +428,7 @@ final class VideoAISummaryStore {
     }
 
     func clear() {
+        account = identity()
         for task in inFlightTasks.values {
             task.cancel()
         }
@@ -443,351 +456,10 @@ final class VideoAISummaryStore {
     }
 }
 
-// MARK: - Compact AI Summary Capsule Entry
-
-struct VideoDetailAISummaryCard: View {
-    let info: VideoInfo
-    let cid: Int
-    var horizontalInset: CGFloat = 0
-    var onAfterSeek: (@MainActor () -> Void)? = nil
-
-    @AppStorage("player.aiVideoSummaryEnabled") private var aiVideoSummaryEnabled = true
-    @AppMotion private var motion
-    @State private var showSummarySheet = false
-
-    private var store: VideoAISummaryStore { VideoAISummaryStore.shared }
-    private var cacheID: String { VideoAISummaryStore.cacheKey(bvid: info.bvid, cid: cid) }
-    private var taskID: String { aiVideoSummaryEnabled ? cacheID : "disabled" }
-
-    var body: some View {
-        let result = aiVideoSummaryEnabled ? store.summary(bvid: info.bvid, cid: cid) : nil
-        Group {
-            if let result {
-                capsuleEntry(result)
-                    .padding(.horizontal, horizontalInset)
-                    .transition(motion.transition(normal: .opacity))
-            }
-        }
-        .animation(motion.feedbackAnimation(normal: .easeOut(duration: 0.2)), value: result != nil)
-        .task(id: taskID) {
-            guard aiVideoSummaryEnabled else { return }
-            _ = await store.load(bvid: info.bvid, cid: cid, upMid: info.owner.mid)
-        }
-        .sheet(isPresented: $showSummarySheet) {
-            VideoAISummarySheetView(
-                info: info,
-                initialCid: cid,
-                onAfterSeek: {
-                    showSummarySheet = false
-                    onAfterSeek?()
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            .appStandardSheetSurface()
-        }
-    }
-
-    private func capsuleEntry(_ result: VideoConclusionResponse.ModelResult) -> some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            showSummarySheet = true
-        } label: {
-            capsuleLabel(sectionCount: result.outline.count)
-        }
-        .buttonStyle(.appControl)
-        .accessibilityLabel(Text("AI Summary"))
-        .accessibilityIdentifier("video.detail.aiSummaryCapsule")
-    }
-
-    private func capsuleLabel(sectionCount: Int) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "sparkles")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.biliAccent)
-            Text("AI Summary")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.biliAccent)
-            if sectionCount > 0 {
-                Text("\(sectionCount) sections")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.horizontal, 11)
-        .frame(height: 30)
-        .background(Color.biliAccent.opacity(0.1), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.biliAccent.opacity(0.22), lineWidth: 0.75))
-        .contentShape(Capsule())
-    }
-}
-
-// MARK: - AI Summary Detail Sheet
-
-struct VideoAISummarySheetView: View {
-    let info: VideoInfo
-    let initialCid: Int
-    let onAfterSeek: @MainActor () -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var selectedCid: Int
-
-    private var store: VideoAISummaryStore { VideoAISummaryStore.shared }
-    private var player: PlayerViewModel { PlayerViewModel.shared }
-
-    init(
-        info: VideoInfo,
-        initialCid: Int,
-        onAfterSeek: @escaping @MainActor () -> Void
-    ) {
-        self.info = info
-        self.initialCid = initialCid
-        self.onAfterSeek = onAfterSeek
-        _selectedCid = State(initialValue: initialCid)
-    }
-
-    private var activeSummary: VideoConclusionResponse.ModelResult? {
-        store.summary(bvid: info.bvid, cid: selectedCid)
-    }
-
-    private var isSyncingWithCurrentPlayback: Bool {
-        player.mode == .vod
-            && player.currentAid == info.aid
-            && player.currentCid == selectedCid
-            && player.currentURL != nil
-    }
-
-    var body: some View {
-        NavigationStack {
-            sheetContent
-                .navigationTitle("AI Summary")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { dismiss() }
-                    }
-                }
-        }
-        .onChange(of: info.aid) { _, _ in
-            selectedCid = initialCid
-        }
-        .onChange(of: initialCid) { _, newCid in
-            selectedCid = newCid
-        }
-        .task(id: "\(info.bvid)-\(selectedCid)") {
-            _ = await store.load(bvid: info.bvid, cid: selectedCid, upMid: info.owner.mid)
-        }
-    }
-
-    private var sheetContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let pages = info.pages, pages.count > 1 {
-                    partsSwitcherSection(pages: pages)
-                }
-                summaryBodySection
-            }
-            .padding(.vertical, 14)
-        }
-    }
-
-    @ViewBuilder
-    private var summaryBodySection: some View {
-        if let result = activeSummary {
-            VStack(alignment: .leading, spacing: 16) {
-                if !result.trimmedSummary.isEmpty {
-                    summaryCard(result.trimmedSummary)
-                }
-                if !result.outline.isEmpty {
-                    outlineSection(result: result)
-                }
-            }
-            .padding(.horizontal, 16)
-        } else if store.isLoading(bvid: info.bvid, cid: selectedCid) {
-            HStack(spacing: 10) {
-                ProgressView()
-                Text("Loading…")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 36)
-        } else {
-            ContentUnavailableView(
-                "AI Summary",
-                systemImage: "sparkles"
-            )
-            .padding(.vertical, 24)
-        }
-    }
-
-    private func partsSwitcherSection(pages: [VideoInfo.VideoPage]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DetailSectionHeader("Parts", count: pages.count)
-                .padding(.horizontal, 16)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(pages, id: \.cid) { page in
-                        partChip(page)
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-        }
-    }
-
-    private func partChip(_ page: VideoInfo.VideoPage) -> some View {
-        let isSelected = page.cid == selectedCid
-        let labelText = page.part.isEmpty ? "P\(page.page)" : "P\(page.page) \(page.part)"
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            selectedCid = page.cid
-        } label: {
-            Text(verbatim: labelText)
-                .font(.caption.weight(isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? Color.biliAccent : .primary)
-                .lineLimit(1)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(isSelected ? Color.biliAccent.opacity(0.14) : AppFill.inset, in: Capsule())
-                .overlay(
-                    Capsule().strokeBorder(
-                        isSelected ? Color.biliAccent.opacity(0.45) : Color.clear,
-                        lineWidth: 1
-                    )
-                )
-        }
-        .buttonStyle(.appControl)
-        .frame(maxWidth: 180)
-    }
-
-    private func summaryCard(_ text: String) -> some View {
-        let shape = RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
-        return Text(text)
-            .appFont(.screenSummary)
-            .foregroundStyle(.primary)
-            .multilineTextAlignment(.leading)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(AppFill.inset, in: shape)
-            .overlay(shape.strokeBorder(AppStroke.cardBorder(for: colorScheme), lineWidth: AppStroke.hairlineWidth))
-    }
-
-    private func outlineSection(result: VideoConclusionResponse.ModelResult) -> some View {
-        let activePos = isSyncingWithCurrentPlayback
-            ? result.activeOutlinePosition(at: player.displayTime)
-            : nil
-        return VStack(alignment: .leading, spacing: 10) {
-            DetailSectionHeader("Outline", count: result.outline.count)
-
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(result.outline.enumerated()), id: \.offset) { sectionIdx, section in
-                    let isActiveSection = activePos?.sectionIndex == sectionIdx
-                    let activePartIdx = isActiveSection ? activePos?.partIndex : nil
-                    outlineSectionView(
-                        section,
-                        isActive: isActiveSection,
-                        activePartIndex: activePartIdx
-                    )
-                }
-            }
-        }
-    }
-
-    private func outlineSectionView(
-        _ section: VideoConclusionResponse.ModelResult.OutlineSection,
-        isActive: Bool,
-        activePartIndex: Int?
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
-        return VStack(alignment: .leading, spacing: 8) {
-            outlineHeaderRow(section: section, isActive: isActive)
-            if !section.partOutline.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(section.partOutline.enumerated()), id: \.offset) { partIdx, part in
-                        partOutlineRow(part, isActive: activePartIndex == partIdx)
-                    }
-                }
-                .padding(.leading, 8)
-            }
-        }
-        .padding(12)
-        .background(isActive ? Color.biliAccent.opacity(0.08) : AppFill.inset, in: shape)
-        .overlay(
-            shape.strokeBorder(
-                isActive ? Color.biliAccent.opacity(0.35) : AppStroke.cardBorder(for: colorScheme),
-                lineWidth: isActive ? 1 : AppStroke.hairlineWidth
-            )
-        )
-    }
-
-    private func outlineHeaderRow(
-        section: VideoConclusionResponse.ModelResult.OutlineSection,
-        isActive: Bool
-    ) -> some View {
-        Button {
-            seekToTimestamp(section.timestamp)
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                timestampPill(section.timestamp, prominent: true, isActive: isActive)
-                Text(section.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isActive ? Color.biliAccent : .primary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.appControl)
-    }
-
-    private func partOutlineRow(
-        _ part: VideoConclusionResponse.ModelResult.PartOutline,
-        isActive: Bool
-    ) -> some View {
-        Button {
-            seekToTimestamp(part.timestamp)
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                timestampPill(part.timestamp, prominent: false, isActive: isActive)
-                Text(part.content)
-                    .font(.caption.weight(isActive ? .semibold : .regular))
-                    .foregroundStyle(isActive ? Color.biliAccent : .secondary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.appControl)
-    }
-
-    private func timestampPill(
-        _ timestamp: TimeInterval,
-        prominent: Bool,
-        isActive: Bool
-    ) -> some View {
-        let highlighted = isActive || prominent
-        let textStyle: Color = isActive ? .white : (prominent ? Color.biliAccent : .secondary)
-        let bgStyle: Color = isActive
-            ? Color.biliAccent
-            : (prominent ? Color.biliAccent.opacity(0.12) : AppFill.nested)
-        return Text(verbatim: FormatUtils.duration(Int(max(0, timestamp))))
-            .font(.caption2.monospacedDigit().weight(highlighted ? .semibold : .medium))
-            .foregroundStyle(textStyle)
-            .padding(.horizontal, prominent ? 7 : 6)
-            .padding(.vertical, prominent ? 3 : 2)
-            .background(bgStyle, in: Capsule())
-    }
-
-    private func seekToTimestamp(_ timestamp: TimeInterval) {
+@MainActor
+enum VideoDetailAISummaryPlayback {
+    static func seek(_ timestamp: TimeInterval, info: VideoInfo, selectedCid: Int) -> Bool {
+        let player = PlayerViewModel.shared
         let pages = info.pages ?? []
         let targetPage = pages.first(where: { $0.cid == selectedCid })
         let availableCids = Set(pages.map(\.cid))
@@ -804,33 +476,28 @@ struct VideoAISummarySheetView: View {
             targetPartDuration: targetPartDuration,
             availablePartCids: availableCids
         ) else {
-            return
+            return false
         }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         switch action {
         case .seekCurrent(let resolved):
             player.seek(to: resolved)
-            if !player.isPlaying {
-                player.play()
-            }
-            onAfterSeek()
+            if !player.isPlaying { player.play() }
+            return true
         case .switchPartAndSeek(let targetCid, let resolved):
-            switchPartAndSeek(
-                targetCid: targetCid,
-                targetPage: targetPage,
-                timestamp: resolved
-            )
-            onAfterSeek()
+            return switchPartAndSeek(info: info, targetCid: targetCid, targetPage: targetPage, timestamp: resolved)
         }
     }
 
-    private func switchPartAndSeek(
+    private static func switchPartAndSeek(
+        info: VideoInfo,
         targetCid: Int,
         targetPage: VideoInfo.VideoPage?,
         timestamp: TimeInterval
-    ) {
-        let activePlayer = player
-        let expectedLease = activePlayer.currentOwnerLease
+    ) -> Bool {
+        let activePlayer = PlayerViewModel.shared
+        let account = AccountManager.shared.identityRevision
+        guard let ownerLease = activePlayer.currentOwnerLease else { return false }
+        let previousCid = activePlayer.currentCid
         let targetAid = info.aid
         let targetBvid = info.bvid
         let portraitHint = targetPage?.dimension?.isPortrait ?? info.dimension?.isPortrait
@@ -843,13 +510,12 @@ struct VideoAISummarySheetView: View {
            activePlayer.jumpToDrawerQueueItem(id: queueItem.id) {
             Task { @MainActor in
                 let deadline = ContinuousClock.now + .seconds(10)
-                while ContinuousClock.now < deadline {
-                    if let expectedLease, !activePlayer.isCurrentOwner(expectedLease) {
-                        return
-                    }
-                    if activePlayer.mode != .vod || activePlayer.currentAid != targetAid {
-                        return
-                    }
+                while !Task.isCancelled, ContinuousClock.now < deadline {
+                    guard AccountManager.shared.identityRevision == account,
+                          activePlayer.isCurrentOwner(ownerLease), activePlayer.mode == .vod,
+                          activePlayer.currentAid == targetAid,
+                          activePlayer.playbackQueue?.currentItem?.id == queueItem.id,
+                          activePlayer.currentCid == previousCid || activePlayer.currentCid == targetCid else { return }
                     if activePlayer.currentCid == targetCid,
                        activePlayer.currentURL != nil,
                        activePlayer.error == nil,
@@ -863,11 +529,13 @@ struct VideoAISummarySheetView: View {
                     try? await Task.sleep(for: .milliseconds(80))
                 }
             }
-            return
+            return true
         }
 
-        guard let ownerLease = expectedLease else { return }
         Task { @MainActor in
+            guard AccountManager.shared.identityRevision == account,
+                  activePlayer.isCurrentOwner(ownerLease), activePlayer.mode == .vod,
+                  activePlayer.currentAid == targetAid, activePlayer.currentCid == previousCid else { return }
             await activePlayer.loadVOD(
                 aid: targetAid,
                 cid: targetCid,
@@ -879,5 +547,6 @@ struct VideoAISummarySheetView: View {
                 ownerLease: ownerLease
             )
         }
+        return true
     }
 }

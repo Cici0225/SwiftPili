@@ -52,9 +52,11 @@ enum KeyboardAnimation {
         )
     }
 
+    static var currentDuration: TimeInterval { observedDuration ?? fallbackDuration }
+
     static var current: Animation {
         resolveAnimation(
-            duration: observedDuration ?? fallbackDuration,
+            duration: currentDuration,
             curveRawValue: observedCurveRawValue
         )
     }

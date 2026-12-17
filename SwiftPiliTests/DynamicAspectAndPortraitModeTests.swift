@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 import Testing
+import UIKit
 @testable import SwiftPili
 
 @Suite("Dynamic Aspect Geometry & Portrait Mode", .serialized)
@@ -757,7 +758,7 @@ struct DynamicAspectAndPortraitModeTests {
             #expect(hypot(dx, dy) < cornerRadius)
         }
 
-        let restingCommentBottom = CommentComposerMorphContainer<EmptyView>.resolvedBottomPadding(
+        let restingCommentBottom = CommentComposerDockView.resolvedBottomPadding(
             ignoresContainerBottomSafeArea: true,
             physicalBottomSafeArea: 34,
             keyboardEffectiveBottomInset: 34
@@ -765,19 +766,19 @@ struct DynamicAspectAndPortraitModeTests {
         #expect(restingCommentBottom == 40)
         #expect(
             hypot(
-                cornerRadius - CommentComposerMorphContainer<EmptyView>.bezelAwareHorizontalPadding,
+                cornerRadius - CommentComposerDockView.bezelAwareHorizontalPadding,
                 cornerRadius - restingCommentBottom
             ) < cornerRadius
         )
 
-        let keyboardActiveCommentBottom = CommentComposerMorphContainer<EmptyView>.resolvedBottomPadding(
+        let keyboardActiveCommentBottom = CommentComposerDockView.resolvedBottomPadding(
             ignoresContainerBottomSafeArea: true,
             physicalBottomSafeArea: 34,
             keyboardEffectiveBottomInset: 336
         )
         #expect(keyboardActiveCommentBottom == IPadKeyboardComposerLayout.keyboardBottomSpacing)
 
-        let standardContainerCommentBottom = CommentComposerMorphContainer<EmptyView>.resolvedBottomPadding(
+        let standardContainerCommentBottom = CommentComposerDockView.resolvedBottomPadding(
             ignoresContainerBottomSafeArea: false,
             physicalBottomSafeArea: 34,
             keyboardEffectiveBottomInset: 34
@@ -806,7 +807,7 @@ struct DynamicAspectAndPortraitModeTests {
         )
         #expect(landscapeChromeInsets.horizontal == 24)
 
-        #expect(PlayerDanmakuOverlay.topInsetViewportHeight(totalHeight: 852, topSafeInset: 59) == 793)
+        #expect(DanmakuViewportView.topInsetViewportHeight(totalHeight: 852, topSafeInset: 59) == 793)
         #expect(PlayerPortraitFullscreenContext.normalizedDescriptionPreview("  第一行\n\n  第二行  ") == "第一行 第二行")
         #expect(PlayerPortraitFullscreenContext.normalizedDescriptionPreview("-") == nil)
         #expect(PlayerPortraitFullscreenContext.normalizedDescriptionPreview("   \n ") == nil)
@@ -2081,6 +2082,198 @@ struct DynamicAspectAndPortraitModeTests {
         #expect(Self.approxEqual(wlItem.dimension?.effectiveAspectRatio ?? 0, 9.0 / 16.0))
     }
 
+    @Test("Portrait metadata preserves follow space, measures expansion and retires old actions")
+    @MainActor
+    func portraitMetadataReuse() throws {
+        let view = PortraitMetadataView(frame: CGRect(x: 0, y: 0, width: 184, height: 100))
+        var taps = 0
+        var data = PortraitMetadataView.Content(owner: String(repeating: "Ada", count: 10),
+                                                title: String(repeating: "Video title ", count: 12), reserveFollow: true)
+        data.onTitle = { taps += 1 }
+        data.badge = "2/12"
+        func update() {
+            view.configure(data)
+            view.frame.size = view.sizeThatFits(view.bounds.size)
+            view.layoutIfNeeded()
+        }
+        update()
+        let buttons = view.subviews.compactMap { $0 as? UIButton }
+        func button(_ name: String) throws -> UIButton {
+            try #require(buttons.first { $0.accessibilityIdentifier == "player.portrait." + name })
+        }
+        let owner = try button("owner")
+        let follow = try button("follow")
+        let title = try button("title")
+        let badge = try button("episodesBadge")
+        let collapsedHeight = view.bounds.height
+        let reserved = owner.frame.width
+        #expect(follow.isHidden)
+        title.sendActions(for: .touchUpInside)
+        data.showFollow = true
+        data.reserveFollow = false
+        data.expanded = true
+        data.onFollow = { taps += 2 }
+        view.semanticContentAttribute = .forceRightToLeft
+        update()
+        #expect(view.bounds.height > collapsedHeight)
+        #expect(owner.frame.width == reserved)
+        #expect(owner.frame.minX >= follow.frame.maxX)
+        follow.sendActions(for: .touchUpInside)
+        data.onDetails = { taps += 4 }
+        data.description = "Details preview"
+        update()
+        #expect(view.bounds.height == collapsedHeight)
+        #expect(badge.accessibilityIdentifier == "player.portrait.descriptionEntry")
+        #expect(badge.frame.width <= view.bounds.width)
+        badge.sendActions(for: .touchUpInside)
+        data = .init()
+        update()
+        for button in buttons { button.sendActions(for: .touchUpInside) }
+        #expect(taps == 7)
+        #expect(view.bounds.height == 24)
+        #expect(view.hitTest(CGPoint(x: 50, y: 12), with: nil) == nil)
+    }
+
+    @Test("Portrait action rail clears combo previews on identity changes and replaces accessibility handlers")
+    @MainActor
+    func portraitRailReuse() throws {
+        let view = PortraitActionRailView(frame: CGRect(x: 0, y: 0, width: 48, height: PortraitActionRailView.height))
+        let lease = PlayerOwnerLease(owner: "video", generation: 1)
+        let session = UUID()
+        var actions: [Int] = []
+        func configure(_ generation: Int) {
+            let identity = PortraitActionRailView.Identity(owner: lease, generation: generation, aid: 1, session: session)
+            var content = PortraitActionRailView.Content(identity: identity, likes: generation)
+            content.onLike = { actions.append(generation) }
+            content.onTriple = { actions.append(generation * 3) }
+            content.onCoin = { actions.append(generation * 10) }
+            view.configure(content)
+            view.layoutIfNeeded()
+        }
+        configure(1)
+        let like = try #require(view.subviews.compactMap { $0 as? TripleComboPillControl }.first)
+        let buttons = view.subviews.compactMap { $0 as? UIButton }
+        let coin = try #require(buttons.first { $0.accessibilityIdentifier == "player.portrait.coin" })
+        let favorite = try #require(buttons.first { $0.accessibilityIdentifier == "player.portrait.favorite" })
+        #expect(like.accessibilityActivate())
+        like.onHoldProgressChanged?(0.5)
+        #expect(coin.accessibilityTraits.contains(.selected))
+        #expect(!favorite.accessibilityTraits.contains(.selected))
+        like.onHoldProgressChanged?(0.8)
+        configure(1)
+        #expect(favorite.accessibilityTraits.contains(.selected))
+        configure(2)
+        #expect(!coin.accessibilityTraits.contains(.selected))
+        #expect(!favorite.accessibilityTraits.contains(.selected))
+        #expect(like.accessibilityValue == 2.formatted())
+        #expect(view.hitTest(CGPoint(x: 22, y: 53), with: nil) == nil)
+        coin.sendActions(for: .touchUpInside)
+        #expect(like.accessibilityActivate())
+        view.reset()
+        coin.sendActions(for: .touchUpInside)
+        #expect(!like.accessibilityActivate())
+        #expect(actions == [1, 20, 2])
+    }
+
+    @Test("Portrait dock keeps drafts private and passes offline gestures through in either direction")
+    @MainActor
+    func portraitDockReuse() throws {
+        let view = PortraitDanmakuDockView(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        let buttons = view.subviews.compactMap { $0 as? UIButton }
+        let send = try #require(buttons.first { $0.accessibilityIdentifier == "player.portrait.sendDanmaku" })
+        let toggle = try #require(buttons.first { $0.accessibilityIdentifier == "player.portrait.danmakuToggle" })
+        var actions: [String] = []
+        func update(_ name: String, online: Bool, login: Bool, supported: Bool = true) {
+            view.configure(online: online, supportsToggle: supported, enabled: false, loggedIn: login,
+                           draft: "private", onCompose: { actions.append(name) }, onToggle: { actions.append("toggle-" + name) })
+            view.layoutIfNeeded()
+        }
+        update("author", online: true, login: true)
+        #expect(send.configuration?.title == "private")
+        #expect(toggle.configuration?.image?.renderingMode == .alwaysTemplate)
+        #expect(toggle.frame.minX - send.frame.maxX == 10)
+        update("guest", online: true, login: false, supported: false)
+        #expect(send.configuration?.title == String(localized: "Log in to send danmaku"))
+        #expect(send.accessibilityValue == nil)
+        #expect(send.frame == view.bounds)
+        send.sendActions(for: .touchUpInside)
+        toggle.sendActions(for: .touchUpInside)
+        update("offline", online: false, login: true)
+        #expect(send.isHidden && toggle.frame.maxX == 320)
+        #expect(view.hitTest(CGPoint(x: 100, y: 22), with: nil) == nil)
+        view.semanticContentAttribute = .forceRightToLeft
+        update("mirrored", online: false, login: true)
+        #expect(toggle.frame.minX == 0)
+        send.sendActions(for: .touchUpInside)
+        toggle.sendActions(for: .touchUpInside)
+        view.reset()
+        toggle.sendActions(for: .touchUpInside)
+        #expect(actions == ["guest", "toggle-mirrored"])
+    }
+
+    @Test("Portrait preview reuses metadata, mirrors its rail clearance and removes it for artwork-only use")
+    @MainActor
+    func portraitPreviewReuse() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let view = PortraitPagerCoverView(frame: window.bounds)
+        window.addSubview(view)
+        defer { view.detach() }
+        let size = window.bounds.size
+        func update(_ metadata: PortraitPagerCoverView.Metadata?) {
+            view.configure(url: "", pageSize: size, budget: size, scale: 2, metadata: metadata)
+            view.layoutIfNeeded()
+        }
+        update(.init(title: "First", owner: "Author", avatar: "", showsDock: true))
+        let labels = view.subviews.compactMap { $0 as? UILabel }
+        let owner = try #require(labels.first { $0.text == "@Author" })
+        let title = try #require(labels.first { $0.text == "First" })
+        let avatar = try #require(view.subviews.compactMap { $0 as? PortraitAvatarImageView }.first)
+        #expect(avatar.image != nil)
+        #expect(title.frame.minX == 16)
+        #expect(title.frame.maxX == size.width - 76)
+        let initialBottom = title.frame.maxY
+        view.semanticContentAttribute = .forceRightToLeft
+        update(.init(title: "Second", owner: "@Other", avatar: "", showsDock: false))
+        #expect(owner.text == "@Other")
+        #expect(title.text == "Second")
+        #expect(title.frame.minX == 76)
+        #expect(title.frame.maxY > initialBottom)
+        #expect(avatar.frame.minX > owner.frame.maxX)
+        update(nil)
+        #expect(owner.isHidden && avatar.isHidden && title.isHidden)
+        #expect(view.accessibilityElementsHidden)
+    }
+
+    @Test("Portrait effects clamp pulses, never replay a consumed tap, and clear on window removal")
+    @MainActor
+    func portraitEffectsLifecycle() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let view = PortraitChromeEffectsView(frame: window.bounds)
+        window.addSubview(view)
+        func update(_ pulse: PortraitDoubleTapPulse?, reduced: Bool) {
+            view.configure(insets: .init(top: 54, bottom: 34, horizontal: 16), gradients: true,
+                           interacting: reduced, paused: !reduced, pulse: pulse, reduceMotion: reduced)
+            view.layoutIfNeeded()
+        }
+        let tap = PortraitDoubleTapPulse(location: CGPoint(x: -10, y: 999))
+        update(tap, reduced: false)
+        let burst = try #require(view.subviews.compactMap { $0 as? UIImageView }.first)
+        #expect(burst.center == CGPoint(x: 52, y: 756))
+        #expect(burst.layer.animation(forKey: "like") is CAAnimationGroup)
+        burst.layer.removeAnimation(forKey: "like")
+        update(tap, reduced: false)
+        #expect(burst.layer.animation(forKey: "like") == nil)
+        update(.init(location: nil), reduced: true)
+        #expect(burst.layer.animation(forKey: "like") is CAKeyframeAnimation)
+        #expect(burst.center == CGPoint(x: 195, y: 422))
+        let shading = try #require(view.subviews.first)
+        #expect(Self.approxEqual(shading.alpha, 0.35))
+        let gradient = try #require(shading.layer.sublayers?.last)
+        #expect(gradient.frame == PagerBackdropDecoration.bottomFrame(in: view.bounds, safeBottom: 34))
+        view.removeFromSuperview()
+        #expect(burst.layer.animation(forKey: "like") == nil)
+    }
+
     @Test("Story chrome metadataBottomClearance, paging handoff reset, subtitle avoidance, and inline exit chrome policy")
     @MainActor
     func storyZeroShiftChromePagingHandoffAndSubtitleAvoidance() {
@@ -2202,5 +2395,200 @@ struct DynamicAspectAndPortraitModeTests {
         actions.onCommentCountChanged?()
         #expect(tappedMid == 12345)
         #expect(countChanged == true)
+    }
+}
+
+@Suite("Native dynamic poll regression", .serialized)
+@MainActor
+struct UIKitVoteCardViewTests {
+    @MainActor
+    private final class Fixture {
+        let window: UIWindow
+        let card: UIKitVoteCardView
+        private let requests: Requests
+        var loads: [Int] { requests.loads }
+        var submissions: [[Int]] { requests.submissions }
+        var submittedIDs: [Int] { requests.submittedIDs }
+
+        @MainActor
+        private final class Requests {
+            var loads: [Int] = []
+            var submissions: [[Int]] = []
+            var submittedIDs: [Int] = []
+        }
+
+        init(load: @escaping @MainActor (Int, Int) async throws -> VoteInfo) throws {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let scene = try #require(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+            let session = UUID()
+            let requests = Requests()
+            self.requests = requests
+            card = UIKitVoteCardView(dependencies: .init(
+                load: { id in
+                    requests.loads.append(id)
+                    return try await load(id, requests.loads.count)
+                },
+                submit: { id, choices in
+                    requests.submittedIDs.append(id)
+                    requests.submissions.append(choices)
+                },
+                isLoggedIn: { true }, session: { session }, now: { 1_000 }
+            ))
+            window = UIWindow(windowScene: scene)
+            let host = UIViewController()
+            window.rootViewController = host
+            host.view.addSubview(card)
+            card.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                card.topAnchor.constraint(equalTo: host.view.safeAreaLayoutGuide.topAnchor),
+                card.centerXAnchor.constraint(equalTo: host.view.centerXAnchor),
+                card.widthAnchor.constraint(equalToConstant: 320),
+            ])
+            window.isHidden = false
+            window.layoutIfNeeded()
+        }
+
+        func close() {
+            card.prepareForReuse()
+            card.removeFromSuperview()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        func element(_ suffix: String) -> UIView? {
+            func find(in view: UIView) -> UIView? {
+                if view.accessibilityIdentifier == "dynamic.poll.\(suffix)" { return view }
+                for child in view.subviews {
+                    if let match = find(in: child) { return match }
+                }
+                return nil
+            }
+            return find(in: card)
+        }
+
+        func tap(_ suffix: String) throws {
+            let button = try #require(element(suffix) as? UIButton, "Missing button: \(suffix)")
+            try #require(button.isEnabled, "Disabled button: \(suffix)")
+            button.sendActions(for: .primaryActionTriggered)
+        }
+    }
+
+    private static func poll(_ id: Int, title: String = "Original", votes: [Int] = []) throws -> VoteInfo {
+        try JSONDecoder().decode(VoteInfo.self, from: Data("""
+        {"vote_id":\(id),"title":"\(title)","join_num":10,"choice_cnt":2,"end_time":2000,
+         "my_votes":\(votes),"options":[{"idx":1,"desc":"A","cnt":6},
+         {"idx":2,"desc":"B","cnt":4},{"idx":3,"desc":"C","cnt":3}]}
+        """.utf8))
+    }
+
+    private func waitFor(_ description: String, _ ready: () -> Bool) async throws {
+        let limit = ContinuousClock.now + .seconds(2)
+        while !ready() && ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(ready(), "Timed out waiting for \(description)")
+    }
+
+    @Test("Same ID updates title, participants and deadline despite cached detail")
+    func sameIDRefresh() async throws {
+        let fixture = try Fixture { id, _ in try Self.poll(id) }
+        defer { fixture.close() }
+        var config = UIKitVoteCardView.Configuration(id: 7, title: "Original", joinNum: 10, endTime: 2_000)
+        fixture.card.configure(config)
+        try await waitFor("initial ballot") { fixture.element("option.1") != nil }
+        try fixture.tap("option.1")
+        config.title = "Updated"
+        config.joinNum = 24
+        fixture.card.configure(config)
+        try await waitFor("refreshed ballot") {
+            fixture.loads.count == 2 && (fixture.element("submit") as? UIButton)?.isEnabled == true
+        }
+        #expect((fixture.element("title") as? UILabel)?.text == "Updated")
+        let participants = 24
+        #expect((fixture.element("joined") as? UILabel)?.text == String(localized: "\(participants) joined"))
+        #expect(fixture.element("option.1")?.accessibilityTraits.contains(.selected) == true)
+        config.endTime = 999
+        fixture.card.configure(config)
+        try await waitFor("ended poll") { fixture.loads.count == 3 && fixture.element("ended") != nil }
+        #expect(fixture.element("result.1")?.accessibilityValue == "25%")
+        #expect(fixture.element("submit") == nil)
+        #expect(fixture.loads == [7, 7, 7])
+    }
+
+    @Test("Multiple choices honor the limit, submit sorted indices and display my votes")
+    func multiChoiceSubmission() async throws {
+        let fixture = try Fixture { id, call in try Self.poll(id, votes: call == 1 ? [] : [1, 3]) }
+        defer { fixture.close() }
+        fixture.card.configure(.init(id: 8))
+        try await waitFor("ballot") { fixture.element("option.3") != nil }
+        #expect((fixture.element("submit") as? UIButton)?.isEnabled == false)
+        try fixture.tap("option.3")
+        try fixture.tap("option.1")
+        try fixture.tap("option.2")
+        #expect(fixture.element("option.2")?.accessibilityTraits.contains(.selected) == false)
+        try fixture.tap("submit")
+        try await waitFor("submitted results") { fixture.loads.count == 2 && fixture.element("result.3") != nil }
+        #expect(fixture.submittedIDs == [8])
+        #expect(fixture.submissions == [[1, 3]])
+        #expect(fixture.element("result.1")?.accessibilityTraits.contains(.selected) == true)
+        #expect(fixture.element("result.3")?.accessibilityTraits.contains(.selected) == true)
+        #expect(fixture.element("result.3")?.accessibilityValue == "30%")
+        #expect(fixture.element("submit") == nil)
+    }
+
+    @Test("Reusing a card ignores late detail even when both owners share a vote ID")
+    func reuseIgnoresLateResponse() async throws {
+        var pending: CheckedContinuation<Void, Never>?
+        var oldRequestReturned = false
+        let fixture = try Fixture { id, call in
+            if call == 1 {
+                // Simulate a transport that still delivers a response after cancellation.
+                await withCheckedContinuation { pending = $0 }
+                oldRequestReturned = true
+                return try Self.poll(id, title: "Stale", votes: [1])
+            }
+            return try Self.poll(id, title: "Current")
+        }
+        defer {
+            fixture.close()
+            pending?.resume()
+        }
+        fixture.card.configure(.init(id: 9, ownerID: "old"))
+        try await waitFor("suspended detail") { pending != nil }
+        fixture.card.prepareForReuse()
+        fixture.card.configure(.init(id: 9, ownerID: "new"))
+        try await waitFor("new ballot") { fixture.element("option.2") != nil }
+        try fixture.tap("option.2")
+        pending?.resume()
+        pending = nil
+        try await waitFor("late response") { oldRequestReturned }
+        #expect((fixture.element("title") as? UILabel)?.text == "Current")
+        #expect(fixture.element("option.2")?.accessibilityTraits.contains(.selected) == true)
+        #expect(fixture.element("result.1") == nil)
+        #expect(fixture.loads == [9, 9])
+    }
+
+    @Test("Failed post-vote refresh retries only GET and keeps a stale ballot locked")
+    func retryAfterAcceptedVote() async throws {
+        let fixture = try Fixture { id, call in
+            if call == 2 { throw URLError(.timedOut) }
+            return try Self.poll(id, title: call == 1 ? "Original" : "Retried", votes: [])
+        }
+        defer { fixture.close() }
+        fixture.card.configure(.init(id: 10))
+        try await waitFor("ballot") { fixture.element("option.2") != nil }
+        try fixture.tap("option.2")
+        try fixture.tap("submit")
+        try await waitFor("retry button") { fixture.element("retry") != nil }
+        #expect(fixture.element("submit") == nil)
+        #expect(fixture.element("option.2") == nil)
+        #expect(fixture.element("result.2")?.accessibilityTraits.contains(.selected) == true)
+        try fixture.tap("retry")
+        try await waitFor("retried detail") { (fixture.element("title") as? UILabel)?.text == "Retried" }
+        #expect(fixture.loads == [10, 10, 10])
+        #expect(fixture.submissions == [[2]])
+        #expect(fixture.element("retry") == nil)
+        #expect(fixture.element("submit") == nil)
+        #expect(fixture.element("result.2")?.accessibilityTraits.contains(.selected) == true)
     }
 }

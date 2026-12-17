@@ -1,7 +1,6 @@
 import AVFoundation
 import Foundation
 import Observation
-import SwiftUI
 import UIKit
 
 enum FullscreenTransitionSource: String, Sendable {
@@ -213,9 +212,7 @@ extension PlayerViewModel {
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, let self,
                   !self.isSeekInFlight, !self.playbackEnded, self.error == nil else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                self.showControls = false
-            }
+            self.showControls = false
         }
     }
 
@@ -278,13 +275,7 @@ extension PlayerViewModel {
         if DeviceCapability.supportsOrientationLock {
             AppWindowMetrics.current?.endEditing(true)
         }
-        if fullscreenPresentation != nil {
-            isFullscreen = true
-        } else {
-            withAnimation(AppMotionPreferences.current.animation(normal: .easeInOut(duration: 0.25))) {
-                isFullscreen = true
-            }
-        }
+        isFullscreen = true
         if DeviceCapability.supportsOrientationLock {
             let targetMask: UIInterfaceOrientationMask = isPortraitContent ? .portrait : .landscape
             applyOrientation(targetMask)
@@ -311,13 +302,7 @@ extension PlayerViewModel {
         if !hasActiveHost, let ownerLease = currentOwnerLease {
             _ = handoffSurfaceSlot(ownerLease: ownerLease, to: .inline)
         }
-        if fullscreenPresentation != nil {
-            isFullscreen = false
-        } else {
-            withAnimation(AppMotionPreferences.current.animation(normal: .easeInOut(duration: 0.25))) {
-                isFullscreen = false
-            }
-        }
+        isFullscreen = false
         if DeviceCapability.supportsOrientationLock {
             applyOrientation(.portrait)
         }

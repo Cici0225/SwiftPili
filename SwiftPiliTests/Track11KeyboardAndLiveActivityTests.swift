@@ -5,6 +5,60 @@ import UIKit
 
 @Suite("Track 11: Hardware Keyboard Shortcuts & Download Live Activities")
 struct Track11KeyboardAndLiveActivityTests {
+    @MainActor @Test func fullscreenInputUsesCurrentDraftAndDoesNotDismissWhileSending() {
+        let input = FullscreenDanmakuInputView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        var draft = "  "
+        var submissions: [String] = []
+        var lost = 0
+        var closed = 0
+        func update(sending: Bool) {
+            input.configure(draft: draft, isSending: sending, onEdit: { draft = $0 },
+                            onSubmit: { submissions.append(draft) }, onClose: { closed += 1 },
+                            onDismissKeepingDraft: {}, onFocusLost: { lost += 1 })
+        }
+        update(sending: false)
+        input.layoutIfNeeded()
+        #expect(!input.sendButton.isEnabled)
+        #expect(input.field.bounds.width > 0)
+        #expect(input.closeButton.bounds.width == 44 && input.sendButton.bounds.height == 44)
+        input.textFieldDidEndEditing(input.field)
+        #expect(lost == 0)
+        input.textFieldDidBeginEditing(input.field)
+        input.field.text = "弹幕"
+        input.field.sendActions(for: .editingChanged)
+        #expect(draft == "弹幕" && input.sendButton.isEnabled)
+        #expect(!input.textFieldShouldReturn(input.field))
+        update(sending: true)
+        #expect(!input.sendButton.isEnabled && !input.field.isEnabled)
+        input.sendButton.sendActions(for: .touchUpInside)
+        input.textFieldDidEndEditing(input.field)
+        #expect(submissions == ["弹幕"] && lost == 0)
+        update(sending: false)
+        input.closeButton.sendActions(for: .touchUpInside)
+        input.textFieldDidEndEditing(input.field)
+        #expect(closed == 1 && lost == 0)
+        input.tearDown()
+    }
+
+    @MainActor @Test func fullscreenInputSeparatesBackdropAndFocusDismissal() throws {
+        var events: [String] = []
+        for tapOutside in [true, false] {
+            let input = FullscreenDanmakuInputView(frame: CGRect(x: 0, y: 0, width: 844, height: 390))
+            input.configure(draft: "draft", isSending: false, onEdit: { _ in }, onSubmit: {},
+                            onClose: { events.append("clear") }, onDismissKeepingDraft: { events.append("keep") },
+                            onFocusLost: { events.append("focus") })
+            input.layoutIfNeeded()
+            input.textFieldDidBeginEditing(input.field)
+            if tapOutside {
+                let backdrop = try #require(input.hitTest(CGPoint(x: 20, y: 20), with: nil) as? UIControl)
+                backdrop.sendActions(for: .touchUpInside)
+            }
+            input.textFieldDidEndEditing(input.field)
+            input.tearDown()
+            input.textFieldDidEndEditing(input.field)
+        }
+        #expect(events == ["keep", "focus"])
+    }
 
     // MARK: - MuteAuthority
 
@@ -97,48 +151,34 @@ struct Track11KeyboardAndLiveActivityTests {
         )
     }
 
-    @Test("Playback rate stepping walks [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] and respects live mode")
-    func keyboardPlaybackRateStepping() {
-        #expect(
+    @Test("Speed keys step through the current forward range without entering reverse")
+    func keyboardPlaybackRateStepping() throws {
+        let suite = "KeyboardPlaybackRate." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func step(_ speed: Float, _ delta: Int, supported: Bool = true) -> Float? {
             PlayerKeyboardShortcutPolicy.steppedPlaybackRate(
-                from: 1.0, deltaSteps: 1, supportsPlaybackRate: true
-            ) == 1.25
-        )
-        #expect(
-            PlayerKeyboardShortcutPolicy.steppedPlaybackRate(
-                from: 1.25, deltaSteps: 1, supportsPlaybackRate: true
-            ) == 1.5
-        )
-        #expect(
-            PlayerKeyboardShortcutPolicy.steppedPlaybackRate(
-                from: 2.0, deltaSteps: 1, supportsPlaybackRate: true
-            ) == 2.0
-        )
-        #expect(
-            PlayerKeyboardShortcutPolicy.steppedPlaybackRate(
-                from: 1.0, deltaSteps: -1, supportsPlaybackRate: true
-            ) == 0.75
-        )
-        #expect(
-            PlayerKeyboardShortcutPolicy.steppedPlaybackRate(
-                from: 0.5, deltaSteps: -1, supportsPlaybackRate: true
-            ) == 0.5
-        )
-        #expect(
-            PlayerKeyboardShortcutPolicy.steppedPlaybackRate(
-                from: 1.1, deltaSteps: 1, supportsPlaybackRate: true
-            ) == 1.25
-        )
-        #expect(
-            PlayerKeyboardShortcutPolicy.steppedPlaybackRate(
-                from: 1.1, deltaSteps: -1, supportsPlaybackRate: true
-            ) == 1.0
-        )
-        #expect(
-            PlayerKeyboardShortcutPolicy.steppedPlaybackRate(
-                from: 1.0, deltaSteps: 1, supportsPlaybackRate: false
-            ) == nil
-        )
+                from: speed, deltaSteps: delta, supportsPlaybackRate: supported, defaults: defaults
+            )
+        }
+        #expect(step(1, 1) == 1.5)
+        #expect(step(1, -1) == 0.5)
+        #expect(step(1.25, 1) == 1.5)
+        #expect(step(1.25, -1) == 1)
+        #expect(step(2, 1) == 2.5)
+        #expect(step(2, 2) == 3)
+        #expect(step(3, 1) == 3)
+        #expect(step(0.5, -1) == 0.5)
+        #expect(step(-1, -1) == 0.5)
+        #expect(step(-1, 1) == 0.5)
+        #expect(step(1, 1, supported: false) == nil)
+        #expect(step(.nan, 1) == nil)
+        #expect(step(1, 0) == nil)
+        defaults.set(1, forKey: PlaybackRateOptions.minimumKey)
+        defaults.set(2, forKey: PlaybackRateOptions.maximumKey)
+        #expect(step(1.5, .min) == 1)
+        #expect(step(1.5, .max) == 2)
+        #expect(step(-1, 1) == 1)
     }
 
     @Test("Volume clamping and Escape priority order follow specification")

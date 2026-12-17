@@ -1,4 +1,170 @@
+import Observation
 import SwiftUI
+import UIKit
+
+/// Drawer and side panel use distinct controllers. Only carry a reading position
+/// across hosts of the same list, never across sort, refresh or video changes.
+@MainActor
+final class VideoCommentReadingPosition {
+    private weak var feed: UIKitCommentFeedViewController?
+    private var lineage: UUID?
+    private var wide = false
+    private var anchor: AnyHashableSendable?
+
+    func bind(_ next: UIKitCommentFeedViewController, lineage: UUID?, wide: Bool) {
+        if self.lineage != lineage || (self.wide == wide && feed !== next) { anchor = nil }
+        self.lineage = lineage
+        self.wide = wide
+        feed = next
+    }
+
+    func capture(lineage: UUID?, wide: Bool) {
+        guard self.wide != wide, lineage != nil, lineage == self.lineage,
+              let feed, feed.isViewLoaded else { return }
+        let list = feed.collectionView
+        guard list.contentOffset.y + list.adjustedContentInset.top > 1 else {
+            anchor = nil
+            return
+        }
+        anchor = list.indexPathsForVisibleItems.sorted().compactMap { path -> AnyHashableSendable? in
+            guard case .item(let id) = feed.dataSource?.itemIdentifier(for: path) else { return nil }
+            return id
+        }.first
+    }
+
+    func restoredID(lineage: UUID?) -> AnyHashableSendable? {
+        lineage != nil && self.lineage == lineage ? anchor : nil
+    }
+
+    func clear() { anchor = nil }
+}
+
+/// Keep the reply stack mounted while switching between the wide hero and stage.
+final class VideoWideCommentsController: UIViewController {
+    private let replies = CommentReplyNavigationController()
+    private let links = ContentLinkLifetime()
+    private let feedback = ContentLinkFeedbackController()
+    private lazy var width = view.widthAnchor.constraint(equalToConstant: 0)
+    private var bottom: NSLayoutConstraint?
+    private var keyboard: NSLayoutConstraint?
+
+    func mount(in container: UIView) {
+        let margin = DetailStageLayout.outerMargin
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.clipsToBounds = true
+        container.addSubview(view)
+        let safe = container.safeAreaLayoutGuide
+        let resting = view.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -margin)
+        bottom = resting
+        let topEdge = view.topAnchor.constraint(equalTo: safe.topAnchor, constant: margin)
+        topEdge.priority = UILayoutPriority(999)
+        let minimum = view.heightAnchor.constraint(
+            greaterThanOrEqualToConstant: VideoDetailLayoutMetrics.Canvas.minimumPanelHeight)
+        minimum.priority = UILayoutPriority(999.5)
+        keyboard = view.bottomAnchor.constraint(equalTo: container.keyboardLayoutGuide.topAnchor,
+                                                constant: -AppSpacing.s)
+        NSLayoutConstraint.activate([
+            width, resting, topEdge, minimum,
+            view.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor),
+            view.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -margin)
+        ])
+        replies.usesPanelWidth = true
+        addChild(replies)
+        DetailCompanionPanel.embed(replies.view, in: view)
+        replies.didMove(toParent: self)
+    }
+
+    func update(_ detail: VideoDetailView, animate: (@escaping () -> Void) -> Void) {
+        let config = detail.wideCommentPanelConfiguration(model: detail.viewModel)
+        let env = detail.environment
+        let panelWidth = detail.stageGeometry.panelWidth
+        let visible = config.isStage
+        width.constant = panelWidth
+        if keyboard?.isActive != config.isKeyboardDocked {
+            keyboard?.isActive = false
+            bottom?.isActive = !config.isKeyboardDocked
+            keyboard?.isActive = config.isKeyboardDocked
+        }
+        DetailCompanionPanel.style(view, cinematic: true, reduced: env.effectiveReduceTransparency)
+        replies.apply(CommentReplyStack(
+            content: config.content, reducesMotion: detail.motion.reducesGeometry,
+            environment: CommentFeedContext().environment(env, coordinator: detail.coordinator),
+            parentLink: env.contentLinkContext, defersLinks: env.contentLinkDefersToParent,
+            threadLinks: links, presentsThreadUndo: true
+        ))
+        let interactive = visible && detail.isActiveVideoRoute && !detail.player.isFullscreenPresentationActive
+        if interactive, config.content.destination != nil {
+            feedback.mount(on: self, notices: env.appNoticeCenter ?? .shared,
+                           links: detail.coordinator.contentLinks, context: links.capture(), bottomPadding: 64)
+        } else { feedback.detach() }
+        if !interactive && view.isUserInteractionEnabled { view.endEditing(true) }
+        view.isUserInteractionEnabled = interactive
+        view.accessibilityElementsHidden = !interactive
+        let offset = panelWidth + DetailStageLayout.outerMargin * 2
+        let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let hidden = CGAffineTransform(translationX: rtl ? -offset : offset, y: 0)
+        let transform = visible || detail.motion.reducesGeometry ? CGAffineTransform.identity : hidden
+        animate { [self] in
+            view.alpha = visible ? 1 : 0
+            view.transform = transform
+            view.superview?.layoutIfNeeded()
+        }
+    }
+
+    func detach() {
+        view.endEditing(true)
+        feedback.detach()
+        links.invalidate()
+        replies.willMove(toParent: nil)
+        replies.retire()
+        replies.view.removeFromSuperview()
+        replies.removeFromParent()
+        bottom = nil
+        keyboard = nil
+    }
+}
+
+// Outside the wide comments panel, the player stage still owns tap-to-dismiss.
+final class VideoDetailComposerDismissScrimView: UIView {
+    func update(composer: VideoCommentComposerState?, isActive: Bool) {
+        self.composer = isActive ? composer : nil
+    }
+
+    weak var composer: VideoCommentComposerState? {
+        didSet {
+            if oldValue !== composer {
+                tap.isEnabled = false
+                tap.isEnabled = composer != nil
+            }
+        }
+    }
+
+    private lazy var tap = UITapGestureRecognizer(target: self, action: #selector(dismissComposer))
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        tap.isEnabled = false
+        addGestureRecognizer(tap)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        composer?.isExpanded == true && super.point(inside: point, with: event)
+    }
+
+    @objc func dismissComposer() {
+        guard let composer, composer.isExpanded else { return }
+        composer.collapse()
+    }
+}
+
+enum VideoDetailComposerDismissScrim {
+    typealias ScrimView = VideoDetailComposerDismissScrimView
+}
 
 @MainActor
 private struct CommentSubmissionNavigation {
@@ -18,128 +184,226 @@ private struct CommentSubmissionNavigation {
     }
 }
 
-struct VideoDetailRootToastView: View {
-    @AppMotion private var motion
-    let model: VideoDetailViewModel
-    let commentPresentation: CommentZoomPresentation
-    let isWideLayout: Bool
-    let showsWideChrome: Bool
-    var showsInRoutePortraitImmersive: Bool = false
-    var pagerBottomInset: CGFloat = 0
-    let stagePresentation: DetailStagePresentation
-    let stagePanelWidth: CGFloat
-    let hasActiveThread: Bool
+extension VideoDetailErrorController {
+    @MainActor
+    final class CommentHighlight {
+        private var target: Int?
+        private var wide = false
+        private(set) var task: Task<Void, Never>?
 
-    var body: some View {
-        VideoDetailCommentPresentationReader(presentation: commentPresentation) { commentsPresented in
-            let handledByWidePanel = showsWideChrome && stagePresentation == .stage && !hasActiveThread
-            let handledByCompactOverlay = !isWideLayout && !showsInRoutePortraitImmersive && commentsPresented
-            let visibleToast = (!handledByWidePanel && !handledByCompactOverlay
-                && (isWideLayout || showsInRoutePortraitImmersive || !commentsPresented))
-                ? model.toast.flatMap { $0.style == .error ? nil : $0 }
-                : nil
-            let bottomPadding: CGFloat = if showsInRoutePortraitImmersive {
-                pagerBottomInset + 132
-            } else if showsWideChrome {
-                DetailStageLayout.outerMargin
-            } else {
-                0
-            }
-            Group {
-                if let toast = visibleToast {
-                    ToastView(message: toast)
-                }
-            }
-            .animation(motion.feedbackAnimation(normal: .spring(duration: 0.3)), value: visibleToast)
-            .frame(maxWidth: showsWideChrome ? stagePanelWidth : .infinity)
-            .padding(.trailing, showsWideChrome ? DetailStageLayout.outerMargin : 0)
-            .padding(.bottom, bottomPadding)
-            .frame(maxWidth: .infinity, alignment: showsWideChrome ? .trailing : .center)
+        func cancel() {
+            task?.cancel()
+            task = nil
+            target = nil
         }
+
+        func update(_ next: Int?, wide: Bool, reveal: @escaping @MainActor (Int?) -> Void,
+                    expire: @escaping @MainActor (Int) -> Void) {
+            guard next != target || (next != nil && self.wide != wide) else { return }
+            cancel()
+            target = next
+            self.wide = wide
+            task = Task { [weak self] in
+                guard !Task.isCancelled, self != nil else { return }
+                reveal(next)
+                guard let next else { return }
+                try? await Task.sleep(for: .milliseconds(2800))
+                guard !Task.isCancelled, self?.target == next else { return }
+                self?.target = nil
+                self?.task = nil
+                expire(next)
+            }
+        }
+    }
+
+    static func recoverComments(model: VideoDetailViewModel, requestedVideoID: VideoID) {
+        guard model.videoInfo != nil,
+              !model.commentsClosed,
+              model.comments.isEmpty,
+              !model.isLoadingComments,
+              !model.commentsAwaitingInitialResponse,
+              !model.commentsReadyForNavigation,
+              model.hasCommentSource(for: requestedVideoID),
+              let req = model.prepareCommentRequest(purpose: .initial, from: model.currentCommentSource) else {
+            return
+        }
+        Task { await model.performCommentRequest(req) }
+    }
+}
+
+final class VideoDetailToastOverlay: UIView {
+    let toast = NativeToastView(effect: nil)
+    private var message: ToastMessage?
+    private var panelWidth: CGFloat?
+    private var immersiveInset: CGFloat?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        toast.alpha = 0
+        addSubview(toast)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let margin = panelWidth == nil ? 0 : DetailStageLayout.outerMargin
+        let width = max(0, min(panelWidth ?? bounds.width, bounds.width - margin))
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let x = rtl ? margin : bounds.width - margin - width
+        let bottom = immersiveInset.map { $0 + 132 } ?? margin
+        var size = toast.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        if size.width > width {
+            size = toast.systemLayoutSizeFitting(CGSize(width: width, height: 0),
+                withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        }
+        toast.bounds.size = size
+        toast.center = CGPoint(x: x + width / 2, y: bounds.maxY - bottom - size.height / 2)
+    }
+
+    func update(_ next: ToastMessage?, panelWidth: CGFloat?, immersiveInset: CGFloat?,
+                motion: AppMotionPreferences, animated: Bool) {
+        self.panelWidth = panelWidth
+        self.immersiveInset = immersiveInset
+        setNeedsLayout()
+        guard message != next else { return }
+        let entering = message == nil
+        message = next
+        if let next { toast.configure(next) }
+        layoutIfNeeded()
+        let offset = motion.reducesGeometry ? 0 : toast.bounds.height
+        let hidden = CGAffineTransform(translationX: 0, y: offset)
+        if entering && toast.layer.animation(forKey: "transform") == nil {
+            toast.transform = hidden
+        }
+        let changes = {
+            self.toast.alpha = next == nil ? 0 : 1
+            self.toast.transform = next == nil ? hidden : .identity
+        }
+        let finish: (Bool) -> Void = { [weak self] _ in
+            if self?.message == nil { self?.toast.configure(nil) }
+        }
+        if !animated || window == nil {
+            toast.layer.removeAllAnimations()
+            UIView.performWithoutAnimation(changes)
+            finish(true)
+        } else if motion.reducesGeometry {
+            let duration = AppMotionPolicy.duration(for: .control, reduceMotion: motion.reduceMotion,
+                                                    prefersCrossFade: motion.prefersCrossFade)
+            UIView.animate(withDuration: duration, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut],
+                           animations: changes, completion: finish)
+        } else {
+            UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+                           options: .beginFromCurrentState, animations: changes, completion: finish)
+        }
+    }
+
+    func reset() {
+        message = nil
+        toast.layer.removeAllAnimations()
+        toast.alpha = 0
+        toast.transform = .identity
+        toast.configure(nil)
     }
 }
 
 extension VideoDetailView {
-    var compactCommentsOverlay: some View {
-        CommentZoomContainer(
-            presentation: commentPresentation,
-            destination: { commentsSurface(bottomInset: pagerBottomInset) },
-            onPresentationChanged: { isPresented in
-                updatePlayerCondensation()
-                if !isPresented, !commentPresentation.isPresented {
-                    commentLinkLifetime.invalidate()
-                    composer.collapse(motion: motion)
-                }
-            },
-            allowsInteractiveDismissal: showThread == nil,
-            onDismissed: resetCommentThreadAfterModalDismissal
-        )
-        .padding(.top, playerVideoHeight)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .ignoresSafeArea(.container, edges: .bottom)
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-        .clipped()
-    }
-
-    func wideCommentPanel(
-        model: VideoDetailViewModel,
-        geometry: DetailStageLayout.Geometry
-    ) -> some View {
-        CinematicStagePanel(
-            geometry: geometry,
-            isStage: stagePresentation == .stage,
-            isKeyboardDocked: isKeyboardDocked
-        ) {
-            commentReplyRegion {
-                ZStack(alignment: .top) {
-                    wideCommentList(model: model)
-                        .ignoresSafeArea(.keyboard, edges: .bottom)
-                        .transaction(value: stagePresentation) { $0.animation = nil }
-                        .allowsHitTesting(showThread == nil)
-                        .accessibilityHidden(showThread != nil)
-                    VideoDetailComposerDismissScrim(
-                        composer: composer,
-                        isActive: stagePresentation == .stage && showThread == nil
-                    )
-                }
-                .overlay(alignment: .bottom) {
-                    commentFeedbackAndComposer(model: model, isCompactOverlay: false)
-                }
-            }
+    @discardableResult
+    static func compactDrawerChanged(
+        _ presented: Bool, presentation: CommentZoomPresentation,
+        lifetime: ContentLinkLifetime, composer: VideoCommentComposerState,
+        recover: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never>? {
+        guard presentation.isPresented == presented else { return nil }
+        guard presented else {
+            lifetime.invalidate()
+            composer.collapse()
+            return nil
+        }
+        // UIKit reports presentation during an update. Defer model mutations past that update.
+        let session = lifetime.capture()
+        return Task { @MainActor [weak presentation] in
+            guard !Task.isCancelled, presentation?.isPresented == true, session.isCurrent() else { return }
+            recover()
         }
     }
 
-    func commentFeedbackAndComposer(
+    struct CompactCommentsConfiguration {
+        let topInset: CGFloat
+        let presentation: CommentZoomPresentation
+        let destination: () -> CommentReplyContent
+        let onPresentationChanged: (Bool) -> Void
+        let allowsInteractiveDismissal: Bool
+        let onDismissed: () -> Void
+
+        @MainActor
+        func drawer(reducesMotion: Bool, interfaceStyle: UIUserInterfaceStyle) -> CommentDrawerConfiguration {
+            CommentDrawerConfiguration(
+                presentation: presentation, isPresented: presentation.isPresented,
+                allowsInteractiveDismissal: allowsInteractiveDismissal,
+                reducesMotion: reducesMotion, interfaceStyle: interfaceStyle,
+                onPresentationChanged: onPresentationChanged, onDismissed: onDismissed
+            )
+        }
+    }
+
+    var compactCommentsOverlayConfiguration: CompactCommentsConfiguration {
+        CompactCommentsConfiguration(
+            topInset: lifecycle.hoverSplit?.contentStartOffset ?? playerVideoHeight,
+            presentation: lifecycle.commentPresentation,
+            destination: { commentReplyRegion(model: viewModel, isWide: false, bottomInset: pagerBottomInset) },
+            onPresentationChanged: { isPresented in
+                updatePlayerCondensation()
+                Self.compactDrawerChanged(
+                    isPresented, presentation: lifecycle.commentPresentation, lifetime: lifecycle.commentLinkLifetime,
+                    composer: lifecycle.composer, recover: recoverInitialCommentsIfNeeded
+                )
+            },
+            allowsInteractiveDismissal: lifecycle.showThread == nil,
+            onDismissed: resetCommentThreadAfterModalDismissal
+        )
+    }
+
+
+    func wideCommentPanelConfiguration(
+        model: VideoDetailViewModel
+    ) -> (content: CommentReplyContent, isStage: Bool, isKeyboardDocked: Bool) {
+        (commentReplyRegion(model: model, isWide: true, bottomInset: 0),
+         stagePresentation == .stage, isKeyboardDocked)
+    }
+
+    private func commentComposerBar(
         model: VideoDetailViewModel,
         isCompactOverlay: Bool
-    ) -> some View {
+    ) -> VideoDetailCommentComposerBar {
         let requestedID = videoID
-        let eligible = !player.isFullscreen && AuthManager.shared.isLoggedIn && !model.commentsClosed
         // The editor passes this closure into send synchronously. The response must never
         // recapture navigation from the current screen after the request finishes.
-        let submissionNavigation = CommentSubmissionNavigation(lifetime: commentLinkLifetime, coordinator: coordinator)
-        let presented = commentPresentation.isPresented
-        let stage = isCompactOverlay ? nil : stageController.state
+        let submissionNavigation = CommentSubmissionNavigation(lifetime: lifecycle.commentLinkLifetime, coordinator: coordinator)
+        let presented = lifecycle.commentPresentation.isPresented
+        let stage = isCompactOverlay ? nil : lifecycle.stageController.state
         let navigationIsCurrent: @MainActor () -> Bool = {
             guard submissionNavigation.isCurrent(in: coordinator), isActiveVideoRoute,
-                  showThread == nil, !replyPresentation.isPresented, !player.isFullscreen,
-                  commentPresentation.isPresented == presented else { return false }
+                  lifecycle.showThread == nil, !lifecycle.replyPresentation.isPresented, !player.isFullscreen,
+                  lifecycle.commentPresentation.isPresented == presented else { return false }
             if isCompactOverlay {
                 return presented && !isWideLayout && !showsInRoutePortraitImmersive
             }
-            return isWideLayout && stageController.state == stage && stagePresentation == .stage
+            return isWideLayout && lifecycle.stageController.state == stage && stagePresentation == .stage
         }
-        return VideoDetailCommentComposerOverlay(
-            composer: composer,
+        return VideoDetailCommentComposerBar(
+            composer: lifecycle.composer,
             model: model,
-            commentPresentation: commentPresentation,
             requestedVideoID: requestedID,
-            isCompactOverlay: isCompactOverlay,
-            showsWideChrome: showsWideChrome,
-            isWideLayout: isWideLayout,
-            stagePresentation: stagePresentation,
-            hasActiveThread: showThread != nil,
-            isInlineCommentInputEligible: eligible,
+            bezelAware: isCompactOverlay,
+            isEditorVisible: {
+                guard !player.isFullscreen, AuthManager.shared.isLoggedIn, !model.commentsClosed,
+                      lifecycle.showThread == nil else { return false }
+                return isCompactOverlay ? !isWideLayout && lifecycle.commentPresentation.isPresented
+                    : showsWideChrome && stagePresentation == .stage
+            },
             isModelCurrent: { viewModel === model && videoID == requestedID && navigationIsCurrent() },
             onRevealPostedComment: { postedRpid, target, model, sourceIsCurrent in
                 guard navigationIsCurrent() else { return }
@@ -153,276 +417,127 @@ extension VideoDetailView {
         )
     }
 
-    func commentReplyRegion<Main: View>(@ViewBuilder root: () -> Main) -> some View {
-        let target = showThread
-        return CommentReplyZoomContainer(
-            presentation: replyPresentation,
-            root: root(),
-            destination: Group {
-                if let target { commentThreadInline(target) }
-            },
-            ownsKeyboardSafeArea: !isWideLayout,
-            allowsEmbeddedInteractivePop: isWideLayout,
-            destinationID: target?.id,
+    private func commentReplyRegion(model: VideoDetailViewModel, isWide: Bool, bottomInset: CGFloat) -> CommentReplyContent {
+        let target = lifecycle.showThread
+        return CommentReplyContent(
+            presentation: lifecycle.replyPresentation,
+            root: commentRoot(model: model, isWide: isWide, bottomInset: bottomInset),
+            destination: target.map { threadDestination($0, isWide: isWide) },
+            ownsKeyboardSafeArea: !isWide,
+            allowsEmbeddedInteractivePop: isWide,
             onDismissed: { finishCommentThreadDismissal(target?.id) }
         )
-        .ignoresSafeArea(.container, edges: isWideLayout ? [] : .bottom)
     }
 
-    func commentThreadInline(_ target: CommentThreadTarget) -> some View {
-        let isEmbedded = isWideLayout
-        let lifetime = commentLinkLifetime.capture()
-        return VStack(spacing: 0) {
-            CommentThreadHeader(
-                isWideLayout: isWideLayout,
-                anchors: replyPresentation.anchors,
-                onBack: closeCommentThread,
-                onClose: closeComments
-            )
-            CommentThreadView(
-                oid: target.oid,
-                rootComment: target.root,
-                highlightRpid: target.highlightRpid,
-                type: target.type,
-                upMid: viewModel.videoInfo?.owner.mid,
-                isStandalonePage: false,
-                onAvatarTap: { mid in
-                    navigateFromCommentThread(to: .userSpace(mid), target: target)
-                },
-                isNavigationCurrent: {
-                    lifetime.isCurrent() && isActiveVideoRoute && !player.isFullscreen && showThread?.id == target.id
-                        && replyPresentation.isPresented
-                        && (isEmbedded ? stagePresentation == .stage : commentPresentation.isPresented)
-                        && composer.replyCommentSource == viewModel.currentCommentSource
-                },
-                retainedStore: composer.threadStore(for: target)
-            )
-            .id(target.id)
-            .modifier(CommentThreadLinkHandoff { url, context in
-                openCommentThreadURL(url, context: context, target: target)
-            })
-            .contentLinks(isCurrent: {
-                isActiveVideoRoute && replyPresentation.isPresented && showThread?.id == target.id
-                    && composer.replyCommentSource == viewModel.currentCommentSource
-            })
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+    private func threadDestination(_ target: CommentThreadTarget, isWide: Bool) -> CommentReplyDestination {
+        let lifetime = lifecycle.commentLinkLifetime.capture()
+        return CommentReplyDestination(
+            target: target,
+            header: .init(isWideLayout: isWide, anchors: lifecycle.replyPresentation.anchors,
+                          onBack: closeCommentThread, onClose: closeComments),
+            upMid: viewModel.videoInfo?.owner.mid,
+            retainedStore: lifecycle.composer.threadStore(for: target),
+            onAvatarTap: { mid in
+                navigateFromCommentThread(to: .userSpace(mid), target: target)
+            },
+            isCurrent: {
+                lifetime.isCurrent() && isActiveVideoRoute && !player.isFullscreen && lifecycle.showThread?.id == target.id
+                    && lifecycle.replyPresentation.isPresented
+                    && (isWide ? stagePresentation == .stage : lifecycle.commentPresentation.isPresented)
+                    && lifecycle.composer.replyCommentSource == viewModel.currentCommentSource
+            },
+            openLink: { url, context in _ = openCommentThreadURL(url, context: context, target: target) }
+        )
     }
 
-    func wideCommentList(model: VideoDetailViewModel) -> some View {
+    private func commentRoot(model: VideoDetailViewModel, isWide: Bool, bottomInset: CGFloat) -> CommentReplyRoot {
         let source = model.currentCommentSource
         let requestedID = videoID
         let eligible = !player.isFullscreen && AuthManager.shared.isLoggedIn && !model.commentsClosed
-        let headerView: AnyView? = model.videoInfo != nil ? AnyView(commentSectionHeader(model: model)) : nil
-        let headerFingerprint = model.videoInfo.map { info in
-            VideoCommentHeaderFingerprint(
-                replyCount: info.stat.reply,
-                commentsClosed: model.commentsClosed,
-                commentSort: model.commentSort,
-                sourceAid: source?.aid,
-                sourceGeneration: source?.generation
-            )
-        }
-        return VideoDetailCommentList(
+        let panelClearance = VideoDetailLayoutMetrics.panelComposerClearance
+        let clearance = isWide ? (eligible ? max(120, panelClearance) : panelClearance)
+            : (eligible ? 120 : 0) + bottomInset + VideoDetailLayoutMetrics.contentBottomPadding
+        let retry: (() -> Void)?
+        if isWide { retry = nil } else { retry = { retryDetail() } }
+        let list = VideoDetailCommentList(
             model: model,
             requestedID: requestedID,
-            highlightedRpid: highlightedCommentRpid,
-            scrollToRpid: commentTargetRpid,
-            headerView: headerView,
-            headerFingerprint: headerFingerprint,
-            showsInitialVideoSkeletons: false,
-            closedTopPadding: 40,
-            bottomClearance: eligible
-                ? max(120, VideoDetailLayoutMetrics.panelComposerClearance)
-                : VideoDetailLayoutMetrics.panelComposerClearance,
-            showsScrollIndicators: false,
+            highlightedRpid: lifecycle.highlightedCommentRpid,
+            scrollToRpid: lifecycle.commentTargetRpid,
+            showsHeader: isWide,
+            showsInitialVideoSkeletons: !isWide,
+            closedTopPadding: isWide ? 40 : 60,
+            bottomClearance: clearance,
+            showsScrollIndicators: !isWide,
             actions: commentRowActions,
-            unavailableView: nil,
-            unavailableFingerprint: nil,
+            onRetryUnavailable: retry,
             onRefresh: {
                 guard viewModel === model, videoID == requestedID,
                       model.hasCommentSource(for: requestedID),
-                      let request = model.prepareCommentRefresh(from: source) else { return false }
+                      let request = model.prepareCommentRefresh(from: model.currentCommentSource ?? source) else { return false }
                 await model.performCommentRequest(request)
                 return false
             },
             onScrollOffsetChange: nil
         )
-        .task(id: commentTargetRpid) {
-            guard let target = commentTargetRpid else { return }
-            setStagePresentation(.stage)
-            highlightedCommentRpid = target
-            try? await Task.sleep(for: .milliseconds(2800))
-            guard !Task.isCancelled, highlightedCommentRpid == target else { return }
-            highlightedCommentRpid = nil
-            commentTargetRpid = nil
+        let showsToast = !isWide || (showsWideChrome && stagePresentation == .stage && lifecycle.showThread == nil)
+        let composer = commentComposerBar(model: model, isCompactOverlay: !isWide)
+        let validate = list.linkValidator()
+        let lifetime = lifecycle.commentLinkLifetime.capture()
+        let position = lifecycle.commentReadingPosition
+        let lineage = model.commentListReceipt?.lineage
+        var config = list.configuration(cinematic: commentSurface == .cinematic)
+        if config.scrollToItemID != nil { position.clear() }
+        if config.scrollToItemID == nil, let anchor = position.restoredID(lineage: lineage),
+           config.items.contains(where: { $0.id == anchor }) {
+            config.scrollToItemID = anchor
+            config.scrollToPosition = .top
         }
-    }
-
-    func commentSectionHeader(model: VideoDetailViewModel) -> some View {
-        let source = model.currentCommentSource
-        return HStack(spacing: 6) {
-            Text("Comments").font(.headline)
-            if let count = model.videoInfo?.stat.reply, count > 0 {
-                Text(FormatUtils.viewCount(count))
-                    .font(.caption)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+        let root = CommentReplyRoot(
+            config: config,
+            header: isWide ? nil : commentPageHeader(model: model),
+            composer: composer.configuration(reduceTransparency: commentReduceTransparency, animated: !motion.reducesGeometry),
+            toast: showsToast ? model.toast.flatMap { $0.style == .error ? nil : $0 } : nil,
+            linksCurrent: {
+                guard lifetime.isCurrent(), !player.isFullscreen, lifecycle.showThread == nil,
+                      viewModel === model, validate() else { return false }
+                return isWide ? showsWideChrome && stagePresentation == .stage
+                    : !isWideLayout && lifecycle.commentPresentation.isPresented && !showsInRoutePortraitImmersive
             }
-            Spacer(minLength: 8)
-            if !model.commentsClosed {
-                commentSortControl(model: model, capturedSource: source)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    func commentPageHeader(model: VideoDetailViewModel) -> some View {
-        VStack(spacing: 0) {
-            Capsule()
-                .fill(.secondary.opacity(0.6))
-                .frame(width: 36, height: 5)
-                .padding(.top, 11)
-                .padding(.bottom, 4)
-                .accessibilityHidden(true)
-            HStack(alignment: .center, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("Comments")
-                        .appFont(.sectionTitle)
-                        .fontWeight(.semibold)
-                    if let count = model.videoInfo?.stat.reply, count > 0 {
-                        Text(FormatUtils.viewCount(count))
-                            .font(.caption)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if !model.commentsClosed {
-                    commentSortControl(model: model, capturedSource: model.currentCommentSource)
-                        .background(
-                            CommentZoomRegion(anchors: commentPresentation.anchors, role: .sortControl)
-                                .padding(-4)
-                        )
-                }
-                CommentHeaderCircleButton(
-                    systemName: "xmark",
-                    accessibilityLabel: "Close comments",
-                    anchors: commentPresentation.anchors,
-                    role: .closeControl,
-                    action: closeComments
-                )
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 6)
-            Divider()
-                .opacity(0.35)
-        }
-        .frame(minHeight: 54)
-        .contentShape(Rectangle())
-        .background(CommentZoomRegion(anchors: commentPresentation.anchors, role: .header))
-    }
-
-    func commentSortControl(
-        model: VideoDetailViewModel,
-        capturedSource: VideoDetailViewModel.CommentSource? = nil
-    ) -> some View {
-        let source = capturedSource ?? model.currentCommentSource
-        let requestedID = videoID
-        return CommentSortBar(selection: model.commentSort) { sort in
-            guard viewModel === model, videoID == requestedID,
-                  model.hasCommentSource(for: requestedID),
-                  model.currentCommentSource == source,
-                  let request = model.prepareCommentSort(sort, from: source) else { return }
-            Task { await model.performCommentRequest(request) }
-        }
-    }
-
-    func commentsSurface(bottomInset: CGFloat) -> some View {
-        ObservedModel(viewModel) { model in
-            commentReplyRegion {
-                VStack(spacing: 0) {
-                    commentPageHeader(model: model)
-                    ZStack(alignment: .top) {
-                        commentsPageList(bottomInset: bottomInset, model: model)
-                            .ignoresSafeArea(.container, edges: .bottom)
-                            .ignoresSafeArea(.keyboard, edges: .bottom)
-                            .allowsHitTesting(showThread == nil)
-                            .accessibilityHidden(showThread != nil)
-                        VideoDetailComposerDismissScrim(composer: composer, isActive: showThread == nil)
-                    }
-                    .overlay(alignment: .bottom) {
-                        commentFeedbackAndComposer(model: model, isCompactOverlay: true)
-                    }
-                }
-                .allowsHitTesting(showThread == nil)
-                .accessibilityHidden(showThread != nil)
-            }
-            .background {
-                CommentZoomContentSurface()
-                    .ignoresSafeArea(.container, edges: .bottom)
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
-            }
-            .onAppear {
-                recoverInitialCommentsIfNeeded()
-            }
-        }
-    }
-
-    func commentsPageList(
-        bottomInset: CGFloat, model: VideoDetailViewModel
-    ) -> some View {
-        let source = model.currentCommentSource
-        let requestedID = videoID
-        let eligible = !player.isFullscreen && AuthManager.shared.isLoggedIn && !model.commentsClosed
-        let unavailableMessage = (model.videoInfo == nil && !model.isLoading) ? model.error : nil
-        let unavailableFingerprint = unavailableMessage.map { message in
-            VideoUnavailableFingerprint(
-                message: message,
-                symbolName: model.unavailability?.symbolName ?? "exclamationmark.triangle",
-                isRetryable: model.unavailability?.isRetryable ?? true
-            )
-        }
-        return VideoDetailCommentList(
-            model: model,
-            requestedID: requestedID,
-            highlightedRpid: highlightedCommentRpid,
-            scrollToRpid: commentTargetRpid,
-            headerView: nil,
-            headerFingerprint: nil,
-            showsInitialVideoSkeletons: true,
-            closedTopPadding: 60,
-            bottomClearance: (eligible ? 120 : 0)
-                + bottomInset + VideoDetailLayoutMetrics.contentBottomPadding,
-            showsScrollIndicators: true,
-            actions: commentRowActions,
-            unavailableView: unavailableMessage.map { message in
-                AnyView(VideoDetailUnavailableStateView(
-                    message: message,
-                    unavailability: model.unavailability,
-                    onRetry: { Task { await activateIfNeeded(settlesNavigationAdmission: false) } }
-                ))
-            },
-            unavailableFingerprint: unavailableFingerprint,
-            onRefresh: {
-                guard viewModel === model, videoID == requestedID,
-                      model.hasCommentSource(for: requestedID),
-                      let request = model.prepareCommentRefresh(from: source) else { return false }
-                await model.performCommentRequest(request)
-                return false
-            },
-            onScrollOffsetChange: nil
         )
-        .task(id: commentTargetRpid) {
-            guard let target = commentTargetRpid else { return }
-            highlightedCommentRpid = target
-            try? await Task.sleep(for: .milliseconds(2800))
-            guard !Task.isCancelled, highlightedCommentRpid == target else { return }
-            highlightedCommentRpid = nil
-            commentTargetRpid = nil
+        return CommentReplyRoot(make: root.make, linksCurrent: root.linksCurrent) { page, environment in
+            position.bind(page.feed, lineage: lineage, wide: isWide)
+            root.update(page, environment)
+        }
+    }
+
+    func commentPageHeader(model: VideoDetailViewModel) -> CommentSheetListHeader {
+        let source = model.currentCommentSource
+        let requestedID = videoID
+        return CommentSheetListHeader(
+            total: model.videoInfo?.stat.reply ?? 0,
+            sortSelection: model.commentsClosed ? nil : model.commentSort,
+            anchors: lifecycle.commentPresentation.anchors,
+            onSelectSort: { sort in
+                guard viewModel === model, videoID == requestedID,
+                      model.hasCommentSource(for: requestedID), model.currentCommentSource == source,
+                      let request = model.prepareCommentSort(sort, from: source) else { return }
+                Task { await model.performCommentRequest(request) }
+            },
+            onClose: closeComments, style: .drawer
+        )
+    }
+
+    func retryDetail() {
+        let revision = lifecycle.partsPage.actionRevision
+        let requested = videoID
+        let model = viewModel
+        lifecycle.partsPage.requests.start(.retry, current: {
+            lifecycle.partsPage.actionRevision == revision && isActiveVideoRoute
+                && videoID == requested && viewModel === model
+        }) {
+            await activateIfNeeded(settlesNavigationAdmission: false)
         }
     }
 
@@ -431,16 +546,18 @@ extension VideoDetailView {
             isRouteActive: { isActiveVideoRoute },
             currentVideoID: { videoID },
             reply: { target in
-                composer.beginReply(
+                lifecycle.composer.beginReply(
                     to: target,
-                    aid: viewModel.videoInfo?.aid ?? 0,
-                    motion: motion
+                    aid: viewModel.videoInfo?.aid ?? 0
                 )
             },
             openThread: { target in
                 openCommentThread(target)
             },
-            previewImages: { item in previewImages = item },
+            previewImages: { item in
+                guard isActiveVideoRoute else { return }
+                lifecycle.partsPage.showPreview(item)
+            },
             onCommentCountChanged: {
                 syncPortraitFullscreenContext()
             }
@@ -448,86 +565,83 @@ extension VideoDetailView {
     }
 
     func openComments() {
-        if !commentPresentation.isPresented { commentLinkLifetime.invalidate() }
-        commentPresentation.cancelPendingAction()
-        replyPresentation.cancelPendingAction()
+        let alreadyPresented = lifecycle.commentPresentation.isPresented
+        if !alreadyPresented { lifecycle.commentLinkLifetime.invalidate() }
+        lifecycle.commentPresentation.cancelPendingAction()
+        lifecycle.replyPresentation.cancelPendingAction()
         if isWideLayout { setStagePresentation(.stage) }
-        commentPresentation.isPresented = true
-        if showThread != nil { replyPresentation.isPresented = true }
-        recoverInitialCommentsIfNeeded()
+        lifecycle.commentPresentation.isPresented = true
+        if lifecycle.showThread != nil { lifecycle.replyPresentation.isPresented = true }
+        if isWideLayout || alreadyPresented { recoverInitialCommentsIfNeeded() }
     }
 
     func recoverInitialCommentsIfNeeded() {
-        guard isActiveVideoRoute, viewModel.videoInfo != nil,
-              !viewModel.commentsClosed,
-              viewModel.comments.isEmpty,
-              !viewModel.isLoadingComments,
-              !viewModel.commentsAwaitingInitialResponse,
-              !viewModel.commentsReadyForNavigation,
-              viewModel.commentFeedback.failure == nil,
-              viewModel.hasCommentSource(for: videoID),
-              let req = viewModel.prepareCommentRequest(purpose: .initial, from: viewModel.currentCommentSource) else {
-            return
-        }
-        Task { await viewModel.performCommentRequest(req) }
+        guard isActiveVideoRoute else { return }
+        VideoDetailErrorController.recoverComments(model: viewModel, requestedVideoID: videoID)
     }
 
     func closeComments() {
-        commentLinkLifetime.invalidate()
-        commentPresentation.cancelPendingAction()
-        replyPresentation.cancelPendingAction()
-        composer.collapse(motion: motion)
-        if commentPresentation.isPresented {
-            commentPresentation.isPresented = false
+        lifecycle.commentReadingPosition.clear()
+        lifecycle.commentLinkLifetime.invalidate()
+        lifecycle.commentPresentation.cancelPendingAction()
+        lifecycle.replyPresentation.cancelPendingAction()
+        lifecycle.composer.collapse()
+        if lifecycle.commentPresentation.isPresented {
+            lifecycle.commentPresentation.isPresented = false
         } else {
-            let threadID = showThread?.id
-            replyPresentation.dismissThenPerform { finishCommentThreadDismissal(threadID) }
+            let threadID = lifecycle.showThread?.id
+            lifecycle.replyPresentation.dismissThenPerform { finishCommentThreadDismissal(threadID) }
         }
     }
 
     func resetCommentThreadAfterModalDismissal() {
-        guard !commentPresentation.isPresented else { return }
-        commentLinkLifetime.invalidate()
+        guard !lifecycle.commentPresentation.isPresented else { return }
+        lifecycle.commentReadingPosition.clear()
+        lifecycle.commentLinkLifetime.invalidate()
         updatePlayerCondensation()
-        replyPresentation.cancelPendingAction()
-        replyPresentation.isPresented = false
-        showThread = nil
-        composer.replyCommentSource = nil
-        replyPresentation.anchors.sourceProvider = nil
+        lifecycle.replyPresentation.cancelPendingAction()
+        lifecycle.replyPresentation.isPresented = false
+        lifecycle.showThread = nil
+        lifecycle.composer.replyCommentSource = nil
+        lifecycle.replyPresentation.anchors.sourceProvider = nil
     }
 
     func openCommentThread(_ target: CommentThreadTarget) {
         guard let source = viewModel.currentCommentSource,
               source.aid == target.oid, target.type == 1 else { return }
-        commentPresentation.cancelPendingAction()
-        replyPresentation.cancelPendingAction()
-        commentLinkLifetime.invalidate()
+        lifecycle.commentPresentation.cancelPendingAction()
+        lifecycle.replyPresentation.cancelPendingAction()
+        lifecycle.commentLinkLifetime.invalidate()
         coordinator.contentLinks.cancel()
-        composer.collapse(motion: motion)
-        replyPresentation.anchors.sourceProvider = { nil }
-        composer.replyCommentSource = source
-        showThread = target
-        replyPresentation.isPresented = true
+        lifecycle.composer.collapse()
+        lifecycle.replyPresentation.anchors.sourceProvider = { nil }
+        lifecycle.composer.replyCommentSource = source
+        lifecycle.showThread = target
+        lifecycle.replyPresentation.isPresented = true
     }
 
     func closeCommentThread() {
-        commentPresentation.cancelPendingAction()
-        replyPresentation.cancelPendingAction()
-        let threadID = showThread?.id
-        replyPresentation.dismissThenPerform { finishCommentThreadDismissal(threadID) }
+        lifecycle.commentPresentation.cancelPendingAction()
+        lifecycle.replyPresentation.cancelPendingAction()
+        let threadID = lifecycle.showThread?.id
+        lifecycle.replyPresentation.dismissThenPerform { finishCommentThreadDismissal(threadID) }
     }
 
     func finishCommentThreadDismissal(_ threadID: CommentThreadTarget.Identity?) {
-        guard !replyPresentation.isPresented, showThread?.id == threadID else { return }
-        if threadID != nil { commentLinkLifetime.invalidate() }
-        showThread = nil
-        composer.replyCommentSource = nil
-        replyPresentation.anchors.sourceProvider = nil
+        guard !lifecycle.replyPresentation.isPresented, lifecycle.showThread?.id == threadID else { return }
+        if threadID != nil { lifecycle.commentLinkLifetime.invalidate() }
+        lifecycle.showThread = nil
+        lifecycle.composer.replyCommentSource = nil
+        lifecycle.replyPresentation.anchors.sourceProvider = nil
     }
 
     func openCommentThreadURL(
         _ url: URL, context: ContentLinkContext, target: CommentThreadTarget
     ) -> OpenURLAction.Result {
+        if EmoteText.seekSeconds(from: url) != nil {
+            EmoteText.handleSeekURL(url)
+            return .handled
+        }
         guard let origin = coordinator.contentLinkOrigin(context) else { return .discarded }
         coordinator.contentLinks.open(url, context: origin) { route in
             origin.beforeNavigate()
@@ -539,18 +653,18 @@ extension VideoDetailView {
     func navigateFromCommentThread(to route: Route, target: CommentThreadTarget) {
         let model = viewModel
         let requestedID = videoID
-        guard isActiveVideoRoute, replyPresentation.isPresented, showThread?.id == target.id,
-              let source = model.currentCommentSource, source == composer.replyCommentSource,
+        guard isActiveVideoRoute, lifecycle.replyPresentation.isPresented, lifecycle.showThread?.id == target.id,
+              let source = model.currentCommentSource, source == lifecycle.composer.replyCommentSource,
               source.aid == target.oid, target.type == 1,
               model.hasCommentSource(for: requestedID) else { return }
         let navigationRevision = coordinator.contentLinkNavigationRevision
         let accountRevision = AccountManager.shared.identityRevision
-        commentPresentation.cancelPendingAction()
-        replyPresentation.cancelPendingAction()
-        composer.collapse(motion: motion)
-        replyPresentation.dismissThenPerform {
+        lifecycle.commentPresentation.cancelPendingAction()
+        lifecycle.replyPresentation.cancelPendingAction()
+        lifecycle.composer.collapse()
+        lifecycle.replyPresentation.dismissThenPerform {
             finishCommentThreadDismissal(target.id)
-            commentPresentation.dismissThenPerform {
+            lifecycle.commentPresentation.dismissThenPerform {
                 guard isActiveVideoRoute, viewModel === model, videoID == requestedID,
                       model.currentCommentSource == source, model.hasCommentSource(for: requestedID),
                       coordinator.contentLinkNavigationRevision == navigationRevision,
@@ -575,16 +689,16 @@ extension VideoDetailView {
                 oid: source.aid, type: 1, root: root, highlightRpid: postedRpid
             ))
         } else if model.comments.contains(where: { $0.rpid == postedRpid }) {
-            commentTargetRpid = postedRpid
+            lifecycle.commentTargetRpid = postedRpid
         }
     }
 
-    func makePortraitFullscreenCommentsSheet() -> PortraitFullscreenCommentsSheet {
+    func makePortraitCommentsRequest() -> PortraitCommentsRequest {
         let model = viewModel
         let requestedID = videoID
         let lease = model.playerLease
         let coordinator = coordinator
-        return PortraitFullscreenCommentsSheet(
+        return PortraitCommentsRequest(
             model: model,
             requestedVideoID: requestedID,
             coordinator: coordinator,
@@ -592,7 +706,7 @@ extension VideoDetailView {
                 isActiveVideoRoute && videoID == requestedID && model.playerLease == lease
                     && lease.map { player.isCurrentOwner($0) } == true
             },
-            composer: composer,
+            composer: lifecycle.composer,
             onNavigateRoute: { route in
                 if player.isFullscreen { player.exitFullscreen() }
                 coordinator.navigate(to: route)
@@ -603,45 +717,384 @@ extension VideoDetailView {
             onCommentCountChanged: {
                 syncPortraitFullscreenContext()
             },
-            onRetryUnavailable: {
-                Task { await activateIfNeeded(settlesNavigationAdmission: false) }
-            }
+            onRetryUnavailable: retryDetail
         )
     }
 }
 
-struct PortraitFullscreenCommentsSheet: View {
-    static let defaultCompactHeightFraction: CGFloat = 0.70
-    static let defaultCompactDetent: PresentationDetent = .fraction(defaultCompactHeightFraction)
+@MainActor
+enum PortraitFullscreenCommentsSheet {
+    static let defaultCompactHeightFraction = PortraitCommentsDrawerViewController.compactHeightFraction
 
-    @AppMotion private var motion
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.isPresented) private var sheetIsPresented
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.portraitCommentsDrawer) private var portraitDrawer
+    @MainActor @Observable
+    final class DrawerState {
+        let portraitDrawer = PortraitCommentsDrawerController()
+        let commentPresentation = CommentZoomPresentation()
+        let replyPresentation = CommentZoomPresentation()
+        let commentLinkLifetime = ContentLinkLifetime()
+        let threadLinks = ContentLinkLifetime()
+        let rootLinks = ContentLinkLifetime()
+        let preview = CommentPagePreview()
+        @ObservationIgnored weak var host: PortraitCommentsDrawerViewController?
+        @ObservationIgnored private var pendingRoute: (key: Int, route: Route)?
+        var showThread: CommentThreadTarget?
+        var commentTargetRpid: Int?
+        var highlightedCommentRpid: Int?
+        var isFeedActivated = false
 
-    let model: VideoDetailViewModel
-    let requestedVideoID: VideoID
-    let coordinator: AppCoordinator
-    let isRouteActive: @MainActor () -> Bool
-    let composer: VideoCommentComposerState
-    let onNavigateRoute: @MainActor (Route) -> Void
-    let onCommentPosted: @MainActor () -> Void
-    var onCommentCountChanged: (@MainActor () -> Void)? = nil
-    var onRetryUnavailable: (@MainActor () -> Void)? = nil
+        func queue(_ route: Route, for key: Int) {
+            pendingRoute = (key, route)
+        }
 
-    @State private var commentPresentation = CommentZoomPresentation()
-    @State private var replyPresentation = CommentZoomPresentation()
-    @State private var showThread: CommentThreadTarget?
-    @State private var commentTargetRpid: Int?
-    @State private var highlightedCommentRpid: Int?
-    @State private var previewImages: ImagePreviewItem?
-    @State private var commentLinkLifetime = ContentLinkLifetime()
-    @State private var selectedDetent: PresentationDetent = Self.defaultCompactDetent
-    @State private var isFeedActivated = false
+        func cancelNavigation() { pendingRoute = nil }
 
-    private var isContainerPresented: Bool {
-        portraitDrawer?.isPresented ?? sheetIsPresented
+        func takeRoute(for key: Int) -> Route? {
+            defer { pendingRoute = nil }
+            guard pendingRoute?.key == key else { return nil }
+            return pendingRoute?.route
+        }
+    }
+
+    @MainActor
+    final class NativeMount {
+        let controller = PortraitCommentsDrawerViewController()
+        private let feedback = ContentLinkFeedbackController()
+        private let replyFeedback = ContentLinkFeedbackController()
+        private var rootLinks: ContentLinkLifetime { state.rootLinks }
+        private var linksActive = false
+        private let session = DrawerSession()
+        private var state = DrawerState()
+        private var client: PortraitCommentPage?
+        private var environment = AppServiceEnvironment()
+        private var noticeCenter: AppNoticeCenter?
+        private var shown = false
+        private var revision = 0
+        private var retired = false
+
+        func mount(in parent: UIViewController, container: UIView) {
+            guard !retired, controller.parent == nil else { return }
+            parent.addChild(controller)
+            controller.view.frame = container.bounds
+            controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.addSubview(controller.view)
+            controller.didMove(toParent: parent)
+            controller.addChild(feedback)
+            feedback.view.frame = controller.view.bounds
+            feedback.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            controller.view.addSubview(feedback.view)
+            feedback.didMove(toParent: controller)
+            refresh()
+        }
+
+        private func endLinks() {
+            replyFeedback.detach()
+            feedback.update(nil)
+            guard linksActive else { return }
+            linksActive = false
+            rootLinks.deactivate()
+            client?.coordinator.contentLinks.cancel(lifetimeID: rootLinks.id)
+        }
+
+        func update(request: PortraitCommentsRequest, isPresented: Bool, contentKey: Int,
+                    environment: AppServiceEnvironment, reducesGeometry: Bool,
+                    notices: AppNoticeCenter? = nil,
+                    onRequestDismiss: @escaping @MainActor () -> Void,
+                    onDismissed: @escaping @MainActor () -> Void) {
+            guard !retired else { return }
+            if let client, client.contentKey != contentKey || client.model !== request.model
+                || client.composer !== request.composer || client.coordinator !== request.coordinator {
+                endLinks()
+                session.detach()
+                state = DrawerState()
+            }
+            shown = isPresented
+            self.environment = environment
+            noticeCenter = notices
+            client = PortraitCommentPage(
+                state: state, request: request,
+                presented: { [weak self, weak state] in
+                    guard let self, self.state === state else { return false }
+                    return self.shown
+                },
+                requestDismiss: { [weak self, weak state] in
+                    guard let self, self.state === state, self.shown, !self.retired else { return }
+                    self.shown = false
+                    self.endLinks()
+                    self.session.stop()
+                    onRequestDismiss()
+                },
+                contentKey: contentKey, onDismissed: onDismissed,
+                cinematic: environment.appSurface == .cinematic,
+                reduceTransparency: environment.effectiveReduceTransparency,
+                reducesGeometry: reducesGeometry, horizontalSizeClass: environment.horizontalSizeClass
+            )
+            refresh()
+        }
+
+        static func noticeCenterForPage(_ injected: AppNoticeCenter?, values: AppServiceEnvironment) -> AppNoticeCenter {
+            injected ?? values.appNoticeCenter ?? .shared
+        }
+
+        private func refresh() {
+            guard !retired, let client else { return }
+            revision &+= 1
+            let token = revision
+            withObservationTracking {
+                var values = environment
+                let style: UIUserInterfaceStyle = values.colorScheme == .dark ? .dark : .light
+                controller.overrideUserInterfaceStyle = style
+                controller.view.tintColor = AccentStore.shared.contentTint.map { UIColor($0) }
+                let active = shown && controller.parent != nil && client.isRouteActive()
+                if active {
+                    if !linksActive {
+                        rootLinks.activate()
+                        linksActive = true
+                    }
+                    let scope = rootLinks.capture().guarded(by: {
+                        client.isContainerPresented && client.isRouteActive()
+                    })
+                    let origin = environment.contentLinkContext?.joining(scope, presentsFeedback: true) ?? scope
+                    values.contentLinkContext = origin
+                    let upstream = environment.openURL
+                    let links = client.coordinator.contentLinks
+                    let lifetimeID = rootLinks.id
+                    values.openURL = OpenURLAction { url in
+                        guard origin.isCurrent() else { return .discarded }
+                        links.cancel(lifetimeID: lifetimeID)
+                        upstream(url)
+                        return .handled
+                    }
+                } else if linksActive {
+                    endLinks()
+                }
+                session.render(client, in: controller, values: values,
+                               style: style,
+                               reduceMotion: environment.effectiveReduceMotion)
+                guard active, controller.parent != nil, client.isContainerPresented, client.isFeedActivated,
+                      let origin = values.contentLinkContext, origin.isCurrent() else {
+                    if replyFeedback.parent != nil { replyFeedback.detach() }
+                    feedback.update(nil)
+                    return
+                }
+                if client.showThread != nil, client.replyPresentation.isPresented {
+                    feedback.update(nil)
+                    let thread = origin.joining(state.threadLinks.capture(), presentsFeedback: true)
+                    replyFeedback.mount(on: controller, notices: Self.noticeCenterForPage(noticeCenter, values: values),
+                                        links: client.coordinator.contentLinks, context: thread, bottomPadding: 64)
+                } else {
+                    if replyFeedback.parent != nil { replyFeedback.detach() }
+                    feedback.update(ContentLinkFeedback(controller: client.coordinator.contentLinks,
+                        scopeID: rootLinks.id, bottomPadding: 0, reducesMotion: client.reducesGeometry))
+                }
+            } onChange: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.revision == token else { return }
+                    self.refresh()
+                }
+            }
+        }
+
+        func tearDown() {
+            guard !retired else { return }
+            retired = true
+            revision &+= 1
+            shown = false
+            endLinks()
+            if feedback.parent != nil {
+                feedback.willMove(toParent: nil)
+                feedback.viewIfLoaded?.removeFromSuperview()
+                feedback.removeFromParent()
+            }
+            session.detach()
+            controller.willMove(toParent: nil)
+            controller.teardown()
+            controller.viewIfLoaded?.removeFromSuperview()
+            controller.removeFromParent()
+            client = nil
+            noticeCenter = nil
+            environment = AppServiceEnvironment()
+        }
+    }
+
+    @MainActor
+    final class DrawerSession {
+        private var sheet: PortraitCommentPage?
+        private var generation: UInt64 = 0
+        private var activation: Task<Void, Never>?
+        private var cleanup: Task<Void, Never>?
+        private let highlight = VideoDetailErrorController.CommentHighlight()
+        private var previous: Signals?
+
+        struct Signals: Equatable {
+            let source: VideoDetailViewModel.CommentSource?
+            let count: Int
+            let expanded: Bool
+            let seek: TimeInterval?
+
+            func deliverChanges(from old: Signals?, expand: () -> Void,
+                                notifyCount: () -> Void, seekChanged: (TimeInterval?) -> Void) {
+                guard let old else { return }
+                if expanded && !old.expanded { expand() }
+                if count != old.count { notifyCount() }
+                if seek != old.seek { seekChanged(seek) }
+            }
+        }
+
+        private weak var mounted: DrawerState?
+
+        fileprivate func render(_ next: PortraitCommentPage, in page: PortraitCommentsDrawerViewController,
+                    values: AppServiceEnvironment, style: UIUserInterfaceStyle, reduceMotion: Bool) {
+            mounted = next.state
+            next.state.host = page
+            update(next, target: next.commentTargetRpid)
+            let shown = next.isPresented
+            let stack = shown && next.isFeedActivated ? CommentReplyStack(
+                content: next.commentContent, reducesMotion: next.reducesGeometry,
+                environment: CommentFeedContext().environment(values, coordinator: next.coordinator),
+                parentLink: values.contentLinkContext, defersLinks: values.contentLinkDefersToParent,
+                threadLinks: next.state.threadLinks, presentsThreadUndo: true
+            ) : nil
+            page.update(.init(
+                isPresented: shown, contentKey: next.contentKey, interfaceStyle: style,
+                reducesMotion: reduceMotion, drawerController: next.portraitDrawer,
+                allowsInteractiveDismissal: next.showThread == nil,
+                onRequestBindingDismiss: next.requestDismiss,
+                onDismissed: { [weak self] in
+                    guard self?.mounted === next.state, !next.isPresented else { return }
+                    let route = next.state.takeRoute(for: next.contentKey)
+                    next.onDismissed()
+                    if let route, next.isRouteActive() { next.request.onNavigateRoute(route) }
+                }
+            ), stack: stack)
+        }
+
+        func detach() {
+            stop()
+            mounted?.cancelNavigation()
+            mounted?.host = nil
+            mounted = nil
+        }
+
+        private func update(_ next: PortraitCommentPage, target: Int?) {
+            guard next.isPresented else { stop(); return }
+            if let old = sheet, old.contentKey != next.contentKey || old.model !== next.model
+                || old.composer !== next.composer {
+                stop()
+            }
+            let opening = sheet == nil
+            sheet = next
+            if opening {
+                next.state.cancelNavigation()
+                let token = generation
+                let pendingCleanup = cleanup
+                cleanup = nil
+                activation = Task { [weak self] in
+                    await pendingCleanup?.value
+                    guard let current = self?.current(token) else { return }
+                    current.commentLinkLifetime.invalidate()
+                    current.commentPresentation.isPresented = true
+                    self?.observe(token)
+                    if current.isRouteActive() {
+                        VideoDetailErrorController.recoverComments(
+                            model: current.model, requestedVideoID: current.requestedVideoID
+                        )
+                    }
+                    // Let the drawer start moving before sizing the first cells.
+                    try? await Task.sleep(for: .milliseconds(25))
+                    guard !Task.isCancelled, let active = self?.current(token) else { return }
+                    active.isFeedActivated = true
+                }
+            }
+            highlight.update(target, wide: false, reveal: { [weak self] id in
+                self?.sheet?.highlightedCommentRpid = id
+            }, expire: { [weak self] id in
+                guard let current = self?.sheet, current.commentTargetRpid == id else { return }
+                current.highlightedCommentRpid = nil
+                current.commentTargetRpid = nil
+            })
+        }
+
+        private func current(_ token: UInt64) -> PortraitCommentPage? {
+            guard generation == token, let sheet, sheet.isPresented else { return nil }
+            return sheet
+        }
+
+        private func observe(_ token: UInt64) {
+            guard let page = current(token) else { return }
+            let signals = withObservationTracking {
+                Signals(source: page.model.currentCommentSource, count: page.model.commentTotal,
+                        expanded: page.composer.isExpanded, seek: PlayerViewModel.shared.pendingSeekTarget)
+            } onChange: { [weak self] in
+                Task { @MainActor in self?.observe(token) }
+            }
+            let old = previous
+            previous = signals
+            if old == nil || old?.source != signals.source {
+                page.handleCommentSourceChange(signals.source)
+            }
+            guard page.isRouteActive() else { return }
+            signals.deliverChanges(from: old, expand: {
+                if page.isContainerPresented { page.portraitDrawer.setExpanded(true) }
+            }, notifyCount: { page.request.onCommentCountChanged() },
+               seekChanged: page.handleObservedSeekTargetChange)
+        }
+
+        func stop() {
+            guard let old = sheet else { return }
+            generation &+= 1
+            activation?.cancel()
+            activation = nil
+            highlight.cancel()
+            previous = nil
+            sheet = nil
+            old.state.preview.dismiss()
+            old.commentLinkLifetime.invalidate()
+            cleanup = Task { @MainActor in old.cleanupOnDismiss() }
+        }
+    }
+}
+
+@MainActor
+fileprivate struct PortraitCommentPage {
+    let state: PortraitFullscreenCommentsSheet.DrawerState
+    let request: PortraitCommentsRequest
+    let presented: @MainActor () -> Bool
+    let requestDismiss: @MainActor () -> Void
+    let contentKey: Int
+    let onDismissed: @MainActor () -> Void
+    let cinematic: Bool
+    let reduceTransparency: Bool
+    let reducesGeometry: Bool
+    let horizontalSizeClass: UserInterfaceSizeClass?
+    var isPresented: Bool { presented() }
+    var portraitDrawer: PortraitCommentsDrawerController { state.portraitDrawer }
+    var commentPresentation: CommentZoomPresentation { state.commentPresentation }
+    var replyPresentation: CommentZoomPresentation { state.replyPresentation }
+    var commentLinkLifetime: ContentLinkLifetime { state.commentLinkLifetime }
+    var model: VideoDetailViewModel { request.model }
+    var requestedVideoID: VideoID { request.requestedVideoID }
+    var coordinator: AppCoordinator { request.coordinator }
+    var isRouteActive: @MainActor () -> Bool { request.isRouteActive }
+    var composer: VideoCommentComposerState { request.composer }
+    var showThread: CommentThreadTarget? {
+        get { state.showThread }
+        nonmutating set { state.showThread = newValue }
+    }
+    var commentTargetRpid: Int? {
+        get { state.commentTargetRpid }
+        nonmutating set { state.commentTargetRpid = newValue }
+    }
+    var highlightedCommentRpid: Int? {
+        get { state.highlightedCommentRpid }
+        nonmutating set { state.highlightedCommentRpid = newValue }
+    }
+    var isFeedActivated: Bool {
+        get { state.isFeedActivated }
+        nonmutating set { state.isFeedActivated = newValue }
+    }
+
+    var isContainerPresented: Bool {
+        isPresented && portraitDrawer.isPresented
     }
 
     private var isComposerEligible: Bool {
@@ -657,154 +1110,29 @@ struct PortraitFullscreenCommentsSheet: View {
         return horizontalSizeClass == .regular
     }
 
-    var body: some View {
-        let core = ObservedModel(model) { observedModel in
-            ZStack {
-                rootCommentsContent(model: observedModel)
-                if let target = showThread {
-                    commentThreadInline(target, model: observedModel)
-                        .background(Color(.systemBackground).ignoresSafeArea())
-                        .transition(.move(edge: .trailing))
-                        .zIndex(1)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-            .background(Color(.systemBackground).ignoresSafeArea())
-            .ignoresSafeArea(.keyboard, edges: .bottom)
-            .animation(motion.animation(normal: .snappy(duration: 0.24, extraBounce: 0)), value: showThread?.id)
-        }
-        .environment(coordinator)
-        .imagePreview(item: $previewImages)
-        .accentContentBoundary()
-
-        return adaptiveDetentPresentation(core)
-            .onAppear {
-                handleContainerPresentationChange(isContainerPresented)
-            }
-            .task {
-                guard !isFeedActivated else { return }
-                // Let the drawer's GPU slide-up start cleanly on Frame 0 before mounting
-                // the collection view & self-sizing comment cells (persistent host keeps it warm after).
-                try? await Task.sleep(for: .milliseconds(25))
-                if !Task.isCancelled {
-                    isFeedActivated = true
-                }
-            }
-            .onChange(of: portraitDrawer?.isPresented ?? sheetIsPresented) { _, presented in
-                handleContainerPresentationChange(presented)
-            }
-            .onChange(of: showThread?.id) { _, threadID in
-                portraitDrawer?.allowsInteractiveDismissal = (threadID == nil)
-            }
-            .onChange(of: composer.isExpanded) { _, expanded in
-                if expanded {
-                    if let portraitDrawer {
-                        portraitDrawer.setExpanded(true, animated: true)
-                    } else if !usesRegularPadFormSheet {
-                        selectedDetent = .large
-                    }
-                }
-            }
-            .onChange(of: model.currentCommentSource) { _, source in
-                handleCommentSourceChange(source)
-            }
-            .onChange(of: model.commentTotal) { _, _ in
-                onCommentCountChanged?()
-            }
-            .onChange(of: PlayerViewModel.shared.pendingSeekTarget) { _, target in
-                handleObservedSeekTargetChange(target)
-            }
-            .onDisappear {
-                cleanupOnDismiss()
-            }
-    }
-
-    private func handleContainerPresentationChange(_ presented: Bool) {
-        if presented {
-            commentLinkLifetime.invalidate()
-            commentPresentation.isPresented = true
-            portraitDrawer?.allowsInteractiveDismissal = (showThread == nil)
-            triggerInitialCommentRecoveryIfNeeded()
-        } else {
-            cleanupOnDismiss()
-        }
-    }
-
-    private func cleanupOnDismiss() {
+    func cleanupOnDismiss() {
+        isFeedActivated = false
+        highlightedCommentRpid = nil
+        commentTargetRpid = nil
         commentPresentation.isPresented = false
-        commentLinkLifetime.invalidate()
         replyPresentation.cancelPendingAction()
         replyPresentation.isPresented = false
         if isRouteActive() {
             if let showThread { finishCommentThreadDismissal(showThread.id) }
-            composer.collapse(motion: motion)
+            composer.collapse()
         }
     }
 
-    private func rootCommentsContent(model observedModel: VideoDetailViewModel) -> some View {
-        VStack(spacing: 0) {
-            portraitCommentSheetHeader(model: observedModel)
-            ZStack(alignment: .top) {
-                if isFeedActivated {
-                    commentList(model: observedModel)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .modifier(PortraitCommentsSheetLinkHandoff { url, context in
-                            openSheetURL(url, context: context)
-                        })
-                        .contentLinks(isCurrent: {
-                            isRouteActive() && observedModel.hasCommentSource(for: requestedVideoID)
-                        })
-                        .ignoresSafeArea(.keyboard, edges: .bottom)
-                } else {
-                    Color(.systemBackground)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                VideoDetailComposerDismissScrim(composer: composer, isActive: showThread == nil)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .bottom) {
-                feedbackAndComposer(model: observedModel)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .allowsHitTesting(showThread == nil)
-        .accessibilityHidden(showThread != nil)
+    var commentContent: CommentReplyContent {
+        let target = showThread
+        return .init(presentation: replyPresentation, root: commentList(model: model),
+                     destination: target.map { threadDestination($0, model: model) },
+                     ownsKeyboardSafeArea: false, allowsEmbeddedInteractivePop: true,
+                     onDismissed: { finishCommentThreadDismissal(target?.id) })
     }
 
-    @ViewBuilder
-    private func adaptiveDetentPresentation<Content: View>(_ content: Content) -> some View {
-        if portraitDrawer != nil {
-            content
-        } else if usesRegularPadFormSheet {
-            content
-                .appStandardSheetSurface()
-                .appAdaptiveSheet(padSizing: .form)
-        } else {
-            content
-                .appStandardSheetSurface()
-                .presentationDetents([Self.defaultCompactDetent, .large], selection: $selectedDetent)
-                .presentationDragIndicator(.visible)
-                .presentationContentInteraction(.scrolls)
-                .presentationCornerRadius(24)
-        }
-    }
 
-    private func triggerInitialCommentRecoveryIfNeeded() {
-        guard isRouteActive(), model.videoInfo != nil,
-              !model.commentsClosed,
-              model.comments.isEmpty,
-              !model.isLoadingComments,
-              !model.commentsAwaitingInitialResponse,
-              !model.commentsReadyForNavigation,
-              model.hasCommentSource(for: requestedVideoID),
-              let req = model.prepareCommentRequest(purpose: .initial, from: model.currentCommentSource) else {
-            return
-        }
-        Task { await model.performCommentRequest(req) }
-    }
-
-    private func handleCommentSourceChange(_ source: VideoDetailViewModel.CommentSource?) {
+    func handleCommentSourceChange(_ source: VideoDetailViewModel.CommentSource?) {
         composer.collapseImmediatelyIfSourceCleared(source)
         if let showThread,
            showThread.type != 1
@@ -818,7 +1146,7 @@ struct PortraitFullscreenCommentsSheet: View {
         }
     }
 
-    private func handleObservedSeekTargetChange(_ target: TimeInterval?) {
+    func handleObservedSeekTargetChange(_ target: TimeInterval?) {
         let player = PlayerViewModel.shared
         guard target != nil,
               commentPresentation.isPresented,
@@ -829,212 +1157,119 @@ struct PortraitFullscreenCommentsSheet: View {
         revealVideoAfterTimestampSeek()
     }
 
-    private func revealVideoAfterTimestampSeek() {
-        composer.collapse(motion: motion)
-        AppWindowMetrics.current?.endEditing(true)
-        if let portraitDrawer {
-            portraitDrawer.setExpanded(false, animated: true)
-            return
-        }
-        guard !usesRegularPadFormSheet, selectedDetent != Self.defaultCompactDetent else { return }
-        withAnimation(motion.animation(normal: .snappy(duration: 0.25))) {
-            selectedDetent = Self.defaultCompactDetent
-        }
+    func revealVideoAfterTimestampSeek() {
+        composer.collapse()
+        state.host?.viewIfLoaded?.endEditing(true)
+        portraitDrawer.setExpanded(false)
     }
 
-    private func portraitCommentSheetHeader(model: VideoDetailViewModel) -> some View {
+    func portraitCommentSheetHeader(model: VideoDetailViewModel) -> CommentSheetListHeader {
         let count = model.videoInfo != nil ? max(model.commentTotal, model.videoInfo?.stat.reply ?? 0) : 0
         let source = model.currentCommentSource
-        return VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("Comments")
-                        .appFont(.sectionTitle)
-                        .fontWeight(.semibold)
-                    if count > 0 {
-                        Text(FormatUtils.viewCount(count))
-                            .font(.caption)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if model.videoInfo != nil && !model.commentsClosed {
-                    CommentSortBar(selection: model.commentSort) { sort in
-                        guard isRouteActive(), model.hasCommentSource(for: requestedVideoID),
-                              model.currentCommentSource == source,
-                              let request = model.prepareCommentSort(sort, from: source) else { return }
-                        Task { await model.performCommentRequest(request) }
-                    }
-                }
-                CommentHeaderCircleButton(
-                    systemName: "xmark",
-                    accessibilityLabel: "Close comments",
-                    anchors: commentPresentation.anchors,
-                    role: .closeControl,
-                    action: dismissCommentSheet
-                )
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, (portraitDrawer != nil || !usesRegularPadFormSheet) ? 18 : 10)
-            .padding(.bottom, 8)
-            Divider()
-                .opacity(0.35)
-        }
-        .contentShape(Rectangle())
+        return CommentSheetListHeader(
+            total: count,
+            sortSelection: model.videoInfo != nil && !model.commentsClosed ? model.commentSort : nil,
+            anchors: commentPresentation.anchors,
+            onSelectSort: { sort in
+                guard isRouteActive(), model.hasCommentSource(for: requestedVideoID),
+                      model.currentCommentSource == source,
+                      let request = model.prepareCommentSort(sort, from: source) else { return }
+                Task { await model.performCommentRequest(request) }
+            },
+            onClose: dismissCommentSheet, style: .portrait(compact: true)
+        )
     }
 
-    private func commentThreadInline(
+    func threadDestination(
         _ target: CommentThreadTarget,
         model: VideoDetailViewModel
-    ) -> some View {
+    ) -> CommentReplyDestination {
         let lifetime = commentLinkLifetime.capture()
-        return VStack(spacing: 0) {
-            CommentThreadHeader(
-                isWideLayout: usesRegularPadFormSheet,
-                anchors: replyPresentation.anchors,
-                onBack: closeCommentThread,
-                onClose: dismissCommentSheet
-            )
-            CommentThreadView(
-                oid: target.oid,
-                rootComment: target.root,
-                highlightRpid: target.highlightRpid,
-                type: target.type,
-                upMid: model.videoInfo?.owner.mid,
-                isStandalonePage: false,
-                onAvatarTap: { mid in
-                    navigateFromSheet(to: .userSpace(mid))
-                },
-                onComposerExpansionChanged: { expanded in
-                    if expanded {
-                        if let portraitDrawer {
-                            portraitDrawer.setExpanded(true, animated: true)
-                        } else if !usesRegularPadFormSheet {
-                            selectedDetent = .large
-                        }
-                    }
-                },
-                isNavigationCurrent: {
-                    lifetime.isCurrent() && isRouteActive() && isContainerPresented
-                        && commentPresentation.isPresented && replyPresentation.isPresented
-                        && showThread?.id == target.id && composer.replyCommentSource == model.currentCommentSource
-                },
-                retainedStore: composer.threadStore(for: target)
-            )
-            .id(target.id)
-            .modifier(PortraitCommentsSheetLinkHandoff { url, context in
-                openSheetURL(url, context: context)
-            })
-            .contentLinks(isCurrent: {
-                isRouteActive() && replyPresentation.isPresented && showThread?.id == target.id
-                    && composer.replyCommentSource == model.currentCommentSource
-            })
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        return CommentReplyDestination(
+            target: target,
+            header: .init(isWideLayout: usesRegularPadFormSheet, anchors: replyPresentation.anchors,
+                          onBack: closeCommentThread, onClose: dismissCommentSheet),
+            upMid: model.videoInfo?.owner.mid, retainedStore: composer.threadStore(for: target),
+            onAvatarTap: { mid in
+                navigateFromSheet(to: .userSpace(mid))
+            },
+            onComposerExpansionChanged: { expanded in
+                if expanded && isContainerPresented { portraitDrawer.setExpanded(true) }
+            },
+            isCurrent: {
+                lifetime.isCurrent() && isRouteActive() && isContainerPresented
+                    && commentPresentation.isPresented && replyPresentation.isPresented
+                    && showThread?.id == target.id && composer.replyCommentSource == model.currentCommentSource
+            },
+            openLink: openSheetURL
+        )
     }
 
-    private func commentList(model: VideoDetailViewModel) -> some View {
+    func commentList(model: VideoDetailViewModel) -> CommentReplyRoot {
         let source = model.currentCommentSource
         let eligible = AuthManager.shared.isLoggedIn && !model.commentsClosed
         let bottomClearance: CGFloat = usesRegularPadFormSheet
             ? (eligible ? 108 : 28)
             : (eligible ? 96 : 24)
-        let unavailableMessage = (model.videoInfo == nil && !model.isLoading) ? model.error : nil
-        let unavailableFingerprint = unavailableMessage.map { message in
-            VideoUnavailableFingerprint(
-                message: message,
-                symbolName: model.unavailability?.symbolName ?? "exclamationmark.triangle",
-                isRetryable: model.unavailability?.isRetryable ?? true
-            )
-        }
-        return VideoDetailCommentList(
+        let list = VideoDetailCommentList(
             model: model,
             requestedID: requestedVideoID,
             highlightedRpid: highlightedCommentRpid,
             scrollToRpid: commentTargetRpid,
-            headerView: nil,
-            headerFingerprint: nil,
+            showsHeader: false,
             showsInitialVideoSkeletons: true,
             closedTopPadding: 40,
             bottomClearance: bottomClearance,
             showsScrollIndicators: true,
             actions: rowActions,
-            unavailableView: unavailableMessage.map { message in
-                AnyView(VideoDetailUnavailableStateView(
-                    message: message,
-                    unavailability: model.unavailability,
-                    onRetry: { onRetryUnavailable?() }
-                ))
-            },
-            unavailableFingerprint: unavailableFingerprint,
+            onRetryUnavailable: request.onRetryUnavailable,
             onRefresh: {
                 guard isRouteActive(), model.hasCommentSource(for: requestedVideoID),
-                      let request = model.prepareCommentRefresh(from: source) else { return false }
+                      let request = model.prepareCommentRefresh(from: model.currentCommentSource ?? source) else { return false }
                 await model.performCommentRequest(request)
                 return false
             },
             onScrollOffsetChange: nil
         )
-        .task(id: commentTargetRpid) {
-            guard let target = commentTargetRpid else { return }
-            highlightedCommentRpid = target
-            try? await Task.sleep(for: .milliseconds(2800))
-            guard !Task.isCancelled, highlightedCommentRpid == target else { return }
-            highlightedCommentRpid = nil
-            commentTargetRpid = nil
-        }
+        let validator = list.linkValidator()
+        let lifetime = commentLinkLifetime.capture()
+        var root = CommentReplyRoot(
+            config: list.configuration(cinematic: cinematic), header: portraitCommentSheetHeader(model: model),
+            composer: portraitComposerBar(model: model).configuration(reduceTransparency: reduceTransparency,
+                                                                      animated: !reducesGeometry),
+            toast: model.toast.flatMap { $0.style == .error ? nil : $0 },
+            linksCurrent: { lifetime.isCurrent() && isContainerPresented && showThread == nil && validator() }
+        )
+        root.openLink = openSheetURL
+        return root
     }
 
-    private func feedbackAndComposer(model: VideoDetailViewModel) -> some View {
-        let visibleToast = model.toast.flatMap { $0.style == .error ? nil : $0 }
-        let showsInput = isContainerPresented && commentPresentation.isPresented && showThread == nil && isComposerEligible
+    func portraitComposerBar(model: VideoDetailViewModel) -> VideoDetailCommentComposerBar {
         let submissionNavigation = CommentSubmissionNavigation(lifetime: commentLinkLifetime, coordinator: coordinator)
         let navigationIsCurrent: @MainActor () -> Bool = {
             submissionNavigation.isCurrent(in: coordinator) && isRouteActive()
                 && isContainerPresented && commentPresentation.isPresented
                 && showThread == nil && !replyPresentation.isPresented
         }
-        return VStack(spacing: 10) {
-            Group {
-                if let toast = visibleToast {
-                    ToastView(message: toast)
+        return VideoDetailCommentComposerBar(
+            composer: composer, model: model, requestedVideoID: requestedVideoID, bezelAware: false,
+            isEditorVisible: { isContainerPresented && commentPresentation.isPresented && showThread == nil && isComposerEligible },
+            isModelCurrent: { navigationIsCurrent() && model.hasCommentSource(for: requestedVideoID) },
+            onRevealPostedComment: { postedRpid, target, postedModel, sourceIsCurrent in
+                guard sourceIsCurrent(), let source = postedModel.currentCommentSource else { return }
+                request.onCommentPosted()
+                request.onCommentCountChanged()
+                guard navigationIsCurrent() else { return }
+                if let target {
+                    let root = postedModel.comments.first(where: { $0.rpid == target.rpid }) ?? target
+                    openCommentThread(CommentThreadTarget(
+                        oid: source.aid, type: 1, root: root, highlightRpid: postedRpid
+                    ))
+                } else if postedModel.comments.contains(where: { $0.rpid == postedRpid }) {
+                    commentTargetRpid = postedRpid
                 }
             }
-            .animation(motion.feedbackAnimation(normal: .spring(duration: 0.3)), value: visibleToast)
-
-            if showsInput {
-                VideoDetailCommentComposerBar(
-                    composer: composer,
-                    model: model,
-                    commentPresentation: commentPresentation,
-                    requestedVideoID: requestedVideoID,
-                    usesFeedWidth: DeviceCapability.supportsPadDetailSplit,
-                    ignoresContainerBottomSafeArea: false,
-                    showsCommentInput: { presented in
-                        presented && showThread == nil && isComposerEligible
-                    },
-                    isModelCurrent: { navigationIsCurrent() && model.hasCommentSource(for: requestedVideoID) },
-                    onRevealPostedComment: { postedRpid, target, postedModel, sourceIsCurrent in
-                        guard sourceIsCurrent(),
-                              let source = postedModel.currentCommentSource else { return }
-                        onCommentPosted()
-                        onCommentCountChanged?()
-                        guard navigationIsCurrent() else { return }
-                        if let target {
-                            let root = postedModel.comments.first(where: { $0.rpid == target.rpid }) ?? target
-                            openCommentThread(CommentThreadTarget(
-                                oid: source.aid, type: 1, root: root, highlightRpid: postedRpid
-                            ))
-                        } else if postedModel.comments.contains(where: { $0.rpid == postedRpid }) {
-                            commentTargetRpid = postedRpid
-                        }
-                    }
-                )
-            }
-        }
+        )
     }
 
     private var rowActions: VideoDetailCommentRowActions {
@@ -1044,44 +1279,45 @@ struct PortraitFullscreenCommentsSheet: View {
             reply: { target in
                 composer.beginReply(
                     to: target,
-                    aid: model.videoInfo?.aid ?? 0,
-                    motion: motion
+                    aid: model.videoInfo?.aid ?? 0
                 )
             },
             openThread: { target in
                 openCommentThread(target)
             },
-            previewImages: { item in previewImages = item },
+            previewImages: { item in
+                guard isContainerPresented, isRouteActive(), let host = state.host else { return }
+                state.preview.show(item, from: host)
+            },
             onAvatarTap: { mid in
                 navigateFromSheet(to: .userSpace(mid))
             },
             onCommentCountChanged: {
-                onCommentCountChanged?()
+                request.onCommentCountChanged()
             }
         )
     }
 
-    private func openCommentThread(_ target: CommentThreadTarget) {
+    func openCommentThread(_ target: CommentThreadTarget) {
         guard isRouteActive(), let source = model.currentCommentSource,
               source.aid == target.oid, target.type == 1 else { return }
         replyPresentation.cancelPendingAction()
         commentLinkLifetime.invalidate()
-        coordinator.contentLinks.cancel()
-        composer.collapse(motion: motion)
+        coordinator.contentLinks.cancel(lifetimeID: state.rootLinks.id)
+        composer.collapse()
         replyPresentation.anchors.sourceProvider = { nil }
         composer.replyCommentSource = source
         showThread = target
         replyPresentation.isPresented = true
     }
 
-    private func closeCommentThread() {
+    func closeCommentThread() {
         replyPresentation.cancelPendingAction()
-        replyPresentation.isPresented = false
         let threadID = showThread?.id
-        finishCommentThreadDismissal(threadID)
+        replyPresentation.dismissThenPerform { finishCommentThreadDismissal(threadID) }
     }
 
-    private func finishCommentThreadDismissal(_ threadID: CommentThreadTarget.Identity?) {
+    func finishCommentThreadDismissal(_ threadID: CommentThreadTarget.Identity?) {
         guard !replyPresentation.isPresented, showThread?.id == threadID else { return }
         if threadID != nil { commentLinkLifetime.invalidate() }
         showThread = nil
@@ -1089,75 +1325,32 @@ struct PortraitFullscreenCommentsSheet: View {
         replyPresentation.anchors.sourceProvider = nil
     }
 
-    private func openSheetURL(
+    func openSheetURL(
         _ url: URL,
-        context: ContentLinkContext?
-    ) -> OpenURLAction.Result {
+        context: ContentLinkContext
+    ) {
         if EmoteText.seekSeconds(from: url) != nil {
             EmoteText.handleSeekURL(url)
             revealVideoAfterTimestampSeek()
-            return .handled
+            return
         }
-        guard let origin = coordinator.contentLinkOrigin(context) else { return .discarded }
+        guard let origin = coordinator.contentLinkOrigin(context) else { return }
         coordinator.contentLinks.open(url, context: origin) { route in
             origin.beforeNavigate()
             navigateFromSheet(to: route)
         }
-        return .handled
     }
 
-    private func dismissCommentSheet() {
+    func dismissCommentSheet() {
         commentLinkLifetime.invalidate()
-        commentPresentation.isPresented = false
-        if let portraitDrawer {
-            portraitDrawer.dismiss()
-        } else {
-            dismiss()
-        }
+        portraitDrawer.dismiss()
     }
 
-    private func navigateFromSheet(to route: Route) {
-        guard isRouteActive() else { return }
-        composer.collapse(motion: motion)
-        AppWindowMetrics.current?.endEditing(true)
+    func navigateFromSheet(to route: Route) {
+        guard isRouteActive(), isContainerPresented else { return }
+        composer.collapse()
+        state.host?.viewIfLoaded?.endEditing(true)
+        state.queue(route, for: contentKey)
         dismissCommentSheet()
-        onNavigateRoute(route)
-    }
-}
-
-private struct CommentThreadLinkHandoff: ViewModifier {
-    @Environment(\.contentLinkContext) private var context
-    @Environment(\.openURL) private var upstream
-    let open: @MainActor (URL, ContentLinkContext) -> OpenURLAction.Result
-
-    func body(content: Content) -> some View {
-        content
-            .environment(\.contentLinkDefersToParent, true)
-            .environment(\.openURL, OpenURLAction { url in
-                if BiliURLParser.handlesContent(url) {
-                    guard let context else { return .discarded }
-                    return open(url, context)
-                }
-                upstream(url)
-                return .handled
-            })
-    }
-}
-
-private struct PortraitCommentsSheetLinkHandoff: ViewModifier {
-    @Environment(\.contentLinkContext) private var context
-    @Environment(\.openURL) private var upstream
-    let open: @MainActor (URL, ContentLinkContext?) -> OpenURLAction.Result
-
-    func body(content: Content) -> some View {
-        content
-            .environment(\.contentLinkDefersToParent, true)
-            .environment(\.openURL, OpenURLAction { url in
-                if EmoteText.seekSeconds(from: url) != nil || BiliURLParser.handlesContent(url) {
-                    return open(url, context)
-                }
-                upstream(url)
-                return .handled
-            })
     }
 }

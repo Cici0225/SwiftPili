@@ -1,453 +1,4 @@
-import SwiftUI
 import UIKit
-
-struct UserSpaceProfileHeader: View {
-    enum SectionMode {
-        case full
-        case identityOnly
-        case statsOnly
-    }
-
-    let mid: Int
-    let userInfo: UserInfo?
-    var seedProfile: UserSpaceSeedCache.ProfileSeed? = nil
-    let showsRelationControls: Bool
-    let isBlockedUser: Bool
-    var isLocallyBlocked: Bool = false
-    let isFollowing: Bool
-    let followInFlight: Bool
-    let blockInFlight: Bool
-    let accentColor: Color
-    let following: Int?
-    let followers: Int?
-    let likes: Int?
-    let views: Int?
-    let isLoadingStats: Bool
-    var horizontalPadding: CGFloat = AppSpacing.l
-    var sectionMode: SectionMode = .full
-    var isDetailsExpanded: Bool = false
-    var onToggleDetailsExpanded: (() -> Void)? = nil
-    let onToggleFollow: () -> Void
-    let onUnblock: () -> Void
-    var onUnblockLocally: (() -> Void)?
-    var onOpenLiveRoom: ((Int) -> Void)?
-    var onTapAvatar: ((String) -> Void)?
-    let openFollowing: () -> Void
-    let openFollowers: () -> Void
-
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    @AppMotion private var motion
-    @State private var localDetailsExpanded = false
-
-    private var effectiveDetailsExpanded: Bool {
-        onToggleDetailsExpanded != nil ? isDetailsExpanded : localDetailsExpanded
-    }
-
-    private var avatarSize: CGFloat {
-        sizeClass == .regular ? 80 : 72
-    }
-
-    var body: some View {
-        switch sectionMode {
-        case .full:
-            VStack(alignment: .leading, spacing: 14) {
-                identityRow
-
-                bioAndMetadataSection
-                    .frame(maxWidth: ReadableWidth.feed, alignment: .leading)
-
-                if showsRelationControls, isBlockedUser {
-                    blockedBanner
-                }
-
-                if isLocallyBlocked {
-                    locallyBlockedBanner
-                }
-
-                UserSpaceStatsBar(
-                    following: following,
-                    followers: followers,
-                    likes: likes,
-                    views: views,
-                    isLoading: isLoadingStats,
-                    openFollowing: openFollowing,
-                    openFollowers: openFollowers
-                )
-            }
-            .padding(.horizontal, horizontalPadding)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-
-        case .identityOnly:
-            VStack(alignment: .leading, spacing: 14) {
-                identityRow
-
-                if showsRelationControls, isBlockedUser {
-                    blockedBanner
-                }
-
-                if isLocallyBlocked {
-                    locallyBlockedBanner
-                }
-            }
-            .padding(.horizontal, horizontalPadding)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-
-        case .statsOnly:
-            UserSpaceStatsBar(
-                following: following,
-                followers: followers,
-                likes: likes,
-                views: views,
-                isLoading: isLoadingStats,
-                openFollowing: openFollowing,
-                openFollowers: openFollowers
-            )
-            .padding(.horizontal, horizontalPadding)
-            .padding(.top, 8)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-    }
-
-    private var identityRow: some View {
-        HStack(alignment: .center, spacing: AppSpacing.l) {
-            profileAvatar
-
-            VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(profileName)
-                        .appFont(.profileTitle)
-                        .fontWeight(.bold)
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .redacted(reason: isProfilePlaceholder ? .placeholder : [])
-                        .accessibilityLabel(
-                            isProfilePlaceholder ? Text("Loading profile") : Text(verbatim: profileName)
-                        )
-
-                    if let tier = verificationTier {
-                        Image(systemName: "checkmark.seal.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(tier == .personal ? Color.orange : Color.blue)
-                            .accessibilityLabel(Text("Official Account"))
-                    }
-                }
-
-                if let officialTitle {
-                    Text(officialTitle)
-                        .appFont(.cardMeta)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                if let live = userInfo?.liveRoom, live.isLive, let roomId = live.activeRoomId {
-                    Button {
-                        onOpenLiveRoom?(roomId)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "dot.radiowaves.left.and.right")
-                                .font(.caption2.weight(.semibold))
-                            Text(live.title?.isEmpty == false ? (live.title ?? "") : String(localized: "Live Now"))
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9, weight: .bold))
-                                .opacity(0.65)
-                        }
-                        .foregroundStyle(.biliAccent)
-                        .padding(.top, 1)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Spacer(minLength: AppSpacing.s)
-
-            if showsRelationControls, !isBlockedUser {
-                followButton
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var profileAvatar: some View {
-        if isProfilePlaceholder {
-            AvatarPlaceholder(size: avatarSize)
-        } else {
-            let liveRoom = userInfo?.liveRoom
-            let roomID = liveRoom?.isLive == true ? liveRoom?.activeRoomId : nil
-            let faceURL = effectiveFace?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hasFace = faceURL?.isEmpty == false
-            let avatar = avatarImage(isLive: roomID != nil)
-
-            if let faceURL, hasFace, let onTapAvatar {
-                Button {
-                    onTapAvatar(faceURL)
-                } label: {
-                    avatar
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.appControl)
-                .contextMenu {
-                    if let roomID, let onOpenLiveRoom {
-                        Button {
-                            onOpenLiveRoom(roomID)
-                        } label: {
-                            Label("Live Now", systemImage: "dot.radiowaves.left.and.right")
-                        }
-                    }
-                    Button {
-                        onTapAvatar(faceURL)
-                    } label: {
-                        Label("Preview", systemImage: "photo")
-                    }
-                }
-                .accessibilityLabel(Text(verbatim: profileName))
-            } else if let roomID, let onOpenLiveRoom {
-                Button {
-                    onOpenLiveRoom(roomID)
-                } label: {
-                    avatar
-                }
-                .buttonStyle(.appControl)
-            } else {
-                avatar
-            }
-        }
-    }
-
-    private func avatarImage(isLive: Bool) -> some View {
-        AvatarImage(urlString: effectiveFace, size: avatarSize)
-            .overlay {
-                Circle()
-                    .strokeBorder(
-                        isLive ? Color.biliAccent : accentColor.opacity(0.24),
-                        lineWidth: isLive ? 2.5 : 1.0
-                    )
-            }
-            .overlay(alignment: .bottom) {
-                if isLive {
-                    Text("LIVE")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.biliAccent, in: Capsule())
-                        .offset(y: 6)
-                }
-            }
-    }
-
-    private var followButton: some View {
-        Button(action: onToggleFollow) {
-            HStack(spacing: AppSpacing.xs) {
-                if !isFollowing {
-                    Image(systemName: "plus")
-                        .font(.caption.weight(.bold))
-                }
-                (isFollowing ? Text("Following") : Text("Follow"))
-                    .appFont(.controlLabel)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, AppSpacing.l)
-            .padding(.vertical, AppSpacing.s)
-            .background(isFollowing ? AppFill.inset : accentColor, in: Capsule())
-            .foregroundStyle(isFollowing ? Color.secondary : Color.white)
-            .appStateLabelFeedback(isOn: isFollowing, userActionInFlight: followInFlight)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.appControl)
-        .disabled(followInFlight)
-    }
-
-    @ViewBuilder
-    private var bioAndMetadataSection: some View {
-        if isProfilePlaceholder {
-            ProfileSignPlaceholder()
-        } else {
-            VStack(alignment: .leading, spacing: AppSpacing.xs) {
-                if let sign = trimmedSign {
-                    Text(sign)
-                        .appFont(.rowMeta)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(effectiveDetailsExpanded ? nil : 2)
-                }
-
-                if effectiveDetailsExpanded, let summary = secondaryMetadataSummary {
-                    Text(verbatim: summary)
-                        .appFont(.cardMeta, monospacedDigit: true)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .padding(.top, 2)
-                }
-
-                Button {
-                    if let onToggleDetailsExpanded {
-                        onToggleDetailsExpanded()
-                    } else {
-                        var tx = Transaction()
-                        tx.animation = nil
-                        withTransaction(tx) {
-                            localDetailsExpanded.toggle()
-                        }
-                    }
-                } label: {
-                    HStack(spacing: AppSpacing.xs) {
-                        Text(effectiveDetailsExpanded ? "Show Less" : "Show More")
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .imageScale(.small)
-                            .appDisclosureRotation(isExpanded: effectiveDetailsExpanded)
-                            .animation(motion.animation(normal: .snappy(duration: 0.20, extraBounce: 0)), value: effectiveDetailsExpanded)
-                            .accessibilityHidden(true)
-                    }
-                    .appFont(.cardMeta)
-                    .fontWeight(.medium)
-                    .foregroundStyle(accentColor)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.appControl)
-                .padding(.vertical, -AppSpacing.s)
-            }
-        }
-    }
-
-    private var blockedBanner: some View {
-        HStack(spacing: AppSpacing.m) {
-            HStack(spacing: 6) {
-                Image(systemName: "hand.raised.fill")
-                Text("In your Bilibili account blacklist")
-            }
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(.red)
-
-            Spacer(minLength: AppSpacing.s)
-
-            Button(action: onUnblock) {
-                Text("Remove from Bilibili Blacklist")
-                    .appFont(.controlLabel)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, AppSpacing.m)
-                    .padding(.vertical, 6)
-                    .background(AppFill.inset, in: Capsule())
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.appControl)
-            .disabled(blockInFlight)
-        }
-        .padding(.horizontal, AppSpacing.m)
-        .padding(.vertical, AppSpacing.xs)
-        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
-                .strokeBorder(Color.red.opacity(0.20), lineWidth: AppStroke.hairlineWidth)
-                .allowsHitTesting(false)
-        )
-    }
-
-    private var locallyBlockedBanner: some View {
-        HStack(spacing: AppSpacing.m) {
-            HStack(spacing: 6) {
-                Image(systemName: "person.slash.fill")
-                Text("Locally blocked on this device")
-            }
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(.orange)
-
-            Spacer(minLength: AppSpacing.s)
-
-            if let onUnblockLocally {
-                Button(action: onUnblockLocally) {
-                    Text("Unblock Locally")
-                        .appFont(.controlLabel)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, AppSpacing.m)
-                        .padding(.vertical, 6)
-                        .background(AppFill.inset, in: Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.appControl)
-            }
-        }
-        .padding(.horizontal, AppSpacing.m)
-        .padding(.vertical, AppSpacing.xs)
-        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: AppRadius.card, style: .continuous)
-                .strokeBorder(Color.orange.opacity(0.22), lineWidth: AppStroke.hairlineWidth)
-                .allowsHitTesting(false)
-        )
-    }
-
-    private var effectiveName: String? {
-        if let name = userInfo?.name, !name.isEmpty { return name }
-        if let seedName = seedProfile?.name, !seedName.isEmpty { return seedName }
-        return nil
-    }
-
-    private var effectiveFace: String? {
-        if let face = userInfo?.face, !face.isEmpty { return face }
-        if let seedFace = seedProfile?.face, !seedFace.isEmpty { return seedFace }
-        return nil
-    }
-
-    private var isProfilePlaceholder: Bool { effectiveName == nil }
-
-    private var profileName: String {
-        effectiveName ?? "Placeholder name"
-    }
-
-    private var verificationTier: OfficialVerificationTier? {
-        userInfo?.official?.verificationTier
-    }
-
-    private var officialTitle: String? {
-        userInfo?.official?.displayTitle
-    }
-
-    private var trimmedSign: String? {
-        guard let sign = userInfo?.sign?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !sign.isEmpty else { return nil }
-        return sign
-    }
-
-    private var secondaryMetadataSummary: String? {
-        var parts = ["UID \(mid)"]
-        if let level = userInfo?.level {
-            parts.append("Lv.\(level)")
-        }
-        if let vip = userInfo?.vip, vip.status == 1,
-           let label = vip.label?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !label.isEmpty {
-            parts.append(label)
-        }
-        if let ipLocation = userInfo?.ipLocation?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !ipLocation.isEmpty {
-            parts.append("IP \(ipLocation)")
-        }
-        if let birthday = userInfo?.birthday?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !birthday.isEmpty, birthday != "0000-00-00" {
-            parts.append(birthday)
-        }
-        return parts.joined(separator: "  ")
-    }
-}
-
-
-// MARK: - Pure UIKit Expandable Bio & Metadata Cells (Atomic Insert/Delete, Zero Visual Drift)
 
 @MainActor
 struct UIKitUserSpaceBioModel: Equatable {
@@ -492,7 +43,7 @@ final class UIKitUserSpaceBioCell: UICollectionViewCell {
         signLabel.contentMode = .topLeft
         signLabel.adjustsFontForContentSizeCategory = true
 
-        toggleTitleLabel.numberOfLines = 1
+        toggleTitleLabel.numberOfLines = 0
         toggleTitleLabel.adjustsFontForContentSizeCategory = true
         toggleTitleLabel.isUserInteractionEnabled = false
 
@@ -514,8 +65,10 @@ final class UIKitUserSpaceBioCell: UICollectionViewCell {
         toggleButton.addSubview(inner)
         toggleButton.addTarget(self, action: #selector(handleToggle), for: .touchUpInside)
         toggleButton.translatesAutoresizingMaskIntoConstraints = false
+        let minimumHeight = toggleButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        minimumHeight.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
-            toggleButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
+            minimumHeight,
             inner.leadingAnchor.constraint(equalTo: toggleButton.leadingAnchor),
             inner.trailingAnchor.constraint(equalTo: toggleButton.trailingAnchor),
             inner.topAnchor.constraint(equalTo: toggleButton.topAnchor, constant: 2),
@@ -534,13 +87,18 @@ final class UIKitUserSpaceBioCell: UICollectionViewCell {
         bar.layer.cornerRadius = 6
         bar.layer.cornerCurve = .continuous
         bar.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            bar.heightAnchor.constraint(equalToConstant: 14),
-            bar.widthAnchor.constraint(equalToConstant: 210),
-        ])
         placeholderRow.axis = .horizontal
         placeholderRow.addArrangedSubview(bar)
         placeholderRow.addArrangedSubview(UIView())
+        let preferredWidth = bar.widthAnchor.constraint(equalToConstant: 210)
+        preferredWidth.priority = .defaultHigh
+        let barHeight = bar.heightAnchor.constraint(equalToConstant: 14)
+        barHeight.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            barHeight,
+            preferredWidth,
+            bar.widthAnchor.constraint(lessThanOrEqualTo: placeholderRow.widthAnchor),
+        ])
         placeholderRow.isHidden = true
 
         stack.axis = .vertical
@@ -600,7 +158,7 @@ final class UIKitUserSpaceBioCell: UICollectionViewCell {
         trailingConstraint.constant = -model.horizontalInset
 
         let traits = traitCollection
-        let accent = UIColor(AccentStore.shared.semanticAccent)
+        let accent = UIColor.biliAccent
         signLabel.font = UIKitFeedFont.font(for: .rowMeta, traitCollection: traits)
         toggleTitleLabel.font = UIKitFeedFont.font(for: .cardMeta, weight: .medium, traitCollection: traits)
         toggleTitleLabel.textColor = accent
@@ -636,6 +194,7 @@ final class UIKitUserSpaceBioCell: UICollectionViewCell {
     private func applyExpanded(_ expanded: Bool, animated: Bool) {
         signLabel.numberOfLines = expanded ? 0 : 2
         toggleTitleLabel.text = expanded ? String(localized: "Show Less") : String(localized: "Show More")
+        toggleButton.accessibilityLabel = toggleTitleLabel.text
         let target = expanded ? CGAffineTransform(rotationAngle: .pi) : .identity
         if animated && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(

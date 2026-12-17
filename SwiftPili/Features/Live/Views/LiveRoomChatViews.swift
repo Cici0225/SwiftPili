@@ -1,272 +1,168 @@
+import Observation
 import SwiftUI
 import UIKit
 
-struct LiveStandardChatView: View {
-    let viewModel: LiveRoomViewModel
-    let isWide: Bool
+@MainActor
+final class LiveRoomChatPanelController: UIViewController {
+    private let chat: LiveChatTableViewController
+    private let header = UIStackView()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let divider = UIView()
+    let reconnecting = UILabel()
+    let strip = LiveRoomSuperChatStrip()
+    private weak var source: LiveRoomViewModel?
+    private var onSelectUser: ((Int) -> Void)?
+    private var observationRevision: UInt64 = 0
+    private var mode: LiveChatMode
 
-    @Environment(AppCoordinator.self) private var coordinator
-
-    var body: some View {
-        let renderedMessages = Array(
-            LiveChatRenderPolicy.standardVisibleMessages(from: viewModel.chatMessages)
-        )
-        let horizontalInset: CGFloat = isWide ? 18 : 14
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: AppSpacing.s) {
-                Image(systemName: "bubble.left.and.bubble.right.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.biliAccent)
-                Text("Live Chat")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary.opacity(0.9))
-                Spacer()
-                if case .reconnecting(let attempt) = viewModel.connectionState {
-                    HStack(spacing: 4) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        Text(String(format: String(localized: "Reconnecting (%lld)"), attempt))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                }
-            }
-            .padding(.horizontal, horizontalInset)
-            .padding(.top, isWide ? AppSpacing.l : AppSpacing.m)
-            .padding(.bottom, isWide ? AppSpacing.m : AppSpacing.s)
-
-            Divider()
-                .opacity(0.24)
-
-            if !viewModel.activeSuperChats.isEmpty {
-                LiveSuperChatBannerStrip(
-                    superChats: viewModel.activeSuperChats,
-                    isImmersive: false,
-                    horizontalInset: horizontalInset,
-                    onSelectUser: { uid in
-                        guard uid > 0 else { return }
-                        coordinator.navigate(to: .userSpace(uid))
-                    }
-                )
-                Divider()
-                    .opacity(0.18)
-            }
-
-            UIKitLiveChatTableView(
-                messages: renderedMessages,
-                mode: .standard(isWide: isWide),
-                onSelectUser: { uid in
-                    guard uid > 0 else { return }
-                    coordinator.navigate(to: .userSpace(uid))
-                }
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    init(mode: LiveChatMode) {
+        self.mode = mode
+        chat = LiveChatTableViewController(mode: mode)
+        super.init(nibName: nil, bundle: nil)
     }
-}
 
-struct LiveImmersiveChatView: View {
-    let viewModel: LiveRoomViewModel
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
-    @Environment(AppCoordinator.self) private var coordinator
-
-    var body: some View {
-        let renderedMessages = Array(
-            LiveChatRenderPolicy.immersiveVisibleMessages(from: viewModel.chatMessages)
-        )
-        VStack(alignment: .leading, spacing: 6) {
-            if !viewModel.activeSuperChats.isEmpty {
-                LiveSuperChatBannerStrip(
-                    superChats: viewModel.activeSuperChats,
-                    isImmersive: true,
-                    horizontalInset: 12,
-                    onSelectUser: { uid in
-                        guard uid > 0 else { return }
-                        coordinator.navigate(to: .userSpace(uid))
-                    }
-                )
-            }
-            UIKitLiveChatTableView(
-                messages: renderedMessages,
-                mode: .immersive,
-                onSelectUser: { uid in
-                    guard uid > 0 else { return }
-                    coordinator.navigate(to: .userSpace(uid))
-                }
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.clipsToBounds = true
+        let icon = UIImageView(image: UIImage(systemName: "bubble.left.and.bubble.right.fill",
+            withConfiguration: UIImage.SymbolConfiguration(font: LiveRoomTypography.font(.caption1, weight: .semibold))))
+        icon.tintColor = .biliAccent
+        icon.isAccessibilityElement = false
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.adjustsImageSizeForAccessibilityContentSizeCategory = true
+        let label = UILabel()
+        label.text = String(localized: "Live Chat")
+        label.font = LiveRoomTypography.font(.subheadline, weight: .semibold)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .label.withAlphaComponent(0.9)
+        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        reconnecting.font = LiveRoomTypography.font(.caption2, digits: true)
+        reconnecting.adjustsFontForContentSizeCategory = true
+        reconnecting.textColor = .secondaryLabel
+        spinner.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
+        header.alignment = .center
+        header.spacing = AppSpacing.s
+        [icon, label, spinner, reconnecting].forEach { header.addArrangedSubview($0) }
+        header.setCustomSpacing(4, after: spinner)
+        divider.backgroundColor = .separator
+        divider.alpha = 0.24
+        [header, divider, strip].forEach { view.addSubview($0) }
+        strip.onHeightChange = { [weak self] in
+            guard let view = self?.viewIfLoaded else { return }
+            view.setNeedsLayout()
+            if view.window != nil { view.layoutIfNeeded() }
         }
+        addChild(chat)
+        view.addSubview(chat.view)
+        chat.didMove(toParent: self)
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+            self.view.setNeedsLayout()
+        }
+    }
+
+    func bind(_ model: LiveRoomViewModel, mode: LiveChatMode, onSelectUser: @escaping (Int) -> Void) {
+        loadViewIfNeeded()
+        let changed = source !== model || self.mode != mode
+        if source !== model { strip.reset() }
+        source = model
+        self.onSelectUser = onSelectUser
+        self.mode = mode
+        header.isHidden = mode == .immersive
+        divider.isHidden = header.isHidden
+        if changed {
+            observationRevision &+= 1
+            refreshPanel()
+        }
+        chat.bind(model, mode: mode, onSelectUser: onSelectUser)
+        view.setNeedsLayout()
+    }
+
+    private func refreshPanel() {
+        guard let model = source else { return }
+        let (connection, messages) = withObservationTracking {
+            (model.connectionState, model.activeSuperChats)
+        } onChange: { [weak self, revision = observationRevision] in
+            Task { @MainActor in
+                guard let self, self.observationRevision == revision else { return }
+                self.refreshPanel()
+            }
+        }
+        if case .reconnecting(let attempt) = connection, !header.isHidden {
+            reconnecting.text = String(format: String(localized: "Reconnecting (%lld)"), attempt)
+            reconnecting.isHidden = false
+            spinner.startAnimating()
+        } else {
+            reconnecting.isHidden = true
+            spinner.stopAnimating()
+        }
+        spinner.isHidden = reconnecting.isHidden
+        strip.configure(messages, mode: mode) { [weak self] uid in
+            self?.onSelectUser?(uid)
+        }
+        view.setNeedsLayout()
+    }
+
+    func unbind() {
+        observationRevision &+= 1
+        onSelectUser = nil
+        source = nil
+        spinner.stopAnimating()
+        reconnecting.isHidden = true
+        strip.reset()
+        chat.unbind()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let width = view.bounds.width
+        var top: CGFloat = 0
+        if case .standard(let wide) = mode {
+            let inset: CGFloat = wide ? 18 : 14
+            let height = header.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height
+            header.frame = CGRect(x: inset, y: wide ? AppSpacing.l : AppSpacing.m,
+                                  width: max(0, width - inset * 2), height: ceil(height))
+            divider.frame = CGRect(x: 0, y: header.frame.maxY + (wide ? AppSpacing.m : AppSpacing.s),
+                                   width: width, height: AppStroke.hairlineWidth)
+            top = divider.frame.maxY
+        }
+        let available = max(0, view.bounds.height - top)
+        let stripHeight = min(available, strip.sizeThatFits(CGSize(width: width, height: available)).height)
+        strip.frame = CGRect(x: 0, y: top, width: width, height: stripHeight)
+        chat.view.frame = CGRect(x: 0, y: top + stripHeight, width: width, height: available - stripHeight)
     }
 }
 
 enum LiveSuperChatColorPolicy {
     static func accentColor(hex: String?, price: Int) -> Color {
+        Color(uiColor: uiColor(hex: hex, price: price))
+    }
+
+    static func uiColor(hex: String?, price: Int) -> UIColor {
         if let hex, let parsed = parseHex(hex) {
             return parsed
         }
         switch price {
-        case 2000...: return Color(red: 0.67, green: 0.11, blue: 0.20)
-        case 1000...: return Color(red: 0.88, green: 0.22, blue: 0.21)
-        case 500...: return Color(red: 0.88, green: 0.44, blue: 0.15)
-        case 100...: return Color(red: 0.89, green: 0.62, blue: 0.11)
-        case 50...: return Color(red: 0.26, green: 0.49, blue: 0.62)
-        default: return Color(red: 0.16, green: 0.38, blue: 0.68)
+        case 2000...: return UIColor(red: 0.67, green: 0.11, blue: 0.20, alpha: 1)
+        case 1000...: return UIColor(red: 0.88, green: 0.22, blue: 0.21, alpha: 1)
+        case 500...: return UIColor(red: 0.88, green: 0.44, blue: 0.15, alpha: 1)
+        case 100...: return UIColor(red: 0.89, green: 0.62, blue: 0.11, alpha: 1)
+        case 50...: return UIColor(red: 0.26, green: 0.49, blue: 0.62, alpha: 1)
+        default: return UIColor(red: 0.16, green: 0.38, blue: 0.68, alpha: 1)
         }
     }
 
-    private static func parseHex(_ raw: String) -> Color? {
+    private static func parseHex(_ raw: String) -> UIColor? {
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "#", with: "")
         guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else { return nil }
-        return Color(
-            red: Double((value >> 16) & 0xFF) / 255.0,
-            green: Double((value >> 8) & 0xFF) / 255.0,
-            blue: Double(value & 0xFF) / 255.0
+        return UIColor(
+            red: CGFloat((value >> 16) & 0xFF) / 255.0,
+            green: CGFloat((value >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(value & 0xFF) / 255.0, alpha: 1
         )
-    }
-}
-
-private struct LiveSuperChatBannerStrip: View {
-    let superChats: [LiveSuperChatEvent]
-    let isImmersive: Bool
-    let horizontalInset: CGFloat
-    let onSelectUser: (Int) -> Void
-
-    @State private var expandedID: Int64?
-
-    var body: some View {
-        if !superChats.isEmpty {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                let active = superChats.filter { !$0.isExpired(at: context.date) }
-                if !active.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(active) { item in
-                                    superChatPill(item, at: context.date)
-                                }
-                            }
-                            .padding(.horizontal, horizontalInset)
-                        }
-
-                        if let selectedID = expandedID,
-                           let selected = active.first(where: { $0.id == selectedID })
-                        {
-                            expandedCard(selected, at: context.date)
-                                .padding(.horizontal, horizontalInset)
-                        }
-                    }
-                    .padding(.vertical, 8)
-                    .onChange(of: active.map(\.id)) { _, ids in
-                        if let expandedID, !ids.contains(expandedID) {
-                            self.expandedID = nil
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func superChatPill(_ item: LiveSuperChatEvent, at now: Date) -> some View {
-        let accent = LiveSuperChatColorPolicy.accentColor(
-            hex: item.backgroundBottomColorHex ?? item.backgroundColorHex,
-            price: item.price
-        )
-        let isExpanded = expandedID == item.id
-        let remaining = item.remainingSeconds(at: now)
-        let progress = item.remainingProgress(at: now)
-
-        return Button {
-            withAnimation(.snappy(duration: 0.22)) {
-                expandedID = isExpanded ? nil : item.id
-            }
-        } label: {
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(accent.opacity(isImmersive ? 0.55 : 0.20))
-                GeometryReader { geo in
-                    Capsule()
-                        .fill(accent.opacity(isImmersive ? 0.85 : 0.40))
-                        .frame(width: max(0, geo.size.width * progress))
-                }
-                .clipShape(Capsule())
-
-                HStack(spacing: 6) {
-                    Text("¥\(item.price)")
-                        .font(.caption.weight(.bold))
-                        .monospacedDigit()
-                        .foregroundStyle(isImmersive ? .white : accent)
-                    Text(item.uname)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(isImmersive ? .white : .primary)
-                        .lineLimit(1)
-                        .frame(maxWidth: 84, alignment: .leading)
-                    Text("\(remaining)s")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(isImmersive ? .white.opacity(0.85) : .secondary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-            }
-            .fixedSize(horizontal: true, vertical: true)
-            .overlay(
-                Capsule()
-                    .strokeBorder(accent.opacity(isExpanded ? 0.95 : 0.45), lineWidth: isExpanded ? 1.5 : 0.75)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func expandedCard(_ item: LiveSuperChatEvent, at now: Date) -> some View {
-        let accent = LiveSuperChatColorPolicy.accentColor(
-            hex: item.backgroundBottomColorHex ?? item.backgroundColorHex,
-            price: item.price
-        )
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Button {
-                    onSelectUser(item.uid)
-                } label: {
-                    Text(item.uname)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.plain)
-                .disabled(item.uid <= 0)
-
-                Text("¥\(item.price)")
-                    .font(.caption.weight(.bold))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.95))
-
-                Spacer()
-
-                Text("\(item.remainingSeconds(at: now))s")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.85))
-
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) {
-                        expandedID = nil
-                    }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.8))
-                }
-                .buttonStyle(.plain)
-            }
-
-            Text(item.message)
-                .font(.callout)
-                .foregroundStyle(.white)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(accent.opacity(isImmersive ? 0.88 : 0.92), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

@@ -15,10 +15,26 @@ final class UIKitDynamicDrawGridView: UIView {
     }
 
     private final class TileView: UIView {
+        private static let placeholderSymbol = UIImage(
+            systemName: "photo",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)
+        )
+        private static let failedSymbol = UIImage(
+            systemName: "photo.badge.exclamationmark",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)
+        ) ?? UIImage(
+            systemName: "exclamationmark.triangle",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
+        )
+
+        let placeholderIcon = UIImageView()
+        let loadingSpinner = UIActivityIndicatorView(style: .medium)
         let imageView = UIImageView()
         let badgeView = UIKitMediaBadgeView(horizontalPadding: 5, verticalPadding: 2)
         let overflowLabel = UILabel()
         var activeRequest: UIKitCoverPipeline.CoverRequest?
+        var loadGeneration: UInt64 = 0
+        var spinnerTask: Task<Void, Never>?
         var index: Int = 0
         var onSelect: ((Int) -> Void)?
 
@@ -28,8 +44,24 @@ final class UIKitDynamicDrawGridView: UIView {
             layer.cornerCurve = .continuous
             backgroundColor = .secondarySystemFill
 
+            placeholderIcon.contentMode = .scaleAspectFit
+            placeholderIcon.tintColor = .tertiaryLabel
+            placeholderIcon.image = Self.placeholderSymbol
+            placeholderIcon.isUserInteractionEnabled = false
+            addSubview(placeholderIcon)
+
+            loadingSpinner.hidesWhenStopped = true
+            loadingSpinner.color = .secondaryLabel
+            loadingSpinner.isUserInteractionEnabled = false
+            addSubview(loadingSpinner)
+
             imageView.translatesAutoresizingMaskIntoConstraints = false
             imageView.clipsToBounds = true
+            imageView.backgroundColor = .clear
+            imageView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            imageView.setContentHuggingPriority(.defaultLow, for: .vertical)
+            imageView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            imageView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
             addSubview(imageView)
 
             badgeView.translatesAutoresizingMaskIntoConstraints = false
@@ -60,6 +92,93 @@ final class UIKitDynamicDrawGridView: UIView {
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let side = min(bounds.width, bounds.height)
+            let iconSide = min(28, max(16, (side * 0.26).rounded()))
+            placeholderIcon.frame = CGRect(
+                x: (bounds.width - iconSide) * 0.5,
+                y: (bounds.height - iconSide) * 0.5,
+                width: iconSide,
+                height: iconSide
+            )
+            loadingSpinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        }
+
+        func applyLoadState(_ state: UIKitCoverPipeline.LoadState, generation: UInt64) {
+            guard loadGeneration == generation else { return }
+            switch state {
+            case .empty:
+                spinnerTask?.cancel()
+                spinnerTask = nil
+                loadingSpinner.stopAnimating()
+                placeholderIcon.image = Self.placeholderSymbol
+                placeholderIcon.tintColor = .tertiaryLabel
+                placeholderIcon.isHidden = false
+                imageView.layer.removeAllAnimations()
+                imageView.alpha = 0
+            case .loading:
+                spinnerTask?.cancel()
+                loadingSpinner.stopAnimating()
+                placeholderIcon.image = Self.placeholderSymbol
+                placeholderIcon.tintColor = .tertiaryLabel
+                placeholderIcon.isHidden = false
+                imageView.layer.removeAllAnimations()
+                imageView.alpha = 0
+                let showsSpinner = min(bounds.width, bounds.height) >= 44
+                guard showsSpinner else {
+                    spinnerTask = nil
+                    return
+                }
+                spinnerTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(220))
+                    guard let self, !Task.isCancelled, self.loadGeneration == generation,
+                          self.imageView.image == nil else { return }
+                    self.placeholderIcon.isHidden = true
+                    self.loadingSpinner.startAnimating()
+                }
+            case .loaded(let fromMemory):
+                spinnerTask?.cancel()
+                spinnerTask = nil
+                loadingSpinner.stopAnimating()
+                placeholderIcon.isHidden = true
+                imageView.layer.removeAllAnimations()
+                if fromMemory || UIAccessibility.isReduceMotionEnabled || window == nil {
+                    imageView.alpha = 1
+                } else {
+                    imageView.alpha = 0
+                    UIView.animate(
+                        withDuration: 0.14,
+                        delay: 0,
+                        options: [.curveEaseOut, .allowUserInteraction]
+                    ) {
+                        self.imageView.alpha = 1
+                    }
+                }
+            case .failed:
+                spinnerTask?.cancel()
+                spinnerTask = nil
+                loadingSpinner.stopAnimating()
+                placeholderIcon.image = Self.failedSymbol
+                placeholderIcon.tintColor = .secondaryLabel
+                placeholderIcon.isHidden = false
+                imageView.layer.removeAllAnimations()
+                imageView.alpha = 0
+            }
+        }
+
+        func resetLoadState() {
+            loadGeneration &+= 1
+            spinnerTask?.cancel()
+            spinnerTask = nil
+            loadingSpinner.stopAnimating()
+            placeholderIcon.image = Self.placeholderSymbol
+            placeholderIcon.tintColor = .tertiaryLabel
+            placeholderIcon.isHidden = false
+            imageView.layer.removeAllAnimations()
+            imageView.alpha = 1
+        }
+
         @objc private func handleTap() { onSelect?(index) }
     }
 
@@ -78,8 +197,9 @@ final class UIKitDynamicDrawGridView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+        clipsToBounds = true
         let heightC = heightAnchor.constraint(equalToConstant: 0)
-        heightC.priority = .required
+        heightC.priority = UILayoutPriority(999)
         heightC.isActive = true
         heightConstraint = heightC
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UIKitDynamicDrawGridView, _) in
@@ -115,9 +235,18 @@ final class UIKitDynamicDrawGridView: UIView {
 
     func updateAvailableWidth(_ availableWidth: CGFloat) {
         let clamped = max(1, availableWidth)
-        guard !items.isEmpty, abs(clamped - lastWidth) > 0.5 else { return }
+        guard !items.isEmpty else { return }
+        if abs(clamped - lastWidth) <= 0.5, (heightConstraint?.constant ?? 0) > 0.5 { return }
         lastWidth = clamped
         applyLayout(width: clamped)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.width > 1, !items.isEmpty, abs(bounds.width - lastWidth) > 0.5 {
+            lastWidth = bounds.width
+            applyLayout(width: bounds.width)
+        }
     }
 
     func prepareForReuse() {
@@ -131,9 +260,13 @@ final class UIKitDynamicDrawGridView: UIView {
         lastWidth = 0
         heightConstraint?.constant = 0
         for tile in tiles {
+            tile.resetLoadState()
             UIKitCoverPipeline.cancel(on: tile.imageView, activeRequest: &tile.activeRequest)
             tile.isHidden = true
+            tile.frame = .zero
             tile.imageView.isHidden = false
+            tile.imageView.contentMode = .scaleAspectFill
+            tile.imageView.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
             tile.overflowLabel.isHidden = true
             tile.badgeView.isHidden = true
             tile.onSelect = nil
@@ -169,10 +302,15 @@ final class UIKitDynamicDrawGridView: UIView {
         commentLayout: Bool, scale: CGFloat
     ) -> UIKitCoverPipeline.CoverRequest {
         if item.isGIF {
-            return UIKitCoverPipeline.CoverRequest(
-                url: item.url, requestBox: box, scale: scale,
-                displayMode: .fill, sourceURL: item.url.absoluteString,
-                bypassesDownsampling: true
+            // Grid tiles use a plain UIImageView and show a GIF badge; fetch a downsampled
+            // first-frame thumbnail instead of decoding full multi-MB animated GIFs during scroll.
+            return UIKitCoverPipeline.request(
+                urlString: item.url.absoluteString,
+                drawnBox: box,
+                displayMode: .fill,
+                requestsServerCrop: !isSingle,
+                scale: scale,
+                onlyLoadFirstFrame: true
             )
         }
         let cropped = if commentLayout {
@@ -208,10 +346,13 @@ final class UIKitDynamicDrawGridView: UIView {
             ? (drawn == 1 ? AppRadius.card : AppRadius.control)
             : (drawn == 1 ? AppRadius.control : AppRadius.thumbnail)
         let traits = traitCollection
-        let tileBorderColor = UIColor.quaternaryLabel.resolvedColor(with: traits).cgColor
+        let tileBorderColor = commentLayout
+            ? nil
+            : UIColor.quaternaryLabel.resolvedColor(with: traits).cgColor
 
         for (index, tile) in tiles.enumerated() {
             guard index < drawn else {
+                tile.resetLoadState()
                 UIKitCoverPipeline.cancel(on: tile.imageView, activeRequest: &tile.activeRequest)
                 tile.isHidden = true
                 continue
@@ -237,15 +378,27 @@ final class UIKitDynamicDrawGridView: UIView {
     }
 
     private func configureTileImage(_ tile: TileView, item: MediaItem, size: CGSize, isSingle: Bool) {
-        let safeScale = max(1, traitCollection.displayScale)
+        let safeScale = UIKitCoverPipeline.resolvedDisplayScale(for: self)
         let request = Self.coverRequest(for: item, box: size, isSingle: isSingle,
                                         fullWidthSingleImage: fullWidthSingleImage, commentLayout: commentLayout, scale: safeScale)
+        let isNewRequest = tile.activeRequest != request
+        if isNewRequest {
+            tile.loadGeneration &+= 1
+        }
+        let generation = tile.loadGeneration
+        UIKitCoverPipeline.apply(
+            to: tile.imageView,
+            request: request,
+            activeRequest: &tile.activeRequest,
+            setsDefaultBackground: false
+        ) { [weak tile] state in
+            tile?.applyLoadState(state, generation: generation)
+        }
         if item.isGIF {
+            tile.imageView.contentMode = .scaleAspectFill
             tile.imageView.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
-            UIKitCoverPipeline.apply(to: tile.imageView, request: request, activeRequest: &tile.activeRequest)
             return
         }
-        UIKitCoverPipeline.apply(to: tile.imageView, request: request, activeRequest: &tile.activeRequest)
         if item.isLongImage, let pixelSize = item.pixelSize,
            pixelSize.width > 0, pixelSize.height > 0, size.width > 0 {
             let boxRatio = size.height / size.width

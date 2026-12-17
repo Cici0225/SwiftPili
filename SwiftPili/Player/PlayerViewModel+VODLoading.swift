@@ -4,6 +4,17 @@ import UIKit
 
 extension PlayerViewModel {
 
+    // Called after stop() flushes history for the outgoing source, not when the queue cursor moves.
+    func installVODSeasonContext(aid: Int, cid: Int, source: StreamSource, sameContent: Bool) {
+        if case .pgc = source, let queue = playbackQueue,
+           case .bangumiSeason(let seasonID) = queue.kind,
+           let item = queue.items.first(where: { $0.aid == aid && $0.cid == cid && $0.source == source }) {
+            pgcSeasonContext = (sid: seasonID, type: item.pgcSeasonType)
+        } else if !sameContent {
+            pgcSeasonContext = nil
+        }
+    }
+
     func loadVOD(
         aid: Int,
         cid: Int,
@@ -285,15 +296,7 @@ extension PlayerViewModel {
         let suppliedBvid = bvid?.trimmingCharacters(in: .whitespacesAndNewlines)
         currentBvid = (suppliedBvid?.isEmpty == false ? suppliedBvid : nil) ?? retainedBvid
         currentSource = source
-        // stop() flushes the outgoing episode. Install the incoming context with its source.
-        if case .pgc = source, let queue = playbackQueue,
-           case .bangumiSeason(let seasonID) = queue.kind,
-           let item = queue.matchingItem(aid: aid, cid: cid, source: source),
-           item.aid == aid, item.cid == cid, item.source == source {
-            pgcSeasonContext = (sid: seasonID, type: item.pgcSeasonType)
-        } else if !sameContent {
-            pgcSeasonContext = nil
-        }
+        installVODSeasonContext(aid: aid, cid: cid, source: source, sameContent: sameContent)
         SponsorBlockManager.shared.selectPlayback(sponsorBlockPlayback)
         if playbackQueue != nil {
             syncPlaybackQueueCallbacks()

@@ -1,6 +1,4 @@
 import Combine
-import Observation
-import SwiftUI
 import UIKit
 
 extension Notification.Name {
@@ -11,7 +9,7 @@ extension Notification.Name {
     static let appKeyboardFocusSearchRequested = Notification.Name("SwiftPili.AppKeyboardFocusSearchRequested")
 }
 
-/// Global hardware keyboard actions dispatched from `AppKeyboardCommands`.
+/// Hardware keyboard actions shared by the window and player controllers.
 enum AppKeyboardAction: Equatable, Hashable, Sendable {
     case selectTab(Int)
     case openSearch
@@ -79,7 +77,7 @@ enum AppKeyboardAction: Equatable, Hashable, Sendable {
     }
 }
 
-/// Main-actor command bus decoupling SwiftUI `Commands` from the active view hierarchy.
+/// Main-actor command bus for playback.
 /// Uses O(1) notification-tracked text-input state and avoids `@Observable` root scene invalidations
 /// so keyboard animations, sheets, and detail transitions never drop frames on the main thread.
 @MainActor
@@ -232,98 +230,110 @@ final class AppKeyboardCommandBus {
     }
 }
 
-/// Native iPadOS hardware keyboard commands surfaced in the system `⌘` hold overlay.
-struct AppKeyboardCommands: Commands {
-    private let bus: AppKeyboardCommandBus
+@MainActor
+final class AppKeyboardCommandController: UIViewController {
+    private let session: AppSceneSession
 
-    init(bus: AppKeyboardCommandBus = .shared) {
-        self.bus = bus
+    init(session: AppSceneSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
     }
 
-    var body: some Commands {
-        CommandMenu(String(localized: "Navigation")) {
-            Button(String(localized: "Home")) {
-                bus.dispatch(.selectTab(1))
-            }
-            .keyboardShortcut("1", modifiers: .command)
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
-            Button(String(localized: "Moments")) {
-                bus.dispatch(.selectTab(2))
-            }
-            .keyboardShortcut("2", modifiers: .command)
+    private struct Binding {
+        let title: String
+        let input: String
+        let modifiers: UIKeyModifierFlags
+        let action: AppKeyboardAction
 
-            Button(String(localized: "Live")) {
-                bus.dispatch(.selectTab(3))
-            }
-            .keyboardShortcut("3", modifiers: .command)
-
-            Button(String(localized: "Mine")) {
-                bus.dispatch(.selectTab(4))
-            }
-            .keyboardShortcut("4", modifiers: .command)
-
-            Button(String(localized: "Search")) {
-                bus.dispatch(.selectTab(5))
-            }
-            .keyboardShortcut("5", modifiers: .command)
-
-            Divider()
-
-            Button(String(localized: "Open Search")) {
-                bus.dispatch(.openSearch)
-            }
-            .keyboardShortcut("k", modifiers: .command)
-
-            Button(String(localized: "Find")) {
-                bus.dispatch(.openSearch)
-            }
-            .keyboardShortcut("f", modifiers: .command)
-
-            Divider()
-
-            Button(String(localized: "Refresh")) {
-                bus.dispatch(.refreshCurrent)
-            }
-            .keyboardShortcut("r", modifiers: .command)
-
-            Button(String(localized: "Back")) {
-                bus.dispatch(.navigateBack)
-            }
-            .keyboardShortcut("[", modifiers: .command)
+        init(_ title: String, _ input: String, _ modifiers: UIKeyModifierFlags, _ action: AppKeyboardAction) {
+            self.title = title
+            self.input = input
+            self.modifiers = modifiers
+            self.action = action
         }
 
-        CommandMenu(String(localized: "Playback")) {
-            Button(String(localized: "Play / Pause")) {
-                bus.dispatch(.togglePlayPause)
-            }
-            .keyboardShortcut("p", modifiers: [.command, .shift])
+        @MainActor
+        var command: UIKeyCommand {
+            UIKeyCommand(title: title, image: nil, action: #selector(AppKeyboardCommandController.performCommand(_:)),
+                         input: input, modifierFlags: modifiers, propertyList: "\(input)|\(modifiers.rawValue)")
+        }
+    }
 
-            Button(String(localized: "Rewind 10s")) {
-                bus.dispatch(.seekBackward)
-            }
-            .keyboardShortcut(.leftArrow, modifiers: .command)
+    private static let bindings = [
+        Binding(String(localized: "Home"), "1", .command, .selectTab(1)),
+        Binding(String(localized: "Moments"), "2", .command, .selectTab(2)),
+        Binding(String(localized: "Live"), "3", .command, .selectTab(3)),
+        Binding(String(localized: "Mine"), "4", .command, .selectTab(4)),
+        Binding(String(localized: "Search"), "5", .command, .selectTab(5)),
+        Binding(String(localized: "Open Search"), "k", .command, .openSearch),
+        Binding(String(localized: "Find"), "f", .command, .openSearch),
+        Binding(String(localized: "Refresh"), "r", .command, .refreshCurrent),
+        Binding(String(localized: "Back"), "[", .command, .navigateBack),
+        Binding(String(localized: "Play / Pause"), "p", [.command, .shift], .togglePlayPause),
+        Binding(String(localized: "Rewind 10s"), UIKeyCommand.inputLeftArrow, .command, .seekBackward),
+        Binding(String(localized: "Forward 10s"), UIKeyCommand.inputRightArrow, .command, .seekForward),
+        Binding(String(localized: "Toggle Fullscreen"), "f", [.command, .shift], .toggleFullscreen),
+        Binding(String(localized: "Toggle Danmaku"), "d", [.command, .shift], .toggleDanmaku),
+        Binding(String(localized: "Mute / Unmute"), "m", [.command, .shift], .toggleMute),
+    ]
 
-            Button(String(localized: "Forward 10s")) {
-                bus.dispatch(.seekForward)
-            }
-            .keyboardShortcut(.rightArrow, modifiers: .command)
+    override var canBecomeFirstResponder: Bool { true }
 
-            Divider()
+    private var hasFocus: Bool {
+        guard let window = viewIfLoaded?.window, window.isKeyWindow else { return false }
+        return window.windowScene?.activationState == .foregroundActive
+    }
 
-            Button(String(localized: "Toggle Fullscreen")) {
-                bus.dispatch(.toggleFullscreen)
-            }
-            .keyboardShortcut("f", modifiers: [.command, .shift])
+    override var keyCommands: [UIKeyCommand]? {
+        guard hasFocus else { return nil }
+        let playback = AppKeyboardCommandBus.shared.allowsSingleKeyPlaybackShortcuts
+        return Self.bindings.filter { playback || $0.action.isNavigationAction }.map { $0.command }
+    }
 
-            Button(String(localized: "Toggle Danmaku")) {
-                bus.dispatch(.toggleDanmaku)
-            }
-            .keyboardShortcut("d", modifiers: [.command, .shift])
+    override var childForStatusBarHidden: UIViewController? { children.first }
+    override var childForStatusBarStyle: UIViewController? { children.first }
+    override var childForHomeIndicatorAutoHidden: UIViewController? { children.first }
 
-            Button(String(localized: "Mute / Unmute")) {
-                bus.dispatch(.toggleMute)
-            }
-            .keyboardShortcut("m", modifiers: [.command, .shift])
+    static func installMenus(in builder: UIMenuBuilder) {
+        guard builder.system == UIMenuSystem.main else { return }
+        func insert(_ title: String, id: String, playback: Bool) {
+            let identifier = UIMenu.Identifier(id)
+            guard builder.menu(for: identifier) == nil else { return }
+            let commands = bindings.filter { $0.action.isPlaybackAction == playback }.map { $0.command }
+            builder.insertChild(UIMenu(title: title, identifier: identifier, children: commands),
+                                atEndOfMenu: .root)
+        }
+        insert(String(localized: "Navigation"), id: "SwiftPili.navigation", playback: false)
+        insert(String(localized: "Playback"), id: "SwiftPili.playback", playback: true)
+    }
+
+    private func enabledAction(for sender: Any?) -> AppKeyboardAction? {
+        guard hasFocus, let command = sender as? UIKeyCommand,
+              let binding = Self.bindings.first(where: {
+                  $0.input == command.input && $0.modifiers == command.modifierFlags
+              }) else { return nil }
+        if binding.action.isPlaybackAction && !AppKeyboardCommandBus.shared.allowsSingleKeyPlaybackShortcuts {
+            return nil
+        }
+        return binding.action
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(performCommand(_:)) {
+            return enabledAction(for: sender) != nil
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    @objc private func performCommand(_ sender: UIKeyCommand) {
+        guard let action = enabledAction(for: sender) else { return }
+        if action.isNavigationAction {
+            session.handleNavigationCommand(action)
+        } else {
+            AppKeyboardCommandBus.shared.dispatch(action)
         }
     }
 }

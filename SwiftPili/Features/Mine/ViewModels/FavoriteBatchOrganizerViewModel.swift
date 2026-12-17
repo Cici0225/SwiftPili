@@ -101,11 +101,11 @@ enum FavoriteBatchDurationFilter: Equatable, Sendable {
             return seconds > 1800
         case .custom(let minMinutes, let maxMinutes):
             if let minMinutes {
-                let minSeconds = max(0, minMinutes) * 60
+                let minSeconds = min(Int.max / 60, max(0, minMinutes)) * 60
                 if seconds < minSeconds { return false }
             }
             if let maxMinutes {
-                let maxSeconds = max(0, maxMinutes) * 60
+                let maxSeconds = min(Int.max / 60, max(0, maxMinutes)) * 60
                 if seconds > maxSeconds { return false }
             }
             return true
@@ -629,6 +629,7 @@ final class FavoriteBatchOrganizerViewModel {
 
     enum ExecutionPhase: Equatable, Sendable {
         case idle
+        case starting
         case running(
             completedCount: Int,
             totalCount: Int,
@@ -759,6 +760,7 @@ final class FavoriteBatchOrganizerViewModel {
     private(set) var executionPhase: ExecutionPhase = .idle
 
     @ObservationIgnored private let dependencies: Dependencies
+    @ObservationIgnored private let isCurrent: @MainActor () -> Bool
     @ObservationIgnored private let onDidCompleteMutation: (@MainActor (ExecutionOutcome) async -> Void)?
     @ObservationIgnored private var fastSnapshotCache: [FavoriteBatchCandidate]?
     @ObservationIgnored private var deepSnapshotCacheKey: DeepScanKey?
@@ -777,6 +779,7 @@ final class FavoriteBatchOrganizerViewModel {
         reportedTotalCount: Int? = nil,
         dependencies: Dependencies = .live,
         now: Date = Date(),
+        isCurrent: @escaping @MainActor () -> Bool = { true },
         onDidCompleteMutation: (@MainActor (ExecutionOutcome) async -> Void)? = nil
     ) {
         self.sourceMediaID = sourceMediaID
@@ -786,12 +789,15 @@ final class FavoriteBatchOrganizerViewModel {
         self.partitions = partitions
         self.reportedTotalCount = reportedTotalCount
         self.dependencies = dependencies
+        self.isCurrent = isCurrent
         self.onDidCompleteMutation = onDidCompleteMutation
         self.newFolderTitle = FavoriteBatchVolumePlanner.defaultArchiveFolderTitle(
             sourceTitle: sourceTitle,
             date: now
         )
     }
+
+    var isCurrentAccount: Bool { isCurrent() }
 
     var isScanning: Bool {
         switch scanState {
@@ -801,6 +807,7 @@ final class FavoriteBatchOrganizerViewModel {
     }
 
     var isExecuting: Bool {
+        if case .starting = executionPhase { return true }
         if case .running = executionPhase { return true }
         return false
     }
@@ -834,7 +841,7 @@ final class FavoriteBatchOrganizerViewModel {
         guard action.requiresDestination else { return nil }
         switch destinationMode {
         case .existing:
-            guard let folder = selectedExistingFolder else { return nil }
+            guard !isLoadingFolders, foldersError == nil, let folder = selectedExistingFolder else { return nil }
             return .existingFolder(
                 id: folder.id,
                 title: folder.title,
@@ -872,7 +879,7 @@ final class FavoriteBatchOrganizerViewModel {
     }
 
     var canStartExecution: Bool {
-        guard isScanReady, !isExecuting, effectiveExecutionCount > 0 else { return false }
+        guard isCurrentAccount, isScanReady, executionPhase == .idle, effectiveExecutionCount > 0 else { return false }
         if action.requiresDestination {
             return resolvedDestination != nil
         }
@@ -886,7 +893,7 @@ final class FavoriteBatchOrganizerViewModel {
     }
 
     func loadFoldersIfNeeded(force: Bool = false) async {
-        guard !isLoadingFolders else { return }
+        guard isCurrentAccount, !Task.isCancelled, !isLoadingFolders else { return }
         guard force || availableFolders.isEmpty else { return }
         guard let mid = Int(accountID), mid > 0 else { return }
         isLoadingFolders = true
@@ -894,7 +901,7 @@ final class FavoriteBatchOrganizerViewModel {
         defer { isLoadingFolders = false }
         do {
             let fetched = try await dependencies.fetchFolders(mid)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isCurrentAccount else { return }
             availableFolders = fetched.filter { $0.id > 0 && $0.id != sourceMediaID }
             if selectedExistingFolderID == nil || !availableFolders.contains(where: { $0.id == selectedExistingFolderID }) {
                 selectedExistingFolderID = availableFolders.first?.id
@@ -923,8 +930,11 @@ final class FavoriteBatchOrganizerViewModel {
     }
 
     func triggerScan(forceReload: Bool = false) {
+        guard isCurrentAccount, !isExecuting else { return }
         scanTask?.cancel()
         let generation = nextScanGeneration()
+        // Invalidate the previous result before the next task gets a turn on the main actor.
+        scanState = shouldUseFastChannel ? .scanningFast : .scanningDeep(currentPage: 1, scannedCount: 0)
         scanTask = Task { [weak self] in
             guard let self else { return }
             await self.performScan(generation: generation, forceReload: forceReload)
@@ -946,20 +956,29 @@ final class FavoriteBatchOrganizerViewModel {
         }
     }
 
-    func startExecution() {
-        guard canStartExecution else { return }
+    @discardableResult
+    func startExecution() -> Task<Void, Never>? {
+        guard canStartExecution else { return nil }
+        // Freeze the confirmed selection and block a second tap before the task starts.
+        let currentAction = action
+        let plan = volumePlan
+        let aids = currentAction.requiresDestination ? [] : summary.executableCandidates.map(\.aid)
+        executionPhase = .starting
         stopRequested = false
-        executionTask?.cancel()
         executionTask = Task { [weak self] in
             guard let self else { return }
-            await self.runExecution()
+            guard !Task.isCancelled, self.isCurrentAccount else {
+                self.executionPhase = .idle
+                return
+            }
+            await self.runExecution(currentAction, plan: plan, aids: aids)
         }
+        return executionTask
     }
 
     func executeAndAwait() async {
-        guard canStartExecution else { return }
-        stopRequested = false
-        await runExecution()
+        guard !Task.isCancelled, let task = startExecution() else { return }
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
     func stopAfterCurrentBatch() {
@@ -988,10 +1007,9 @@ final class FavoriteBatchOrganizerViewModel {
     }
 
     func cancelAllWork() {
-        scanTask?.cancel()
-        scanTask = nil
+        cancelScan()
         stopRequested = true
-        executionTask?.cancel()
+        if isExecuting { executionTask?.cancel() }
         executionTask = nil
     }
 
@@ -1001,6 +1019,7 @@ final class FavoriteBatchOrganizerViewModel {
     }
 
     private func performScan(generation: UInt64, forceReload: Bool) async {
+        guard isCurrentAccount, !Task.isCancelled, generation == scanGeneration else { return }
         if forceReload {
             fastSnapshotCache = nil
             deepSnapshotCache = nil
@@ -1019,7 +1038,7 @@ final class FavoriteBatchOrganizerViewModel {
             scanState = .scanningFast
             do {
                 let briefs = try await dependencies.fetchResourceIDs(sourceMediaID)
-                guard !Task.isCancelled, scanGeneration == generation else { return }
+                guard !Task.isCancelled, isCurrentAccount, scanGeneration == generation else { return }
                 let candidates = briefs.map(FavoriteBatchCandidate.init(brief:))
                 fastSnapshotCache = candidates
                 scannedCandidates = candidates
@@ -1054,7 +1073,7 @@ final class FavoriteBatchOrganizerViewModel {
         var currentPage = 1
 
         while currentPage <= FavoriteBatchLimits.deepScanMaxPages {
-            if Task.isCancelled || scanGeneration != generation {
+            if Task.isCancelled || !isCurrentAccount || scanGeneration != generation {
                 if scanGeneration == generation {
                     scanState = .cancelled
                 }
@@ -1070,7 +1089,7 @@ final class FavoriteBatchOrganizerViewModel {
                     key.orderParam,
                     key.tid
                 )
-                guard !Task.isCancelled, scanGeneration == generation else {
+                guard !Task.isCancelled, isCurrentAccount, scanGeneration == generation else {
                     if scanGeneration == generation {
                         scanState = .cancelled
                     }
@@ -1102,7 +1121,7 @@ final class FavoriteBatchOrganizerViewModel {
             }
         }
 
-        guard !Task.isCancelled, scanGeneration == generation else { return }
+        guard !Task.isCancelled, isCurrentAccount, scanGeneration == generation else { return }
         deepSnapshotCacheKey = key
         deepSnapshotCache = collected
         scannedCandidates = collected
@@ -1110,14 +1129,13 @@ final class FavoriteBatchOrganizerViewModel {
         scanState = .ready(usedFastChannel: false, totalScanned: collected.count)
     }
 
-    private func runExecution() async {
-        let currentAction = action
+    private func runExecution(_ currentAction: FavoriteBatchActionKind, plan: FavoriteBatchVolumePlan?, aids: [Int]) async {
         let chunkSize = dependencies.chunkSize
         let throttle = dependencies.throttle
 
         switch currentAction {
         case .moveToFolder, .copyToFolder:
-            guard let plan = volumePlan, plan.totalPlannedCount > 0 else { return }
+            guard let plan else { executionPhase = .idle; return }
             let operation: UserAPI.FavoriteTransfer = currentAction == .moveToFolder ? .move : .copy
             await executeTransferPlan(
                 plan,
@@ -1128,11 +1146,9 @@ final class FavoriteBatchOrganizerViewModel {
             )
 
         case .removeFromCurrent:
-            let aids = summary.executableCandidates.map(\.aid)
             await executeRemove(aids: aids, chunkSize: chunkSize, throttle: throttle)
 
         case .addToWatchLater:
-            let aids = summary.executableCandidates.map(\.aid)
             await executeAddToWatchLater(aids: aids, throttle: throttle)
         }
     }
@@ -1168,7 +1184,7 @@ final class FavoriteBatchOrganizerViewModel {
 
         do {
             outerLoop: for entry in segmentedChunks {
-                if stopRequested || Task.isCancelled {
+                if stopRequested || Task.isCancelled || !isCurrentAccount {
                     stoppedEarly = true
                     break outerLoop
                 }
@@ -1188,6 +1204,8 @@ final class FavoriteBatchOrganizerViewModel {
                         stoppingAfterCurrentBatch: stopRequested
                     )
                     let created = try await dependencies.createFolder(title, intro, isPrivate)
+                    guard isCurrentAccount, !Task.isCancelled else { throw CancellationError() }
+                    guard created.id > 0, created.id != sourceMediaID else { throw URLError(.cannotParseResponse) }
                     targetID = created.id
                     targetTitle = created.title
                     createdFolderTitles.append(created.title)
@@ -1198,7 +1216,7 @@ final class FavoriteBatchOrganizerViewModel {
                 targetFolderTitles.append(targetTitle)
 
                 for chunk in entry.chunks {
-                    if stopRequested || Task.isCancelled {
+                    if stopRequested || Task.isCancelled || !isCurrentAccount {
                         stoppedEarly = true
                         break outerLoop
                     }
@@ -1285,7 +1303,7 @@ final class FavoriteBatchOrganizerViewModel {
 
         do {
             for chunk in chunks {
-                if stopRequested || Task.isCancelled {
+                if stopRequested || Task.isCancelled || !isCurrentAccount {
                     stoppedEarly = true
                     break
                 }
@@ -1354,7 +1372,7 @@ final class FavoriteBatchOrganizerViewModel {
 
         do {
             for aid in validAIDs {
-                if stopRequested || Task.isCancelled {
+                if stopRequested || Task.isCancelled || !isCurrentAccount {
                     stoppedEarly = true
                     break
                 }
@@ -1402,7 +1420,7 @@ final class FavoriteBatchOrganizerViewModel {
 
     private func finishExecution(outcome: ExecutionOutcome) async {
         executionPhase = .finished(outcome)
-        if outcome.completedCount > 0 {
+        if isCurrentAccount, outcome.completedCount > 0 {
             if outcome.action.modifiesCurrentFolder {
                 fastSnapshotCache = nil
                 deepSnapshotCache = nil
@@ -1438,7 +1456,7 @@ final class FavoriteBatchOrganizerViewModel {
             completedCount: completedCount,
             totalCount: totalCount
         )
-        if completedCount > 0 {
+        if isCurrentAccount, completedCount > 0 {
             if action.modifiesCurrentFolder {
                 fastSnapshotCache = nil
                 deepSnapshotCache = nil

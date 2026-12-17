@@ -1,257 +1,298 @@
-import SwiftUI
+import UIKit
 
-struct MomentForwardRow: View {
-    let forward: DynamicForwardItem
-    let openPost: (String) -> Void
-    let openProfile: (Int) -> Void
+struct MomentParticipant: Hashable, Sendable {
+    let mid: Int?
+    let name: String?
+    let face: String?
 
-    private let avatarSize: CGFloat = 36
+    var displayName: String { name ?? String(localized: "Unknown User") }
 
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            avatarButton
-            contentButton
-        }
-        .padding(.vertical, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
+    @MainActor
+    func profileAction(_ open: @escaping (Int, MomentParticipant) -> Void) -> UIAction? {
+        guard let mid, mid > 0 else { return nil }
+        return UIAction { _ in open(mid, self) }
+    }
+}
+
+// These values are also the diffable content fingerprints. Keep actions out of equality.
+struct MomentForwardRow: Identifiable, Hashable, Sendable {
+    let id: String
+    let user: MomentParticipant
+    let pubTime: String
+    private let text: [Piece]
+    private let accentTheme: String?
+    private let accentScope: AccentScope
+
+    private struct Piece: Hashable, Sendable {
+        let value: String
+        let highlighted: Bool
     }
 
-    @ViewBuilder
-    private var avatarButton: some View {
-        if let mid = forward.user.numericMID, mid > 0 {
-            Button {
-                openProfile(mid)
-            } label: {
-                AvatarImage(urlString: forward.user.face, size: avatarSize)
-            }
-            .buttonStyle(.plain)
-        } else {
-            AvatarImage(urlString: forward.user.face, size: avatarSize)
-        }
+    @MainActor
+    init(_ forward: DynamicForwardItem) {
+        id = forward.idStr
+        user = .init(mid: forward.user.numericMID, name: forward.user.name, face: forward.user.face)
+        pubTime = forward.pubTime
+        text = Self.pieces(rawText: forward.desc.text, nodes: forward.desc.richTextNodes)
+        accentTheme = AccentStore.shared.theme?.rawValue
+        accentScope = AccentStore.shared.scope
     }
 
-    private var contentButton: some View {
-        Button {
-            openPost(forward.idStr)
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                headerLine
-                bodyTextLine
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+    private static func pieces(rawText: String?, nodes: [DynamicRichContent.Node]?) -> [Piece] {
+        let pieces = (nodes ?? []).compactMap { node -> Piece? in
+            let value = DynamicRichContent.displayText(node)
+            guard !value.isEmpty else { return nil }
+            return Piece(value: value, highlighted: node.type == "RICH_TEXT_NODE_TYPE_AT"
+                || node.type == "RICH_TEXT_NODE_TYPE_TOPIC" || value.hasPrefix("@"))
         }
-        .buttonStyle(.plain)
-        .accessibilityHint(Text("Open reposted dynamic"))
+        if !pieces.isEmpty { return pieces }
+        guard let trimmed = rawText?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return [] }
+        return [Piece(value: trimmed, highlighted: false)]
     }
 
-    private var headerLine: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(forward.user.name ?? String(localized: "Unknown User"))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-
-            if !forward.pubTime.isEmpty {
-                Text(verbatim: forward.pubTime)
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 6)
-
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
-        }
-    }
-
-    @ViewBuilder
-    private var bodyTextLine: some View {
-        let display = Self.formattedForwardText(
-            rawText: forward.desc.text,
-            nodes: forward.desc.richTextNodes
-        )
-        if let display {
-            Text(display)
-                .font(.subheadline)
-                .lineSpacing(2.5)
-                .lineLimit(4)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            Text("Repost")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-    }
-
+    @MainActor
     static func formattedForwardText(
         rawText: String?,
         nodes: [DynamicRichContent.Node]?
     ) -> AttributedString? {
-        if let nodes, !nodes.isEmpty {
-            var result = AttributedString()
-            for node in nodes {
-                let piece = DynamicRichContent.displayText(node)
-                guard !piece.isEmpty else { continue }
-                var attr = AttributedString(piece)
-                let isHighlight = node.type == "RICH_TEXT_NODE_TYPE_AT"
-                    || node.type == "RICH_TEXT_NODE_TYPE_TOPIC"
-                    || piece.hasPrefix("@")
-                attr.foregroundColor = isHighlight ? .biliAccent : .primary
-                result.append(attr)
-            }
-            if !result.characters.isEmpty {
-                return result
-            }
-        }
-        guard let trimmed = rawText?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else {
-            return nil
-        }
-        var attr = AttributedString(trimmed)
-        attr.foregroundColor = .primary
-        return attr
+        formattedForwardText(pieces(rawText: rawText, nodes: nodes))
     }
-}
 
-struct MomentReactionRow: View {
-    let reaction: DynamicReactionResult.ReactionItem
-    let openProfile: (Int) -> Void
+    @MainActor
+    private static func formattedForwardText(_ pieces: [Piece]) -> AttributedString? {
+        guard !pieces.isEmpty else { return nil }
+        var result = AttributedString()
+        for piece in pieces {
+            var run = AttributedString(piece.value)
+            run.uiKit.foregroundColor = piece.highlighted ? UIColor.biliAccent : UIColor.label
+            result.append(run)
+        }
+        return result
+    }
 
-    @ViewBuilder
-    var body: some View {
-        if let mid = reaction.numericMID, mid > 0 {
-            Button {
-                openProfile(mid)
-            } label: {
-                rowContent
-            }
-            .buttonStyle(.plain)
+    @MainActor
+    func makeView(actions: MomentDetailCollectionActions) -> UIView {
+        let avatar = MomentRowViews.avatar(user.face)
+        let profile = user.profileAction(actions.onOpenParticipant)
+        let avatarView = profile.map { MomentRowViews.button(avatar, label: user.displayName, action: $0) } ?? avatar
+        let name = MomentRowViews.name(user, weight: .semibold)
+        let header = UIStackView(arrangedSubviews: [name])
+        header.alignment = .firstBaseline
+        header.spacing = 6
+        if !pubTime.isEmpty {
+            let time = MomentRowViews.caption(pubTime, color: .tertiaryLabel)
+            time.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            header.addArrangedSubview(time)
+        }
+        let chevron = UIImageView(image: UIImage(systemName: "chevron.forward", withConfiguration:
+            UIImage.SymbolConfiguration(textStyle: .caption2, scale: .small)))
+        chevron.tintColor = .tertiaryLabel
+        chevron.setContentHuggingPriority(.required, for: .horizontal)
+        chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
+        header.addArrangedSubview(UIView())
+        header.addArrangedSubview(chevron)
+
+        let body = UILabel()
+        body.font = .preferredFont(forTextStyle: .subheadline)
+        body.adjustsFontForContentSizeCategory = true
+        body.numberOfLines = 4
+        if let formatted = Self.formattedForwardText(text) {
+            let attributed = NSMutableAttributedString(attributedString: NSAttributedString(formatted))
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 2.5
+            attributed.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: attributed.length))
+            body.attributedText = attributed
         } else {
-            rowContent
+            body.text = String(localized: "Repost")
+            body.textColor = .secondaryLabel
         }
-    }
-
-    private var rowContent: some View {
-        HStack(spacing: 10) {
-            AvatarImage(urlString: reaction.face, size: 36)
-            Text(reaction.name ?? String(localized: "Unknown User"))
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            if let action = reaction.action, !action.isEmpty {
-                Text(verbatim: action)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(AppFill.inset, in: Capsule())
-            }
-        }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
+        let content = UIStackView(arrangedSubviews: [header, body])
+        content.axis = .vertical
+        content.spacing = 5
+        let label = [user.displayName, pubTime, body.text ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        let post = MomentRowViews.button(content, label: label, action: UIAction { [open = actions.onOpenPost] _ in
+            open(id)
+        })
+        post.accessibilityHint = String(localized: "Open reposted dynamic")
+        return MomentRowViews.row([avatarView, post], alignment: .top)
     }
 }
 
-struct MomentInteractionSelector: View {
-    let selection: Binding<MomentDetailView.InteractionSection>
-    let isAccessibilitySize: Bool
-    let label: (MomentDetailView.InteractionSection) -> (name: LocalizedStringKey, total: Int)
+struct MomentReactionRow: Identifiable, Hashable, Sendable {
+    let id: String
+    let user: MomentParticipant
+    let action: String?
 
-    @AppMotion private var motion
-    @State private var userPicks = 0
-    @Namespace private var indicator
-
-    @ViewBuilder
-    var body: some View {
-        if isAccessibilitySize {
-            picker
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-        } else {
-            HStack(spacing: 18) {
-                ForEach(MomentDetailView.InteractionSection.allCases, id: \.self) { target in
-                    tabButton(target)
-                }
-            }
-            .appSelectionHaptic(userPicks: userPicks)
-        }
+    init(_ entry: MomentDetailViewModel.ReactionEntry) {
+        id = entry.id
+        user = .init(mid: entry.item.numericMID, name: entry.item.name, face: entry.item.face)
+        action = entry.item.action
     }
 
-    private func tabButton(_ target: MomentDetailView.InteractionSection) -> some View {
-        let isSelected = selection.wrappedValue == target
-        let entry = label(target)
-        return Button {
-            guard selection.wrappedValue != target else { return }
-            userPicks &+= 1
-            withAnimation(motion.animation(normal: .snappy(duration: 0.22))) {
-                selection.wrappedValue = target
-            }
-        } label: {
-            VStack(spacing: 6) {
-                HStack(spacing: 4) {
-                    Text(entry.name)
-                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                    if entry.total > 0 {
-                        Text(FormatUtils.viewCount(entry.total))
-                            .font(.caption.weight(isSelected ? .semibold : .regular))
-                            .monospacedDigit()
-                    }
-                }
-                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                .lineLimit(1)
-
-                ZStack {
-                    Capsule()
-                        .fill(Color.clear)
-                        .frame(width: 20, height: 2.5)
-                    if isSelected {
-                        Capsule()
-                            .fill(Color.biliAccent)
-                            .frame(width: 20, height: 2.5)
-                            .matchedGeometryEffect(id: "activeTab", in: indicator)
-                    }
-                }
-            }
-            .padding(.top, 4)
-            .contentShape(Rectangle())
+    @MainActor
+    func makeView(actions: MomentDetailCollectionActions) -> UIView {
+        let row = MomentRowViews.row([
+            MomentRowViews.avatar(user.face), MomentRowViews.name(user, weight: .medium), UIView(),
+        ], alignment: .center)
+        var label = user.displayName
+        if let action, !action.isEmpty {
+            let caption = MomentRowViews.caption(action, color: .secondaryLabel)
+            let badge = UIStackView(arrangedSubviews: [caption])
+            badge.isLayoutMarginsRelativeArrangement = true
+            badge.directionalLayoutMargins = .init(top: 3, leading: 8, bottom: 3, trailing: 8)
+            badge.backgroundColor = .tertiarySystemFill
+            badge.layer.cornerRadius = ceil(caption.font.lineHeight / 2) + 3
+            row.addArrangedSubview(badge)
+            label += ", " + action
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private var picker: some View {
-        Picker("Moment Interactions", selection: selection) {
-            ForEach(MomentDetailView.InteractionSection.allCases, id: \.self) { target in
-                let entry = label(target)
-                let suffix = entry.total > 0 ? " " + FormatUtils.viewCount(entry.total) : ""
-                Text("\(Text(entry.name))\(Text(verbatim: suffix))")
-                    .tag(target)
-            }
-        }
+        guard let profile = user.profileAction(actions.onOpenParticipant) else { return row }
+        return MomentRowViews.button(row, label: label, action: profile)
     }
 }
 
-struct MomentInteractionUnavailableState: View {
-    let title: LocalizedStringKey
-    let message: LocalizedStringKey
-    let systemImage: String
-    let actionTitle: LocalizedStringKey
-    let action: () -> Void
+@MainActor
+private enum MomentRowViews {
+    static func row(_ views: [UIView], alignment: UIStackView.Alignment) -> UIStackView {
+        let stack = UIStackView(arrangedSubviews: views)
+        stack.alignment = alignment
+        stack.spacing = 10
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = .init(top: 2, leading: 0, bottom: 2, trailing: 0)
+        return stack
+    }
 
-    var body: some View {
-        ContentUnavailableView {
-            Label(title, systemImage: systemImage)
-        } description: {
-            Text(message)
-        } actions: {
-            Button(actionTitle, action: action)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
+    static func button(_ view: UIView, label: String, action: UIAction) -> UIView {
+        let button = UIButton(type: .custom, primaryAction: action)
+        button.accessibilityLabel = label
+        view.isUserInteractionEnabled = false
+        view.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+            view.topAnchor.constraint(equalTo: button.topAnchor),
+            view.bottomAnchor.constraint(equalTo: button.bottomAnchor),
+        ])
+        return button
+    }
+
+    static func name(_ user: MomentParticipant, weight: UIFont.Weight) -> UILabel {
+        let label = UILabel()
+        label.text = user.displayName
+        label.font = UIKitFeedFont.systemFont(textStyle: .subheadline, weight: weight, traitCollection: label.traitCollection)
+        label.adjustsFontForContentSizeCategory = true
+        label.setContentCompressionResistancePriority(UILayoutPriority(749), for: .horizontal)
+        return label
+    }
+
+    static func caption(_ text: String, color: UIColor) -> UILabel {
+        let label = UILabel()
+        label.text = text
+        label.font = .preferredFont(forTextStyle: .caption1)
+        label.textColor = color
+        label.adjustsFontForContentSizeCategory = true
+        return label
+    }
+
+    static func avatar(_ face: String?) -> UIImageView {
+        let view = UIImageView()
+        view.layer.cornerRadius = 18
+        view.tintColor = .tertiaryLabel
+        view.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        view.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        let request = UIKitCoverPipeline.avatarRequest(urlString: face, pointSize: 36, scale: max(1, view.traitCollection.displayScale))
+        var active: UIKitCoverPipeline.CoverRequest?
+        UIKitCoverPipeline.apply(to: view, request: request, activeRequest: &active,
+                                 placeholderImage: UIImage(systemName: "person.crop.circle.fill"))
+        return view
+    }
+}
+
+@MainActor
+enum MomentInteractionFeedback {
+    static func state(_ feedback: MomentDetailSnapshotInput.StateFingerprint.Feedback, retry: @escaping () -> Void) -> UIView {
+        switch feedback {
+        case .loading:
+            return loading(top: 60, bottom: 0)
+        case .failure(let error):
+            return unavailable(
+                title: "Couldn't Load Moment", message: error, systemImage: "exclamationmark.triangle",
+                padding: 24, bottom: 0, action: retry
+            )
         }
+    }
+
+    static func banner() -> UIView {
+        let icon = UIImageView(image: UIImage(systemName: "questionmark.bubble", withConfiguration:
+            UIImage.SymbolConfiguration(textStyle: .footnote)))
+        icon.tintColor = .secondaryLabel
+        icon.adjustsImageSizeForAccessibilityContentSizeCategory = true
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let text = UILabel()
+        text.text = String(localized: "Other interactions are not shown in this likes list.")
+        text.font = .preferredFont(forTextStyle: .footnote)
+        text.textColor = .secondaryLabel
+        text.numberOfLines = 0
+        text.adjustsFontForContentSizeCategory = true
+        let row = UIStackView(arrangedSubviews: [icon, text])
+        row.spacing = 8
+        row.alignment = .center
+        row.isLayoutMarginsRelativeArrangement = true
+        row.directionalLayoutMargins = .init(top: 8, leading: 0, bottom: 8, trailing: 0)
+        return row
+    }
+
+    static func loading(top: CGFloat = 16, bottom: CGFloat = 16) -> UIView {
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        return padded(spinner, top: top, bottom: bottom)
+    }
+
+    static func button(_ title: LocalizedStringResource, padding: CGFloat = 14, action: @escaping () -> Void) -> UIView {
+        var config = UIButton.Configuration.gray()
+        config.cornerStyle = .capsule
+        config.baseForegroundColor = .biliAccent
+        let font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .medium, traitCollection: .current)
+        config.attributedTitle = AttributedString(String(localized: title), attributes: AttributeContainer([.font: font]))
+        let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
+        return padded(button, top: padding, bottom: padding)
+    }
+
+    static func failure(_ message: String, retry: @escaping () -> Void) -> UIView {
+        unavailable(title: "Couldn't Load", message: message, systemImage: "exclamationmark.bubble",
+                    padding: 8, smallButton: true, action: retry)
+    }
+
+    static func unavailable(
+        title: LocalizedStringResource, message: String? = nil, systemImage: String,
+        padding: CGFloat = 12, bottom: CGFloat? = nil, smallButton: Bool = false,
+        actionTitle: LocalizedStringResource = "Retry", action: (() -> Void)? = nil
+    ) -> UIView {
+        var config = UIContentUnavailableConfiguration.empty()
+        config.background = .clear()
+        config.image = UIImage(systemName: systemImage)
+        config.text = String(localized: title)
+        config.textProperties.numberOfLines = 0
+        config.secondaryText = message
+        config.secondaryTextProperties.numberOfLines = 0
+        if let action {
+            config.button = .filled()
+            config.button.cornerStyle = .capsule
+            config.button.title = String(localized: actionTitle)
+            config.button.baseBackgroundColor = .biliAccent
+            if smallButton { config.button.buttonSize = .small }
+            config.buttonProperties.primaryAction = UIAction { _ in action() }
+        }
+        return padded(UIContentUnavailableView(configuration: config), top: padding, bottom: bottom ?? padding, alignment: .fill)
+    }
+
+    private static func padded(_ view: UIView, top: CGFloat, bottom: CGFloat, alignment: UIStackView.Alignment = .center) -> UIView {
+        let stack = UIStackView(arrangedSubviews: [view])
+        stack.axis = .vertical
+        stack.alignment = alignment
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = .init(top: top, leading: 0, bottom: bottom, trailing: 0)
+        return stack
     }
 }

@@ -1,0 +1,99 @@
+import UIKit
+
+extension UINavigationController {
+    /// Keep a stable reading surface behind the navigation bar, search and rows
+    /// while a playing video changes brightness behind the sheet.
+    func configureReadingSheet() {
+        view.backgroundColor = .systemBackground
+        if #available(iOS 26.1, *) {
+            presentationController?.backgroundEffect = UIBlurEffect(style: .systemThickMaterial)
+        }
+    }
+}
+
+extension UIViewController {
+    var libraryNavigationOwner: UIViewController? {
+        var current: UIViewController? = self
+        while let candidate = current {
+            if let navigation = candidate.parent as? UINavigationController,
+               navigation.viewControllers.contains(where: { $0 === candidate }) { return candidate }
+            current = candidate.parent
+        }
+        return nil
+    }
+}
+
+@MainActor
+final class PageNavigationSheet: NSObject, UIAdaptivePresentationControllerDelegate {
+    private var navigation: UINavigationController?
+    private var cleanup: (() -> Void)?
+    var root: UIViewController? { navigation?.viewControllers.first }
+
+    static func usesRegularSizing(width: UIUserInterfaceSizeClass, supportsPadForm: Bool) -> Bool {
+        supportsPadForm && width == .regular
+    }
+
+    @discardableResult
+    func present(_ root: UIViewController, from host: UIViewController, form: Bool = true,
+                 detents: [UISheetPresentationController.Detent],
+                 configure: ((UINavigationController, Bool) -> Void)? = nil,
+                 cleanup: @escaping () -> Void) -> Bool {
+        guard navigation == nil, let window = host.viewIfLoaded?.window,
+              host.presentedViewController == nil, host.libraryNavigationOwner?.presentedViewController == nil else { return false }
+        let nav = UINavigationController(rootViewController: root)
+        let regular = Self.usesRegularSizing(width: window.traitCollection.horizontalSizeClass,
+                                            supportsPadForm: DeviceCapability.supportsPadFormSheetPresentation)
+        nav.modalPresentationStyle = regular && form ? .formSheet : .pageSheet
+        nav.view.tintColor = .biliAccent
+        if !regular { nav.sheetPresentationController?.detents = detents }
+        nav.sheetPresentationController?.prefersGrabberVisible = true
+        configure?(nav, regular)
+        nav.presentationController?.delegate = self
+        navigation = nav
+        self.cleanup = cleanup
+        host.present(nav, animated: true)
+        return true
+    }
+
+    @discardableResult
+    func dismiss(animated: Bool = true, completion: (() -> Void)? = nil) -> Bool {
+        guard let navigation else { return false }
+        let presenter = navigation.presentingViewController
+        finish()
+        guard let presenter, presenter.presentedViewController === navigation else { return false }
+        presenter.dismiss(animated: animated, completion: completion)
+        return true
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        guard presentationController.presentedViewController === navigation else { return }
+        finish()
+    }
+
+    private func finish() {
+        navigation = nil
+        let cleanup = self.cleanup
+        self.cleanup = nil
+        cleanup?()
+    }
+}
+
+@MainActor
+final class PageTrailingButton {
+    private weak var owner: UIViewController?
+    private var item: UIBarButtonItem?
+
+    func update(_ next: UIBarButtonItem?, from host: UIViewController) {
+        let candidate = next == nil ? nil : host.libraryNavigationOwner
+        if owner !== candidate || item !== next {
+            if let item, owner?.navigationItem.rightBarButtonItem === item {
+                owner?.navigationItem.rightBarButtonItem = nil
+            }
+            owner = candidate
+            item = next
+        }
+        if let next, owner?.navigationItem.rightBarButtonItem !== next {
+            owner?.navigationItem.rightBarButtonItem = next
+        }
+    }
+}

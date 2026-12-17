@@ -11,9 +11,7 @@ final class MessageCenterViewModel {
     var systemItems: [SystemNotifyResult.SystemNotifyItem] = []
     var sessions: [SessionListResult.SessionItem] = [] {
         didSet {
-            chatSessions = sessions.filter {
-                ($0.systemMsgType ?? 0) == 0 && $0.talkerId < (1 << 40)
-            }
+            chatSessions = sessions.filter(\.appearsInInbox)
         }
     }
     private(set) var chatSessions: [SessionListResult.SessionItem] = []
@@ -357,7 +355,23 @@ extension MessageCenterViewModel {
         !Task.isCancelled && pageRequests[request.kind] == request && currentInitialSource == request.source
     }
 
-    private func resetPages(_ kind: PageKind, source: InitialSource) {
+    func clearPrivateContent() {
+        initialWork?.cancel()
+        initialWork = nil
+        initialRequest = nil
+        sessions = []
+        sessionUsers = [:]
+        unread = nil
+        sessionsLoaded = false
+        isLoadingSessions = false
+        sessionLoadError = nil
+        for kind in [PageKind.reply, .mention, .like, .system] {
+            resetPages(kind, source: nil)
+            setLoading(false, kind: kind)
+        }
+    }
+
+    private func resetPages(_ kind: PageKind, source: InitialSource?) {
         pageWork[kind]?.cancel()
         pageWork[kind] = nil
         pageRequests[kind] = nil

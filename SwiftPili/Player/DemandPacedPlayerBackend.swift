@@ -45,6 +45,34 @@ final class DemandPacedPlayerBackend: PlayerBackend {
     }
 
     private let session: MediaEngineSession
+    private var reverseSource: MediaOpenRequest?
+    private let reverseStore: MediaByteRangeStore?
+
+    func makeReverseReader() -> ReverseFrameReader? {
+        guard let source = reverseSource, source.liveSource == nil, parkedTicket == nil else { return nil }
+        return ReverseFrameReader(source: source, store: reverseStore)
+    }
+
+    func displayReverseFrame(_ frame: MediaVideoFrame, first: Bool) async throws {
+        guard !session.isPlaying, parkedTicket == nil, isReadyToPlay else { throw CancellationError() }
+        let renderer = session.videoRender
+        if first { renderer.flush() }
+        if let display = renderer as? SampleBufferVideoRenderer {
+            let generation = runtimeGeneration
+            // flush() returns before AVFoundation accepts the next sample.
+            for _ in 0..<30 {
+                if display.canPreviewPausedFrame { break }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            try Task.checkCancellation()
+            guard generation == runtimeGeneration, !session.isPlaying, parkedTicket == nil else {
+                throw CancellationError()
+            }
+            try display.previewPausedFrame(frame)
+        } else {
+            try renderer.present(frame)
+        }
+    }
     private var scaleMode: VideoScaleMode = .fit
     private var parkedTicket: ParkedPlaybackTicket?
     private var parkTTLTask: Task<Void, Never>?
@@ -231,6 +259,7 @@ final class DemandPacedPlayerBackend: PlayerBackend {
         byteStore: MediaByteRangeStore? = PathAByteCacheSwitch.vodStore
     ) {
         self.session = session
+        reverseStore = byteStore
         self.memoryPressureObserver = DemandMemoryPressureObserver(center: memoryWarningCenter)
         self.session.onEvent = { [weak self] event in
             self?.handleSessionEvent(event)
@@ -409,6 +438,7 @@ final class DemandPacedPlayerBackend: PlayerBackend {
             readAheadSeconds: readAheadSeconds, multiConnectionPolicy: multiConnectionPolicy
         )
         applyBootstrapIdentities(bootstrapIdentities, to: &request)
+        reverseSource = request
 
         openTask?.cancel()
         openTask = Task { @MainActor [weak self, loadGeneration = runtimeGeneration] in
@@ -578,6 +608,7 @@ final class DemandPacedPlayerBackend: PlayerBackend {
     }
 
     func stop() {
+        reverseSource = nil
         pendingBootstrapIdentities = nil
         parkedTicket = nil
         parkTTLTask?.cancel()

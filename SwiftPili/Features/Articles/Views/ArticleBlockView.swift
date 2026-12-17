@@ -1,73 +1,94 @@
-import SwiftUI
 import UIKit
 
-struct ArticleBlockView: View {
-    let block: ArticleBlock
-    var availableWidth: CGFloat?
-    var typography: ArticleTypographySnapshot?
-    let openImage: () -> Void
+@MainActor
+enum ArticleBlockView {
+    static func makeNativeView(
+        block: ArticleBlock, typography style: ArticleTypographySnapshot,
+        openURL: @escaping (URL) -> Void, openImage: @escaping () -> Void
+    ) -> UIView {
+        func textView(
+            _ text: AttributedString, size: CGFloat, style: UIFont.TextStyle, spacing: CGFloat,
+            weight: UIFont.Weight = .regular, color: UIColor = .label, alignment: NSTextAlignment = .natural
+        ) -> ArticleTextView {
+            let font = UIFontMetrics(forTextStyle: style).scaledFont(for: .systemFont(ofSize: size, weight: weight))
+            return ArticleTextView(text, font: font, color: color, spacing: spacing, alignment: alignment, openURL: openURL)
+        }
 
-    private var resolvedTypography: ArticleTypographySnapshot {
-        typography ?? ArticleReaderPreferences.shared.snapshot
-    }
-
-    private func scaledFont(
-        baseSize: CGFloat,
-        textStyle: UIFont.TextStyle,
-        weight: Font.Weight = .regular
-    ) -> Font {
-        let size = UIFontMetrics(forTextStyle: textStyle).scaledValue(for: baseSize)
-        return .system(size: size, weight: weight)
-    }
-
-    @ViewBuilder
-    var body: some View {
-        let style = resolvedTypography
         switch block {
         case .heading(let text):
-            Text(text)
-                .font(scaledFont(baseSize: style.headingPointSize, textStyle: .title3, weight: .semibold))
-                .lineSpacing(style.quoteLineSpacing)
-                .padding(.top, 8)
-                .textSelection(.enabled)
+            let heading = textView(text, size: style.headingPointSize, style: .title3,
+                                   spacing: style.quoteLineSpacing, weight: .semibold)
+            heading.textContainerInset.top = 8
+            heading.accessibilityTraits.insert(.header)
+            return heading
         case .paragraph(let text):
-            Text(text)
-                .font(scaledFont(baseSize: style.bodyPointSize, textStyle: .body))
-                .lineSpacing(style.paragraphLineSpacing)
-                .textSelection(.enabled)
+            return textView(text, size: style.bodyPointSize, style: .body, spacing: style.paragraphLineSpacing)
         case .quote(let text):
-            HStack(alignment: .top, spacing: 10) {
-                Capsule()
-                    .fill(Color.biliAccent.opacity(0.5))
-                    .frame(width: 3)
-                Text(text)
-                    .font(scaledFont(baseSize: style.quotePointSize, textStyle: .callout))
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(style.quoteLineSpacing)
-                    .textSelection(.enabled)
-            }
-            .padding(.vertical, 2)
+            let quote = textView(text, size: style.quotePointSize, style: .callout,
+                                 spacing: style.quoteLineSpacing, color: .secondaryLabel)
+            let rule = UIView()
+            rule.backgroundColor = UIColor.biliAccent.withAlphaComponent(0.5)
+            rule.layer.cornerRadius = 1.5
+            rule.widthAnchor.constraint(equalToConstant: 3).isActive = true
+            let row = UIStackView(arrangedSubviews: [rule, quote])
+            row.spacing = 10
+            row.isLayoutMarginsRelativeArrangement = true
+            row.directionalLayoutMargins = .init(top: 2, leading: 0, bottom: 2, trailing: 0)
+            return row
         case .listItem(let text):
-            HStack(alignment: .top, spacing: 8) {
-                Text("•")
-                    .font(scaledFont(baseSize: style.bodyPointSize, textStyle: .body))
-                    .foregroundStyle(.secondary)
-                Text(text)
-                    .font(scaledFont(baseSize: style.bodyPointSize, textStyle: .body))
-                    .lineSpacing(style.listItemLineSpacing)
-                    .textSelection(.enabled)
-            }
+            let item = textView(text, size: style.bodyPointSize, style: .body, spacing: style.listItemLineSpacing)
+            let bullet = UILabel()
+            bullet.text = "•"
+            bullet.font = item.font
+            bullet.textColor = .secondaryLabel
+            bullet.setContentHuggingPriority(.required, for: .horizontal)
+            bullet.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let row = UIStackView(arrangedSubviews: [bullet, item])
+            row.spacing = 8
+            row.alignment = .top
+            return row
         case .caption(let text):
-            Text(text)
-                .font(scaledFont(baseSize: style.captionPointSize, textStyle: .caption1))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .center)
+            return textView(text, size: style.captionPointSize, style: .caption1,
+                            spacing: 0, color: .secondaryLabel, alignment: .center)
         case .image(let picture):
-            Button(action: openImage) {
-                ArticleImage(picture: picture, availableWidth: availableWidth)
-                    .clipShape(RoundedRectangle(cornerRadius: AppRadius.control))
-            }
-            .buttonStyle(.plain)
+            return NativeArticleImage(picture: picture, openImage: openImage)
         }
+    }
+}
+
+final class ArticleTextView: UITextView, UITextViewDelegate {
+    private let openLink: ((URL) -> Void)?
+
+    init(
+        _ text: AttributedString, font: UIFont, color: UIColor = .label, spacing: CGFloat = 0,
+        alignment: NSTextAlignment = .natural, openURL: ((URL) -> Void)? = nil
+    ) {
+        openLink = openURL
+        super.init(frame: .zero, textContainer: nil)
+        delegate = self
+        backgroundColor = .clear
+        isScrollEnabled = false
+        scrollsToTop = false
+        isEditable = false
+        isSelectable = true
+        textContainerInset = .zero
+        textContainer.lineFragmentPadding = 0
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = spacing
+        paragraph.alignment = alignment
+        let value = NSMutableAttributedString(attributedString: NSAttributedString(text))
+        value.addAttributes([.font: font, .foregroundColor: color, .paragraphStyle: paragraph],
+                            range: NSRange(location: 0, length: value.length))
+        attributedText = value
+        linkTextAttributes = [.foregroundColor: UIColor.biliAccent]
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+        guard case let .link(url) = textItem.content, let openLink else { return defaultAction }
+        return UIAction { _ in openLink(url) }
     }
 }

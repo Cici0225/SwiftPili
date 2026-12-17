@@ -1,6 +1,7 @@
 import CoreSpotlight
 import Foundation
 import SwiftUI
+import UIKit
 
 enum HandoffTarget: Equatable, Hashable, Sendable {
     case video(bvid: String?, aid: Int?, title: String)
@@ -312,6 +313,46 @@ enum HandoffActivityManager {
             return value
         }
         return nil
+    }
+}
+
+@MainActor
+final class NativeShellHandoff {
+    private weak var controller: UIViewController?
+    private var activity: NSUserActivity?
+    private var target: HandoffTarget?
+
+    init() {}
+
+    func update(_ target: HandoffTarget?, on controller: UIViewController) {
+        guard let target, target.isValid else {
+            detach()
+            return
+        }
+        if self.controller === controller, self.target == target,
+           let activity, controller.userActivity === activity {
+            return
+        }
+
+        detach()
+        guard controller.userActivity == nil else { return }
+        let activity = HandoffActivityManager.makeUserActivity(for: target)
+        self.controller = controller
+        self.target = target
+        self.activity = activity
+        controller.userActivity = activity
+        activity.becomeCurrent()
+    }
+
+    func detach() {
+        guard let activity else { return }
+        if controller?.userActivity === activity {
+            controller?.userActivity = nil
+        }
+        activity.invalidate()
+        self.activity = nil
+        controller = nil
+        target = nil
     }
 }
 

@@ -1,31 +1,4 @@
-import SwiftUI
 import UIKit
-
-struct CommentDrawerPresenter<Destination: View>: UIViewControllerRepresentable {
-    let presentation: CommentZoomPresentation
-    let isPresented: Bool
-    let rootViewBuilder: () -> CommentDrawerRoot<Destination>
-    let allowsInteractiveDismissal: Bool
-    let reducesMotion: Bool
-    let interfaceStyle: UIUserInterfaceStyle
-    let onPresentationChanged: (Bool) -> Void
-    let onDismissed: () -> Void
-
-    func makeUIViewController(context: Context) -> CommentDrawerViewController<Destination> {
-        CommentDrawerViewController<Destination>()
-    }
-
-    func updateUIViewController(_ controller: CommentDrawerViewController<Destination>, context: Context) {
-        controller.update(self)
-    }
-
-    static func dismantleUIViewController(
-        _ controller: CommentDrawerViewController<Destination>,
-        coordinator: ()
-    ) {
-        controller.teardown()
-    }
-}
 
 final class CommentDrawerPassthroughView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -35,13 +8,14 @@ final class CommentDrawerPassthroughView: UIView {
 }
 
 @MainActor
-final class CommentDrawerViewController<Destination: View>: UIViewController,
+final class CommentDrawerViewController: UIViewController,
     UIGestureRecognizerDelegate, CommentZoomDismissalHost {
     private static var detachedTopCornerRadius: CGFloat { 20 }
     private static var maxScrimAlpha: CGFloat { 0.28 }
 
-    private var props: CommentDrawerPresenter<Destination>?
-    private var host: UIHostingController<CommentDrawerRoot<Destination>>?
+    private var props: CommentDrawerConfiguration?
+    private var stack: CommentReplyStack?
+    private var host: CommentReplyNavigationController?
     private let scrimView: UIView = {
         let view = UIView()
         view.backgroundColor = .black
@@ -49,7 +23,6 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
         view.isHidden = true
         view.isUserInteractionEnabled = false
         view.isAccessibilityElement = false
-        view.translatesAutoresizingMaskIntoConstraints = false
         return view
     }()
     private weak var attachedPresentation: CommentZoomPresentation?
@@ -62,6 +35,7 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
     private var isShown = false
     private var isAnimating = false
     private var isDragging = false
+    private var isDetachingDrawer = false
     private var transitionToken: UInt64 = 0
 
     private var isBusy: Bool { isAnimating || isDragging }
@@ -71,12 +45,17 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
     override func loadView() {
         view = CommentDrawerPassthroughView()
         view.backgroundColor = .clear
-        view.addSubview(scrimView)
+        pin(scrimView, to: view)
+    }
+
+    private func pin(_ child: UIView, to container: UIView) {
+        child.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(child)
         NSLayoutConstraint.activate([
-            scrimView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrimView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrimView.topAnchor.constraint(equalTo: view.topAnchor),
-            scrimView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            child.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            child.topAnchor.constraint(equalTo: container.topAnchor),
+            child.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
     }
 
@@ -86,7 +65,26 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
         host.view.transform = CGAffineTransform(translationX: 0, y: hiddenOffset)
     }
 
-    func update(_ new: CommentDrawerPresenter<Destination>) {
+    func mountDrawer(in owner: UIViewController, container: UIView) {
+        guard parent !== owner || viewIfLoaded?.superview !== container else { return }
+        detachDrawer()
+        owner.addChild(self)
+        pin(view, to: container)
+        didMove(toParent: owner)
+    }
+
+    private func detachDrawer() {
+        guard !isDetachingDrawer, parent != nil || viewIfLoaded?.superview != nil else { return }
+        isDetachingDrawer = true
+        defer { isDetachingDrawer = false }
+        if parent != nil { willMove(toParent: nil) }
+        viewIfLoaded?.removeFromSuperview()
+        if parent != nil { removeFromParent() }
+    }
+
+    func update(_ new: CommentDrawerConfiguration, stack: CommentReplyStack?) {
+        loadViewIfNeeded()
+        self.stack = stack
         let previousAllowsInteractiveDismissal = lastAllowsInteractiveDismissal
         let previousInterfaceStyle = lastInterfaceStyle
         props = new
@@ -138,13 +136,32 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
     }
 
     func teardown() {
+        guard props != nil else { return }
+        props = nil
         transitionToken &+= 1
+        isShown = false
+        isAnimating = false
+        isDragging = false
+        lastPresented = nil
+        lastAllowsInteractiveDismissal = nil
+        lastInterfaceStyle = nil
+        scrimView.layer.removeAllAnimations()
+        scrimView.alpha = 0
+        scrimView.isHidden = true
         needsRootFlush = false
         rootFlushTask?.cancel()
         rootFlushTask = nil
         cancelPendingAction()
-        attachedPresentation?.detach(self)
+        let presentation = attachedPresentation
         attachedPresentation = nil
+        presentation?.detach(self)
+        evictHost()
+        stack = nil
+    }
+
+    func unmountDrawer() {
+        teardown()
+        detachDrawer()
     }
 
     // MARK: CommentZoomDismissalHost
@@ -172,17 +189,22 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
     }
 
     private func flushRoot() {
-        guard !isBusy, isShown || lastPresented == true, needsRootFlush, let host, let props else { return }
+        guard !isBusy, isShown || lastPresented == true, needsRootFlush, let host, let stack else { return }
         needsRootFlush = false
-        host.rootView = props.rootViewBuilder()
+        host.apply(stack)
     }
 
-    private func mountHostIfNeeded(_ props: CommentDrawerPresenter<Destination>) -> Bool {
-        guard host == nil, needsRootFlush else { return false }
+    private func evictHost() {
+        guard let host else { return }
+        self.host = nil
+        if host.parent === self { host.evictFromDrawer() }
+    }
+
+    private func mountHostIfNeeded(_ props: CommentDrawerConfiguration) -> Bool {
+        guard host == nil, needsRootFlush, let stack else { return false }
         needsRootFlush = false
-        let root = props.rootViewBuilder()
-        let controller = UIHostingController(rootView: root)
-        controller.safeAreaRegions.remove(.keyboard)
+        let controller = CommentReplyNavigationController()
+        controller.apply(stack)
         // Keep the drawer surface opaque so underlying VideoDetail related videos can never
         // bleed through behind iOS 26's translucent Liquid Glass keyboard.
         controller.view.backgroundColor = .secondarySystemGroupedBackground
@@ -191,16 +213,7 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
         controller.view.layer.cornerCurve = .continuous
         controller.view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         controller.view.layer.masksToBounds = true
-        controller.view.translatesAutoresizingMaskIntoConstraints = false
-        addChild(controller)
-        view.addSubview(controller.view)
-        NSLayoutConstraint.activate([
-            controller.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            controller.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            controller.view.topAnchor.constraint(equalTo: view.topAnchor),
-            controller.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        ])
-        controller.didMove(toParent: self)
+        controller.mount(in: self, container: view)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.delegate = self
         controller.view.addGestureRecognizer(pan)
@@ -215,19 +228,16 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
         transitionToken &+= 1
         let token = transitionToken
         let reduces = props.reducesMotion
-        let mountedNow = mountHostIfNeeded(props)
-        guard let host else { return }
-        if !mountedNow { flushRoot() }
+        evictHost()
+        guard mountHostIfNeeded(props), let host else { return }
         isDragging = false
         scrimView.isHidden = false
         host.view.isHidden = false
         host.view.isUserInteractionEnabled = true
-        if mountedNow || !isShown {
-            host.view.transform = reduces ? .identity : CGAffineTransform(translationX: 0, y: hiddenOffset)
-            host.view.alpha = reduces ? 0 : 1
-            host.view.layer.cornerRadius = reduces ? 0 : Self.detachedTopCornerRadius
-            scrimView.alpha = 0
-        }
+        host.view.transform = reduces ? .identity : CGAffineTransform(translationX: 0, y: hiddenOffset)
+        host.view.alpha = reduces ? 0 : 1
+        host.view.layer.cornerRadius = reduces ? 0 : Self.detachedTopCornerRadius
+        scrimView.alpha = 0
         isShown = true
         isAnimating = true
         let start: @MainActor @Sendable () -> Void = { [weak self] in
@@ -243,13 +253,9 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
                 self?.finishSettling()
             }
         }
-        if mountedNow {
-            view.layoutIfNeeded()
-            host.view.layoutIfNeeded()
-            DispatchQueue.main.async { MainActor.assumeIsolated { start() } }
-        } else {
-            start()
-        }
+        view.layoutIfNeeded()
+        host.view.layoutIfNeeded()
+        DispatchQueue.main.async { MainActor.assumeIsolated { start() } }
     }
 
     private func dismiss() {
@@ -266,6 +272,7 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
         }
         isShown = false
         isAnimating = true
+        host.drawerWillClose()
         host.view.isUserInteractionEnabled = false
         animate(
             reduces: props.reducesMotion,
@@ -286,6 +293,7 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
             host.view.alpha = 1
             host.view.layer.cornerRadius = 0
             host.view.transform = CGAffineTransform(translationX: 0, y: hiddenOffset)
+            evictHost()
             props.onDismissed()
             consumePendingAction()?()
         }
@@ -376,7 +384,8 @@ final class CommentDrawerViewController<Destination: View>: UIViewController,
         case .ended, .cancelled, .failed:
             guard isDragging else { return }
             let dragY = max(0, pan.translation(in: view).y)
-            let shouldDismiss = pan.state == .ended && (dragY > 90 || pan.velocity(in: view).y > 700)
+            let shouldDismiss = pan.state == .ended && props.allowsInteractiveDismissal
+                && (dragY > 90 || pan.velocity(in: view).y > 700)
             isDragging = false
             if shouldDismiss {
                 props.presentation.isPresented = false
