@@ -19,9 +19,13 @@ final class SetupWizardPageController: UIViewController, UIAdaptivePresentationC
     private let companionIcon = UIImageView()
     private let companionTitle = UILabel()
     private let companionSubtitle = UILabel()
+    private let companionHomePreview = SetupWizardHomePreviewCard()
+    private let companionPlayerPreview = SetupWizardPlayerPreviewCard()
     private let companionSteps = UIStackView()
     private var companionLeading: NSLayoutConstraint!
     private var companionWidth: NSLayoutConstraint!
+    private weak var inlineHomePreview: SetupWizardHomePreviewCard?
+    private weak var inlinePlayerPreview: SetupWizardPlayerPreviewCard?
     private var login: LoginPageController?
     private var tornDown = false
     var canEdit: Bool { !tornDown && !state.isFinished && login == nil }
@@ -137,11 +141,16 @@ final class SetupWizardPageController: UIViewController, UIAdaptivePresentationC
         companionSubtitle.textColor = .secondaryLabel
         companionSubtitle.textAlignment = .center
         companionSubtitle.numberOfLines = 0
+        companionHomePreview.isHidden = true
+        companionPlayerPreview.isHidden = true
         companionSteps.axis = .vertical
         companionSteps.spacing = 10
         companionSteps.alignment = .fill
 
-        let stack = UIStackView(arrangedSubviews: [companionIcon, companionTitle, companionSubtitle, companionSteps])
+        let stack = UIStackView(arrangedSubviews: [
+            companionIcon, companionHomePreview, companionPlayerPreview,
+            companionTitle, companionSubtitle, companionSteps,
+        ])
         stack.axis = .vertical
         stack.alignment = .center
         stack.spacing = 12
@@ -159,10 +168,12 @@ final class SetupWizardPageController: UIViewController, UIAdaptivePresentationC
             card.centerYAnchor.constraint(equalTo: companionView.centerYAnchor),
             card.leadingAnchor.constraint(equalTo: companionView.leadingAnchor, constant: 24),
             card.trailingAnchor.constraint(equalTo: companionView.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 28),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -28),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 24),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
+            companionHomePreview.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            companionPlayerPreview.widthAnchor.constraint(equalTo: stack.widthAnchor),
             companionSteps.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
     }
@@ -212,6 +223,8 @@ final class SetupWizardPageController: UIViewController, UIAdaptivePresentationC
             _ = settings.ambient
             _ = settings.canEditFilter
             _ = settings.commentFilter
+            _ = settings.verifyPostedComments
+            _ = settings.prewarmDecoder
             _ = settings.sponsorBlock
             _ = settings.isLoggedIn
             _ = UIColor.biliAccent
@@ -239,6 +252,13 @@ final class SetupWizardPageController: UIViewController, UIAdaptivePresentationC
         }
     }
 
+    func refreshPreviews() {
+        inlineHomePreview?.apply(settings)
+        companionHomePreview.apply(settings)
+        inlinePlayerPreview?.apply(settings)
+        companionPlayerPreview.apply(settings)
+    }
+
     func render() {
         guard !tornDown, !state.isFinished else { return }
         let style: UIUserInterfaceStyle = switch settings.appearance {
@@ -253,15 +273,18 @@ final class SetupWizardPageController: UIViewController, UIAdaptivePresentationC
         for (index, segment) in progress.arrangedSubviews.enumerated() {
             segment.backgroundColor = index <= step.rawValue ? .biliAccent : .label.withAlphaComponent(0.14)
         }
-        back.isHidden = step == .appearance
-        nextButton.configuration?.title = step == .ready ? step.title : String(localized: "Next")
+        back.isHidden = step == .welcome
+        nextButton.configuration?.title = step == .ready ? String(localized: "Get Started") : String(localized: "Next")
         nextButton.configuration?.image = UIImage(systemName: step == .ready ? "checkmark.circle.fill" : "arrow.forward")
         nextButton.configuration?.baseBackgroundColor = .biliAccent
 
         refreshToggles.removeAll()
+        inlineHomePreview = nil
+        inlinePlayerPreview = nil
         content.arrangedSubviews.forEach { $0.removeFromSuperview() }
         content.addArrangedSubview(header(step))
         let cards = switch step {
+        case .welcome: welcomeCards()
         case .appearance: appearanceCards()
         case .playback: playbackCards()
         case .networkAndCommunity: networkCards()
@@ -269,9 +292,15 @@ final class SetupWizardPageController: UIViewController, UIAdaptivePresentationC
         }
         for card in cards { content.addArrangedSubview(card) }
         updateCompanion(step: step)
+        refreshPreviews()
     }
 
     private func updateCompanion(step: SetupWizardStep) {
+        let showsHome = step == .appearance
+        let showsPlayer = step == .playback
+        companionHomePreview.isHidden = !showsHome
+        companionPlayerPreview.isHidden = !showsPlayer
+        companionIcon.isHidden = showsHome || showsPlayer
         companionIcon.image = UIImage(systemName: step.icon)
         companionIcon.tintColor = .biliAccent
         companionTitle.text = step.title
@@ -299,7 +328,8 @@ final class SetupWizardPageController: UIViewController, UIAdaptivePresentationC
     }
 
     func showLogin() {
-        guard state.step == .ready, canEdit, !settings.isLoggedIn, presentedViewController == nil else { return }
+        guard (state.step == .welcome || state.step == .ready),
+              canEdit, !settings.isLoggedIn, presentedViewController == nil else { return }
         let page = LoginPageController()
         login = page
         page.title = String(localized: "Login")
@@ -341,7 +371,57 @@ final class SetupWizardPageController: UIViewController, UIAdaptivePresentationC
 }
 
 private extension SetupWizardPageController {
+    func welcomeCards() -> [UIView] {
+        let highlights: [(String, String, String)] = [
+            ("bolt.fill", String(localized: "Native 120Hz Experience"),
+             String(localized: "Fluid UIKit feeds, instant transitions, and adaptive layouts across iPhone and iPad.")),
+            ("play.rectangle.fill", String(localized: "Pro Playback Tools"),
+             String(localized: "High-energy seekbar, danmaku, SponsorBlock, PiP, and AI video summaries.")),
+            ("server.rack", String(localized: "Smart Network & Privacy"),
+             String(localized: "Smart CDN routing, PCDN blocking, parallel streams, and local comment tools.")),
+        ]
+        let highlightRows: [UIView] = highlights.map { icon, heading, detail in
+            let title = label(heading, .subheadline)
+            title.font = .systemFont(ofSize: title.font.pointSize, weight: .semibold)
+            let copy = stack([title, label(detail, .footnote, color: .secondaryLabel)], spacing: 2)
+            let row = stack([symbol(icon, size: 24), copy], axis: .horizontal, spacing: 12)
+            row.alignment = .top
+            return row
+        }
+        return [
+            accountCard(),
+            card(String(localized: "Highlights"), icon: "sparkles", rows: separated(highlightRows)),
+        ]
+    }
+
+    func accountCard() -> UIView {
+        let account: UIView
+        if settings.isLoggedIn {
+            account = stack([symbol("checkmark.seal.fill", color: .systemGreen),
+                             label(String(localized: "Signed in to Bilibili"), .headline)], axis: .horizontal)
+        } else {
+            let prompt = String(localized: "Sign in with QR Code, SMS, Password, or Cookie Import to sync your recommendations, favorites, and high-bitrate streams.")
+            var config = UIButton.Configuration.filled()
+            config.image = UIImage(systemName: "qrcode.viewfinder")
+            config.title = String(localized: "Log In")
+            config.imagePadding = 6
+            config.baseBackgroundColor = .biliAccent
+            config.baseForegroundColor = .white
+            config.cornerStyle = .capsule
+            config.buttonSize = .large
+            let button = UIButton(configuration: config)
+            button.addAction(UIAction { [weak self] _ in self?.showLogin() }, for: .touchUpInside)
+            let group = stack([label(prompt, .subheadline, color: .secondaryLabel), button])
+            group.alignment = .leading
+            account = group
+        }
+        return card(String(localized: "Accounts"), icon: "person.crop.circle.fill", rows: [account])
+    }
+
     func appearanceCards() -> [UIView] {
+        let preview = SetupWizardHomePreviewCard()
+        inlineHomePreview = preview
+
         let modes = AppearanceMode.allCases.map { mode in
             pill(SettingsHubSummary.appearanceLabel(mode), icon: mode.icon,
                  selected: settings.appearance == mode, vertical: true) { [settings] in
@@ -356,6 +436,7 @@ private extension SetupWizardPageController {
             colors.append(toggle(String(localized: "Sync App Icon"), "app.badge", \.syncAppIcon))
         }
         var cards: [UIView] = [
+            preview,
             card(String(localized: "Appearance Mode"), icon: "moon.circle.fill", rows: [columns(modes)]),
             card(String(localized: "Accent Color"), icon: "paintpalette.fill", rows: colors),
             card(String(localized: "Ambient Mode"), icon: "sun.haze.fill", rows: [
@@ -392,14 +473,18 @@ private extension SetupWizardPageController {
         }
         return card(String(localized: "Homepage Layout"), icon: "square.grid.2x2.fill", rows: [
             label(String(localized: "Layout"), .footnote, color: .secondaryLabel), columns(layouts),
+            toggle(String(localized: "Show Large First Video Card"), "rectangle.topthird.inset.filled", \.showsHomeHero),
             label(String(localized: "Cover Aspect"), .footnote, color: .secondaryLabel), columns(aspects),
             label(String(localized: "Cover Display"), .footnote, color: .secondaryLabel), columns(displays),
         ])
     }
 
     func playbackCards() -> [UIView] {
+        let preview = SetupWizardPlayerPreviewCard()
+        inlinePlayerPreview = preview
+
         let qualities = PlayerViewModel.selectableQualities
-        var tiles: [UIView] = []
+        var wifiTiles: [UIView] = []
         for start in stride(from: 0, to: qualities.count, by: 2) {
             var pair: [UIView] = qualities[start..<min(start + 2, qualities.count)].map { quality in
                 choice(quality.desc, subtitle: qualityNote(quality.id),
@@ -410,8 +495,35 @@ private extension SetupWizardPageController {
             if pair.count == 1, !traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
                 pair.append(UIView())
             }
-            tiles.append(columns(pair))
+            wifiTiles.append(columns(pair))
         }
+
+        let cellularIDs = [80, 64, 32, 16]
+        let cellularChoices = qualities.filter { cellularIDs.contains($0.id) || $0.id == settings.cellularQuality }
+        var cellularTiles: [UIView] = []
+        for start in stride(from: 0, to: cellularChoices.count, by: 2) {
+            var pair: [UIView] = cellularChoices[start..<min(start + 2, cellularChoices.count)].map { quality in
+                let button = choice(quality.desc, subtitle: qualityNote(quality.id),
+                                    selected: settings.cellularQuality == quality.id) { [settings] in
+                    settings.cellularQuality = quality.id
+                }
+                button.accessibilityIdentifier = "cellular.\(quality.id)"
+                return button
+            }
+            if pair.count == 1, !traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+                pair.append(UIView())
+            }
+            cellularTiles.append(columns(pair))
+        }
+
+        let portraitPills = PortraitVideoPresentationMode.allCases.map { mode in
+            pill(mode.label,
+                 icon: mode == .inlineExpandable ? "rectangle.portrait" : "rectangle.portrait.arrowtriangle.2.outward",
+                 selected: settings.portraitVideoMode == mode) { [settings] in
+                settings.portraitVideoMode = mode
+            }
+        }
+
         let playback = separated([
             toggle(String(localized: "Danmaku"), "bubble.left.and.text.bubble.right", \.danmaku),
             toggle(String(localized: "Background Audio"), "speaker.wave.2", \.backgroundAudio),
@@ -419,9 +531,16 @@ private extension SetupWizardPageController {
             toggle(String(localized: "In-App Mini Player"), "rectangle.inset.bottomright.filled", \.miniPlayer),
             toggle(String(localized: "Enable SponsorBlock"), "shield.lefthalf.filled", \.sponsorBlock),
             toggle(String(localized: "Resume Last Position"), "clock.arrow.circlepath", \.resume),
+            toggle(String(localized: "Skip Anime Intro & Outro"), "forward.frame", \.skipAnimeIntroOutro),
+            toggle(String(localized: "High-Energy Progress Bar"), "waveform.path.ecg", \.highEnergyBar),
+            toggle(String(localized: "AI Video Summary"), "sparkles", \.aiVideoSummary),
         ])
         return [
-            card(String(localized: "Wi-Fi Quality"), icon: "wifi", rows: tiles),
+            preview,
+            card(String(localized: "Wi-Fi Quality"), icon: "wifi", rows: wifiTiles),
+            card(String(localized: "Cellular Quality"), icon: "antenna.radiowaves.left.and.right", rows: cellularTiles),
+            card(String(localized: "Portrait Video Mode"), icon: "rectangle.portrait.arrowtriangle.2.outward",
+                 rows: [columns(portraitPills)]),
             card(SetupWizardStep.playback.title, icon: "play.circle.fill", rows: playback),
         ]
     }
@@ -436,49 +555,49 @@ private extension SetupWizardPageController {
     }
 
     func networkCards() -> [UIView] {
-        [
+        let codecs = VideoCodecPreference.allCases
+        var codecRows: [UIView] = []
+        for start in stride(from: 0, to: codecs.count, by: 2) {
+            let pair: [UIView] = codecs[start..<min(start + 2, codecs.count)].map { codec in
+                choice(codec.label, selected: settings.preferredCodec == codec) { [settings] in
+                    settings.preferredCodec = codec
+                }
+            }
+            codecRows.append(columns(pair))
+        }
+        return [
             card(String(localized: "Network & Delivery"), icon: "server.rack", rows: separated([
                 toggle(String(localized: "Smart CDN Selection"), "wand.and.stars", \.smartCDN),
                 toggle(String(localized: "Block PCDN"), "network.badge.shield.half.filled", \.blockPCDN),
+                toggle(String(localized: "Parallel Connections"), "arrow.triangle.branch", \.parallelConnections),
             ])),
+            card(String(localized: "Decoding & Engine"), icon: "cpu", rows: [
+                toggle(String(localized: "Prewarm Decoder"), "bolt.badge.clock", \.prewarmDecoder),
+                label(String(localized: "Preferred Codec"), .footnote, color: .secondaryLabel),
+            ] + codecRows),
             card(String(localized: "Browsing & Community"), icon: "bubble.left.and.bubble.right.fill", rows: separated([
                 toggle(String(localized: "AI Comment Filter"), "sparkle.magnifyingglass", \.commentFilter,
                        enabledBy: \.canEditFilter),
+                toggle(String(localized: "Verify Posted Comments"), "text.badge.checkmark", \.verifyPostedComments,
+                       enabledBy: \.canEditFilter),
+                toggle(String(localized: "Show Comment Ornaments"), "sparkles", \.showCommentOrnaments),
                 toggle(String(localized: "Clipboard Link Detection"), "doc.on.clipboard", \.clipboard),
+                toggle(String(localized: "Spotlight Indexing"), "magnifyingglass.circle", \.spotlightIndexing),
             ])),
         ]
     }
 
     func readyCards() -> [UIView] {
-        let account: UIView
-        if settings.isLoggedIn {
-            account = stack([symbol("checkmark.seal.fill", color: .systemGreen),
-                             label(String(localized: "Signed in to Bilibili"), .headline)], axis: .horizontal)
-        } else {
-            let prompt = String(localized: "Sign in with QR Code, SMS, Password, or Cookie Import to sync your recommendations, favorites, and high-bitrate streams.")
-            var config = UIButton.Configuration.filled()
-            config.image = UIImage(systemName: "qrcode.viewfinder")
-            config.title = String(localized: "Log In")
-            config.imagePadding = 6
-            config.baseBackgroundColor = .biliAccent
-            config.baseForegroundColor = .white
-            config.cornerStyle = .capsule
-            config.buttonSize = .large
-            let button = UIButton(configuration: config)
-            button.addAction(UIAction { [weak self] _ in self?.showLogin() }, for: .touchUpInside)
-            let group = stack([label(prompt, .subheadline, color: .secondaryLabel), button])
-            group.alignment = .leading
-            account = group
-        }
-        return [
-            card(String(localized: "Accounts"), icon: "person.crop.circle.fill", rows: [account]),
+        [
+            accountCard(),
             card(String(localized: "Summary"), icon: "checkmark.circle.fill", rows: separated(summaryRows())),
         ]
     }
 
     func summaryRows() -> [UIView] {
         func status(_ enabled: Bool) -> String { enabled ? String(localized: "On") : String(localized: "Off") }
-        let quality = PlayerViewModel.qualityMap[settings.wifiQuality] ?? String(settings.wifiQuality)
+        let wifiQuality = PlayerViewModel.qualityMap[settings.wifiQuality] ?? String(settings.wifiQuality)
+        let cellularQuality = PlayerViewModel.qualityMap[settings.cellularQuality] ?? String(settings.cellularQuality)
         let background = settings.backgroundAudio && settings.pictureInPicture
             ? String(localized: "On (PiP)") : status(settings.backgroundAudio)
         let layout = "\(layoutTitle(settings.layout)) / \(settings.aspect.label) / \(settings.display.label)"
@@ -487,20 +606,30 @@ private extension SetupWizardPageController {
             (String(localized: "Color"), String(localized: String.LocalizationValue(settings.theme.rawValue))),
             (String(localized: "Ambient Mode"), status(settings.ambient)),
             (String(localized: "Homepage Layout"), layout),
+            (String(localized: "Show Large First Video Card"), status(settings.showsHomeHero)),
         ]
         if settings.supportsPadDetailSplit {
             let detail = settings.detailStartsInStage ? String(localized: "Direct Stage") : String(localized: "Hero First")
             items.append((String(localized: "iPad Detail Layout"), detail))
         }
         items += [
-            (String(localized: "Wi-Fi Quality"), quality),
+            (String(localized: "Wi-Fi Quality"), wifiQuality),
+            (String(localized: "Cellular Quality"), cellularQuality),
+            (String(localized: "Portrait Video Mode"), settings.portraitVideoMode.label),
             (String(localized: "Danmaku"), status(settings.danmaku)),
             (String(localized: "Background Audio"), background),
             (String(localized: "In-App Mini Player"), status(settings.miniPlayer)),
             (String(localized: "SponsorBlock"), status(settings.sponsorBlock)),
             (String(localized: "Resume Last Position"), status(settings.resume)),
+            (String(localized: "Skip Anime Intro & Outro"), status(settings.skipAnimeIntroOutro)),
+            (String(localized: "High-Energy Progress Bar"), status(settings.highEnergyBar)),
+            (String(localized: "AI Video Summary"), status(settings.aiVideoSummary)),
             (String(localized: "Smart CDN Selection"), status(settings.smartCDN)),
+            (String(localized: "Parallel Connections"), status(settings.parallelConnections)),
+            (String(localized: "Preferred Codec"), settings.preferredCodec.label),
             (String(localized: "AI Comment Filter"), status(settings.commentFilter)),
+            (String(localized: "Verify Posted Comments"), status(settings.verifyPostedComments)),
+            (String(localized: "Spotlight Indexing"), status(settings.spotlightIndexing)),
         ]
         return items.map { title, value in
             let name = label(title, .footnote, color: .secondaryLabel)

@@ -5,38 +5,41 @@ enum SetupWizardPolicy {
 }
 
 enum SetupWizardStep: Int, CaseIterable {
-    case appearance, playback, networkAndCommunity, ready
+    case welcome, appearance, playback, networkAndCommunity, ready
 
     var title: String {
         switch self {
-        case .appearance: String(localized: "Appearance & Layout")
+        case .welcome: String(localized: "Welcome to SwiftPili")
+        case .appearance: String(localized: "Appearance & Home")
         case .playback: String(localized: "Playback & Experience")
         case .networkAndCommunity: String(localized: "Network & Community")
-        case .ready: String(localized: "Get Started")
+        case .ready: String(localized: "All Set")
         }
     }
 
     var subtitle: String {
         switch self {
+        case .welcome: String(localized: "Sign in to sync your Bilibili account, or jump right in to personalize your experience.")
         case .appearance: String(localized: "Choose your theme, accent color, ambient glow, and feed layout.")
-        case .playback: String(localized: "Configure streaming quality, danmaku, background playback, and SponsorBlock.")
-        case .networkAndCommunity: String(localized: "Optimize CDN routing, comment filtering, and clipboard link detection.")
-        case .ready: String(localized: "Sign in to sync your Bilibili account or start browsing right away.")
+        case .playback: String(localized: "Configure streaming quality, danmaku, background playback, and smart player tools.")
+        case .networkAndCommunity: String(localized: "Optimize CDN routing, decoding acceleration, comment tools, and privacy.")
+        case .ready: String(localized: "Review your preferences below. Everything can be changed anytime in Settings.")
         }
     }
 
     var icon: String {
         switch self {
+        case .welcome: "sparkles"
         case .appearance: "paintpalette.fill"
         case .playback: "play.tv.fill"
         case .networkAndCommunity: "network"
-        case .ready: "sparkles"
+        case .ready: "checkmark.seal.fill"
         }
     }
 }
 
 struct SetupWizardPageState {
-    private(set) var step: SetupWizardStep = .appearance
+    private(set) var step: SetupWizardStep = .welcome
     private(set) var isFinished = false
 
     mutating func back() {
@@ -53,6 +56,11 @@ struct SetupWizardPageState {
         }
     }
 
+    mutating func jump(to target: SetupWizardStep) {
+        guard !isFinished else { return }
+        step = target
+    }
+
     mutating func finish() {
         isFinished = true
     }
@@ -67,22 +75,34 @@ protocol SetupWizardSettings: AnyObject {
     var syncAppIcon: Bool { get set }
     var ambient: Bool { get set }
     var layout: HomeLayoutMode { get set }
+    var showsHomeHero: Bool { get set }
     var aspect: CoverAspect { get set }
     var display: CoverDisplayMode { get set }
     var supportsPadDetailSplit: Bool { get }
     var detailStartsInStage: Bool { get set }
     var wifiQuality: Int { get set }
+    var cellularQuality: Int { get set }
+    var portraitVideoMode: PortraitVideoPresentationMode { get set }
     var danmaku: Bool { get set }
     var backgroundAudio: Bool { get set }
     var pictureInPicture: Bool { get set }
     var miniPlayer: Bool { get set }
     var sponsorBlock: Bool { get set }
     var resume: Bool { get set }
+    var skipAnimeIntroOutro: Bool { get set }
+    var highEnergyBar: Bool { get set }
+    var aiVideoSummary: Bool { get set }
     var smartCDN: Bool { get set }
     var blockPCDN: Bool { get set }
+    var parallelConnections: Bool { get set }
+    var prewarmDecoder: Bool { get set }
+    var preferredCodec: VideoCodecPreference { get set }
     var canEditFilter: Bool { get }
     var commentFilter: Bool { get set }
+    var verifyPostedComments: Bool { get set }
+    var showCommentOrnaments: Bool { get set }
     var clipboard: Bool { get set }
+    var spotlightIndexing: Bool { get set }
     var isLoggedIn: Bool { get }
     func complete()
 }
@@ -129,6 +149,11 @@ final class SetupWizardPreferences: SetupWizardSettings {
         set { defaults.set(newValue.rawValue, forKey: HomeLayoutMode.storageKey) }
     }
 
+    var showsHomeHero: Bool {
+        get { defaults.object(forKey: HomeLayoutMode.showsHeroKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: HomeLayoutMode.showsHeroKey) }
+    }
+
     var aspect: CoverAspect {
         get { CoverAspect.current }
         set {
@@ -154,6 +179,16 @@ final class SetupWizardPreferences: SetupWizardSettings {
     var wifiQuality: Int {
         get { PlayerPlaybackPreferences.wifiQuality }
         set { PlayerPlaybackPreferences.wifiQuality = newValue }
+    }
+
+    var cellularQuality: Int {
+        get { PlayerPlaybackPreferences.cellularQuality }
+        set { PlayerPlaybackPreferences.cellularQuality = newValue }
+    }
+
+    var portraitVideoMode: PortraitVideoPresentationMode {
+        get { PlayerPlaybackPreferences.portraitVideoMode }
+        set { PlayerPlaybackPreferences.portraitVideoMode = newValue }
     }
 
     var danmaku: Bool {
@@ -196,6 +231,21 @@ final class SetupWizardPreferences: SetupWizardSettings {
         set { PlayerPlaybackPreferences.resumePlayback = newValue }
     }
 
+    var skipAnimeIntroOutro: Bool {
+        get { PlayerPlaybackPreferences.animeSkipIntroOutro }
+        set { PlayerPlaybackPreferences.animeSkipIntroOutro = newValue }
+    }
+
+    var highEnergyBar: Bool {
+        get { PlayerPlaybackPreferences.highEnergyBarEnabled }
+        set { PlayerPlaybackPreferences.highEnergyBarEnabled = newValue }
+    }
+
+    var aiVideoSummary: Bool {
+        get { PlayerPlaybackPreferences.aiVideoSummaryEnabled }
+        set { PlayerPlaybackPreferences.aiVideoSummaryEnabled = newValue }
+    }
+
     var smartCDN: Bool {
         get { SmartCDNSelector.isEnabled }
         set {
@@ -213,6 +263,24 @@ final class SetupWizardPreferences: SetupWizardSettings {
         set { CDNHostPolicy.blockPCDN = newValue }
     }
 
+    var parallelConnections: Bool {
+        get { defaults.bool(forKey: MultiConnectionFeatureGate.defaultsKey) }
+        set {
+            defaults.set(newValue, forKey: MultiConnectionFeatureGate.defaultsKey)
+            PlayerViewModel.shared.refreshMultiConnectionQuiet()
+        }
+    }
+
+    var prewarmDecoder: Bool {
+        get { experiments.decoderPrewarmEnabled }
+        set { _ = experiments.setDecoderPrewarmEnabled(newValue) }
+    }
+
+    var preferredCodec: VideoCodecPreference {
+        get { PlayerPlaybackPreferences.preferredCodec }
+        set { PlayerPlaybackPreferences.preferredCodec = newValue }
+    }
+
     var canEditFilter: Bool { experiments.storageError == nil }
     var commentFilter: Bool {
         get { experiments.isAllowed(.aiCommentFilter) }
@@ -222,9 +290,27 @@ final class SetupWizardPreferences: SetupWizardSettings {
         }
     }
 
+    var verifyPostedComments: Bool {
+        get { experiments.autoVerifyEnabled }
+        set {
+            guard canEditFilter else { return }
+            _ = experiments.setAutoVerifyEnabled(newValue)
+        }
+    }
+
+    var showCommentOrnaments: Bool {
+        get { defaults.bool(forKey: "show_comment_ornaments") }
+        set { defaults.set(newValue, forKey: "show_comment_ornaments") }
+    }
+
     var clipboard: Bool {
-        get { defaults.bool(forKey: ClipboardLinkDetector.settingsKey) }
-        set { defaults.set(newValue, forKey: ClipboardLinkDetector.settingsKey) }
+        get { ClipboardLinkDetector.mode(in: defaults) != .off }
+        set { ClipboardLinkDetector.setMode(newValue ? .prompt : .off, in: defaults) }
+    }
+
+    var spotlightIndexing: Bool {
+        get { SpotlightIndexManager.shared.isEnabled }
+        set { SpotlightIndexManager.shared.isEnabled = newValue }
     }
 
     var isLoggedIn: Bool { AuthManager.shared.isLoggedIn }

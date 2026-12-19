@@ -67,6 +67,9 @@
 "Couldn't Load" = "加载失败";
 "Couldn't Load Feed" = "动态加载失败";
 "Dark" = "深色";
+"Detail Page Transition" = "详情页转场";
+"Edge Swipe" = "侧滑返回";
+"Zoom (Experimental)" = "Zoom（实验性）";
 "Appearance Mode" = "外观模式";
 "Delete Comment" = "删除评论";
 "Delete failed: %@" = "删除失败：%@";
@@ -1655,6 +1658,22 @@
 "Video Enhancement (Super Resolution & Frame Interpolation), Preferred Video Codec, Parallel Connections, and Diagnostics can be configured anytime in Settings → Advanced Settings." = "画质增强（超分辨率与插帧）、首选视频编码、并行连接与诊断工具可随时在「设置 → 高级设置」中配置。";
 "Sign in with QR Code, SMS, Password, or Cookie Import to sync your recommendations, favorites, and high-bitrate streams." = "支持扫码、短信、密码或导入 Cookie 登录，以同步个性推荐、收藏夹与高码率画质。";
 "On (PiP)" = "开启（画中画）";
+"Welcome to SwiftPili" = "欢迎使用 SwiftPili";
+"Appearance & Home" = "外观与首页";
+"All Set" = "配置完成";
+"Sign in to sync your Bilibili account, or jump right in to personalize your experience." = "登录即可同步 B 站账号数据，也可以先跳过，立即定制你的专属体验。";
+"Configure streaming quality, danmaku, background playback, and smart player tools." = "设置默认画质、弹幕、后台播放与智能播放辅助功能。";
+"Optimize CDN routing, decoding acceleration, comment tools, and privacy." = "优化 CDN 选路、解码加速、评论工具与隐私保护。";
+"Review your preferences below. Everything can be changed anytime in Settings." = "以下为本次配置总览，所有选项均可随时在设置中修改。";
+"Highlights" = "核心亮点";
+"Native 120Hz Experience" = "原生 120Hz 丝滑体验";
+"Fluid UIKit feeds, instant transitions, and adaptive layouts across iPhone and iPad." = "全原生 UIKit 信息流、顺滑转场与 iPhone / iPad 自适应布局。";
+"Pro Playback Tools" = "进阶播放体验";
+"High-energy seekbar, danmaku, SponsorBlock, PiP, and AI video summaries." = "高能进度条、弹幕、空降助手、画中画与 AI 视频总结一应俱全。";
+"Smart Network & Privacy" = "智能网络与隐私保护";
+"Smart CDN routing, PCDN blocking, parallel streams, and local comment tools." = "智能 CDN 测速、屏蔽 PCDN、多连接并发与本地评论工具。";
+"Live Preview" = "实时预览";
+"Player Preview" = "播放器预览";
 
 /* Library Lists (Favorites, Downloads, History, Watch Later) */
 "%d episodes" = "%d 集";
@@ -1718,6 +1737,8 @@
 "Types" = "类型";
 "iPad Detail Layout" = "iPad 横屏布局";
 "Clipboard Link Detection" = "识别剪贴板链接";
+"Show Prompt" = "弹窗提示";
+"Open Directly" = "识别后直接跳转";
 "Verify Posted Comments" = "发评后检测可见性";
 "Decoding & Engine" = "解码与引擎";
 "Preferred Codec" = "首选编码";

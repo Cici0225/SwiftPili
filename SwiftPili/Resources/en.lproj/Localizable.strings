@@ -67,6 +67,9 @@
 "Couldn't Load" = "Couldn't Load";
 "Couldn't Load Feed" = "Couldn't Load Feed";
 "Dark" = "Dark";
+"Detail Page Transition" = "Detail Page Transition";
+"Edge Swipe" = "Edge Swipe";
+"Zoom (Experimental)" = "Zoom (Experimental)";
 "Appearance Mode" = "Appearance Mode";
 "Delete Comment" = "Delete Comment";
 "Delete failed: %@" = "Delete failed: %@";
@@ -1655,6 +1658,22 @@
 "Video Enhancement (Super Resolution & Frame Interpolation), Preferred Video Codec, Parallel Connections, and Diagnostics can be configured anytime in Settings → Advanced Settings." = "Video Enhancement (Super Resolution & Frame Interpolation), Preferred Video Codec, Parallel Connections, and Diagnostics can be configured anytime in Settings → Advanced Settings.";
 "Sign in with QR Code, SMS, Password, or Cookie Import to sync your recommendations, favorites, and high-bitrate streams." = "Sign in with QR Code, SMS, Password, or Cookie Import to sync your recommendations, favorites, and high-bitrate streams.";
 "On (PiP)" = "On (PiP)";
+"Welcome to SwiftPili" = "Welcome to SwiftPili";
+"Appearance & Home" = "Appearance & Home";
+"All Set" = "All Set";
+"Sign in to sync your Bilibili account, or jump right in to personalize your experience." = "Sign in to sync your Bilibili account, or jump right in to personalize your experience.";
+"Configure streaming quality, danmaku, background playback, and smart player tools." = "Configure streaming quality, danmaku, background playback, and smart player tools.";
+"Optimize CDN routing, decoding acceleration, comment tools, and privacy." = "Optimize CDN routing, decoding acceleration, comment tools, and privacy.";
+"Review your preferences below. Everything can be changed anytime in Settings." = "Review your preferences below. Everything can be changed anytime in Settings.";
+"Highlights" = "Highlights";
+"Native 120Hz Experience" = "Native 120Hz Experience";
+"Fluid UIKit feeds, instant transitions, and adaptive layouts across iPhone and iPad." = "Fluid UIKit feeds, instant transitions, and adaptive layouts across iPhone and iPad.";
+"Pro Playback Tools" = "Pro Playback Tools";
+"High-energy seekbar, danmaku, SponsorBlock, PiP, and AI video summaries." = "High-energy seekbar, danmaku, SponsorBlock, PiP, and AI video summaries.";
+"Smart Network & Privacy" = "Smart Network & Privacy";
+"Smart CDN routing, PCDN blocking, parallel streams, and local comment tools." = "Smart CDN routing, PCDN blocking, parallel streams, and local comment tools.";
+"Live Preview" = "Live Preview";
+"Player Preview" = "Player Preview";
 
 /* Library Lists (Favorites, Downloads, History, Watch Later) */
 "%d episodes" = "%d episodes";
@@ -1718,6 +1737,8 @@
 "Types" = "Types";
 "iPad Detail Layout" = "iPad Detail Layout";
 "Clipboard Link Detection" = "Clipboard Link Detection";
+"Show Prompt" = "Show Prompt";
+"Open Directly" = "Open Directly";
 "Verify Posted Comments" = "Verify Posted Comments";
 "Decoding & Engine" = "Decoding & Engine";
 "Preferred Codec" = "Preferred Codec";

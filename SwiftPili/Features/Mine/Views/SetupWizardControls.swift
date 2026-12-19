@@ -104,6 +104,7 @@ extension SetupWizardPageController {
                   control.isDescendant(of: self.view) else { return }
             self.settings[keyPath: key] = control.isOn
             self.refreshToggles.forEach { $0() }
+            self.refreshPreviews()
         }, for: .valueChanged)
         return row
     }
