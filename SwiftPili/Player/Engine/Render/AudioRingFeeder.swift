@@ -125,6 +125,7 @@ final class AudioRingFeeder: @unchecked Sendable {
     private let supplyBox = OSAllocatedUnfairLock<(any AudioSupplySource)?>(initialState: nil)
 
     private var timer: DispatchSourceTimer?
+    private var timerInterval: TimeInterval = 0.02
 
     private let reportBox = OSAllocatedUnfairLock<AudioFeederPullReport>(initialState: .empty)
     private let totalPullCalls = Atomic<Int>(0)
@@ -165,13 +166,21 @@ final class AudioRingFeeder: @unchecked Sendable {
     func resume(supply: any AudioSupplySource, slot: Int, targetFrames: Int, period: TimeInterval) {
         guard gate.admit(slot: slot, targetFrames: targetFrames) else { return }
         supplyBox.withLock { $0 = supply }
-        guard timer == nil else { return }
-        let source = DispatchSource.makeTimerSource(queue: queue)
         let interval = max(period, 0.005)
+        timerInterval = interval
+        if let timer {
+            timer.schedule(
+                deadline: .now() + interval,
+                repeating: interval,
+                leeway: .milliseconds(6)
+            )
+            return
+        }
+        let source = DispatchSource.makeTimerSource(queue: queue)
         source.schedule(
             deadline: .now() + interval,
             repeating: interval,
-            leeway: .milliseconds(2)
+            leeway: .milliseconds(6)
         )
         source.setEventHandler { [weak self] in self?.runPass() }
         timer = source
@@ -179,6 +188,7 @@ final class AudioRingFeeder: @unchecked Sendable {
     }
 
     func standDown() -> FeederStandDownReceipt {
+        timer?.schedule(deadline: .distantFuture)
         let result = gate.standDown()
         return FeederStandDownReceipt(requiresJoin: result == .mustJoin, queue: queue)
     }
@@ -201,7 +211,15 @@ final class AudioRingFeeder: @unchecked Sendable {
 
     @discardableResult
     func readmit(slot: Int, targetFrames: Int) -> Bool {
-        gate.admit(slot: slot, targetFrames: targetFrames)
+        let admitted = gate.admit(slot: slot, targetFrames: targetFrames)
+        if admitted, let timer {
+            timer.schedule(
+                deadline: .now() + timerInterval,
+                repeating: timerInterval,
+                leeway: .milliseconds(6)
+            )
+        }
+        return admitted
     }
 
     func drainReport() -> AudioFeederPullReport {

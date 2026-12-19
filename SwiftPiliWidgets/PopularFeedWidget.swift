@@ -115,8 +115,8 @@ struct PopularFeedProvider: TimelineProvider {
             let now = Date()
             let items = await PopularWidgetFetcher.fetchTrending()
             let entry = PopularFeedWidgetEntry(date: now, videos: items)
-            let nextRefresh = Calendar.current.date(byAdding: .minute, value: 30, to: now)
-                ?? now.addingTimeInterval(1800)
+            let nextRefresh = Calendar.current.date(byAdding: .minute, value: 60, to: now)
+                ?? now.addingTimeInterval(3600)
             finish(Timeline(entries: [entry], policy: .after(nextRefresh)))
         }
     }

@@ -143,10 +143,11 @@ final class ChatPageController: UIViewController, UIKitCollectionControllable {
     func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
         guard !retired else { return }
         active = environment.isActive && environment.isTabSelected
-        loadViewIfNeeded()
         requiredBottomInset = environment.bottomSafeAreaInset
-        syncBottomInset()
-        syncRun()
+        if isViewLoaded {
+            syncBottomInset()
+            syncRun()
+        }
     }
 
     override func viewSafeAreaInsetsDidChange() {

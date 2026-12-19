@@ -1262,7 +1262,7 @@ private final class UIKitVideoRelatedHeaderView: UICollectionReusableView {
     }
 
     func configure(title: String) {
-        titleLabel.font = UIKitFeedFont.systemFont(textStyle: .title3, weight: .bold, traitCollection: traitCollection)
+        titleLabel.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
         titleLabel.text = title
     }
 }

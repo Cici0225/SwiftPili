@@ -4,6 +4,46 @@ import UIKit
 
 @MainActor
 struct PlayerHUDVisualTests {
+    @Test func gestureHUDObservesOnlyTheCurrentGestureAndIgnoresQueuedUpdatesAfterReset() async throws {
+        let stage = PlayerStageHUDView(frame: CGRect(x: 0, y: 0, width: 390, height: 220))
+        let first = PlayerGestureDisplay()
+        first.verticalAdjustValue = 0.25
+        var input = PlayerStageHUD(top: 0, muteTop: 0, leading: 0, fastForward: false, isVolume: true,
+                                   onNotice: { _ in }, animation: nil, controlAnimation: nil,
+                                   gesture: .adjust(first))
+        stage.display(input)
+        for _ in 0..<100 where stage.subviews.isEmpty { await Task.yield() }
+        let adjustment = try #require(stage.subviews.compactMap { $0 as? PlayerAdjustmentView }.first)
+        #expect(adjustment.accessibilityValue == "25%")
+        first.verticalAdjustValue = 0.65
+        for _ in 0..<100 where adjustment.accessibilityValue != "65%" { await Task.yield() }
+        #expect(adjustment.accessibilityValue == "65%")
+        first.verticalAdjustValue = 0.90
+        let second = PlayerGestureDisplay()
+        second.verticalAdjustValue = 0.40
+        input.gesture = .adjust(second)
+        stage.display(input)
+        for _ in 0..<100 where adjustment.accessibilityValue != "40%" { await Task.yield() }
+        #expect(adjustment.accessibilityValue == "40%")
+        input.gesture = .swipe(second, base: 20)
+        second.seekValue = 32
+        stage.display(input)
+        for _ in 0..<100 where adjustment.superview != nil { await Task.yield() }
+        let preview = try #require(stage.subviews.compactMap { $0 as? PlayerSeekPreviewView }.first)
+        func contains(_ value: String) -> Bool {
+            preview.subviews.compactMap { $0 as? PlayerHUDCapsule }.flatMap { $0.stack.arrangedSubviews }
+                .contains { ($0 as? UILabel)?.text == value }
+        }
+        #expect(contains("+0:12"))
+        second.seekValue = 14
+        for _ in 0..<100 where !contains("-0:06") { await Task.yield() }
+        #expect(contains("-0:06"))
+        second.seekValue = 18
+        stage.reset()
+        await Task.yield()
+        #expect(stage.subviews.isEmpty)
+    }
+
     @Test func keyboardVolumeDoesNotRetargetBrightnessDrag() throws {
         let stage = PlayerStageHUDView(frame: CGRect(x: 0, y: 0, width: 360, height: 240))
         let gestures = PlayerGestureDisplay()

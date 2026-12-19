@@ -1,7 +1,8 @@
 import UIKit
 
 @MainActor
-final class UIKitLiveGridCell: UICollectionViewCell {
+final class UIKitLiveGridCell: UICollectionViewCell, ZoomCoverCellProviding {
+    var zoomCoverView: UIView { coverBox }
     struct Model {
         let title: String
         let uname: String
@@ -163,7 +164,8 @@ final class UIKitLiveGridCell: UICollectionViewCell {
 }
 
 @MainActor
-final class UIKitPosterCardCell: UICollectionViewCell {
+final class UIKitPosterCardCell: UICollectionViewCell, ZoomCoverCellProviding {
+    var zoomCoverView: UIView { coverBox }
     struct Model {
         let title: String
         var meta: String?
@@ -272,7 +274,7 @@ final class UIKitPosterCardCell: UICollectionViewCell {
         titleLabel.text = model.title
         titleLabel.font = UIKitFeedFont.font(
             for: model.titleRole,
-            weight: model.titleRole == .cardTitle ? .semibold : .medium,
+            weight: .semibold,
             traitCollection: traits
         )
 

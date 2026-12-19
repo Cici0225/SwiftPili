@@ -23,6 +23,7 @@ final class DanmakuMaskRenderer {
     private var fit: VideoScaleMode = .fit
     private var appliedCanvas: CGSize?
     private(set) var isEnabled: Bool
+    private var hasLiveBullets = false
 
     init(container: CALayer, enabled: Bool) {
         self.container = container
@@ -32,6 +33,7 @@ final class DanmakuMaskRenderer {
         maskContentLayer.anchorPoint = .zero
         maskContentLayer.fillColor = UIColor.black.cgColor
         maskContentLayer.fillRule = .nonZero
+        maskContentLayer.contentsScale = 1.0
         maskContentLayer.actions = Self.disabledLayerActions
         maskLayer.addSublayer(maskContentLayer)
         letterboxLayers = (0..<4).map { _ in
@@ -78,6 +80,12 @@ final class DanmakuMaskRenderer {
         withoutActions { updateAttachment() }
     }
 
+    func setHasLiveBullets(_ hasLive: Bool) {
+        guard hasLive != hasLiveBullets else { return }
+        hasLiveBullets = hasLive
+        withoutActions { updateAttachment() }
+    }
+
     func setGeometry(bounds newBounds: CGRect, fit newFit: VideoScaleMode) {
         guard newBounds != bounds || newFit != fit else { return }
         bounds = newBounds
@@ -89,7 +97,9 @@ final class DanmakuMaskRenderer {
     }
 
     private func updateAttachment() {
-        let wanted = isEnabled && !segments.isEmpty && bounds.width > 0 && bounds.height > 0
+        let wanted = isEnabled && hasLiveBullets && !segments.isEmpty
+            && bounds.width > 0 && bounds.height > 0
+            && !ProcessInfo.processInfo.isLowPowerModeEnabled
         if wanted, container.mask !== maskLayer {
             updateGeometryLayout()
             container.mask = maskLayer

@@ -67,6 +67,8 @@ class UIKitBaseCollectionViewController: UIViewController,
     private(set) var isHostActive = true
     private(set) var isHostTabSelected = true
     private var externalBottomSafeAreaInset: CGFloat = 0
+    private var pendingScrollsToTop: Bool?
+    private var pendingKeyboardDismissMode: UIScrollView.KeyboardDismissMode?
     private var lastHandledScrollToTopTick = 0
     private var hasAppliedInitialHostState = false
 
@@ -96,6 +98,8 @@ class UIKitBaseCollectionViewController: UIViewController,
         view.backgroundColor = .clear
 
         collectionView.translatesAutoresizingMaskIntoConstraints = false
+        if let pendingScrollsToTop { collectionView.scrollsToTop = pendingScrollsToTop }
+        if let pendingKeyboardDismissMode { collectionView.keyboardDismissMode = pendingKeyboardDismissMode }
         view.addSubview(collectionView)
         NSLayoutConstraint.activate([
             collectionView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -158,12 +162,17 @@ class UIKitBaseCollectionViewController: UIViewController,
     func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
         isHostActive = environment.isActive
         isHostTabSelected = environment.isTabSelected
+        prefetchCoordinator.isActive = isHostActive && isHostTabSelected
         let targetScrollsToTop = environment.isActive && environment.isTabSelected
-        if collectionView.scrollsToTop != targetScrollsToTop {
-            collectionView.scrollsToTop = targetScrollsToTop
-        }
-        if collectionView.keyboardDismissMode != environment.keyboardDismissMode {
-            collectionView.keyboardDismissMode = environment.keyboardDismissMode
+        pendingScrollsToTop = targetScrollsToTop
+        pendingKeyboardDismissMode = environment.keyboardDismissMode
+        if isViewLoaded {
+            if collectionView.scrollsToTop != targetScrollsToTop {
+                collectionView.scrollsToTop = targetScrollsToTop
+            }
+            if collectionView.keyboardDismissMode != environment.keyboardDismissMode {
+                collectionView.keyboardDismissMode = environment.keyboardDismissMode
+            }
         }
         onRefreshHandler = environment.onRefresh
         if isViewLoaded, (environment.onRefresh != nil) != (collectionView.refreshControl != nil) {

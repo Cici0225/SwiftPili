@@ -87,7 +87,7 @@ final class BangumiSchedulePageController: UIViewController, UIKitCollectionCont
         list.didMove(toParent: self)
         dates.onSelect = { [weak self] id in self?.selectDay(id) }
         list.onRefresh = { [weak self] in self?.load(force: true) }
-        list.onSelectEpisode = { [weak self] episode in self?.openEpisode(episode) }
+        list.onSelectEpisodeWithZoom = { [weak self] episode, zoom in self?.openEpisode(episode, zoom: zoom) }
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {
             (page: BangumiSchedulePageController, _) in page.render()
         }
@@ -219,14 +219,14 @@ final class BangumiSchedulePageController: UIViewController, UIKitCollectionCont
         return config
     }
 
-    private func openEpisode(_ episode: TimelineEpisode) {
+    private func openEpisode(_ episode: TimelineEpisode, zoom: RouteZoomSource = .none) {
         guard !closed, episode.seasonId > 0 else { return }
         if episode.isPublished && !episode.isDelayed && episode.episodeId > 0 {
             jump.request(seasonId: episode.seasonId, episodeId: episode.episodeId)
         } else {
             jump.clear()
         }
-        navigate(.bangumiDetail(episode.seasonId, zoom: .none))
+        navigate(.bangumiDetail(episode.seasonId, zoom: zoom))
     }
 
     func tearDown() {

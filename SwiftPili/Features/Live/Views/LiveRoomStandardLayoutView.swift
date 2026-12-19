@@ -616,7 +616,6 @@ final class LiveRoomStageController: UIViewController, UIScrollViewDelegate {
         slot.frame = frame
         viewport.view.frame = slot.bounds
         placeholder.frame = slot.bounds
-        viewport.view.layoutIfNeeded()
         scrollViewDidScroll(scroll)
     }
 
@@ -718,6 +717,8 @@ final class LiveRoomStageController: UIViewController, UIScrollViewDelegate {
             guard let self, self.page?.id == id, state.ownsPage(id) else { return }
             state.updateScene(active, host: id, enter: enter)
             self.setScrollSceneActive(active)
+            self.standard?.chat.sceneActive = active
+            self.portrait?.chat.sceneActive = active
             if active {
                 self.scroll.setNeedsLayout()
                 self.scheduleViewport()
@@ -904,6 +905,7 @@ final class LiveRoomStageController: UIViewController, UIScrollViewDelegate {
         if let standard, self.state === state { return standard }
         unbind()
         let child = LiveRoomStandardController()
+        child.chat.sceneActive = page == nil || scrollSceneActive
         standard = child
         install(child, state: state)
         return child
@@ -913,6 +915,7 @@ final class LiveRoomStageController: UIViewController, UIScrollViewDelegate {
         if let portrait, self.state === state { return portrait }
         unbind()
         let child = LiveRoomPortraitController()
+        child.chat.sceneActive = page == nil || scrollSceneActive
         portrait = child
         install(child, state: state)
         return child

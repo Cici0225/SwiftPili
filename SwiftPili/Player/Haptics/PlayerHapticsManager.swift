@@ -819,7 +819,8 @@ final class PlayerHapticsManager {
                 guard let self, let player = self.trackedPlayer else { break }
                 guard self.shouldRunVideoHaptics(for: player) else { break }
                 self.stepVideoHaptics(for: player)
-                try? await Task.sleep(for: .milliseconds(35))
+                let delay = self.nextVideoHapticsSleepDuration(for: player)
+                try? await Task.sleep(for: delay)
             }
             if let self {
                 self.videoSyncTask = nil
@@ -827,9 +828,24 @@ final class PlayerHapticsManager {
         }
     }
 
+    private func nextVideoHapticsSleepDuration(for player: PlayerViewModel) -> Duration {
+        guard hasOfficialVibrationTrack, !officialEvents.isEmpty else {
+            return .milliseconds(45)
+        }
+        let currentTime = player.displayTime
+        guard nextOfficialEventIndex < officialEvents.count, currentTime.isFinite else {
+            return .milliseconds(250)
+        }
+        let rate = max(0.25, Double(player.playbackRate))
+        let delta = (officialEvents[nextOfficialEventIndex].time - currentTime) / rate
+        let clamped = min(max(delta - 0.02, 0.05), 0.25)
+        return .milliseconds(Int((clamped * 1000).rounded()))
+    }
+
     private func shouldRunVideoHaptics(for player: PlayerViewModel) -> Bool {
         guard hardwareSupportsHaptics,
               isAppActive,
+              !ProcessInfo.processInfo.isLowPowerModeEnabled,
               player.mode != .live,
               player.isPlaying,
               !player.isBuffering,

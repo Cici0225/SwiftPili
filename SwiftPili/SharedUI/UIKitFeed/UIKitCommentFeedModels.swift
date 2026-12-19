@@ -20,12 +20,37 @@ extension CommentResult.CommentItem {
 }
 
 struct UIKitCommentItemFingerprint: Hashable, Sendable {
+    private struct Reply: Hashable, Sendable {
+        let rpid: Int
+        let mid: Int
+        let name: String
+        let message: String
+        let links: [String: URL]
+        let emotes: [String: String]
+    }
+
+    private struct Picture: Hashable, Sendable {
+        let url: String
+        let width: Int?
+        let height: Int?
+    }
+
     let rpid: Int
     let like: Int
     let action: Int?
     let rcount: Int
     let isPinned: Bool
-    let replyPreviewCount: Int
+    private let replies: [Reply]
+    private let pictures: [Picture]
+    private let emotes: [String: String]
+    private let links: [String: URL]
+    private let author: String
+    private let avatar: String
+    private let ornament: String?
+    private let location: String?
+    private let date: Int
+    private let noteLink: String?
+    private let noteDate: String?
     let polls: [UIKitVoteCardView.Configuration]
     let message: String
     let upLiked: Bool?
@@ -40,7 +65,26 @@ struct UIKitCommentItemFingerprint: Hashable, Sendable {
         action = comment.action
         rcount = comment.rcount
         isPinned = comment.isPinned
-        replyPreviewCount = comment.replies?.count ?? 0
+        author = comment.member.uname
+        avatar = comment.member.avatar
+        ornament = comment.member.userSailing?.cardbg?.image
+        location = comment.replyControl?.location
+        date = comment.ctime
+        emotes = comment.content.emoteURLs
+        links = comment.content.resolvedLinks
+        let note = comment.content.richText?.note
+        noteLink = note?.clickUrl
+        noteDate = note?.lastMtimeText
+        if let media = comment.content.pictures, !media.isEmpty {
+            pictures = media.map { Picture(url: $0.imgSrc, width: $0.imgWidth, height: $0.imgHeight) }
+        } else {
+            pictures = (note?.images ?? []).map { Picture(url: $0, width: nil, height: nil) }
+        }
+        // Filtering can promote later replies into the three visible preview slots.
+        replies = (comment.replies ?? []).map {
+            Reply(rpid: $0.rpid, mid: $0.mid, name: $0.member.uname, message: $0.content.displayMessage,
+                  links: $0.content.resolvedLinks, emotes: $0.content.emoteURLs)
+        }
         var configurations = [UIKitVoteCardView.Configuration]()
         if let poll = comment.pollConfiguration { configurations.append(poll) }
         for reply in comment.replies ?? [] {

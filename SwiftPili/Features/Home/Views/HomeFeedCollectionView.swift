@@ -1,7 +1,20 @@
 import UIKit
 
 @MainActor
-final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController {
+final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController, ZoomTransitionSourceProviding {
+    let zoomRegistry = ZoomSourceRegistry<HomeFeedItemIdentifier>()
+
+    func zoomTransitionSourceView(for token: UUID) -> UIView? {
+        zoomRegistry.resolve(token: token) { [weak self] itemID in
+            guard let self, let dataSource else { return nil }
+            let indexPath = dataSource.indexPath(for: .hero(itemID))
+                ?? dataSource.indexPath(for: .gridCard(itemID))
+                ?? dataSource.indexPath(for: .rowCard(itemID))
+            guard let indexPath,
+                  let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+            return (cell as? ZoomCoverCellProviding)?.zoomCoverView ?? cell.contentView
+        }
+    }
     struct PaginationTriggerKey: Hashable {
         let count: Int
         let lastID: HomeFeedItemIdentifier?

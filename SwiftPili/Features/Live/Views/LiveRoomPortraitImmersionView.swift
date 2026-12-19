@@ -100,7 +100,8 @@ extension LiveRoomStageController {
                 showNetworkSpeed: PlayerStagePreferences.shared.controls.resolvedShowNetworkSpeed,
                 isPlayerOwner: ownsPlayback(),
                 accent: accent, scale: env.displayScale,
-                reduceTransparency: reduced, reduceMotion: env.effectiveReduceMotion
+                reduceTransparency: reduced, reduceMotion: env.effectiveReduceMotion,
+                active: active
             )
             showPortrait(state: state).bind(config, model: viewModel, draft: draft, stats: controls.stats, actions: .init(
                 back: { [dismiss] in if current() { dismiss() } },

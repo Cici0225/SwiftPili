@@ -83,7 +83,7 @@ private enum BangumiWidgetFetcher {
                     isPublished: (ep.published ?? 0) == 1
                 )
             }
-            let label = today?.date.map { "\(String(localized: "Today's Anime")) · \($0)" }
+            let label = today?.date.map { "\(String(localized: "Today's Anime"))  \($0)" }
                 ?? String(localized: "Today's Anime")
             return (label, mapped)
         } catch {
@@ -137,8 +137,8 @@ struct BangumiScheduleProvider: TimelineProvider {
                 items: result.items,
                 isPlaceholder: false
             )
-            let nextRefresh = Calendar.current.date(byAdding: .minute, value: 30, to: now)
-                ?? now.addingTimeInterval(1800)
+            let nextRefresh = Calendar.current.date(byAdding: .hour, value: 2, to: now)
+                ?? now.addingTimeInterval(7200)
             finish(Timeline(entries: [entry], policy: .after(nextRefresh)))
         }
     }

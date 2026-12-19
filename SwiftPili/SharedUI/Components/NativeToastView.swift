@@ -45,12 +45,20 @@ final class NativeToastView: UIVisualEffectView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func updateSurface() {
-        if !UIAccessibility.isReduceTransparencyEnabled, #available(iOS 26.0, *) {
+        if UIAccessibility.isReduceTransparencyEnabled {
+            surface.effect = nil
+            surface.contentView.backgroundColor = .secondarySystemBackground
+            surface.layer.borderWidth = 0.5
+            updateBorderColor()
+            layer.shadowOpacity = 0.14
+        } else if #available(iOS 26.0, *) {
             surface.effect = UIGlassEffect(style: .regular)
+            surface.contentView.backgroundColor = .clear
             surface.layer.borderWidth = 0
             layer.shadowOpacity = 0
         } else {
             surface.effect = UIBlurEffect(style: .systemMaterial)
+            surface.contentView.backgroundColor = .clear
             surface.layer.borderWidth = 0.5
             updateBorderColor()
             layer.shadowOpacity = 0.14

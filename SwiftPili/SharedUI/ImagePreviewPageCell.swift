@@ -106,6 +106,7 @@ import UIKit
         super.init(frame: frame)
         backgroundColor = .clear
         contentView.backgroundColor = .clear
+        imageView.framePreloadCount = 2
         setupScrollView()
         setupStatusViews()
         setupGestures()

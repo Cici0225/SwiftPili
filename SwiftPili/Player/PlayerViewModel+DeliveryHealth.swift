@@ -29,17 +29,23 @@ extension PlayerViewModel {
             var lastHealthPipelineBytes = initialReading.pipelineBytes
 
             while !Task.isCancelled {
-                let useFastCadence: Bool
+                let sleepDuration: Duration
                 if let player = self,
                    fence.accepts(currentStreamGeneration: player.loadGeneration) {
-                    useFastCadence = player.shouldUseFastSpeedSampling(
+                    if UIApplication.shared.applicationState != .active {
+                        sleepDuration = .seconds(2)
+                    } else if player.shouldUseFastSpeedSampling(
                         now: CACurrentMediaTime(),
                         startedAt: samplingStartedAt
-                    )
+                    ) {
+                        sleepDuration = .milliseconds(250)
+                    } else {
+                        sleepDuration = .seconds(1)
+                    }
                 } else {
                     return
                 }
-                try? await Task.sleep(for: useFastCadence ? .milliseconds(250) : .seconds(1))
+                try? await Task.sleep(for: sleepDuration)
                 guard let self, !Task.isCancelled,
                       fence.accepts(currentStreamGeneration: self.loadGeneration) else { return }
 
@@ -78,11 +84,15 @@ extension PlayerViewModel {
     }
 
     private func shouldUseFastSpeedSampling(now: TimeInterval, startedAt: TimeInterval) -> Bool {
+        guard UIApplication.shared.applicationState == .active else { return false }
         if isBuffering { return true }
         if now - startedAt < 4.0 { return true }
         if lastStreamStartAt > 0, now - lastStreamStartAt < 4.0 { return true }
-        return PlayerPlaybackPreferences.loadingDisplayMode == .seekBarCapsule
-            || UserDefaults.standard.bool(forKey: "show_network_speed")
+        guard PlayerPlaybackPreferences.loadingDisplayMode == .seekBarCapsule
+                || UserDefaults.standard.bool(forKey: "show_network_speed") else {
+            return false
+        }
+        return showControls || PlayerPlaybackPreferences.speedCapsulePersistence == .alwaysPinned
     }
 
     private func currentByteRateReading() -> PlaybackByteRateSampler.Reading {

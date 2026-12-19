@@ -38,22 +38,33 @@ final class AuthManager: @unchecked Sendable {
         }
     }
 
+    private let cachedSessData = OSAllocatedUnfairLock(initialState: UserIDCache.unread)
+    private let cachedBiliJct = OSAllocatedUnfairLock(initialState: UserIDCache.unread)
     private let cachedDedeUserID = OSAllocatedUnfairLock(initialState: UserIDCache.unread)
+    private let cachedCkMd5 = OSAllocatedUnfairLock(initialState: UserIDCache.unread)
 
-    var sessData: String? { KeychainService.get(key: "SESSDATA") }
-    var biliJct: String? { KeychainService.get(key: "bili_jct") }
+    var sessData: String? {
+        cachedSessData.withLock { $0.resolve { KeychainService.lookup(key: "SESSDATA") } }
+    }
+    var biliJct: String? {
+        cachedBiliJct.withLock { $0.resolve { KeychainService.lookup(key: "bili_jct") } }
+    }
     var dedeUserID: String? {
         cachedDedeUserID.withLock { $0.resolve { KeychainService.lookup(key: "DedeUserID") } }
     }
+    var ckMd5: String? {
+        cachedCkMd5.withLock { $0.resolve { KeychainService.lookup(key: "DedeUserID__ckMd5") } }
+    }
 
-    var ckMd5: String? { KeychainService.get(key: "DedeUserID__ckMd5") }
-
-    private func cacheDedeUserID(_ value: String?) {
-        cachedDedeUserID.withLock { $0 = .resolved(value) }
+    private func cacheCredentials(sessData: String?, biliJct: String?, dedeUserID: String?, ckMd5: String?) {
+        cachedSessData.withLock { $0 = .resolved(sessData) }
+        cachedBiliJct.withLock { $0 = .resolved(biliJct) }
+        cachedDedeUserID.withLock { $0 = .resolved(dedeUserID) }
+        cachedCkMd5.withLock { $0 = .resolved(ckMd5) }
     }
 
     private init() {
-        if let sessData = KeychainService.get(key: "SESSDATA") {
+        if let sessData = self.sessData {
             isLoggedIn = true
             restoreCookies(sessData: sessData)
         }
@@ -65,12 +76,12 @@ final class AuthManager: @unchecked Sendable {
         KeychainService.set(key: "SESSDATA", value: sessData)
         KeychainService.set(key: "bili_jct", value: biliJct)
         KeychainService.set(key: "DedeUserID", value: dedeUserID)
-        cacheDedeUserID(dedeUserID)
         if let ckMd5 {
             KeychainService.set(key: "DedeUserID__ckMd5", value: ckMd5)
         } else {
             KeychainService.delete(key: "DedeUserID__ckMd5")
         }
+        cacheCredentials(sessData: sessData, biliJct: biliJct, dedeUserID: dedeUserID, ckMd5: ckMd5)
         isLoggedIn = true
         syncCookiesToStorage(sessData: sessData, biliJct: biliJct, dedeUserID: dedeUserID, ckMd5: ckMd5)
         AccountManager.shared.upsert(mid: dedeUserID, sessData: sessData, biliJct: biliJct, ckMd5: ckMd5)
@@ -82,8 +93,8 @@ final class AuthManager: @unchecked Sendable {
         KeychainService.delete(key: "SESSDATA")
         KeychainService.delete(key: "bili_jct")
         KeychainService.delete(key: "DedeUserID")
-        cacheDedeUserID(nil)
         KeychainService.delete(key: "DedeUserID__ckMd5")
+        cacheCredentials(sessData: nil, biliJct: nil, dedeUserID: nil, ckMd5: nil)
         isLoggedIn = false
         clearCookies()
         AccountManager.shared.noteLogout()

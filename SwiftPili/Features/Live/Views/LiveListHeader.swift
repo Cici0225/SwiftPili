@@ -10,6 +10,7 @@ extension LiveSection {
 @MainActor
 final class LiveListHeader: UIStackView {
     private let tabs = PillBarView<LiveSection>()
+    private let tabsEdgeMask = CAGradientLayer()
     private let paneSpacer = UIView()
     private lazy var tabWidth = tabs.widthAnchor.constraint(equalToConstant: 0)
     private let all = UIButton(type: .system)
@@ -27,6 +28,9 @@ final class LiveListHeader: UIStackView {
         isLayoutMarginsRelativeArrangement = true
         let inset = UIKitFeedLayoutMetrics.horizontalInset
         directionalLayoutMargins = .init(top: AppSpacing.xs, leading: inset, bottom: 0, trailing: inset)
+        tabsEdgeMask.startPoint = CGPoint(x: 0, y: 0.5)
+        tabsEdgeMask.endPoint = CGPoint(x: 1, y: 0.5)
+        tabs.layer.mask = tabsEdgeMask
         paneSpacer.isHidden = true
         let primary = UIStackView(arrangedSubviews: [tabs, paneSpacer, all])
         primary.spacing = AppSpacing.m
@@ -78,12 +82,35 @@ final class LiveListHeader: UIStackView {
             }
         } else if tabWidth.isActive {
             tabWidth.isActive = false
-            paneSpacer.isHidden = true
+            tabsEdgeMask.startPoint = CGPoint(x: 0, y: 0.5)
+        tabsEdgeMask.endPoint = CGPoint(x: 1, y: 0.5)
+        tabs.layer.mask = tabsEdgeMask
+        paneSpacer.isHidden = true
             all.configuration = nil
             all.setImage(UIImage(systemName: "square.grid.2x2"), for: .normal)
             all.tintColor = .label
         }
         super.layoutSubviews()
+        updateTabsEdgeMask()
+    }
+
+    private func updateTabsEdgeMask() {
+        let width = tabs.bounds.width
+        guard width > 0, tabs.bounds.height > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tabsEdgeMask.frame = tabs.bounds
+        let fadeFraction = min(0.18, 20 / width)
+        let opaque = UIColor.black.cgColor
+        let clear = UIColor.clear.cgColor
+        if effectiveUserInterfaceLayoutDirection == .rightToLeft {
+            tabsEdgeMask.colors = [clear, opaque, opaque]
+            tabsEdgeMask.locations = [0, NSNumber(value: Double(fadeFraction)), 1]
+        } else {
+            tabsEdgeMask.colors = [opaque, opaque, clear]
+            tabsEdgeMask.locations = [0, NSNumber(value: Double(1 - fadeFraction)), 1]
+        }
+        CATransaction.commit()
     }
 
     func configure(section: LiveSection, areas: [LiveParentArea], loggedIn: Bool) {

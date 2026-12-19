@@ -35,6 +35,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
     private var mode: LiveChatMode
     private weak var source: LiveRoomViewModel?
     private var observationID: UInt64 = 0
+    private var renderingActive = false
     /// Minimum spacing between message-driven table updates. Internal (not private) so tests can read it.
     static let messageFlushInterval: Duration = .milliseconds(100)
     private var pendingFlush: Task<Void, Never>?
@@ -149,23 +150,29 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         }
     }
 
-    func bind(_ model: LiveRoomViewModel, mode: LiveChatMode, onSelectUser: @escaping (Int) -> Void) {
+    func bind(_ model: LiveRoomViewModel, mode: LiveChatMode, active: Bool = true,
+              onSelectUser: @escaping (Int) -> Void) {
         loadViewIfNeeded()
         self.onSelectUser = onSelectUser
-        guard source !== model || self.mode != mode else { return }
+        guard source !== model || renderingActive != active || (active && self.mode != mode) else { return }
         if source !== model {
             isPinnedToBottom = true
             hasPerformedInitialScroll = false
         }
         source = model
+        renderingActive = active
         observationID &+= 1
         cancelPendingFlush()
+        // Keep the visible rows and reading position. On return, reconcile just
+        // the current window of messages without replaying the hidden burst.
+        guard active else { return }
         observeMessages(mode: mode, id: observationID)
     }
 
     func unbind() {
         observationID &+= 1
         cancelPendingFlush()
+        renderingActive = false
         source = nil
         onSelectUser = nil
     }
@@ -202,16 +209,16 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         cancelPendingFlush()
         // Binding is not a burst. The first message after it renders at once.
         lastFlush = coalesce ? .now : nil
-        render(messages, mode: mode)
+        render(messages, mode: mode, incoming: coalesce)
     }
 
-    private func render(_ messages: [ChatMessage], mode: LiveChatMode) {
+    private func render(_ messages: [ChatMessage], mode: LiveChatMode, incoming: Bool = true) {
         let visible = mode == .immersive ? LiveChatRenderPolicy.immersiveVisibleMessages(from: messages)
             : LiveChatRenderPolicy.standardVisibleMessages(from: messages)
-        update(messages: Array(visible), mode: mode)
+        update(messages: Array(visible), mode: mode, incoming: incoming)
     }
 
-    private func update(messages: [ChatMessage], mode: LiveChatMode) {
+    private func update(messages: [ChatMessage], mode: LiveChatMode, incoming: Bool) {
         let modeChanged = self.mode != mode
         self.mode = mode
         if modeChanged {
@@ -242,7 +249,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         let oldMessages = self.messages
         self.lastSignature = newSignature
 
-        if !modeChanged,
+        if incoming, !modeChanged,
            let diff = Self.incrementalDiff(from: oldMessages, to: messages),
            tableView.window != nil,
            tableView.numberOfRows(inSection: 0) == oldMessages.count
@@ -262,9 +269,9 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
                     if !diff.insertions.isEmpty {
                         tableView.insertRows(at: diff.insertions, with: .none)
                     }
-                }, completion: { [weak self] _ in
+                }, completion: { [weak self, revision = observationID] _ in
                     MainActor.assumeIsolated {
-                        guard let self else { return }
+                        guard let self, self.observationID == revision else { return }
                         self.updateEmptyState()
                         if self.isPinnedToBottom {
                             if self.tableView.bounds.height > 0 {
@@ -531,12 +538,16 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
 
 @MainActor
 private enum LiveChatTypography {
-    static func immersiveTextShadow() -> NSShadow {
+    private static let cachedImmersiveShadow: NSShadow = {
         let shadow = NSShadow()
         shadow.shadowColor = UIColor.black.withAlphaComponent(0.88)
-        shadow.shadowBlurRadius = 2.5
+        shadow.shadowBlurRadius = 0
         shadow.shadowOffset = CGSize(width: 0, height: 1)
         return shadow
+    }()
+
+    static func immersiveTextShadow() -> NSShadow {
+        cachedImmersiveShadow
     }
 
     static func scaledSystemFont(textStyle: UIFont.TextStyle, weight: UIFont.Weight) -> UIFont {
@@ -974,6 +985,21 @@ private final class LiveChatMessageCell: UITableViewCell {
         tappableSenderRange = NSRange(location: NSNotFound, length: 0)
     }
 
+    private struct RenderCacheKey: Hashable {
+        let messageID: UUID
+        let isImmersive: Bool
+        let scaleTenths: Int
+        let categoryRaw: String
+    }
+
+    private struct CachedRender {
+        let attributed: NSAttributedString
+        let tappableSenderRange: NSRange
+        let accessibilityLabel: String
+    }
+
+    private static var renderCache: [RenderCacheKey: CachedRender] = [:]
+
     func configure(
         message: ChatMessage,
         mode: LiveChatMode,
@@ -988,89 +1014,110 @@ private final class LiveChatMessageCell: UITableViewCell {
             isImmersive = false
             let hInset: CGFloat = isWide ? 18 : 14
             let vPad: CGFloat = isWide ? 5 : 4
-            leadingConstraint.constant = hInset
-            trailingConstraint.constant = -hInset
-            topConstraint.constant = vPad
-            bottomConstraint.constant = -vPad
+            if leadingConstraint.constant != hInset { leadingConstraint.constant = hInset }
+            if trailingConstraint.constant != -hInset { trailingConstraint.constant = -hInset }
+            if topConstraint.constant != vPad { topConstraint.constant = vPad }
+            if bottomConstraint.constant != -vPad { bottomConstraint.constant = -vPad }
         case .immersive:
             isImmersive = true
-            leadingConstraint.constant = 12
-            trailingConstraint.constant = -12
-            topConstraint.constant = 3
-            bottomConstraint.constant = -3
+            if leadingConstraint.constant != 12 { leadingConstraint.constant = 12 }
+            if trailingConstraint.constant != -12 { trailingConstraint.constant = -12 }
+            if topConstraint.constant != 3 { topConstraint.constant = 3 }
+            if bottomConstraint.constant != -3 { bottomConstraint.constant = -3 }
         }
 
-        let shadow = isImmersive ? LiveChatTypography.immersiveTextShadow() : nil
         let scale = max(1, traitCollection.displayScale)
-        let result = NSMutableAttributedString()
-        let paragraph = LiveChatTypography.paragraphStyle(lineSpacing: isImmersive ? 2 : 2.5)
-
-        if message.isSystem {
-            tappableSenderRange = NSRange(location: NSNotFound, length: 0)
-            contentLabel.numberOfLines = 0
-            let font = LiveChatTypography.footnoteItalicFont()
-            let color: UIColor = isImmersive ? UIColor.white.withAlphaComponent(0.88) : .secondaryLabel
-
-            let iconConfig = UIImage.SymbolConfiguration(font: font)
-            if let icon = UIImage(systemName: "info.circle.fill", withConfiguration: iconConfig)?
-                .withTintColor(color, renderingMode: .alwaysOriginal)
-            {
-                result.append(LiveChatInlineBadgeCache.centeredAttachment(image: icon, relativeTo: font))
-                result.append(NSAttributedString(string: "  ", attributes: [.font: font]))
+        if !message.isSystem {
+            contentLabel.numberOfLines = isImmersive ? 3 : 0
+            let key = RenderCacheKey(
+                messageID: message.id,
+                isImmersive: isImmersive,
+                scaleTenths: Int((scale * 10).rounded()),
+                categoryRaw: traitCollection.preferredContentSizeCategory.rawValue
+            )
+            if let cached = Self.renderCache[key] {
+                tappableSenderRange = cached.tappableSenderRange
+                contentLabel.attributedText = cached.attributed
+                contentLabel.accessibilityLabel = cached.accessibilityLabel
+                return
             }
-            var attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: color,
+            let shadow = isImmersive ? LiveChatTypography.immersiveTextShadow() : nil
+            let result = NSMutableAttributedString()
+            let paragraph = LiveChatTypography.paragraphStyle(lineSpacing: isImmersive ? 2 : 2.5)
+            let senderFont = LiveChatTypography.senderFont()
+            let msgFont = LiveChatTypography.messageFont()
+            let senderColor = isImmersive ? LiveChatTypography.immersiveAccentColor() : .biliAccent
+            let msgColor: UIColor = isImmersive ? .white : .label
+
+            if let name = message.medalName, !name.isEmpty, let level = message.medalLevel {
+                let badgeImage = LiveChatInlineBadgeCache.medalImage(
+                    name: name,
+                    level: level,
+                    color: message.medalColor,
+                    scale: scale
+                )
+                result.append(LiveChatInlineBadgeCache.centeredAttachment(image: badgeImage, relativeTo: senderFont))
+                result.append(NSAttributedString(string: " ", attributes: [.font: senderFont]))
+            }
+
+            let senderStart = result.length
+            var senderAttrs: [NSAttributedString.Key: Any] = [
+                .font: senderFont,
+                .foregroundColor: senderColor,
                 .paragraphStyle: paragraph,
             ]
-            if let shadow { attrs[.shadow] = shadow }
-            result.append(NSAttributedString(string: message.text, attributes: attrs))
+            if let shadow { senderAttrs[.shadow] = shadow }
+            let senderDisplay = message.uname.isEmpty ? "" : "\(message.uname): "
+            result.append(NSAttributedString(string: senderDisplay, attributes: senderAttrs))
+            let senderRange = message.uid > 0 && !message.uname.isEmpty
+                ? NSRange(location: senderStart, length: (message.uname as NSString).length)
+                : NSRange(location: NSNotFound, length: 0)
+
+            var msgAttrs: [NSAttributedString.Key: Any] = [
+                .font: msgFont,
+                .foregroundColor: msgColor,
+                .paragraphStyle: paragraph,
+            ]
+            if let shadow { msgAttrs[.shadow] = shadow }
+            result.append(NSAttributedString(string: message.text, attributes: msgAttrs))
+            result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
+
+            let a11y = message.uname.isEmpty ? message.text : "\(message.uname): \(message.text)"
+            let entry = CachedRender(attributed: result, tappableSenderRange: senderRange, accessibilityLabel: a11y)
+            if Self.renderCache.count >= 256 {
+                Self.renderCache.removeAll(keepingCapacity: true)
+            }
+            Self.renderCache[key] = entry
+            tappableSenderRange = senderRange
             contentLabel.attributedText = result
-            contentLabel.accessibilityLabel = message.text
+            contentLabel.accessibilityLabel = a11y
             return
         }
 
-        contentLabel.numberOfLines = isImmersive ? 3 : 0
-        let senderFont = LiveChatTypography.senderFont()
-        let msgFont = LiveChatTypography.messageFont()
-        let senderColor = isImmersive ? LiveChatTypography.immersiveAccentColor() : .biliAccent
-        let msgColor: UIColor = isImmersive ? .white : .label
+        let shadow = isImmersive ? LiveChatTypography.immersiveTextShadow() : nil
+        let result = NSMutableAttributedString()
+        let paragraph = LiveChatTypography.paragraphStyle(lineSpacing: isImmersive ? 2 : 2.5)
+        tappableSenderRange = NSRange(location: NSNotFound, length: 0)
+        contentLabel.numberOfLines = 0
+        let font = LiveChatTypography.footnoteItalicFont()
+        let color: UIColor = isImmersive ? UIColor.white.withAlphaComponent(0.88) : .secondaryLabel
 
-        if let name = message.medalName, !name.isEmpty, let level = message.medalLevel {
-            let badgeImage = LiveChatInlineBadgeCache.medalImage(
-                name: name,
-                level: level,
-                color: message.medalColor,
-                scale: scale
-            )
-            result.append(LiveChatInlineBadgeCache.centeredAttachment(image: badgeImage, relativeTo: senderFont))
-            result.append(NSAttributedString(string: " ", attributes: [.font: senderFont]))
+        let iconConfig = UIImage.SymbolConfiguration(font: font)
+        if let icon = UIImage(systemName: "info.circle.fill", withConfiguration: iconConfig)?
+            .withTintColor(color, renderingMode: .alwaysOriginal)
+        {
+            result.append(LiveChatInlineBadgeCache.centeredAttachment(image: icon, relativeTo: font))
+            result.append(NSAttributedString(string: "  ", attributes: [.font: font]))
         }
-
-        let senderStart = result.length
-        var senderAttrs: [NSAttributedString.Key: Any] = [
-            .font: senderFont,
-            .foregroundColor: senderColor,
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: color,
             .paragraphStyle: paragraph,
         ]
-        if let shadow { senderAttrs[.shadow] = shadow }
-        let senderDisplay = message.uname.isEmpty ? "" : "\(message.uname): "
-        result.append(NSAttributedString(string: senderDisplay, attributes: senderAttrs))
-        tappableSenderRange = message.uid > 0 && !message.uname.isEmpty
-            ? NSRange(location: senderStart, length: (message.uname as NSString).length)
-            : NSRange(location: NSNotFound, length: 0)
-
-        var msgAttrs: [NSAttributedString.Key: Any] = [
-            .font: msgFont,
-            .foregroundColor: msgColor,
-            .paragraphStyle: paragraph,
-        ]
-        if let shadow { msgAttrs[.shadow] = shadow }
-        result.append(NSAttributedString(string: message.text, attributes: msgAttrs))
-        result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
-
+        if let shadow { attrs[.shadow] = shadow }
+        result.append(NSAttributedString(string: message.text, attributes: attrs))
         contentLabel.attributedText = result
-        contentLabel.accessibilityLabel = message.uname.isEmpty ? message.text : "\(message.uname): \(message.text)"
+        contentLabel.accessibilityLabel = message.text
     }
 
     @objc private func handleLabelTap(_ gesture: UITapGestureRecognizer) {

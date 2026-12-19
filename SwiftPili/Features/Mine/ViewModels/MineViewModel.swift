@@ -71,13 +71,9 @@ final class MineViewModel {
         }
 
         if mid > 0 {
-            async let stat = try? UserAPI.getStat()
-            async let favs = try? UserAPI.getFavorites(mid: mid)
-
-            let (counts, folders) = await (stat, favs)
+            let counts = try? await UserAPI.getStat()
             guard current() else { return }
             if let counts { userStat = counts }
-            if let folders { favorites = folders.list ?? [] }
         }
     }
 

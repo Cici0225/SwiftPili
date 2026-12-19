@@ -26,7 +26,7 @@ struct PGCFeedConfiguration {
     let placeholderCount: Int
     let placeholderLabel: String
     let onLastAppear: () -> Void
-    let onSelectBangumi: (Int) -> Void
+    let onSelectBangumi: (Int, RouteZoomSource) -> Void
 }
 
 private enum PGCSectionKey: Hashable, Sendable {
@@ -43,7 +43,16 @@ private enum PGCCellKey: Hashable, Sendable {
 
 @MainActor
 final class PGCFeedCollectionViewController: UIKitBaseCollectionViewController,
-    UICollectionViewDataSourcePrefetching {
+    UICollectionViewDataSourcePrefetching, ZoomTransitionSourceProviding {
+    private let zoomRegistry = ZoomSourceRegistry<PGCCellKey>()
+
+    func zoomTransitionSourceView(for token: UUID) -> UIView? {
+        zoomRegistry.resolve(token: token) { [weak self] cellKey in
+            guard let self, let indexPath = dataSource?.indexPath(for: cellKey),
+                  let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+            return (cell as? ZoomCoverCellProviding)?.zoomCoverView ?? cell.contentView
+        }
+    }
     private struct PaginationKey: Hashable {
         let count: Int
         let lastID: Int?
@@ -63,7 +72,7 @@ final class PGCFeedCollectionViewController: UIKitBaseCollectionViewController,
     private var placeholderCount = 0
     private var placeholderLabel = ""
     private var onLastAppear: () -> Void = {}
-    private var onSelectBangumi: (Int) -> Void = { _ in }
+    private var onSelectBangumi: (Int, RouteZoomSource) -> Void = { _, _ in }
     private var geometryTask: Task<Void, Never>?
 
     private var margins = HomeFeedMargins(width: 0, division: nil)
@@ -224,7 +233,7 @@ final class PGCFeedCollectionViewController: UIKitBaseCollectionViewController,
         geometryTask?.cancel()
         geometryTask = nil
         onLastAppear = {}
-        onSelectBangumi = { _ in }
+        onSelectBangumi = { _, _ in }
         collectionView.prefetchDataSource = nil
         collectionView.delegate = nil
         super.tearDown()
@@ -235,8 +244,10 @@ final class PGCFeedCollectionViewController: UIKitBaseCollectionViewController,
     }
 
     override func didSelectItem(at indexPath: IndexPath) {
-        guard let seasonID = bangumiID(at: indexPath) else { return }
-        onSelectBangumi(seasonID)
+        guard let seasonID = bangumiID(at: indexPath),
+              let cellKey = dataSource?.itemIdentifier(for: indexPath) else { return }
+        let zoomID = zoomRegistry.register(key: cellKey)
+        onSelectBangumi(seasonID, RouteZoomSource(id: zoomID))
     }
 
     override func willDisplayItem(at indexPath: IndexPath) {
@@ -293,8 +304,8 @@ private extension PGCFeedCollectionViewController {
                 view.configure(
                     title: followedTitle,
                     showsDivider: false,
-                    textStyle: .title3,
-                    weight: .bold,
+                    textStyle: traitCollection.horizontalSizeClass == .regular ? .title3 : .headline,
+                    weight: .semibold,
                     color: .label,
                     topPadding: 14,
                     bottomPadding: 10
@@ -303,8 +314,8 @@ private extension PGCFeedCollectionViewController {
                 view.configure(
                     title: catalogTitle,
                     showsDivider: false,
-                    textStyle: .title3,
-                    weight: .bold,
+                    textStyle: traitCollection.horizontalSizeClass == .regular ? .title3 : .headline,
+                    weight: .semibold,
                     color: .label,
                     topPadding: AppSpacing.row,
                     bottomPadding: 10
@@ -422,15 +433,20 @@ private extension PGCFeedCollectionViewController {
     func posterGroup(contentWidth: CGFloat) -> NSCollectionLayoutGroup {
         let count = posterCount(contentWidth)
         let colWidth = margins.columnWidth(width: contentWidth, count: count)
-        let estimatedHeight = (colWidth * 4 / 3).rounded() + 58
+        let coverHeight = (colWidth * 4 / 3).rounded()
+        let titleFont = UIKitFeedFont.font(for: .cardTitle, weight: .semibold, traitCollection: traitCollection)
+        let metaFont = UIKitFeedFont.font(for: .cardMeta, traitCollection: traitCollection)
+        let exactHeight = max(80, coverHeight + 7 + ceil(titleFont.lineHeight * 2) + 3 + ceil(metaFont.lineHeight) + 2)
+        let isA11y = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let heightDim: NSCollectionLayoutDimension = isA11y ? .estimated(exactHeight) : .absolute(exactHeight)
         let itemSize = NSCollectionLayoutSize(
             widthDimension: margins.divided ? .absolute(colWidth) : .fractionalWidth(1.0 / CGFloat(count)),
-            heightDimension: .estimated(max(80, estimatedHeight))
+            heightDimension: heightDim
         )
         let item = NSCollectionLayoutItem(layoutSize: itemSize)
         let groupSize = NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1.0),
-            heightDimension: .estimated(max(80, estimatedHeight))
+            heightDimension: heightDim
         )
         if margins.divided {
             let items = (0..<count).map { index in

@@ -18,6 +18,7 @@ final class OfflinePlayerPageController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
         view.backgroundColor = .clear
         panel.clipsToBounds = true
         panel.layer.cornerCurve = .continuous
@@ -116,7 +117,7 @@ final class OfflinePlayerPageController: UIViewController {
             let inset = PlayerPageNavigationButtons.inlineHorizontalPadding
             let width = min(PlayerPageNavigationButtons.slotWidth, max(0, bounds.width - 2 * inset))
             navigation.frame = CGRect(x: rtl ? bounds.maxX - inset - width : bounds.minX + inset,
-                                      y: bounds.minY + PlayerPageNavigationButtons.topPadding,
+                                      y: bounds.minY + view.safeAreaInsets.top + PlayerPageNavigationButtons.topPadding,
                                       width: width, height: PlayerPageNavigationButtons.buttonSize)
             message.frame = CGRect(x: bounds.minX, y: navigation.frame.maxY, width: bounds.width,
                                    height: max(0, bounds.maxY - navigation.frame.maxY))

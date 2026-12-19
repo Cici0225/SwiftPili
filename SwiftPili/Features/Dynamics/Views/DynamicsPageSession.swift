@@ -2,11 +2,8 @@ import Observation
 import UIKit
 
 @MainActor
-private final class DynamicsTabCache {
-    private var lastSourceRevision: UInt64?
-    private var fingerprints: [DynamicsItemFingerprint] = []
-
-    func sync(
+private extension DynamicsFeedSnapshot {
+    static func make(
         primaryTab: DynamicsPrimaryTab,
         tabSelection: DynamicFeedSelection,
         viewModel: DynamicsViewModel,
@@ -47,14 +44,8 @@ private final class DynamicsTabCache {
             peopleHeader = nil
         }
 
-        if lastSourceRevision != sourceRevision {
-            lastSourceRevision = sourceRevision
-            fingerprints = tabItems.map(DynamicsItemFingerprint.init)
-        }
-
         return DynamicsFeedSnapshot(
             items: tabItems,
-            fingerprints: fingerprints,
             itemsRevision: sourceRevision,
             peopleHeader: peopleHeader,
             feedback: feedbackState,
@@ -92,7 +83,6 @@ final class DynamicsPageSession {
     private weak var page: DynamicsPageController?
     private let people = DynamicsFollowingPeopleCatalog()
     private let groups = DynamicsFollowGroupStore()
-    private let cache = DynamicsTabCache()
     private var author = DynamicsAuthorSelection()
     private let preview = DynamicsPreview()
     private var comments: DynamicsCommentPresentation?
@@ -162,8 +152,10 @@ final class DynamicsPageSession {
                 onCompose: { [weak page] in page?.compose() }
             )
             let picker = DynamicsFollowingPickerState(catalog: people, selectedMID: selection.authorMID)
-            let snapshot = cache.sync(primaryTab: tab, tabSelection: selection, viewModel: model, peopleCatalog: people,
-                                      isAccessibilitySize: traits.dynamicTypeSize.isAccessibilityCategory)
+            let snapshot = DynamicsFeedSnapshot.make(
+                primaryTab: tab, tabSelection: selection, viewModel: model, peopleCatalog: people,
+                isAccessibilitySize: traits.dynamicTypeSize.isAccessibilityCategory
+            )
             return (header, picker, snapshot, UIColor.biliAccent)
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -253,6 +245,7 @@ final class DynamicsPageSession {
             onOpenVideo: { coordinator.navigateToVideo($0) },
             onOpenArticle: { coordinator.navigate(to: .articleReader($0)) },
             onOpenLiveRoom: { coordinator.navigate(to: .liveRoom($0)) },
+            onOpenLiveRoomWithZoom: { coordinator.navigate(to: .liveRoom($0, zoom: $1)) },
             onImageTap: { [weak self] item in
                 guard let self, let page = self.page else { return }
                 self.preview.show(item, from: page)

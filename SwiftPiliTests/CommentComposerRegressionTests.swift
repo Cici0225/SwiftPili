@@ -1768,6 +1768,140 @@ struct CommentComposerRegressionTests {
         #expect(measuredHeight() == before)
     }
 
+    @Test func sameCommentIDWithLongerBodyInvalidatesMeasuredHeight() throws {
+        func makeComment(_ message: String) throws -> CommentResult.CommentItem {
+            try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
+            {"rpid":991,"oid":123,"mid":8888,"rcount":0,"like":0,"ctime":1700000000,
+            "member":{"mid":"8888","uname":"Author","avatar":""},"content":{"message":"\(message)"}}
+            """.utf8))
+        }
+        let short = try makeComment("short")
+        let long = try makeComment(String(
+            repeating: "这是一段变长的评论文本，用来验证同一 rpid 更新后不会复用旧高度。", count: 18
+        ))
+        let cell = UIKitCommentFeedCell(frame: CGRect(x: 0, y: 0, width: 288, height: 80))
+        cell.traitOverrides.horizontalSizeClass = .compact
+        cell.traitOverrides.preferredContentSizeCategory = .large
+        cell.updateTraitsIfNeeded()
+        #expect(!cell.automaticallyUpdatesContentConfiguration)
+        func measure(_ value: CommentResult.CommentItem) -> CGFloat {
+            cell.contentConfiguration = NativeCommentCellConfiguration(
+                row: CommentRowView(comment: value),
+                openURL: { _ in },
+                openProfile: { _ in },
+                initialWidth: 288
+            )
+            cell.setNeedsLayout()
+            cell.layoutIfNeeded()
+            let attributes = UICollectionViewLayoutAttributes(
+                forCellWith: IndexPath(item: 0, section: 0)
+            )
+            attributes.size = CGSize(width: 288, height: 80)
+            return cell.preferredLayoutAttributesFitting(attributes).size.height
+        }
+        let shortHeight = measure(short)
+        let longHeight = measure(long)
+        #expect(longHeight > shortHeight)
+        #expect(longHeight > 120)
+        #expect(measure(short) == shortHeight)
+        cell.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+        cell.updateTraitsIfNeeded()
+        #expect(measure(long) > longHeight)
+    }
+
+    @Test func editedReplyPreviewReconfiguresTheCellAndUsesTheNewDestination() throws {
+        func post(_ replyID: Int, _ body: String) throws -> CommentResult.CommentItem {
+            try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
+            {"rpid":992,"oid":123,"mid":8888,"rcount":1,"like":0,"ctime":1700000000,
+            "member":{"mid":"8888","uname":"Author","avatar":""},"content":{"message":"Parent"},
+            "replies":[{"rpid":\(replyID),"oid":123,"mid":9999,"rcount":0,"like":0,"ctime":1700000000,
+             "member":{"mid":"9999","uname":"Reply","avatar":""},"content":{"message":"\(body)"}}]}
+            """.utf8))
+        }
+        let first = try post(993, "One")
+        let edited = try post(993, String(repeating: "New content ", count: 20))
+        let replaced = try post(994, "Two")
+        #expect(UIKitCommentItemFingerprint(first) != UIKitCommentItemFingerprint(edited))
+        let cell = UIKitCommentFeedCell(frame: CGRect(x: 0, y: 0, width: 288, height: 200))
+        cell.traitOverrides.horizontalSizeClass = .compact
+        cell.traitOverrides.preferredContentSizeCategory = .large
+        cell.updateTraitsIfNeeded()
+        var targets: [Int] = []
+        func configure(_ comment: CommentResult.CommentItem, highlighted: Bool = false) -> CGFloat {
+            cell.contentConfiguration = NativeCommentCellConfiguration(
+                row: CommentRowView(comment: comment, bypassContentFilter: true,
+                                    onOpenReply: { _, id in targets.append(id) }),
+                openURL: { _ in }, openProfile: { _ in }, highlighted: highlighted, initialWidth: 288
+            )
+            let attrs = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+            attrs.size = cell.bounds.size
+            return cell.preferredLayoutAttributesFitting(attrs).size.height
+        }
+        let short = configure(first)
+        #expect(configure(edited) > short)
+        cell.prepareForReuse()
+        #expect(configure(replaced, highlighted: true) == short)
+        let highlight = try #require(findSubview(in: cell.contentView, ofType: UIView.self) {
+            $0.accessibilityIdentifier == "comment.highlight"
+        })
+        #expect(!highlight.isHidden)
+        let reply = try #require(findSubview(in: cell.contentView, ofType: UILabel.self) {
+            $0.text?.contains("Two") == true
+        })
+        let action = try #require(reply.accessibilityCustomActions?.first)
+        let open = try #require(action.actionHandler)
+        #expect(open(action))
+        #expect(targets == [994])
+    }
+
+    @Test func commentStateChangesDoNotRemountNativeContent() {
+        let cell = UIKitCommentFeedCell(frame: CGRect(x: 0, y: 0, width: 288, height: 100))
+        var mounts = 0
+        cell.contentConfiguration = NativeCommentChromeConfiguration {
+            mounts += 1
+            return UILabel()
+        }
+        let initial = mounts
+        cell.isHighlighted = true
+        cell.updateConfiguration(using: cell.configurationState)
+        cell.isHighlighted = false
+        cell.updateConfiguration(using: cell.configurationState)
+        #expect(initial == 1 && mounts == initial)
+    }
+
+    @Test func repeatedBindingKeepsNativeCommentRowAndReplacedBindingUpdatesCallbacks() throws {
+        let comment = try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
+        {"rpid":994,"oid":123,"mid":8888,"rcount":0,"like":1,"ctime":1700000000,
+        "member":{"mid":"8888","uname":"Author","avatar":""},"content":{"message":"Stable"}}
+        """.utf8))
+        let cell = UIKitCommentFeedCell(frame: CGRect(x: 0, y: 0, width: 288, height: 100))
+        func configuration(_ action: @escaping () -> Void) -> NativeCommentCellConfiguration {
+            NativeCommentCellConfiguration(
+                row: CommentRowView(comment: comment, onReply: { _ in action() }),
+                openURL: { _ in }, openProfile: { _ in }
+            )
+        }
+        var actions: [Int] = []
+        let binding = configuration { actions.append(1) }
+        cell.contentConfiguration = binding
+        let first = try #require(findSubview(in: cell.contentView, ofType: NativeCommentRow.self))
+        cell.contentConfiguration = binding
+        let second = try #require(findSubview(in: cell.contentView, ofType: NativeCommentRow.self))
+        #expect(first === second)
+        let reply = try #require(findSubview(in: second, ofType: UIControl.self) {
+            $0.accessibilityLabel == String(localized: "Reply")
+        })
+        reply.sendActions(for: .touchUpInside)
+        var updated = configuration { actions.append(2) }
+        cell.contentConfiguration = updated
+        reply.sendActions(for: .touchUpInside)
+        #expect(actions == [1, 2])
+        updated.topInset = 12
+        let before = second.fittedSize(for: 288).height
+        cell.contentConfiguration = updated
+        #expect(second.fittedSize(for: 288).height > before)
+    }
+
     private func alpha(at unitPoint: CGPoint, in image: UIImage) -> UInt8? {
         guard let cgImage = image.cgImage,
               let pixel = cgImage.cropping(to: CGRect(x: floor(unitPoint.x * CGFloat(cgImage.width)),

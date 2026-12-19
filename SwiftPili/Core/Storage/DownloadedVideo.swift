@@ -42,20 +42,40 @@ final class DownloadCatalog: NSObject {
         reload()
     }
 
+    @ObservationIgnored private var savingProgress = false
+
+    fileprivate static func saveProgress(in context: ModelContext, onlyProgress: Bool) throws {
+        // Only suppress the synchronous notification for this context's own
+        // observed row. Other windows and mixed saves still need a fresh query.
+        let catalog = objc_getAssociatedObject(context, &associationKey) as? DownloadCatalog
+        let previous = catalog?.savingProgress ?? false
+        catalog?.savingProgress = onlyProgress
+        defer { catalog?.savingProgress = previous }
+        try context.save()
+    }
+
     @objc nonisolated private func saved(_ notification: Notification) {
         guard let writer = notification.object as? ModelContext else { return }
         let source = writer.container
         guard ObjectIdentifier(source) == containerID else { return }
-        let keys: [ModelContext.NotificationKey] = [.insertedIdentifiers, .updatedIdentifiers, .deletedIdentifiers]
-        let ids = keys.flatMap { key -> [PersistentIdentifier] in
+        let extract: (ModelContext.NotificationKey) -> [PersistentIdentifier] = { key in
             let value = notification.userInfo?[key.rawValue]
             if let set = value as? Set<PersistentIdentifier> { return Array(set) }
             return value as? [PersistentIdentifier] ?? []
         }
+        let inserted = extract(.insertedIdentifiers)
+        let deleted = extract(.deletedIdentifiers)
+        let updated = extract(.updatedIdentifiers)
+        let ids = inserted + updated + deleted
         // A bulk delete may not supply individual identifiers.
         guard ids.isEmpty || ids.contains(where: { $0.entityName == String(describing: DownloadedVideo.self) }) else { return }
         if Thread.isMainThread {
-            MainActor.assumeIsolated { scheduleReload() }
+            let writerID = ObjectIdentifier(writer)
+            let onlyUpdate = inserted.isEmpty && deleted.isEmpty && updated.count == 1
+            MainActor.assumeIsolated {
+                if onlyUpdate, savingProgress, let context, ObjectIdentifier(context) == writerID { return }
+                scheduleReload()
+            }
         } else {
             Task { @MainActor [weak self] in self?.scheduleReload() }
         }
@@ -578,9 +598,14 @@ final class OfflineProgressStore {
             return false
         }
         guard row.resumePositionSeconds != position else { return true }
+        let onlyProgress = !context.hasChanges
         row.resumePositionSeconds = position
-        try? context.save()
-        return true
+        do {
+            try DownloadCatalog.saveProgress(in: context, onlyProgress: onlyProgress)
+            return true
+        } catch {
+            return false
+        }
     }
 
     func recordDimensions(width: Int, height: Int, aid: Int, cid: Int, downloadID: String? = nil) {

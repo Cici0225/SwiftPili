@@ -45,7 +45,11 @@ private struct ToastContent: UIViewRepresentable {
 private extension View {
     @ViewBuilder
     func toastCapsuleSurface(reduceTransparency: Bool) -> some View {
-        if !reduceTransparency, #available(iOS 26.0, *) {
+        if reduceTransparency {
+            background(Color(.secondarySystemBackground), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+        } else if #available(iOS 26.0, *) {
             glassEffect(.regular, in: Capsule())
         } else {
             background(.regularMaterial, in: Capsule())

@@ -1,8 +1,9 @@
 import UIKit
 
 @MainActor
-final class MyBangumiCell: UITableViewCell {
+final class MyBangumiCell: UITableViewCell, ZoomCoverCellProviding {
     static let reuseID = "MyBangumiCell"
+    var zoomCoverView: UIView { cover }
     private let cover = UIKitCoverBoxView()
     private let coverSize = CGSize(width: 78, height: 104)
     private let name = UILabel()
@@ -22,7 +23,7 @@ final class MyBangumiCell: UITableViewCell {
         isAccessibilityElement = false
         cover.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: false)
         cover.imageView.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.18)
-        name.font = .preferredFont(forTextStyle: .headline)
+        name.font = UIKitFeedFont.font(for: .rowTitle, weight: .semibold, traitCollection: traitCollection)
         name.numberOfLines = 2
         badge.font = UIKitFeedFont.systemFont(textStyle: .caption2, weight: .semibold, traitCollection: traitCollection)
         badge.textColor = .white
@@ -34,7 +35,7 @@ final class MyBangumiCell: UITableViewCell {
         heading.spacing = 6
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         badge.setContentHuggingPriority(.required, for: .horizontal)
-        episode.font = .preferredFont(forTextStyle: .caption1)
+        episode.font = UIKitFeedFont.font(for: .rowMeta, traitCollection: traitCollection)
         episode.textColor = .secondaryLabel
         play.preferredSymbolConfiguration = .init(textStyle: .caption2)
         play.setContentHuggingPriority(.required, for: .horizontal)

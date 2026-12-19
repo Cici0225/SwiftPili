@@ -234,6 +234,9 @@ final class DemandPacedPlayerBackend: PlayerBackend {
     func currentDisplayedFrameCaptureSource() -> DisplayedFrameCaptureSource? {
         session.currentDisplayedFrameCaptureSource()
     }
+    func currentAmbientPixelBufferSource() -> DisplayedFrameCaptureSource? {
+        session.currentAmbientPixelBufferSource()
+    }
     func currentAmbientSampleImage(targetSize: CGSize) -> UIImage? {
         session.currentAmbientSampleImage(targetSize: targetSize)
     }

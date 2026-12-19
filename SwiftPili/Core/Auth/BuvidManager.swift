@@ -4,6 +4,9 @@ import CryptoKit
 enum BuvidManager {
     private static let buvidKey = "buvid3"
     private static let buvid4Key = "buvid4"
+    private static let activatedBuvidKey = "buvid_activated_for_buvid3"
+    private static let activatedAtKey = "buvid_activated_at"
+    private static let activationTTL: TimeInterval = 7 * 24 * 60 * 60
     private static let cookieLifetime: TimeInterval = 365 * 24 * 60 * 60
 
     static func ensureBuvid() {
@@ -78,6 +81,13 @@ enum BuvidManager {
     }
 
     static func setCookie(name: String, value: String) {
+        let minValidExpiry = Date().addingTimeInterval(30 * 24 * 60 * 60)
+        if let existing = HTTPCookieStorage.shared.cookies?.first(where: {
+            $0.name == name && $0.domain == ".bilibili.com" && $0.path == "/"
+        }), existing.value == value,
+           (existing.expiresDate ?? .distantFuture) > minValidExpiry {
+            return
+        }
         let properties: [HTTPCookiePropertyKey: Any] = [
             .name: name,
             .value: value,
@@ -92,6 +102,12 @@ enum BuvidManager {
 
     static func activateBuvid() async {
         guard let buvid = getBuvid() else { return }
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: activatedBuvidKey) == buvid,
+           let lastAt = defaults.object(forKey: activatedAtKey) as? Date,
+           Date().timeIntervalSince(lastAt) < activationTTL {
+            return
+        }
 
         let randomBytes = (0..<32).map { _ in UInt8.random(in: 0...255) }
         let iendMarker: [UInt8] = [0, 0, 0, 0, 73, 69, 78, 68]
@@ -121,6 +137,8 @@ enum BuvidManager {
                     signType: .none
                 )
             )
+            defaults.set(buvid, forKey: activatedBuvidKey)
+            defaults.set(Date(), forKey: activatedAtKey)
             PlayerLog.log("[Buvid] Activated buvid: \(buvid)")
         } catch {
             PlayerLog.log("[Buvid] Activation failed (non-critical): \(error)")

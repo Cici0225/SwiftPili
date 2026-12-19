@@ -12,6 +12,17 @@ private extension AppSceneSession.DetailCover {
 }
 
 final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate {
+    // A page sheet can remain open indefinitely without a transition coordinator.
+    // Follow its actual removal without taking over its presentation delegate.
+    private final class DismissalProbe: UIView {
+        var onRemoval: (() -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { onRemoval?() }
+        }
+    }
+
     private var desired: DetailCoverStack?
     private var environment = AppServiceEnvironment()
     private var animated = false
@@ -22,18 +33,34 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
     private var moving = false
     private var scheduled = false
     private var retry: Task<Void, Never>?
+    private var retryAttempts = 0
+    private var dismissalProbe: DismissalProbe?
     var blocksRootInteraction: Bool { active != nil }
     var onPresentationStateChanged: (() -> Void)?
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil {
+            stopWaiting()
+            return
+        }
         schedule()
+    }
+
+    private func stopWaiting() {
+        retry?.cancel()
+        retry = nil
+        retryAttempts = 0
+        dismissalProbe?.onRemoval = nil
+        dismissalProbe?.removeFromSuperview()
+        dismissalProbe = nil
     }
 
     func update(_ stack: DetailCoverStack?, environment: AppServiceEnvironment, animated: Bool) {
         desired = stack
         self.environment = environment
         self.animated = animated
+        if stack == nil { stopWaiting() }
         schedule()
     }
 
@@ -75,24 +102,45 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
         guard let stack = desired, stack.cover.isCurrentPresentation,
               let root = window?.rootViewController, let route = stack.path.first?.route else { return }
         if let other = root.presentedViewController {
-            if other.transitionCoordinator?.animate(alongsideTransition: nil, completion: { _ in self.schedule() }) != true,
-               retry == nil {
-                // Every shell refresh reconciles again. Keep a single pending retry.
+            var top = other
+            while let next = top.presentedViewController { top = next }
+            if top.transitionCoordinator?.animate(alongsideTransition: nil, completion: { [weak self] _ in
+                self?.schedule()
+            }) == true { return }
+            if let surface = top.viewIfLoaded, surface.window != nil {
+                guard dismissalProbe?.superview !== surface else { return }
+                stopWaiting()
+                let probe = DismissalProbe(frame: .zero)
+                probe.isUserInteractionEnabled = false
+                probe.accessibilityElementsHidden = true
+                probe.onRemoval = { [weak self] in self?.schedule() }
+                dismissalProbe = probe
+                surface.addSubview(probe)
+            } else if retry == nil, UIApplication.shared.applicationState == .active {
+                // UIKit may have already removed the modal's view while its presenter
+                // still reports it. Back off only for that short handoff.
+                let attempt = retryAttempts
+                retryAttempts = min(attempt + 1, 4)
+                let delayMs = 100 << attempt
                 retry = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(200))
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    guard !Task.isCancelled else { return }
                     self?.retry = nil
                     self?.schedule()
                 }
             }
             return
         }
+        stopWaiting()
         let navigation = DetailCoverNavigationController()
         navigation.modalPresentationStyle = .fullScreen
         navigation.bind(stack, environment: environment, animated: false)
         guard navigation.topViewController != nil else { navigation.detach(); return }
         if !stack.motion.reducesGeometry, let tabs = shell(in: root),
            tabs.detailZoomSource(for: route) != nil {
-            navigation.preferredTransition = .zoom { [weak tabs] _ in tabs?.detailZoomSource(for: route) }
+            navigation.preferredTransition = PlayerZoomTransition.make(for: navigation) { [weak tabs] in
+                tabs?.detailZoomSource(for: route)
+            }
         }
         active = navigation
         identity = stack.identity
@@ -313,9 +361,11 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
         controller.navigationItem.largeTitleDisplayMode = .never
         if let title = NativeRouteChrome.title(for: route) { controller.title = title }
         if !motion.reducesGeometry, let id = route.zoomSourceID,
-           let source = entries.last?.controller as? DownloadsPageController,
-           source.nativeZoomSource(for: id) != nil {
-            controller.preferredTransition = .zoom { [weak source] _ in source?.nativeZoomSource(for: id) }
+           let source = entries.last?.controller,
+           source.resolveZoomTransitionSource(for: id) != nil {
+            controller.preferredTransition = PlayerZoomTransition.make(for: controller) { [weak source] in
+                source?.resolveZoomTransitionSource(for: id)
+            }
         }
     }
 
@@ -484,6 +534,7 @@ struct DetailCoverEdgePopHost {
         private var savedShadowOpacity: Float = 0
         private var savedShadowRadius: CGFloat = 0
         private var savedShadowOffset: CGSize = .zero
+        private var savedShadowPath: CGPath?
 
         override init() {
             super.init()
@@ -579,10 +630,12 @@ struct DetailCoverEdgePopHost {
             savedShadowOpacity = view.layer.shadowOpacity
             savedShadowRadius = view.layer.shadowRadius
             savedShadowOffset = view.layer.shadowOffset
+            savedShadowPath = view.layer.shadowPath
             view.layer.shadowColor = UIColor.black.cgColor
             view.layer.shadowOpacity = 0.22
             view.layer.shadowRadius = 18
             view.layer.shadowOffset = CGSize(width: -4, height: 0)
+            view.layer.shadowPath = UIBezierPath(rect: view.bounds).cgPath
         }
 
         private func finishHorizontalPop(
@@ -664,6 +717,8 @@ struct DetailCoverEdgePopHost {
             view.layer.shadowOpacity = savedShadowOpacity
             view.layer.shadowRadius = savedShadowRadius
             view.layer.shadowOffset = savedShadowOffset
+            view.layer.shadowPath = savedShadowPath
+            savedShadowPath = nil
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {

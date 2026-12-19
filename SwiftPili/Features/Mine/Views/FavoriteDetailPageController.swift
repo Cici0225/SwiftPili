@@ -292,7 +292,8 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
             UISelectionFeedbackGenerator().selectionChanged()
             model.toggleSelection(for: item)
         } else if let target = favoriteRouteTarget(item) {
-            coordinator.navigateToVideo(target)
+            let zoom = page.zoomSource(for: id)
+            coordinator.navigateToVideo(zoom.id.map(target.opening(from:)) ?? target)
         }
     }
 }

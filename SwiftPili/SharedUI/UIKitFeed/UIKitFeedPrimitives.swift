@@ -51,7 +51,7 @@ enum UIKitFeedFont {
         return scaledFont(
             textStyle: style.uiTextStyle,
             nominalSize: style.nominalPointSize,
-            weight: weight ?? style.uiFontWeight,
+            weight: weight ?? role.defaultWeight,
             monospacedDigit: monospacedDigit,
             traitCollection: traitCollection
         )
@@ -124,6 +124,8 @@ final class UIKitCoverBoxView: UIView {
     private var scrimLayer: CAGradientLayer?
     private var scrimStyle: ScrimStyle = .none
     private var showsHairlineBorder = true
+    private var hasConfiguredStyle = false
+    private var appliedCornerRadius: CGFloat = -1
     private var activeRequest: UIKitCoverPipeline.CoverRequest?
 
     override init(frame: CGRect) {
@@ -172,6 +174,14 @@ final class UIKitCoverBoxView: UIView {
         scrim: ScrimStyle,
         showsBorder: Bool
     ) {
+        if hasConfiguredStyle,
+           abs(appliedCornerRadius - cornerRadius) < 0.01,
+           scrimStyle == scrim,
+           showsHairlineBorder == showsBorder {
+            return
+        }
+        hasConfiguredStyle = true
+        appliedCornerRadius = cornerRadius
         layer.cornerRadius = cornerRadius
         scrimStyle = scrim
         showsHairlineBorder = showsBorder

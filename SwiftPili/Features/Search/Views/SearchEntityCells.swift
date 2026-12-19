@@ -428,7 +428,7 @@ final class SearchArticleCell: UICollectionViewCell {
         }
 
         titleLabel.text = model.title
-        titleLabel.font = UIKitFeedFont.font(for: .rowTitle, weight: .medium, traitCollection: traits)
+        titleLabel.font = UIKitFeedFont.font(for: .rowTitle, weight: .semibold, traitCollection: traits)
 
         let descText = model.desc.trimmingCharacters(in: .whitespacesAndNewlines)
         descLabel.isHidden = descText.isEmpty

@@ -501,6 +501,18 @@ extension UIKitCommentFeedViewController {
 final class UIKitCommentFeedCell: UICollectionViewCell {
     private static let sizingLog = Logger(subsystem: "com.swiftpili.app", category: "CommentFeedSizing")
 
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // Both native configurations ignore UICellConfigurationState. The feed supplies highlight
+        // changes explicitly and the mounted content observes its own traits and model updates.
+        automaticallyUpdatesContentConfiguration = false
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        automaticallyUpdatesContentConfiguration = false
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         let row = contentView as? NativeCommentRow

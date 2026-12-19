@@ -268,6 +268,61 @@ struct MessageCenterPageTests {
         #expect(mentions.category == .at && mentions.model === state.model)
     }
 
+    @Test func padConversationLayout() async throws {
+        let state = MessageCenterPage()
+        let coordinator = AppCoordinator(playbackHookProvider: { nil })
+        let host = MessageCenterController(page: state, coordinator: coordinator, supportsPadSplit: true, displayDivision: { _ in nil }) {
+            ChatViewModel(talkerId: $0)
+        }
+        host.traitOverrides.userInterfaceIdiom = .pad
+        host.traitOverrides.horizontalSizeClass = .regular
+        host.traitOverrides.verticalSizeClass = .regular
+        host.applyHostEnvironment(.init(isActive: false))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 834))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.layoutIfNeeded()
+        defer {
+            host.tearDown()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let sidebar = try #require(host.children.first as? MessageSidebarTableViewController)
+        state.select(.chat(talkerId: 42, name: "沿途放映室", face: nil), split: true, coordinator: coordinator)
+        for _ in 0..<100 where host.children.count == 1 { await Task.yield() }
+        let chat = try #require(host.children.last as? ChatPageController)
+        #expect(!sidebar.view.isHidden && coordinator.stack(for: coordinator.selectedTab).isEmpty)
+        let bar = chat.composer
+        bar.isAuthenticated = true
+        chat.view.subviews.compactMap { $0 as? UIContentUnavailableView }.first?.isHidden = true
+        let lines = ["看完了！海边那段是在哪拍的？", "在镰仓，江之电沿线。", "傍晚去的话，光线会柔和很多。", "那我周末也去看看，谢谢！", "记得带个长焦，能拍到电车和海。"]
+        let rows = lines.enumerated().map { index, text -> ChatViewModel.DisplayRow in
+            let message = SessionMsgsResult.ChatMessage(
+                senderUid: index % 3 == 0 ? 1 : 2, receiverId: 1, msgType: 1, content: "{\"content\":\"\(text)\"}",
+                msgSeqno: index + 1, timestamp: 1_700_000_000 + index * 140, msgKey: index + 1, msgStatus: 0
+            )
+            return .init(message: message, previousTimestamp: index == 0 ? nil : 1_700_000_000 + (index - 1) * 140)
+        }
+        chat.list.update(rows: rows, rowsRevision: 1, talkerID: 2, face: nil, myUID: 1, bubbleMaxWidth: 420,
+                    isRegularWidth: true, hasMore: false, isLoadingOlder: false, isReading: false, loadedOnce: true,
+                    historyFailure: nil, scrollTargetID: nil, animateScroll: false, onLoadOlder: {}, onRetryHistory: {},
+                    onOpenUser: { _ in }, onOpenURL: { _ in }, onPreviewImage: { _ in }, onRecall: { _ in })
+        for width: CGFloat in [1194, 834, 507] {
+            let height: CGFloat = width == 834 ? 1194 : 834
+            window.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            resize(host, width: width, height: height)
+            host.view.layoutIfNeeded()
+            #expect(sidebar.view.isHidden == (width == 507))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 0.7
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).pngData {
+                host.view.layer.render(in: $0.cgContext)
+            }
+            Attachment.record(image, named: "Chat-\(Int(width)).png")
+        }
+    }
+
     @Test func splitChatKeepsOneEditorAndOneDeliveryAcrossSizeChanges() async throws {
         let state = MessageCenterPage()
         let coordinator = AppCoordinator(playbackHookProvider: { nil })

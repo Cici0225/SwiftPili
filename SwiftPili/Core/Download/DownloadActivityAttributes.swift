@@ -93,13 +93,17 @@ struct DownloadActivityContentState: Codable, Hashable, Sendable {
         return String(trimmed.prefix(max(0, limit - 1))) + "…"
     }
 
-    private static func formatByteCount(_ bytes: Int64) -> String {
+    private nonisolated(unsafe) static let byteCountFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         formatter.allowedUnits = [.useKB, .useMB, .useGB]
         formatter.includesUnit = true
         formatter.isAdaptive = true
-        return formatter.string(fromByteCount: max(0, bytes))
+        return formatter
+    }()
+
+    private static func formatByteCount(_ bytes: Int64) -> String {
+        byteCountFormatter.string(fromByteCount: max(0, bytes))
     }
 }
 

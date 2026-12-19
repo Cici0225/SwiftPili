@@ -101,7 +101,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
         coverBox.setCover(request: request)
         durationBadge.configure(duration: item.duration ?? 0, traits: traits)
 
-        let titleFont = UIKitFeedFont.font(for: .shelfCardTitle, weight: .medium, traitCollection: traits)
+        let titleFont = UIKitFeedFont.font(for: .shelfCardTitle, weight: .semibold, traitCollection: traits)
         titleLabel.text = item.title
         titleLabel.font = titleFont
         titleSlotHeightConstraint?.constant = ceil(titleFont.lineHeight * 2)
@@ -109,7 +109,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
         let upper = item.upper?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         authorLabel.isHidden = upper.isEmpty
         authorLabel.text = upper
-        authorLabel.font = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
+        authorLabel.font = UIKitFeedFont.font(for: .libraryRowFooter, traitCollection: traits)
 
         let isPlayable = item.isPlayableVideo
         accessibilityTraits = isPlayable ? .button : [.button, .notEnabled]

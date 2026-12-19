@@ -61,6 +61,7 @@ final class NativeTabAccessoryDriver {
         revision &+= 1
         let token = revision
         withObservationTracking {
+            guard session.isSceneActive else { return }
             let suggestion = session.coordinator.clipboardSuggestion
             let selection = suggestion == nil ? DownloadCapsuleSelection(active: active()) : nil
             guard suggestion != nil || selection != nil else { removeContent(); return }

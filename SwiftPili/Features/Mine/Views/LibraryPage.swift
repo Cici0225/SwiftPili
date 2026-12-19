@@ -62,6 +62,7 @@ struct LibraryPage {
     var onNearEndAppear: (() -> Void)?
     let onRetry: () -> Void
     let onSelectItem: (MineRowID) -> Void
+    var onSelectItemWithZoom: ((MineRowID, RouteZoomSource) -> Void)? = nil
     let makeMenu: (MineRowID, UIView?, LibraryPageController) -> UIMenu?
     var onSwipeDelete: ((MineRowID) -> Void)?
 
@@ -78,7 +79,13 @@ struct LibraryPage {
             coverPresentation: CoverPresentationStore.shared.presentation,
             onNearEndAppear: onNearEndAppear,
             onFooterAction: onRetry,
-            onSelectItem: onSelectItem,
+            onSelectItem: { [weak controller] id in
+                if let onSelectItemWithZoom {
+                    onSelectItemWithZoom(id, controller?.zoomSource(for: id) ?? .none)
+                } else {
+                    onSelectItem(id)
+                }
+            },
             makeTrailingMenu: { [weak controller] id, source in
                 guard let controller else { return nil }
                 return makeMenu(id, source, controller)

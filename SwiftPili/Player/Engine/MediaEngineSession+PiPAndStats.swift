@@ -264,6 +264,13 @@ extension MediaEngineSession {
         return renderer.currentDisplayedFrameCaptureSource()
     }
 
+    func currentAmbientPixelBufferSource() -> DisplayedFrameCaptureSource? {
+        guard let renderer = videoRender as? SampleBufferVideoRenderer else {
+            return nil
+        }
+        return renderer.currentAmbientPixelBufferSource()
+    }
+
     func currentAmbientSampleImage(targetSize: CGSize) -> UIImage? {
         guard let renderer = videoRender as? SampleBufferVideoRenderer else {
             return nil

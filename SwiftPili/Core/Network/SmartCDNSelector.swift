@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Observation
 import QuartzCore
+import UIKit
 
 @MainActor
 final class CDNMeasurementActivity {
@@ -304,8 +305,17 @@ final class SmartCDNSelector {
     // MARK: - Ramp knowledge
 
     private var rampEWMA: [String: (kBps: Double, samples: Int)] = [:]
+    private var rampLastRecordedAt: [String: Date] = [:]
     private var sweepReachableHosts: Set<String> = []
     private var mediaVerifiedHosts: Set<String> = []
+
+    func hasFreshHealthyRamp(for host: String, maxAge: TimeInterval = 600) -> Bool {
+        guard let key = admittedHost(host, stage: "ramp-fresh"),
+              !isBlacklisted(key),
+              let entry = rampEWMA[key], entry.samples >= 1,
+              let recordedAt = rampLastRecordedAt[key] else { return false }
+        return Date().timeIntervalSince(recordedAt) <= maxAge
+    }
 
     func recordMediaReachable(host: String) {
         guard let key = admittedHost(host, stage: "media-reachability"),
@@ -354,6 +364,7 @@ final class SmartCDNSelector {
         let previous = rampEWMA[key].flatMap { $0.samples > 0 ? $0 : nil }
         let value = previous.map { $0.kBps * 0.65 + Double(kBps) * 0.35 } ?? Double(kBps)
         rampEWMA[key] = (value, (previous?.samples ?? 0) + 1)
+        rampLastRecordedAt[key] = Date()
         reRankForRamp()
         persistSeed()
     }
@@ -475,21 +486,38 @@ final class SmartCDNSelector {
     private var monitoringStarted = false
     private var pathSignature: String?
     private var retestDebounce: Task<Void, Never>?
+    private var pendingForegroundWarmUp = false
+    private var foregroundObserver: NSObjectProtocol?
 
     func launch() {
-        startPathMonitorIfNeeded()
         _ = Self.loadSeed()
         guard selectionEnabled else {
             PlayerLog.log("[SmartCDN] disabled — no launch pre-test")
             return
         }
+        startPathMonitorIfNeeded()
         applySeedHost()
-        Task { await warmUp(trigger: "app launch") }
+        if !ProcessInfo.processInfo.isLowPowerModeEnabled {
+            Task { await warmUp(trigger: "app launch") }
+        }
     }
 
     private func startPathMonitorIfNeeded() {
         guard !monitoringStarted else { return }
         monitoringStarted = true
+        if foregroundObserver == nil {
+            foregroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.pendingForegroundWarmUp, self.selectionEnabled else { return }
+                    self.pendingForegroundWarmUp = false
+                    await self.warmUp(trigger: "foreground after network change", force: true)
+                }
+            }
+        }
         pathMonitor.pathUpdateHandler = { [weak self] path in
             var active: [String] = []
             if path.usesInterfaceType(.wifi) { active.append("wifi") }
@@ -512,11 +540,21 @@ final class SmartCDNSelector {
         guard let previous, previous != signature else { return }
         PlayerLog.log("[SmartCDN] network path changed: \(previous) → \(signature) (satisfied=\(satisfied))")
         invalidateCache(reason: "network change", dropSeed: false)
+        rampLastRecordedAt = [:]
         guard selectionEnabled, satisfied else { return }
         retestDebounce?.cancel()
+        if UIApplication.shared.applicationState != .active {
+            pendingForegroundWarmUp = true
+            return
+        }
+        pendingForegroundWarmUp = false
         retestDebounce = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
+            guard UIApplication.shared.applicationState == .active else {
+                self?.pendingForegroundWarmUp = true
+                return
+            }
             await self?.warmUp(trigger: "network change", force: true)
         }
     }
@@ -573,6 +611,8 @@ final class SmartCDNSelector {
         }
         lastFullSweepAt = now
         refreshOperation = nil
+        startPathMonitorIfNeeded()
+        pendingForegroundWarmUp = false
         isTesting = true
         measurementActivity.publish(true)
         sweepReachableHosts = []
@@ -609,6 +649,7 @@ final class SmartCDNSelector {
                 ranked = []
                 best = nil
                 rampEWMA = [:]
+                rampLastRecordedAt = [:]
             }
         } else {
             PlayerLog.log("[SmartCDN] ⚠️ client network detection failed — ranking will be latency-only")
@@ -635,11 +676,21 @@ final class SmartCDNSelector {
             PlayerLog.log("[SmartCDN] \(skipped) node(s) currently blacklisted — not probed")
         }
 
+        let probePasses = (pathIsExpensive || ProcessInfo.processInfo.isLowPowerModeEnabled) ? 1 : 2
+        let maxConcurrency = 6
+        let candidateHosts: [(CDNService, String)] = candidates.compactMap { service in
+            guard let host = service.host.flatMap(CDNHostPolicy.canonicalHost) else { return nil }
+            return (service, host)
+        }
         let probes = await withTaskGroup(of: SweepProbe?.self, returning: [SweepProbe].self) { group in
-            for service in candidates {
-                guard let host = service.host.flatMap(CDNHostPolicy.canonicalHost) else { continue }
+            var results: [SweepProbe] = []
+            var nextIndex = 0
+            let initialBatch = min(maxConcurrency, candidateHosts.count)
+            for _ in 0..<initialBatch {
+                let (service, host) = candidateHosts[nextIndex]
+                nextIndex += 1
                 group.addTask {
-                    guard let probe = await Self.probeHost(host) else { return nil }
+                    guard let probe = await Self.probeHost(host, passes: probePasses) else { return nil }
                     return SweepProbe(
                         service: service,
                         host: host,
@@ -649,9 +700,22 @@ final class SmartCDNSelector {
                     )
                 }
             }
-            var results: [SweepProbe] = []
             for await probe in group {
                 if let probe { results.append(probe) }
+                if nextIndex < candidateHosts.count {
+                    let (service, host) = candidateHosts[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        guard let probe = await Self.probeHost(host, passes: probePasses) else { return nil }
+                        return SweepProbe(
+                            service: service,
+                            host: host,
+                            ip: probe.address,
+                            latencyMs: probe.latencyMs,
+                            systemDNSFake: probe.systemDNSFake
+                        )
+                    }
+                }
             }
             return results
         }
@@ -783,7 +847,7 @@ final class SmartCDNSelector {
 
     // MARK: - Detection helpers
 
-    private nonisolated static func probeHost(_ host: String) async -> HostProbe? {
+    private nonisolated static func probeHost(_ host: String, passes: Int = 2) async -> HostProbe? {
         let system = await resolveIP(host: host)
         let systemFake = system.map { !isPublicIP($0) } ?? false
         var ip = system
@@ -798,7 +862,7 @@ final class SmartCDNSelector {
             PlayerLog.log("[SmartCDN] \(host): DNS resolution failed (system AND DoH)")
             return nil
         }
-        guard let latencyMs = await probeLatencyMs(host: host) else {
+        guard let latencyMs = await probeLatencyMs(host: host, passes: passes) else {
             PlayerLog.log("[SmartCDN] \(host) (\(ip)): unreachable")
             return nil
         }
@@ -955,11 +1019,11 @@ final class SmartCDNSelector {
         return nil
     }
 
-    private nonisolated static func probeLatencyMs(host: String) async -> Int? {
+    private nonisolated static func probeLatencyMs(host: String, passes: Int = 2) async -> Int? {
         guard CDNHostPolicy.allowsHost(host) else { return nil }
         guard let url = URL(string: "https://\(host)/") else { return nil }
         var best: Int?
-        for _ in 1...2 {
+        for _ in 1...max(1, passes) {
             let config = URLSessionConfiguration.ephemeral
             config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
             config.urlCache = nil

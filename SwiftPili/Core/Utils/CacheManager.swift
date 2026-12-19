@@ -77,8 +77,14 @@ enum CacheManager {
         await SmartCDNSelector.shared.invalidateCache(reason: "manual Clear Cache")
     }
 
+    private nonisolated(unsafe) static let byteFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter
+    }()
+
     static func format(_ bytes: UInt) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+        byteFormatter.string(fromByteCount: Int64(clamping: bytes))
     }
 }
 
@@ -86,16 +92,13 @@ struct FastCoverCacheSerializer: CacheSerializer {
     static let shared = FastCoverCacheSerializer()
 
     func data(with image: KFCrossPlatformImage, original: Data?) -> Data? {
+        // Store the compact server-resized original CDN bytes directly (zero CPU JPEG/HEIC
+        // re-encoding during rapid 120Hz scrolling). Processed bitmaps stay in RAM cache
+        // and re-decode quickly from the cached original bytes on a cold launch.
         if let original, !original.isEmpty {
             return original
         }
-        if Self.hasAlpha(image) {
-            if let cgImage = image.cgImage, let heic = Self.heicData(for: cgImage, quality: 0.82) {
-                return heic
-            }
-            return image.pngData()
-        }
-        return image.jpegData(compressionQuality: 0.85)
+        return nil
     }
 
     func image(with data: Data, options: KingfisherParsedOptionsInfo) -> KFCrossPlatformImage? {

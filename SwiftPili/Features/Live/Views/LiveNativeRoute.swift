@@ -23,7 +23,6 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
     private var previousAspect: Int?
     private var hiddenStatus = false
     private var isImmersive = false
-    private let translation = SystemTranslationHostController()
 
     init(roomID: Int, position: PlayerRoutePosition?) {
         self.roomID = roomID
@@ -47,11 +46,6 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
         stage.view.frame = view.bounds
         view.addSubview(stage.view)
         stage.didMove(toParent: self)
-        // The stage tracks the keyboard through its own UIKit layout guides.
-        translation.view.frame = .zero
-        addChild(translation)
-        view.addSubview(translation.view)
-        translation.didMove(toParent: self)
     }
 
     override func viewDidLayoutSubviews() {
@@ -193,7 +187,6 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
                                 liveRoom: model, fullscreen: fullscreen, presentationActive: covered))
         } else { chrome.detach() }
         handoff.update(appeared && view.window != nil ? handoffTarget : nil, on: self)
-        translation.update(configuration: binding.playback, immersive: false, sceneID: env.appSceneID)
     }
 
     func tearDown() {
@@ -204,7 +197,6 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
         revision &+= 1
         handoff.detach()
         chrome.detach()
-        translation.clear()
         backdrop.detach()
         stage.dismantleRoom()
     }

@@ -317,6 +317,7 @@ class CommentFeedPageController: UIViewController {
             ])
             progress = badge
         }
+        progress?.effect = reduceTransparency ? nil : UIBlurEffect(style: .systemUltraThinMaterial)
         progress?.contentView.backgroundColor = reduceTransparency ? .secondarySystemBackground : .clear
     }
 

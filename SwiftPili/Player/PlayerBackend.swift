@@ -262,6 +262,7 @@ extension PlayerBackend {
 
     func currentDisplayedFrameForTransition() -> UIImage? { nil }
     func currentDisplayedFrameCaptureSource() -> DisplayedFrameCaptureSource? { nil }
+    func currentAmbientPixelBufferSource() -> DisplayedFrameCaptureSource? { nil }
     func currentAmbientSampleImage(targetSize: CGSize) -> UIImage? {
         _ = targetSize
         return nil

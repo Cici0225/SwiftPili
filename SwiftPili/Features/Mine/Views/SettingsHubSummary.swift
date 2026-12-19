@@ -69,9 +69,10 @@ struct SettingsHubSummary {
     }
 
     private var playbackSummary: String {
-        SettingsSummaryFormatter.join([
+        let playbackOrder = PlayerViewModel.existingShared?.playbackOrder ?? PlayerPlaybackPreferences.playbackOrder
+        return SettingsSummaryFormatter.join([
             "Wi-Fi \(Self.qualityLabel(for: PlayerPlaybackPreferences.wifiQuality))",
-            PlayerViewModel.shared.playbackOrder.label,
+            playbackOrder.label,
             PlayerPlaybackPreferences.loadingDisplayMode.label,
         ])
     }
@@ -91,7 +92,9 @@ struct SettingsHubSummary {
     private var avHapticsSummary: String {
         var parts: [String] = []
         if experiments.isAllowed(.equalizer) {
-            let eq = PlayerEqualizerDisplay.summary(for: PlayerViewModel.shared.equalizerConfiguration)
+            let config = PlayerViewModel.existingShared?.equalizerConfiguration
+                ?? PlayerEqualizerPreferences.equalizerConfiguration
+            let eq = PlayerEqualizerDisplay.summary(for: config)
             parts.append("\(String(localized: "Equalizer")) \(eq)")
         }
         if experiments.isAllowed(.videoEnhancement) {

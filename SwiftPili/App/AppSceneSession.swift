@@ -27,6 +27,8 @@ final class AppSceneSession {
     private var key = false
     private var attached = false
     private var needsInitialRefresh = true
+    private var lastScrollTick = 0
+    private var scrollTicks: [SidebarSelection: Int] = [:]
     private var observationID: UInt64 = 0
     private weak var activeProbe: AppSceneWindowView?
     private var hasResolvedShell = false
@@ -162,7 +164,26 @@ final class AppSceneSession {
         // A retiring TabView can write its previous selection after the window folds.
         if let current = detailPresentation.usesDetailCover, current != sidebar { return }
         if case .row = selection, !sidebar { return }
+        recordScrollRequest()
         coordinator.select(selection)
+        recordScrollRequest()
+    }
+
+    // UIKit can keep every previously visited tab alive. Remember the event on
+    // its originating stack so changing tabs never replays another tab's scroll.
+    func scrollTick(for selection: SidebarSelection) -> Int {
+        return scrollTicks[selection] ?? 0
+    }
+
+    func syncScrollTick() {
+        recordScrollRequest()
+    }
+
+    private func recordScrollRequest() {
+        let tick = coordinator.scrollToTopTick
+        guard tick != lastScrollTick else { return }
+        lastScrollTick = tick
+        scrollTicks[coordinator.shellSelection] = tick
     }
 
     @MainActor

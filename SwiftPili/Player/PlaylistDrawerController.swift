@@ -313,6 +313,8 @@ final class PlaylistDrawerCell: UITableViewCell {
     private let partRow = UIStackView()
     private let row = UIStackView()
     private var overlay = false
+    private var roundedHighlight = false
+    private var horizontalInset: CGFloat = 14
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -363,6 +365,7 @@ final class PlaylistDrawerCell: UITableViewCell {
         row.spacing = 10
         row.alignment = .center
         row.isLayoutMarginsRelativeArrangement = true
+        row.insetsLayoutMarginsFromSafeArea = false
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (cell: PlaylistDrawerCell, _) in
             cell.updateWrapping()
         }
@@ -401,14 +404,20 @@ final class PlaylistDrawerCell: UITableViewCell {
         waveform.removeAllSymbolEffects()
     }
 
-    func configure(queue: PlaybackQueueContext, index: Int, playing: Bool, overlay: Bool = false) {
+    func configure(queue: PlaybackQueueContext, index: Int, playing: Bool, overlay: Bool = false,
+                   horizontalInset: CGFloat? = nil, roundedHighlight: Bool = false) {
         self.overlay = overlay
+        self.roundedHighlight = roundedHighlight
+        let hInset = horizontalInset ?? (overlay ? 16 : 14)
+        self.horizontalInset = hInset
+        selectionStyle = (overlay || roundedHighlight) ? .none : .default
         updateWrapping()
-        row.directionalLayoutMargins = overlay
-            ? .init(top: 10, leading: 16, bottom: 10, trailing: 16)
-            : .init(top: 8, leading: 14, bottom: 8, trailing: 14)
+        row.directionalLayoutMargins = .init(
+            top: overlay ? 10 : 8, leading: hInset,
+            bottom: overlay ? 10 : 8, trailing: hInset
+        )
         row.setCustomSpacing(overlay ? 6 : 10, after: number)
-        waveform.tintColor = overlay ? .biliAccent : nil
+        waveform.tintColor = (overlay || roundedHighlight) ? .biliAccent : nil
         let item = queue.items[index]
         let active = index == queue.currentIndex
         number.text = "\(index + 1)"
@@ -447,7 +456,7 @@ final class PlaylistDrawerCell: UITableViewCell {
             name.text = item.title
             subtitle.text = item.artist
         }
-        name.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: active ? .semibold : .medium))
+        name.font = UIKitFeedFont.font(for: .libraryRowTitle, traitCollection: traitCollection)
         subtitle.isHidden = subtitle.text?.isEmpty != false
         partRow.isHidden = item.partBadge == nil
         badge.text = item.partBadge.map { "  \($0)  " }
@@ -464,18 +473,32 @@ final class PlaylistDrawerCell: UITableViewCell {
         updateColors(active: !waveform.isHidden)
     }
 
+    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+        super.setHighlighted(highlighted, animated: animated)
+        guard overlay || roundedHighlight else { return }
+        let apply = { self.row.alpha = highlighted ? 0.65 : 1 }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.14, animations: apply)
+        } else {
+            apply()
+        }
+    }
+
     private func updateColors(active: Bool) {
-        let accent: UIColor = overlay ? .biliAccent : tintColor
+        let useRounded = overlay || roundedHighlight
+        let accent: UIColor = useRounded ? .biliAccent : tintColor
         name.textColor = active ? accent : .label
         badge.textColor = active ? accent : .secondaryLabel
         badge.backgroundColor = active ? accent.withAlphaComponent(0.15) : .tertiarySystemFill
-        if overlay {
+        if useRounded {
             var background = UIBackgroundConfiguration.clear()
-            background.backgroundInsets = .init(top: 2, leading: 8, bottom: 2, trailing: 8)
+            let inset = max(8, horizontalInset - 8)
+            background.backgroundInsets = .init(top: 2, leading: inset, bottom: 2, trailing: inset)
             background.cornerRadius = 12
             background.backgroundColor = active ? accent.withAlphaComponent(0.14) : .clear
             backgroundConfiguration = background
         } else {
+            backgroundConfiguration = nil
             backgroundColor = active ? accent.withAlphaComponent(0.1) : .clear
         }
     }

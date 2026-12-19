@@ -393,6 +393,16 @@ extension ImagePreviewViewController: UICollectionViewDataSource, UICollectionVi
         return cell
     }
 
+    func collectionView(
+        _ collectionView: UICollectionView,
+        didEndDisplaying cell: UICollectionViewCell,
+        forItemAt indexPath: IndexPath
+    ) {
+        if let pageCell = cell as? ImagePreviewPageCell {
+            pageCell.imageView.stopAnimating()
+        }
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === pagerView, let count = item?.urls.count, count > 0,
               pagerView.bounds.width > 0 else { return }

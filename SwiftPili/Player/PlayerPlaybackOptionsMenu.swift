@@ -124,9 +124,11 @@ final class PlayerLandscapeStatusView: UIStackView {
             Self.monitorCount += 1
             NotificationCenter.default.addObserver(self, selector: #selector(refresh),
                 name: UIDevice.batteryLevelDidChangeNotification, object: nil)
-            timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            let scheduled = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }
             }
+            scheduled.tolerance = 5.0
+            timer = scheduled
             refresh()
         } else if window == nil, let timer {
             timer.invalidate()

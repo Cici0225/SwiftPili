@@ -203,7 +203,7 @@ final class UIKitUserRowCell: UICollectionViewCell {
         avatarView.tintColor = .tertiaryLabel
 
         titleLabel.text = model.title
-        titleLabel.font = UIKitFeedFont.font(for: .messageTitle, weight: .medium, traitCollection: traits)
+        titleLabel.font = UIKitFeedFont.font(for: .messageTitle, weight: .semibold, traitCollection: traits)
 
         let hasSubtitle = model.subtitle.map { !$0.isEmpty } ?? false
         subtitleLabel.isHidden = !hasSubtitle

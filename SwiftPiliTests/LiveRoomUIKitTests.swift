@@ -435,6 +435,46 @@ struct LiveRoomUIKitTests {
         chat.unbind()
     }
 
+    @Test("Covered chat suspends queued rows, reconnect UI and tips until every visibility gate opens")
+    func chatSuspendsUntilVisible() async throws {
+        let room = LiveRoomViewModel()
+        let mode = LiveChatMode.standard(isWide: false)
+        let panel = LiveRoomChatPanelController(mode: mode)
+        room.chatMessages = [ChatMessage(uname: "Viewer", text: "start")]
+        room.activeSuperChats = [event(9, start: .now)]
+        panel.bind(room, mode: mode) { _ in }
+        let table = try #require(panel.children.first as? LiveChatTableViewController)
+        panel.strip.pills[9]?.sendActions(for: .touchUpInside)
+        for index in 0..<4 {
+            room.chatMessages.append(ChatMessage(uname: "Viewer", text: "\(index)"))
+            await Task.yield()
+        }
+        panel.bind(room, mode: mode, active: false) { _ in }
+        let frozenCount = chatRows(table)
+        #expect(!panel.strip.clockEnabled)
+        room.connectionState = .reconnecting(attempt: 1)
+        room.activeSuperChats.append(event(10, start: .now))
+        room.chatMessages.append(ChatMessage(uname: "Viewer", text: "hidden"))
+        try await Task.sleep(for: LiveChatTableViewController.messageFlushInterval * 2)
+        #expect(chatRows(table) == frozenCount)
+        #expect(panel.reconnecting.isHidden && panel.strip.pills[10] == nil)
+
+        panel.sceneActive = false
+        panel.bind(room, mode: mode) { _ in }
+        #expect(chatRows(table) == frozenCount)
+        panel.hasSpace = false
+        panel.sceneActive = true
+        #expect(chatRows(table) == frozenCount)
+        panel.hasSpace = true
+        #expect(chatRows(table) == room.chatMessages.count)
+        #expect(panel.strip.clockEnabled && panel.strip.expandedID == 9)
+        #expect(!panel.reconnecting.isHidden && panel.strip.pills[10] != nil)
+        room.chatMessages.append(ChatMessage(uname: "Viewer", text: "returned"))
+        for _ in 0..<100 where chatRows(table) != room.chatMessages.count { await Task.yield() }
+        #expect(chatRows(table) == room.chatMessages.count)
+        panel.unbind()
+    }
+
     @Test("Rebinding or unbinding drops a pending chat flush from the previous source")
     func chatRebindDropsPendingFlush() async throws {
         let first = LiveRoomViewModel(), second = LiveRoomViewModel()

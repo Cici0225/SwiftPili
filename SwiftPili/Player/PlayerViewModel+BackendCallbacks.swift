@@ -295,13 +295,19 @@ extension PlayerViewModel {
             }
             self.noteBackgroundPlaybackProgress(currentTime)
             let now = CACurrentMediaTime()
-            self.updateDemandVideoLivenessContext()
+            let backgroundAudioOnly = UIApplication.shared.applicationState == .background
+                && !self.backend.isPiPActive
 
             let seeking = self.isSeekInFlight
             self.setMute(.seekTravel, seeking)
             if seeking, !self.isBuffering { self.isBuffering = true }
 
-            if now - self.lastDisplayUpdate >= 0.25 {
+            let displayCadence: CFTimeInterval = backgroundAudioOnly ? 1.0 : 0.25
+            let didRunDisplayTick = now - self.lastDisplayUpdate >= displayCadence
+            if didRunDisplayTick {
+                if !backgroundAudioOnly {
+                    self.updateDemandVideoLivenessContext()
+                }
                 let advanced = currentTime > self.mediaTime + 0.05
                 if advanced, let target = self.durableResumeTarget {
                     let forward = target >= self.durableResumeArmedFrom
@@ -319,7 +325,7 @@ extension PlayerViewModel {
                 self.noteStreamProgress(currentTime, at: now)
                 self.mediaTime = currentTime
                 if self.settledSeekDisplaySample != nil { self.settledSeekDisplaySample = nil }
-                self.duration = totalTime
+                if self.duration != totalTime { self.duration = totalTime }
                 if advanced, self.backend.isPlaying, !seeking {
                     if self.isBuffering {
                         self.isBuffering = false
@@ -340,34 +346,36 @@ extension PlayerViewModel {
                           !NearEndClockPolicy.isInNearEndWindow(media: currentTime, duration: totalTime) {
                     self.clearNearEndStall()
                 }
-                let replacementFrameIsProven = self.freezeFrameAwaitingFreshProof
-                    ? (self.backendKind != .demandPaced && self.stats.fps >= 1)
-                    : true
-                if self.freezeFrame != nil,
-                   replacementFrameIsProven,
-                   self.pendingSeekTarget == nil,
-                   !self.isBuffering {
-                    self.clearFreezeFrame()
+                if !backgroundAudioOnly {
+                    let replacementFrameIsProven = self.freezeFrameAwaitingFreshProof
+                        ? (self.backendKind != .demandPaced && self.stats.fps >= 1)
+                        : true
+                    if self.freezeFrame != nil,
+                       replacementFrameIsProven,
+                       self.pendingSeekTarget == nil,
+                       !self.isBuffering {
+                        self.clearFreezeFrame()
+                    }
+                    if self.pendingSeekTarget != nil, !seeking, !self.isBuffering {
+                        self.pendingSeekTarget = nil
+                    }
+                    if !seeking, self.pendingSeekTarget == nil, self.resumeAtTime == nil {
+                        self.ambientSelectionMediaTime = currentTime
+                    }
+                    self.refreshAmbientSelection()
+                    self.noteDanmakuMediaTick(currentTime)
+                    self.publishBufferedTime(
+                        self.backend.playableTime, display: { self.backend.bufferDisplaySample }, at: now
+                    )
+                    self.updateSubtitle(at: seeking ? (self.pendingSeekTarget ?? currentTime) : currentTime)
                 }
-                if self.pendingSeekTarget != nil, !seeking, !self.isBuffering {
-                    self.pendingSeekTarget = nil
-                }
-                if !seeking, self.pendingSeekTarget == nil, self.resumeAtTime == nil {
-                    self.ambientSelectionMediaTime = currentTime
-                }
-                self.refreshAmbientSelection()
-                self.noteDanmakuMediaTick(currentTime)
+                self.autoSkipIfNeeded(at: currentTime)
+                self.autoSkipSponsorIfNeeded(at: currentTime)
                 self.lastDisplayUpdate = now
             }
-            self.sampleAmbientLiveFrameIfNeeded(at: now)
             self.lastOnPlayAt = now
-            self.publishBufferedTime(
-                self.backend.playableTime, display: { self.backend.bufferDisplaySample }, at: now
-            )
-
-            self.updateSubtitle(at: seeking ? (self.pendingSeekTarget ?? currentTime) : currentTime)
-            self.autoSkipIfNeeded(at: currentTime)
-            self.autoSkipSponsorIfNeeded(at: currentTime)
+            guard !backgroundAudioOnly else { return }
+            self.sampleAmbientLiveFrameIfNeeded(at: now)
             // Faster cadence while the stats overlay is visible; enhancement telemetry is a cheap
             // window summary, so it refreshes at 4 Hz there.
             if now - (self.lastDropSample?.at ?? 0) >= (self.showStats ? 0.5 : 1.0) {

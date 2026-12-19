@@ -51,7 +51,8 @@ final class HomeHeroPlaceholderCell: UICollectionViewCell {
 }
 
 @MainActor
-final class HomeHeroFeedCell: UICollectionViewCell {
+final class HomeHeroFeedCell: UICollectionViewCell, ZoomCoverCellProviding {
+    var zoomCoverView: UIView { coverBox }
     var contextMenuPreviewView: UIView { coverBox }
     var contextMenuPreviewCornerRadius: CGFloat { AppRadius.panel }
 

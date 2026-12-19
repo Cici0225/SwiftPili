@@ -82,6 +82,11 @@ struct FullHistoryPage: LibraryPageSource {
                       let item = model.items.first(where: { $0.id == key }) else { return }
                 HistoryItemRouting.open(item, in: coordinator, account: model.account)
             },
+            onSelectItemWithZoom: { id, zoom in
+                guard case .string(let key) = id,
+                      let item = model.items.first(where: { $0.id == key }) else { return }
+                HistoryItemRouting.open(item, in: coordinator, account: model.account, zoom: zoom)
+            },
             makeMenu: { id, sourceView, _ in
                 guard !model.isMutating, case .string(let key) = id,
                       let item = model.items.first(where: { $0.id == key }) else { return nil }

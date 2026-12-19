@@ -145,7 +145,7 @@ struct DynamicsPageTests {
             """.utf8))
         }
         all.update(
-            snapshot: .init(items: items, fingerprints: items.map(DynamicsItemFingerprint.init), itemsRevision: 1,
+            snapshot: .init(items: items, itemsRevision: 1,
                             peopleHeader: nil, feedback: .none, showsPaginationSpinner: false, placeholderCount: 0),
             interactionStore: MomentInteractionStore(logTag: "DynamicsPageTests"),
             actions: .init(
@@ -439,17 +439,18 @@ struct DynamicsPageTests {
     private func update(
         _ feed: DynamicsFeedCollectionViewController, ids: [Int], revision: UInt64,
         header: DynamicsPeopleHeaderState? = nil, spinner: Bool = false,
-        payload: [DynamicFeedResult.DynamicItem]? = nil
+        payload: [DynamicFeedResult.DynamicItem]? = nil,
+        openVideo: @escaping (VideoRouteTarget) -> Void = { _ in }
     ) throws {
         let items = try payload ?? feedItems(ids)
         feed.update(
-            snapshot: .init(items: items, fingerprints: items.map(DynamicsItemFingerprint.init), itemsRevision: revision,
+            snapshot: .init(items: items, itemsRevision: revision,
                             peopleHeader: header, feedback: .none, showsPaginationSpinner: spinner,
                             placeholderCount: 0),
             interactionStore: MomentInteractionStore(logTag: "DynamicsPageTests"),
             actions: .init(
                 onRefresh: { false }, onNearEndAppear: {}, onOpenPost: { _ in }, onOpenProfile: { _ in },
-                onOpenVideo: { _ in }, onOpenArticle: { _ in }, onOpenLiveRoom: { _ in }, onImageTap: { _ in },
+                onOpenVideo: openVideo, onOpenArticle: { _ in }, onOpenLiveRoom: { _ in }, onImageTap: { _ in },
                 onRepost: { _ in }, onComment: { _ in }, onLike: { _ in },
                 peopleHeaderActions: .init(onSelectAll: {}, onSelect: { _ in }, onMore: {}, onLoadMore: {}, onRetry: {}),
                 onRetry: {}, onSignIn: {}
@@ -523,16 +524,96 @@ struct DynamicsPageTests {
         feed.tearDown()
     }
 
+    @Test func invisibleFeedDoesNotPreparePrefetchRequests() {
+        let feed = DynamicsFeedCollectionViewController()
+        var prepared = 0
+        func request() {
+            feed.prefetchCoordinator.prefetch(at: [IndexPath(item: 0, section: 0)]) { _ in
+                prepared += 1
+                return []
+            }
+        }
+        feed.applyHostEnvironment(.init(isActive: false))
+        request()
+        feed.applyHostEnvironment(.init(isActive: true, isTabSelected: false))
+        request()
+        #expect(prepared == 0)
+        feed.applyHostEnvironment(.init())
+        request()
+        #expect(prepared == 1)
+        feed.tearDown()
+    }
+
+    @Test func paginationPreservesFiltersAcrossDuplicatePagesAndDeletion() throws {
+        let model = DynamicsViewModel()
+        let page = try feedItems([100, 101, 101, 102])
+        model.replaceFeed(with: Array(page.prefix(2)))
+        let revision = model.itemsRevision
+        model.appendFeed(Array(page.prefix(3)))
+        #expect(model.itemsRevision == revision)
+        model.activeFollowGroupMIDs = [7]
+        #expect(model.items.isEmpty)
+        model.appendFeed(Array(page.suffix(2)))
+        #expect(model.items.isEmpty)
+        model.activeFollowGroupMIDs = [1]
+        #expect(model.items.compactMap(\.idStr) == ["100", "101", "102"])
+        model.removeDeletedMoment(id: "101")
+        model.appendFeed([page[2]])
+        #expect(model.items.compactMap(\.idStr) == ["100", "102", "101"])
+        model.replaceFeed(with: [page[2]])
+        #expect(model.items.compactMap(\.idStr) == ["101"])
+    }
+
+    @Test func originalAuthorBlockAppliesInsideAnAllowedRepost() throws {
+        let post = try JSONDecoder().decode(DynamicFeedResult.DynamicItem.self, from: Data("""
+        {"id_str":"44","modules":{"module_author":{"mid":1}},"orig":{"modules":{"module_author":{"mid":2}}}}
+        """.utf8))
+        #expect(DynamicsFeedFilter(local: .empty, blocked: [], allowed: [1]).includes(post))
+        #expect(!DynamicsFeedFilter(local: .empty, blocked: [2], allowed: [1]).includes(post))
+        #expect(!DynamicsFeedFilter(local: .empty, blocked: [], allowed: [2]).includes(post))
+    }
+
+    @Test func directPlayReturnsToTheSameCoverAfterAnAppend() throws {
+        let window = try waterfallWindow()
+        let feed = hostedFeed(in: window)
+        defer { feed.tearDown(); window.isHidden = true }
+        let video = try JSONDecoder().decode(DynamicFeedResult.DynamicItem.self, from: Data("""
+        {"id_str":"44","modules":{"module_author":{"mid":1},"module_dynamic":{"major":{"archive":{
+        "aid":"77","bvid":"BV1xx411c7mD","title":"Local sample","cover":"file:///missing.jpg"}}}}}
+        """.utf8))
+        var zoomID: UUID?
+        try update(feed, ids: [], revision: 1, payload: [video]) { zoomID = $0.zoomSourceID }
+        let cell = try #require(feed.collectionView.cellForItem(at: IndexPath(item: 0, section: 0))
+                                as? UIKitDynamicWaterfallCardCell)
+        func playButton(in view: UIView) -> UIButton? {
+            if let button = view as? UIButton, button.accessibilityLabel == String(localized: "Play Video") {
+                return button
+            }
+            return view.subviews.lazy.compactMap { playButton(in: $0) }.first
+        }
+        let button = try #require(playButton(in: cell))
+        try #require(!button.isHidden)
+        button.sendActions(for: .touchUpInside)
+        let token = try #require(zoomID)
+        #expect(feed.zoomTransitionSourceView(for: token) === cell.zoomCoverView)
+        try update(feed, ids: [], revision: 2, payload: [video, video] + feedItems([45]))
+        #expect(feed.collectionView.numberOfItems(inSection: 0) == 2)
+        #expect(feed.zoomTransitionSourceView(for: token) === cell.zoomCoverView)
+        try update(feed, ids: [45], revision: 3)
+        #expect(feed.zoomTransitionSourceView(for: token) == nil)
+    }
+
     @Test func feedPaginationAppendMatchesFullRebuild() throws {
         let window = try waterfallWindow()
         let feed = hostedFeed(in: window)
         let cv = feed.collectionView
         let layout = try #require(cv.collectionViewLayout as? DynamicsWaterfallCollectionLayout)
-        try update(feed, ids: Array(1...30), revision: 1, spinner: true)
+        let posts = try feedItems(Array(1...50))
+        try update(feed, ids: [], revision: 1, spinner: true, payload: Array(posts.prefix(30)))
         let section = 0
         let before = (0..<30).map { cv.layoutAttributesForItem(at: IndexPath(item: $0, section: section))?.frame }
 
-        try update(feed, ids: Array(1...50), revision: 2, spinner: false)
+        try update(feed, ids: [], revision: 2, spinner: false, payload: posts)
         #expect(layout.lastPrepareWasIncremental)
         let appended = (0..<50).map { cv.layoutAttributesForItem(at: IndexPath(item: $0, section: section))?.frame }
         let contentSize = cv.contentSize

@@ -5,6 +5,36 @@ import UIKit
 @MainActor
 @Suite("Offline player page")
 struct OfflinePlayerPageTests {
+    @Test(arguments: [false, true])
+    func metadataInLightWindow(split: Bool) throws {
+        let size = split ? CGSize(width: 1194, height: 834) : phone
+        let page = OfflinePlayerPageController()
+        let window = try mountOfflineTestPage(page, size: size)
+        defer { page.tearDown(); window.isHidden = true }
+        window.overrideUserInterfaceStyle = .light
+        page.view.backgroundColor = PlayerAmbientPolicy.groundColor
+        let stage = OfflinePlayerLayout(containerSize: size, isSplit: split, isPortraitContent: false,
+            isCondensed: false, videoAspectRatio: 16.0 / 9, topSafeArea: 48, immersiveSize: nil)
+        let data = OfflineMetadata(title: "从东京到镰仓，沿着海岸线坐一趟江之电", ownerName: "沿途放映室",
+            qualityLabel: "1080P", fileSizeBytes: 530_000_000, onOpenOriginal: {}, canExport: true,
+            onExport: {}, onSelectSleepTimer: { _ in }, onToggleDeleteAfterWatching: {})
+        page.update(.playback(stage, data), reduceTransparency: false)
+        page.view.layoutIfNeeded()
+        let child = try #require(page.children.first as? OfflineMetadataController)
+        child.view.layoutIfNeeded()
+        let panel = try #require(child.view.superview)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(bounds: panel.frame, format: format).pngData {
+            page.view.layer.render(in: $0.cgContext)
+        }
+        Attachment.record(image, named: "LightWindow-\(split).png")
+        #expect(child.traitCollection.userInterfaceStyle == .dark)
+        #expect(child.exportButton.traitCollection.userInterfaceStyle == .dark)
+        if split { #expect(child.tableView.adjustedContentInset.top == 0) }
+        #expect(panel.frame.minY >= stage.playerFrame.maxY || panel.frame.minX >= stage.playerFrame.maxX)
+    }
+
     @Test func splitAvoidsDisplayDivisionAndAsymmetricInsets() throws {
         let bounds = CGRect(x: 0, y: 0, width: 950, height: 669)
         let safe = UIEdgeInsets(top: 48, left: 12, bottom: 20, right: 42)
@@ -220,5 +250,38 @@ struct OfflinePlayerPageTests {
         #expect(taps == ["back", "home"])
         #expect(empty.isHidden && row.isHidden && page.children.count == 1 && page.children.first !== old)
         page.tearDown()
+    }
+
+    @Test("Offline playback route enforces dark cinematic styling and keeps unavailable chrome below safe area")
+    func darkStageAndUnavailableSafeArea() throws {
+        let coordinator = AppCoordinator(playbackHookProvider: { nil })
+        let route = Route.offlinePlayer("missing")
+        coordinator.navigate(to: route)
+        let session = OfflinePlayerSession(
+            pagingContext: .single("missing"),
+            routePosition: coordinator.playerRoutePosition(for: route),
+            coordinator: coordinator,
+            downloads: [],
+            regularWidth: false
+        )
+        let controller = OfflinePlayerSessionController(session: session)
+        let window = try mountOfflineTestPage(controller, size: phone)
+        window.overrideUserInterfaceStyle = .light
+        defer { controller.tearDown(); window.isHidden = true }
+        controller.view.layoutIfNeeded()
+        #expect(controller.overrideUserInterfaceStyle == .dark)
+        #expect(controller.traitCollection.userInterfaceStyle == .dark)
+        #expect(controller.page.overrideUserInterfaceStyle == .dark)
+
+        let page = OfflinePlayerPageController()
+        let pageWindow = try mountOfflineTestPage(page, size: phone)
+        defer { page.tearDown(); pageWindow.isHidden = true }
+        page.additionalSafeAreaInsets = UIEdgeInsets(top: 24, left: 0, bottom: 0, right: 0)
+        let actions = PlayerPageNavigationActions(onBack: {}, onHome: {}, onDownload: nil, onReport: nil)
+        page.update(.unavailable(.missing, actions), reduceTransparency: false)
+        page.view.layoutIfNeeded()
+        let row = try #require(page.view.subviews.compactMap { $0 as? PlayerChromeButtonRow }.first)
+        #expect(row.frame.minY == page.view.safeAreaInsets.top + PlayerPageNavigationButtons.topPadding)
+        #expect(page.view.safeAreaInsets.top >= 24)
     }
 }

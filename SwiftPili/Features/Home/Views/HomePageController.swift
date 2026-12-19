@@ -173,7 +173,6 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
             isPad: DeviceCapability.supportsSidebarNavigation, isRegularWidth: traitCollection.horizontalSizeClass == .regular
         ))
         host.isTabSelected = host.isTabSelected && input.selected
-        host.scrollToTopTick = input.scrollTick
         let changed = host.isTabSelected != environment.isTabSelected || host.isActive != environment.isActive
             || host.scrollToTopTick != environment.scrollToTopTick || host.bottomSafeAreaInset != environment.bottomSafeAreaInset
             || host.keyboardDismissMode != environment.keyboardDismissMode

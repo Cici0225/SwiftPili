@@ -783,6 +783,12 @@ enum DownloadsView {
         return nil
     }
 
+    private static let bangumiEpisodeRegexes: [NSRegularExpression] = [
+        #"第\s*(\d+(?:\.\d+)?)\s*[话集話]"#,
+        #"(?i)(?:EP|E)\s*(\d+(?:\.\d+)?)"#,
+        #"^(\d+(?:\.\d+)?)\b"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     private static func extractedBangumiEpisodeNumber(from title: String) -> Double? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -793,14 +799,9 @@ enum DownloadsView {
             suffix = trimmed[...]
         }
         let s = String(suffix)
-        let patterns = [
-            #"第\s*(\d+(?:\.\d+)?)\s*[话集話]"#,
-            #"(?i)(?:EP|E)\s*(\d+(?:\.\d+)?)"#,
-            #"^(\d+(?:\.\d+)?)\b"#,
-        ]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern),
-               let match = regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+        let fullRange = NSRange(s.startIndex..., in: s)
+        for regex in bangumiEpisodeRegexes {
+            if let match = regex.firstMatch(in: s, range: fullRange),
                match.numberOfRanges > 1,
                let numRange = Range(match.range(at: 1), in: s),
                let value = Double(s[numRange]) {
@@ -851,8 +852,14 @@ enum DownloadsView {
 
     // MARK: - Shared row metrics and formatting
 
+    private nonisolated(unsafe) static let fileByteFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter
+    }()
+
     static func byteString(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        fileByteFormatter.string(fromByteCount: bytes)
     }
 }
 

@@ -118,6 +118,8 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
     private var history: [HistoryResult.HistoryItem] = []
     private var historyAccount: BlocklistManager.AccountSource?
     private var load: Task<Void, Never>?
+    private var lastReloadAt: Date?
+    private static let automaticReloadTTL: TimeInterval = 60
     private var scrollTick: Int?
     private var retired = false
     private var configured = false
@@ -170,7 +172,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
             view.addSubview(table)
         }
         let control = UIRefreshControl()
-        control.addAction(UIAction { [weak self] _ in self?.reload() }, for: .valueChanged)
+        control.addAction(UIAction { [weak self] _ in self?.reload(force: true) }, for: .valueChanged)
         tableView.refreshControl = control
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: MinePageController, _) in page.render() }
         observe()
@@ -194,8 +196,9 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
         }
         if loginChanged {
             cancelLoad()
+            lastReloadAt = nil
             dismissPresentations()
-            if appeared { reload() }
+            if appeared { reload(force: true) }
         }
         if changed && isViewLoaded {
             render()
@@ -288,8 +291,13 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
         refreshControl?.endRefreshing()
     }
 
-    private func reload() {
+    private func reload(force: Bool = false) {
         guard signedIn, current, selected, navigationVisible else { refreshControl?.endRefreshing(); return }
+        if !force, let lastReloadAt, Date().timeIntervalSince(lastReloadAt) < Self.automaticReloadTTL {
+            refreshControl?.endRefreshing()
+            return
+        }
+        lastReloadAt = Date()
         load?.cancel()
         load = Task { [weak self, model] in
             guard !Task.isCancelled, self?.current == true else { return }
@@ -382,7 +390,8 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
               rows[section].first == .emptyHistory || rows[section].first == .history(0) else { return nil }
         let title = UILabel()
         title.text = String(localized: "Recent History")
-        title.font = .preferredFont(forTextStyle: .headline)
+        title.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
+        title.adjustsFontForContentSizeCategory = true
         title.numberOfLines = 0
         title.accessibilityTraits = .header
         let more = UIButton(type: .system, primaryAction: UIAction(title: String(localized: "See All")) { [weak self] action in
@@ -390,6 +399,8 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
             open(.history)
         })
         more.tintColor = .biliAccent
+        more.titleLabel?.font = UIKitFeedFont.font(for: .controlLabel, weight: .medium, traitCollection: traitCollection)
+        more.titleLabel?.adjustsFontForContentSizeCategory = true
         more.setContentHuggingPriority(.required, for: .horizontal)
         let stack = UIStackView(arrangedSubviews: [title, more])
         stack.alignment = .center

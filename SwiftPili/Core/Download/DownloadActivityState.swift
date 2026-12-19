@@ -280,9 +280,11 @@ final class DownloadActivityState {
             highWaterMarkProgress = max(highWaterMarkProgress, rawProgress)
         }
 
-        overallProgress = active.isEmpty && doneCount == totalCount ? 1.0 : highWaterMarkProgress
-        batchBytesTransferred = sumBytesTransferred
-        batchExpectedBytes = allHaveKnownExpected && sumExpectedBytes > 0 ? sumExpectedBytes : nil
+        let nextOverall = active.isEmpty && doneCount == totalCount ? 1.0 : highWaterMarkProgress
+        if overallProgress != nextOverall { overallProgress = nextOverall }
+        if batchBytesTransferred != sumBytesTransferred { batchBytesTransferred = sumBytesTransferred }
+        let nextExpected: Int64? = allHaveKnownExpected && sumExpectedBytes > 0 ? sumExpectedBytes : nil
+        if batchExpectedBytes != nextExpected { batchExpectedBytes = nextExpected }
 
         let aggregateSpeed = active.reduce(into: 0.0) { total, item in
             guard item.phase.isActivelyRunning,
@@ -291,7 +293,8 @@ final class DownloadActivityState {
                   speed > 0 else { return }
             total += speed
         }
-        totalSpeedBytesPerSecond = aggregateSpeed > 0 ? aggregateSpeed : nil
+        let nextSpeed: Double? = aggregateSpeed > 0 ? aggregateSpeed : nil
+        if totalSpeedBytesPerSecond != nextSpeed { totalSpeedBytesPerSecond = nextSpeed }
 
         let lead = active.first(where: { $0.phase.isActivelyRunning })
             ?? active.first(where: { $0.phase == .queued })
@@ -300,18 +303,23 @@ final class DownloadActivityState {
                 return false
             })
             ?? active.first
+        let nextLeadTitle: String
+        let nextLeadQuality: String
         if let lead {
-            leadTitle = lead.title
-            leadQualityLabel = lead.qualityLabel
+            nextLeadTitle = lead.title
+            nextLeadQuality = lead.qualityLabel
         } else if let lastCompletedItem {
-            leadTitle = lastCompletedItem.title
-            leadQualityLabel = lastCompletedItem.qualityLabel
+            nextLeadTitle = lastCompletedItem.title
+            nextLeadQuality = lastCompletedItem.qualityLabel
         } else {
-            leadTitle = ""
-            leadQualityLabel = ""
+            nextLeadTitle = ""
+            nextLeadQuality = ""
         }
+        if leadTitle != nextLeadTitle { leadTitle = nextLeadTitle }
+        if leadQualityLabel != nextLeadQuality { leadQualityLabel = nextLeadQuality }
 
-        batchStatus = resolvedBatchStatus(doneCount: doneCount)
+        let nextStatus = resolvedBatchStatus(doneCount: doneCount)
+        if batchStatus != nextStatus { batchStatus = nextStatus }
         onStateChange?(self)
     }
 

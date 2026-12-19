@@ -1,4 +1,5 @@
 import SwiftData
+import SwiftUI
 import UIKit
 
 @MainActor
@@ -144,14 +145,43 @@ enum NativeRouteChrome {
 /// presented by the scene's independent cover and must never be pushed here.
 @MainActor
 final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
+    private struct RootBindKey: Equatable {
+        let tab: AppTab
+        let selected: Bool
+        let isSceneActive: Bool
+        let bottomInset: CGFloat
+        let scrollTick: Int
+        let reducesMotion: Bool
+        let covers: CoverPresentation
+        let horizontalSizeClass: UserInterfaceSizeClass?
+        let colorScheme: ColorScheme
+        let dynamicTypeSize: DynamicTypeSize
+        let reduceTransparency: Bool
+    }
+
+    private struct EntryBindKey: Equatable {
+        let route: Route
+        let isSceneActive: Bool
+        let bottomInset: CGFloat
+        let scrollTick: Int
+        let reducesMotion: Bool
+        let covers: CoverPresentation
+        let horizontalSizeClass: UserInterfaceSizeClass?
+        let colorScheme: ColorScheme
+        let dynamicTypeSize: DynamicTypeSize
+        let reduceTransparency: Bool
+    }
+
     private struct Entry {
         let route: Route
         let destination: NativeRouteDestination
         let page: NativeRoutePage
+        var bindKey: EntryBindKey
     }
 
     private var entries: [Entry] = []
     private var tabRoot: ShellRootPage?
+    private var lastRootBindKey: RootBindKey?
     private var mineColumn: WideMineColumn?
     private var controllers: [UIViewController] {
         var result: [UIViewController] = []
@@ -182,10 +212,11 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
               request: AppSceneSession.ShellPathRequest, path: [Route], environment: AppServiceEnvironment,
               motion: AppMotionPreferences, bottom: CGFloat, downloads: DownloadsRouteState) {
         guard request.selection == .tab(tab) else { return }
+        session.syncScrollTick()
+        let selected = session.coordinator.shellSelection == request.selection
         let input = ShellRootInput(coordinator: session.coordinator, environment: environment, history: history,
                                    motion: motion, bottomInset: bottom, tab: tab,
-                                   selected: session.coordinator.shellSelection == request.selection,
-                                   scrollTick: session.coordinator.scrollToTopTick)
+                                   selected: selected, scrollTick: session.scrollTick(for: request.selection))
         sync(nav, session: session, root: input, request: request, routes: path,
              environment: environment, motion: motion, bottom: bottom, downloads: downloads)
     }
@@ -251,47 +282,83 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
                     page.controller.title = NSLocalizedString(root.tab.titleKey, comment: "")
                 }
             }
-            page.apply(root)
+            let rootKey = RootBindKey(
+                tab: root.tab, selected: root.selected,
+                isSceneActive: root.environment.isSceneActive,
+                bottomInset: root.bottomInset, scrollTick: root.scrollTick,
+                reducesMotion: root.motion.reducesGeometry, covers: CoverPresentationStore.shared.presentation,
+                horizontalSizeClass: root.environment.horizontalSizeClass,
+                colorScheme: root.environment.colorScheme,
+                dynamicTypeSize: root.environment.dynamicTypeSize,
+                reduceTransparency: root.environment.effectiveReduceTransparency
+            )
+            if newRoot || lastRootBindKey != rootKey {
+                lastRootBindKey = rootKey
+                page.apply(root)
+            }
         }
         let retired = Array(entries.dropFirst(common))
         entries.removeLast(retired.count)
+        let currentCovers = CoverPresentationStore.shared.presentation
         for (index, route) in routes.enumerated() {
             let destination = index < common ? entries[index].destination : additions[index - common]
+            // Reselecting a non-root path pops it. Only a sidebar's root
+            // search page could consume a native route scroll request.
+            let currentScrollTick: Int
+            if case .search = destination, tabRoot == nil, index == 0 {
+                currentScrollTick = session.scrollTick(for: request.selection)
+            } else {
+                currentScrollTick = 0
+            }
+            let entryKey = EntryBindKey(
+                route: route,
+                isSceneActive: environment.isSceneActive,
+                bottomInset: bottom,
+                scrollTick: currentScrollTick,
+                reducesMotion: motion.reducesGeometry,
+                covers: currentCovers,
+                horizontalSizeClass: environment.horizontalSizeClass,
+                colorScheme: environment.colorScheme,
+                dynamicTypeSize: environment.dynamicTypeSize,
+                reduceTransparency: environment.effectiveReduceTransparency
+            )
+            if index < common, entries[index].bindKey == entryKey {
+                continue
+            }
             var input = NativeRouteInput(destination: destination, coordinator: session.coordinator,
                                          environment: environment, motion: motion, bottomInset: bottom,
-                                         scrollTick: session.coordinator.scrollToTopTick,
-                                         covers: CoverPresentationStore.shared.presentation)
+                                         scrollTick: currentScrollTick,
+                                         covers: currentCovers)
             let page = index < common ? entries[index].page : input.makePage(after: entries.last?.page)
             let controller = page.controller
             let depth = index + (tabRoot == nil ? 0 : 1)
-            input.nativeDismiss = { [weak nav, weak controller, weak session] in
-                guard let nav, let session, let controller, nav.topViewController === controller,
+            input.nativeDismiss = { [weak self, weak nav, weak controller, weak session] in
+                // A retained page can regain the top position after a native pop.
+                // Use the driver's committed path, never a stale captured origin
+                // or a newer coordinator path that has not been bound to UIKit yet.
+                guard let self, let nav, let session, let controller, self.navigation === nav,
+                      self.session === session, let current = self.request, self.returning == nil,
+                      nav.topViewController === controller, self.entries.last?.page.controller === controller,
                       nav.viewIfLoaded?.window != nil, nav.presentedViewController == nil,
                       !nav.isBeingDismissed, !controller.isMovingFromParent,
-                      depth > 0, depth == request.origin.count, nav.transitionCoordinator == nil else { return }
-                _ = session.applyShellReturn(Array(request.origin.prefix(depth - 1)), request: request)
+                      depth > 0, current.origin.count == depth, nav.transitionCoordinator == nil else { return }
+                _ = session.applyShellReturn(Array(current.origin.prefix(depth - 1)), request: current)
             }
             if index >= common {
-                if case .offline = destination, !motion.reducesGeometry,
-                   let id = route.zoomSourceID,
-                   let source = entries.last?.page.controller as? DownloadsPageController,
-                   source.nativeZoomSource(for: id) != nil {
-                    controller.preferredTransition = .zoom { [weak source] _ in
-                        source?.nativeZoomSource(for: id)
+                if !motion.reducesGeometry, let id = route.zoomSourceID {
+                    let sourceHost: UIViewController? = entries.last?.page.controller ?? mineColumn ?? tabRoot?.controller
+                    if let sourceHost, sourceHost.resolveZoomTransitionSource(for: id) != nil {
+                        controller.preferredTransition = PlayerZoomTransition.make(for: controller) { [weak sourceHost] in
+                            sourceHost?.resolveZoomTransitionSource(for: id)
+                        }
                     }
                 }
-                if !motion.reducesGeometry,
-                   entries.isEmpty, let id = route.zoomSourceID,
-                   let mine = tabRoot?.controller as? MinePageController,
-                   mine.historyZoomSource(id: id) != nil {
-                    controller.preferredTransition = .zoom { [weak mine] _ in
-                        mine?.historyZoomSource(id: id)
-                    }
-                }
-                entries.append(Entry(route: route, destination: destination, page: page))
+                entries.append(Entry(route: route, destination: destination, page: page, bindKey: entryKey))
                 controller.navigationItem.largeTitleDisplayMode = .never
                 if let title = NativeRouteChrome.title(for: route) { controller.title = title }
                 if NativeRouteChrome.hidesBottomBar(for: route) { controller.hidesBottomBarWhenPushed = true }
+            } else {
+                entries[index].bindKey = entryKey
             }
             page.apply(input, initial: index >= common)
             if index >= common { controller.didFinishHostUpdate() }
@@ -519,8 +586,9 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
         guard let id = route.zoomSourceID, let sessions, sessions.owner === self,
               let stack = sessions.stacks.values.first(where: { $0.controller === selectedViewController })
         else { return nil }
-        if let downloads = stack.controller.topViewController as? DownloadsPageController {
-            return downloads.nativeZoomSource(for: id)
+        if let top = stack.controller.topViewController,
+           let view = top.resolveZoomTransitionSource(for: id) {
+            return view
         }
         return stack.driver.historySource(id: id)
     }

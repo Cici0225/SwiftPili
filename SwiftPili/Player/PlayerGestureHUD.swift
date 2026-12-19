@@ -159,6 +159,11 @@ final class PlayerStagePlaybackObserver {
 
 @MainActor
 struct PlayerStageHUD {
+    enum Gesture {
+        case swipe(PlayerGestureDisplay, base: TimeInterval)
+        case adjust(PlayerGestureDisplay)
+    }
+
     struct KeyboardScope: Equatable {
         let surface: PlayerSurfaceLease
         let load: Int
@@ -181,6 +186,7 @@ struct PlayerStageHUD {
     var playback: PlayerStagePlaybackObserver.Input? = nil
     var keyboardScope: KeyboardScope? = nil
     var keyboardDuration: (() -> TimeInterval?)? = nil
+    var gesture: Gesture? = nil
     let color = UIColor(AccentStore.shared.badgeFill)
 
 }
@@ -204,6 +210,8 @@ final class PlayerStageHUDView: UIView {
     private var suppliedCommand: PlayerCommandHUDView.Command?
     private var gestureAdjustment: Double?
     private var gestureIsVolume = false
+    private var gestureRevision: UInt64 = 0
+    private var gesture: PlayerStageHUD.Gesture?
     private var hudAnimation: Animation?
 
     override init(frame: CGRect) {
@@ -231,7 +239,6 @@ final class PlayerStageHUDView: UIView {
         }
         playbackObserver.bind(playback)
         suppliedCommand = input.command
-        gestureAdjustment = input.adjustment
         gestureIsVolume = input.isVolume
         hudAnimation = input.animation
         let moveTop = top != input.top
@@ -240,15 +247,16 @@ final class PlayerStageHUDView: UIView {
         muteTop = input.muteTop
         leading = input.leading
 
-        if let bubble = input.preview {
-            let view = mount(preview, PlayerSeekPreviewView(), animation: input.animation)
-            preview = view
-            view.configure(style: bubble.style, target: bubble.seekTime, duration: bubble.duration,
-                           title: bubble.title, image: bubble.image, aspect: bubble.aspect,
-                           fullscreen: bubble.fullscreen, speed: bubble.scrubSpeedMultiplier, accent: bubble.accent)
+        gestureRevision &+= 1
+        gesture = input.gesture
+        if gesture != nil {
+            // Read continuous values outside the enclosing route's observation scope.
+            Task { @MainActor [weak self, gestureRevision] in
+                self?.observeGesture(revision: gestureRevision)
+            }
         } else {
-            retire(preview, animation: input.animation)
-            preview = nil
+            gestureAdjustment = input.adjustment
+            displayPreview(input.preview)
         }
         displayCommand()
         if input.fastForward {
@@ -285,6 +293,40 @@ final class PlayerStageHUDView: UIView {
         if (moveTop || moveMute), window != nil, let animation = moveMute ? input.controlAnimation : input.animation {
             UIView.animate(animation) { self.layoutIfNeeded() }
         }
+    }
+
+    private func observeGesture(revision: UInt64) {
+        guard revision == gestureRevision, let gesture else { return }
+        let (bubble, value): (PlayerScrubPreviewBubble?, Double?) = withObservationTracking {
+            switch gesture {
+            case .swipe(let display, let base):
+                return (PlayerScrubPreviewBubble(player: .shared, seekTime: display.seekValue,
+                                                 style: .swipe(base: base)), nil)
+            case .adjust(let display):
+                return (nil, display.verticalAdjustValue)
+            }
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeGesture(revision: revision) }
+        }
+        displayPreview(bubble)
+        if gestureAdjustment != value {
+            gestureAdjustment = value
+            displayAdjustment()
+        }
+        setNeedsLayout()
+    }
+
+    private func displayPreview(_ bubble: PlayerScrubPreviewBubble?) {
+        guard let bubble else {
+            retire(preview, animation: hudAnimation)
+            preview = nil
+            return
+        }
+        let view = mount(preview, PlayerSeekPreviewView(), animation: hudAnimation)
+        preview = view
+        view.configure(style: bubble.style, target: bubble.seekTime, duration: bubble.duration,
+                       title: bubble.title, image: bubble.image, aspect: bubble.aspect,
+                       fullscreen: bubble.fullscreen, speed: bubble.scrubSpeedMultiplier, accent: bubble.accent)
     }
 
     private func displayCommand() {
@@ -377,6 +419,8 @@ final class PlayerStageHUDView: UIView {
     }
 
     func reset() {
+        gestureRevision &+= 1
+        gesture = nil
         playbackObserver.bind(nil)
         clearKeyboard()
         suppliedCommand = nil

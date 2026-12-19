@@ -1408,19 +1408,22 @@ struct PlayerStageInput {
         let showsMute = isOwner && surfaceLease != nil && !isPlaybackUnavailable && !isPlaybackEnded
             && !isActiveCastingForOwner && vm.muteAuthority.holds(.userMute)
         let showsPreview = swipeSeekActive && (!isPortraitImmersiveFullscreen || vm.portraitPureViewEnabled)
-        let preview = showsPreview ? PlayerScrubPreviewBubble(
-            player: vm, seekTime: gestureDisplay.seekValue, style: .swipe(base: session.swipeSeekBase)
-        ) : nil
-        let adjustment = verticalAdjustActive ? gestureDisplay.verticalAdjustValue : nil
+        let gesture: PlayerStageHUD.Gesture? = if showsPreview {
+            .swipe(gestureDisplay, base: session.swipeSeekBase)
+        } else if verticalAdjustActive {
+            .adjust(gestureDisplay)
+        } else {
+            nil
+        }
         let scope = surfaceLease.map {
             PlayerStageHUD.KeyboardScope(surface: $0, load: vm.loadGeneration, fullscreen: vm.isFullscreen)
         }
         let unmute: (() -> Void)? = showsMute ? { unmuteFromBadge() } : nil
         return PlayerStageHUD(
             top: noticeTopPadding, muteTop: muteBadgeTopPadding, leading: chromeInsets.horizontal + 12,
-            preview: preview, command: nil, fastForward: vm.isHoldFastForwarding,
+            command: nil, fastForward: vm.isHoldFastForwarding,
             banner: isOwner ? vm.activeNoticeBanner : nil,
-            adjustment: adjustment, isVolume: session.verticalAdjustIsVolume, onUnmute: unmute,
+            isVolume: session.verticalAdjustIsVolume, onUnmute: unmute,
             onNotice: { banner in
                 guard isOwner, vm.activeNoticeBanner?.id == banner.id else { return }
                 vm.triggerNoticeBannerAction()
@@ -1442,7 +1445,8 @@ struct PlayerStageInput {
                 guard let scope, isOwner, surfaceLease == scope.surface,
                       scope.load == vm.loadGeneration, scope.fullscreen == vm.isFullscreen else { return nil }
                 return vm.duration
-            }
+            },
+            gesture: gesture
         )
     }
 

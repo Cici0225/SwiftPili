@@ -3293,7 +3293,7 @@ final class UIKitVideoHeaderSkeletonCell: UICollectionViewCell {
 
         let hasOwner = !previewOwnerName.isEmpty
         ownerPreviewLabel.isHidden = !hasOwner
-        ownerPreviewLabel.font = UIKitFeedFont.font(for: .screenOwner, weight: .medium, traitCollection: traits)
+        ownerPreviewLabel.font = UIKitFeedFont.font(for: .screenOwner, weight: .semibold, traitCollection: traits)
         ownerPreviewLabel.text = previewOwnerName
         ownerBar.isHidden = hasOwner
         if window != nil {

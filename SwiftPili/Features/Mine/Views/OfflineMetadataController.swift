@@ -98,22 +98,34 @@ final class OfflineMetadataController: UITableViewController {
         tableView.rowHeight = UITableView.automaticDimension
         tableView.register(PlaylistDrawerCell.self, forCellReuseIdentifier: "offline")
         tableView.register(OfflineDiscoveryCell.self, forCellReuseIdentifier: OfflineDiscoveryCell.reuseID)
-        tableView.showsVerticalScrollIndicator = false
-        tableView.alwaysBounceVertical = false
+        tableView.showsVerticalScrollIndicator = true
+        tableView.alwaysBounceVertical = true
+        tableView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: AppSpacing.l, right: 0)
+        if #available(iOS 26.0, *) {
+            tableView.topEdgeEffect.isHidden = true
+        }
         tableView.tintColor = .biliAccent
 
         header.axis = .vertical
         header.spacing = 10
         header.isLayoutMarginsRelativeArrangement = true
+        header.insetsLayoutMarginsFromSafeArea = false
 
+        heading.textColor = .label
         heading.numberOfLines = 0
+        heading.lineBreakStrategy = .pushOut
+        heading.adjustsFontForContentSizeCategory = true
         heading.accessibilityTraits.insert(.header)
         metaLine.textColor = .secondaryLabel
         metaLine.numberOfLines = 0
+        metaLine.adjustsFontForContentSizeCategory = true
 
+        owner.textColor = .label
         owner.numberOfLines = 0
+        owner.adjustsFontForContentSizeCategory = true
         actionButtons.distribution = .fillEqually
         actionButtons.alignment = .center
+        actionButtons.spacing = AppSpacing.xs
 
         originalButton.accessibilityIdentifier = "offlinePlayer.openOriginal"
         originalButton.addAction(UIAction { [weak self] _ in self?.data?.onOpenOriginal?() }, for: .touchUpInside)
@@ -135,9 +147,11 @@ final class OfflineMetadataController: UITableViewController {
         }
 
         divider.backgroundColor = .separator
-        divider.heightAnchor.constraint(equalToConstant: 1.0 / max(1, traitCollection.displayScale)).isActive = true
+        divider.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth).isActive = true
 
+        queueTitle.textColor = .label
         queueTitle.numberOfLines = 0
+        queueTitle.adjustsFontForContentSizeCategory = true
         queueTitle.accessibilityTraits.insert(.header)
         queueName.textColor = .secondaryLabel
         queueName.font = .preferredFont(forTextStyle: .caption1)
@@ -207,6 +221,10 @@ final class OfflineMetadataController: UITableViewController {
         let oldDiscovery = data?.otherDownloads ?? []
         let playingChanged = data?.isPlaying != next.isPlaying
         let changedSplit = data?.isSplit != next.isSplit
+        if changedSplit {
+            // The split panel already accounts for the safe area.
+            tableView.contentInsetAdjustmentBehavior = next.isSplit ? .never : .automatic
+        }
         let changedHeader = data?.hasSameHeader(as: next) != true
         data = next
         if isEditing && (!editable || old?.kind != queue?.kind) {
@@ -237,7 +255,7 @@ final class OfflineMetadataController: UITableViewController {
         config.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: font]))
         config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small))
         config.imagePadding = AppSpacing.xs
-        config.contentInsets = .init(top: 10, leading: 0, bottom: 10, trailing: 0)
+        config.contentInsets = .init(top: 8, leading: 0, bottom: 8, trailing: 0)
         config.baseForegroundColor = accent ? .biliAccent : .secondaryLabel
         return config
     }
@@ -245,8 +263,11 @@ final class OfflineMetadataController: UITableViewController {
     private func renderHeader() {
         guard let data else { return }
         headerNeedsMeasure = true
+        let showQueue = showsQueueRows
+        let showDiscovery = showsDiscoveryRows
+        let showSection = showQueue || showDiscovery
         let inset = data.isSplit ? 20 : AppSpacing.l
-        header.directionalLayoutMargins = .init(top: inset, leading: inset, bottom: 0, trailing: inset)
+        header.directionalLayoutMargins = .init(top: inset, leading: inset, bottom: showSection ? AppSpacing.xs : inset, trailing: inset)
         heading.font = UIKitFeedFont.font(for: .editorialTitle, weight: .bold, traitCollection: traitCollection)
         heading.text = data.title
 
@@ -264,7 +285,7 @@ final class OfflineMetadataController: UITableViewController {
         ] where available {
             spoken.append(name)
             if let icon = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(font: metaLine.font)) {
-                line.append(NSAttributedString(string: "   "))
+                line.append(NSAttributedString(string: "  "))
                 line.append(NSAttributedString(attachment: NSTextAttachment(image: icon.withTintColor(.secondaryLabel, renderingMode: .alwaysOriginal))))
             }
         }
@@ -285,7 +306,6 @@ final class OfflineMetadataController: UITableViewController {
         exportButton.isEnabled = data.canExport
         if !exportButton.isHidden {
             action(exportButton, "square.and.arrow.up", String(localized: "Export"))
-            exportButton.alpha = data.canExport ? 1 : 0.4
         }
 
         sleepTimerButton.isHidden = data.onSelectSleepTimer == nil
@@ -321,16 +341,12 @@ final class OfflineMetadataController: UITableViewController {
         let hasAnyAction = ![originalButton, exportButton, sleepTimerButton, deleteAfterButton].allSatisfy(\.isHidden)
         actionButtons.isHidden = !hasAnyAction
 
-
-        let showQueue = showsQueueRows
-        let showDiscovery = showsDiscoveryRows
-        let showSection = showQueue || showDiscovery
         divider.isHidden = !showSection
         controls.isHidden = !showSection
         hint.isHidden = !isEditing
 
         if let queue, showQueue {
-            queueTitle.font = .preferredFont(forTextStyle: .headline)
+            queueTitle.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
             queueTitle.text = String(format: String(localized: "Playback Queue %d / %d"), queue.displayIndex, queue.totalCount)
             let name = queue.offlineQueueName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             queueName.text = name
@@ -358,7 +374,7 @@ final class OfflineMetadataController: UITableViewController {
             edit.configuration = sectionAction(action.title, symbol: action.symbol, accent: true)
             playAllButton.isHidden = true
         } else if showDiscovery {
-            queueTitle.font = .preferredFont(forTextStyle: .headline)
+            queueTitle.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
             queueTitle.text = String(localized: "More Offline Videos")
             queueName.isHidden = true
             orderMenuButton.isHidden = true
@@ -384,8 +400,10 @@ final class OfflineMetadataController: UITableViewController {
         if headerNeedsMeasure || header.frame.width != width {
             let available = width - header.layoutMargins.left - header.layoutMargins.right
             let actionsWidth = trailingControls.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width
+            let labelWidth = max(queueTitle.intrinsicContentSize.width,
+                                 queueName.isHidden ? 0 : queueName.intrinsicContentSize.width)
             let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-                || queueTitle.intrinsicContentSize.width + controls.spacing + actionsWidth > available
+                || labelWidth + controls.spacing + actionsWidth > available
             controls.axis = stacked ? .vertical : .horizontal
             controls.alignment = stacked ? .leading : .center
             headerNeedsMeasure = false
@@ -406,8 +424,12 @@ final class OfflineMetadataController: UITableViewController {
 
     private func refreshVisibleRows() {
         guard let queue, showsQueueRows else { return }
+        let inset: CGFloat = data?.isSplit == true ? 20 : AppSpacing.l
         for path in tableView.indexPathsForVisibleRows ?? [] where queue.items.indices.contains(path.row) {
-            (tableView.cellForRow(at: path) as? PlaylistDrawerCell)?.configure(queue: queue, index: path.row, playing: data?.isPlaying == true)
+            (tableView.cellForRow(at: path) as? PlaylistDrawerCell)?.configure(
+                queue: queue, index: path.row, playing: data?.isPlaying == true,
+                horizontalInset: inset, roundedHighlight: true
+            )
         }
     }
 
@@ -422,18 +444,20 @@ final class OfflineMetadataController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
+        let inset: CGFloat = data?.isSplit == true ? 20 : AppSpacing.l
         if let queue, showsQueueRows {
             let dequeued = tableView.dequeueReusableCell(withIdentifier: "offline", for: path)
             guard let cell = dequeued as? PlaylistDrawerCell else { return dequeued }
             if queue.items.indices.contains(path.row) {
-                cell.configure(queue: queue, index: path.row, playing: data?.isPlaying == true)
+                cell.configure(queue: queue, index: path.row, playing: data?.isPlaying == true,
+                               horizontalInset: inset, roundedHighlight: true)
             }
             return cell
         }
         let dequeued = tableView.dequeueReusableCell(withIdentifier: OfflineDiscoveryCell.reuseID, for: path)
         guard let cell = dequeued as? OfflineDiscoveryCell else { return dequeued }
         if let items = data?.otherDownloads, items.indices.contains(path.row) {
-            cell.configure(items[path.row], inset: data?.isSplit == true ? 20 : AppSpacing.l, width: tableView.bounds.width)
+            cell.configure(items[path.row], inset: inset, width: tableView.bounds.width)
         }
         return cell
     }
@@ -494,20 +518,29 @@ private final class OfflineDiscoveryCell: UITableViewCell {
     static let reuseID = "offline.discovery"
     private let body = UIView()
     private lazy var row = UIKitVideoRowLayout(in: body)
+    private var leadingConstraint: NSLayoutConstraint!
+    private var trailingConstraint: NSLayoutConstraint!
     private var item: OfflineDiscoveryItem?
     private var lastWidth: CGFloat = 0
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear
+        selectionStyle = .none
+        contentView.insetsLayoutMarginsFromSafeArea = false
+        contentView.preservesSuperviewLayoutMargins = false
         body.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(body)
-        let margins = contentView.layoutMarginsGuide
+        _ = row
+        leadingConstraint = body.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: AppSpacing.l)
+        trailingConstraint = body.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -AppSpacing.l)
+        let bottomConstraint = body.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -AppSpacing.s)
+        bottomConstraint.priority = .init(999)
         NSLayoutConstraint.activate([
-            body.topAnchor.constraint(equalTo: margins.topAnchor),
-            body.bottomAnchor.constraint(equalTo: margins.bottomAnchor),
-            body.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
-            body.trailingAnchor.constraint(equalTo: margins.trailingAnchor)
+            body.topAnchor.constraint(equalTo: contentView.topAnchor, constant: AppSpacing.s),
+            bottomConstraint,
+            leadingConstraint,
+            trailingConstraint
         ])
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]) {
             (cell: OfflineDiscoveryCell, _) in cell.render(width: cell.body.bounds.width)
@@ -518,14 +551,26 @@ private final class OfflineDiscoveryCell: UITableViewCell {
 
     func configure(_ item: OfflineDiscoveryItem, inset: CGFloat, width: CGFloat) {
         self.item = item
-        contentView.preservesSuperviewLayoutMargins = false
-        contentView.directionalLayoutMargins = .init(top: AppSpacing.s, leading: inset, bottom: AppSpacing.s, trailing: inset)
+        if leadingConstraint.constant != inset {
+            leadingConstraint.constant = inset
+            trailingConstraint.constant = -inset
+        }
         render(width: width - 2 * inset)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         if abs(lastWidth - body.bounds.width) > 0.5 { render(width: body.bounds.width) }
+    }
+
+    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+        super.setHighlighted(highlighted, animated: animated)
+        let apply = { self.body.alpha = highlighted ? 0.65 : 1 }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.14, animations: apply)
+        } else {
+            apply()
+        }
     }
 
     private func render(width: CGFloat) {

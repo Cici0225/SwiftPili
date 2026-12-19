@@ -380,7 +380,7 @@ struct Track11KeyboardAndLiveActivityTests {
         #expect(state.overallProgress >= progressBeforeCompletion)
     }
 
-    @Test("Live Activity payload stays compact and coalescing enforces 0.8s progress cadence")
+    @Test("Live Activity payload stays compact and coalescing enforces 3.0s progress cadence")
     func liveActivityPayloadAndCoalescingPolicy() throws {
         let longTitle = String(repeating: "A", count: 500)
         let initial = DownloadActivityContentState(
@@ -418,16 +418,16 @@ struct Track11KeyboardAndLiveActivityTests {
             nowUptime: 100.2
         )
         if case .deferBy(let delay) = deferredDecision {
-            #expect(abs(delay - 0.6) < 0.0001)
+            #expect(abs(delay - 2.8) < 0.0001)
         } else {
-            Issue.record("Expected .deferBy(~0.6), got \(deferredDecision)")
+            Issue.record("Expected .deferBy(~2.8), got \(deferredDecision)")
         }
 
         let readyDecision = DownloadLiveActivityUpdatePolicy.decision(
             previous: initial,
             next: nextProgress,
             lastPushUptime: 100.0,
-            nowUptime: 100.85
+            nowUptime: 103.05
         )
         #expect(readyDecision == .pushImmediately)
 

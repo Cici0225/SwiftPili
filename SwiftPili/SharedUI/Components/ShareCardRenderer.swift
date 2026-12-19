@@ -515,6 +515,8 @@ enum ShareCardRenderer {
         }
     }
 
+    nonisolated private static let sharedCIContext = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
+
     nonisolated private static func blurredCoverImage(from image: UIImage) -> UIImage? {
         guard let ciInput = CIImage(image: image) else { return nil }
         let maxDim: CGFloat = 240
@@ -525,8 +527,7 @@ enum ShareCardRenderer {
         blur.inputImage = clamped
         blur.radius = 22
         guard let output = blur.outputImage?.cropped(to: downsampled.extent) else { return nil }
-        let context = CIContext(options: [.useSoftwareRenderer: false])
-        guard let cg = context.createCGImage(output, from: downsampled.extent) else { return nil }
+        guard let cg = sharedCIContext.createCGImage(output, from: downsampled.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
 
@@ -725,8 +726,7 @@ enum ShareCardRenderer {
         guard let output = filter.outputImage, output.extent.width > 0 else { return nil }
         let scale = side / output.extent.width
         let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let context = CIContext()
-        guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let cg = sharedCIContext.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
 

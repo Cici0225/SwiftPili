@@ -193,6 +193,7 @@ struct ChatPageTests {
         let model = ChatViewModel(talkerId: 23, source: source)
         let page = ChatPageController(model: model, coordinator: AppCoordinator())
         page.applyHostEnvironment(.init())
+        page.loadViewIfNeeded()
         page.viewWillAppear(false)
         #expect(!model.isAuthenticated && !model.initialAttempted)
         #expect(page.feedback == .signedOut)

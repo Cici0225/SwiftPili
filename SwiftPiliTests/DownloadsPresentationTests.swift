@@ -172,6 +172,21 @@ struct DownloadsPresentationTests {
         try await waitForItems(["first", "second"], in: catalog)
     }
 
+    @Test func progressSaveAlsoPublishesPendingLibraryReorder() throws {
+        let container = try memoryContainer()
+        let context = container.mainContext
+        let first = catalogVideo("first", addedAt: 1)
+        context.insert(first)
+        context.insert(catalogVideo("second", addedAt: 2))
+        try context.save()
+        let catalog = DownloadCatalog.shared(for: context)
+        #expect(catalog.items.map(\.id) == ["second", "first"])
+        first.addedAt = Date(timeIntervalSince1970: 3)
+        #expect(OfflineProgressStore.record(position: 15, in: context, downloadID: "first"))
+        #expect(catalog.items.map(\.id) == ["first", "second"])
+        #expect(catalog.items.first?.resumePositionSeconds == 15)
+    }
+
     @Test func catalogTracksInsertAndDeleteFromIndependentContext() async throws {
         let container = try memoryContainer()
         let catalog = DownloadCatalog.shared(for: container.mainContext)

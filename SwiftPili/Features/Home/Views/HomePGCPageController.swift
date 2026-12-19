@@ -320,9 +320,9 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
             placeholderCount: placeholder ? 6 : 0,
             placeholderLabel: String(format: String(localized: "Loading %@"), catalogTitle),
             onLastAppear: { [weak self] in self?.paginate() },
-            onSelectBangumi: { [weak self] id in
+            onSelectBangumi: { [weak self] id, zoom in
                 guard let self, catalogActive, feedbackView.isHidden, id > 0 else { return }
-                navigate(.bangumiDetail(id, zoom: .none))
+                navigate(.bangumiDetail(id, zoom: zoom))
             }
         ))
         list.didFinishHostUpdate()

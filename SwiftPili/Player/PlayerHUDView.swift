@@ -239,6 +239,18 @@ final class PlayerSeekPreviewView: UIView {
     private lazy var finePill = PlayerHUDCapsule([fineIcon, fineText], spacing: 4)
     private var thumbnailSize = CGSize.zero
     private var spacing: CGFloat = 4
+    private struct Display: Equatable {
+        let style: Style
+        let position: Int
+        let duration: Int
+        let delta: Int
+        let title: String?
+        let speed: Double
+        let full: Bool
+        let thumbnailSize: CGSize?
+    }
+    private var display: Display?
+    private var measurements: [(view: UIView, size: CGSize)]?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -258,6 +270,13 @@ final class PlayerSeekPreviewView: UIView {
         finePill.insets = .init(top: 3, left: 8, bottom: 3, right: 8)
         largeTime.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for view in [shadow, timePill, chapterPill, finePill] { addSubview(view) }
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]) {
+            (view: PlayerSeekPreviewView, _) in
+            view.measurements = nil
+            view.invalidateIntrinsicContentSize()
+            view.setNeedsLayout()
+            view.superview?.setNeedsLayout()
+        }
     }
 
     @available(*, unavailable)
@@ -269,14 +288,21 @@ final class PlayerSeekPreviewView: UIView {
         let height: CGFloat = full ? 96 : 68
         let ratio = aspect.isFinite && aspect > 0 ? aspect : 16.0 / 9.0
         thumbnailSize = CGSize(width: min(max(height * ratio, height * 0.6), full ? 184 : 132), height: height)
-        thumbnail.image = image
+        if thumbnail.image !== image { thumbnail.image = image }
+        if fineIcon.tintColor != accent { fineIcon.tintColor = accent }
+        let delta: Int = if case .swipe(let base) = style { PlayerHUDTime.seconds(target - base) } else { 0 }
+        let next = Display(style: style, position: PlayerHUDTime.seconds(target),
+                           duration: PlayerHUDTime.seconds(duration), delta: delta, title: title,
+                           speed: speed, full: full, thumbnailSize: image == nil ? nil : thumbnailSize)
+        guard display != next else { return }
+        display = next
+        measurements = nil
         shadow.isHidden = image == nil
         spacing = style == .strip ? 4 : 6
         let position = PlayerHUDTime.position(target, duration)
         let swipe: Bool
-        if case let .swipe(base) = style {
+        if case .swipe = style {
             swipe = true
-            let delta = PlayerHUDTime.seconds(target - base)
             direction.preferredSymbolConfiguration = .init(font: largeTime.font)
             direction.image = UIImage(systemName: delta < 0 ? "backward.fill" : "forward.fill")
             offset.text = (delta < 0 ? "-" : "+") + FormatUtils.duration(abs(delta))
@@ -305,7 +331,6 @@ final class PlayerSeekPreviewView: UIView {
         chapterPill.isHidden = swipeChapter.text?.isEmpty != false
         chapterPill.maximumWidth = full ? 280 : 220
         fineText.text = swipe ? nil : PlayerFineScrubbingPolicy.localizedBadgeText(for: speed)
-        fineIcon.tintColor = accent
         finePill.isHidden = fineText.text == nil
         setNeedsLayout()
         invalidateIntrinsicContentSize()
@@ -321,8 +346,17 @@ final class PlayerSeekPreviewView: UIView {
     private func measure(width: CGFloat, layout: Bool) -> CGSize {
         guard width > 0 else { return .zero }
         var result = CGSize.zero
-        for view in [shadow, timePill, chapterPill, finePill] where !view.isHidden {
-            var size = view === shadow ? thumbnailSize : view.sizeThatFits(.init(width: width, height: .greatestFiniteMagnitude))
+        // The capsules measure their unconstrained stack and clamp only its width.
+        // Both the parent's fitting pass and our layout can reuse those measurements.
+        if measurements == nil {
+            let unlimited = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            measurements = [shadow, timePill, chapterPill, finePill].compactMap { view in
+                guard !view.isHidden else { return nil }
+                return (view, view === shadow ? thumbnailSize : view.sizeThatFits(unlimited))
+            }
+        }
+        for (view, measured) in measurements ?? [] {
+            var size = measured
             size.width = min(width, size.width)
             if result.height > 0 { result.height += spacing }
             if layout {

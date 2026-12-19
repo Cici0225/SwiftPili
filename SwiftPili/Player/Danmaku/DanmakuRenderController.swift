@@ -45,7 +45,16 @@ final class DanmakuRenderController: DanmakuTimelineSink {
         enabled: DanmakuRenderPreferences.smartMaskEnabled()
     )
     private var pool: [CALayer] = []
-    private var live: [Int64: LiveBullet] = [:]
+    private var live: [Int64: LiveBullet] = [:] {
+        didSet {
+            let hasLive = !live.isEmpty
+            if hasLive != lastReportedHasLiveBullets {
+                lastReportedHasLiveBullets = hasLive
+                mask.setHasLiveBullets(hasLive)
+            }
+        }
+    }
+    private var lastReportedHasLiveBullets = false
     private var earliestLiveEnd: TimeInterval = .infinity
     private struct PendingBullet {
         let ticket: UInt64
@@ -787,6 +796,15 @@ extension DanmakuRenderController {
         return progress - width / speed
     }
 
+    private static var scrollPreferredFrameRateRange: CAFrameRateRange {
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
+        }
+        return CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+    }
+
+    private static let staticPreferredFrameRateRange = CAFrameRateRange(minimum: 1, maximum: 10, preferred: 1)
+
     private func attachMotion(
         _ layer: CALayer,
         kind: DanmakuRenderKind,
@@ -804,9 +822,11 @@ extension DanmakuRenderController {
             let to = kind == .reverse ? startX : endX
             animation.fromValue = CGPoint(x: from, y: y)
             animation.toValue = CGPoint(x: to, y: y)
+            animation.preferredFrameRateRange = Self.scrollPreferredFrameRateRange
         case .top, .bottom:
             animation.fromValue = layer.position
             animation.toValue = layer.position
+            animation.preferredFrameRateRange = Self.staticPreferredFrameRateRange
         case .advanced, .unsupported:
             return
         }
@@ -1090,6 +1110,9 @@ private enum DanmakuAdvancedMotion {
         animation.isRemovedOnCompletion = false
         animation.fillMode = .forwards
         animation.timingFunction = linearTiming
+        animation.preferredFrameRateRange = ProcessInfo.processInfo.isLowPowerModeEnabled
+            ? CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
+            : CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         return animation
     }
 }

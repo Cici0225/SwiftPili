@@ -2,7 +2,16 @@ import UIKit
 
 @MainActor
 final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewController,
-    UICollectionViewDataSourcePrefetching {
+    UICollectionViewDataSourcePrefetching, ZoomTransitionSourceProviding {
+    private let zoomRegistry = ZoomSourceRegistry<UserSpaceCellKey>()
+
+    func zoomTransitionSourceView(for token: UUID) -> UIView? {
+        zoomRegistry.resolve(token: token) { [weak self] cellKey in
+            guard let self, let indexPath = dataSource?.indexPath(for: cellKey),
+                  let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+            return (cell as? ZoomCoverCellProviding)?.zoomCoverView ?? cell.contentView
+        }
+    }
     private struct PaginationKey: Hashable {
         let tab: UserSpaceTab
         let subMode, count: Int
@@ -261,11 +270,17 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
         switch key {
         case .video(let itemID):
             switch videoEntries[itemID]?.1 {
-            case .video(let target): if let target { actions.onSelectVideo(target) }
+            case .video(let target):
+                if let target {
+                    let zoomID = zoomRegistry.register(key: key)
+                    actions.onSelectVideo(target.opening(from: zoomID))
+                }
             case .article(let articleID): actions.onNavigate(.articleReader(articleID))
             case nil: break
             }
-        case .bangumi(let seasonID): actions.onNavigate(.bangumiDetail(seasonID, zoom: .none))
+        case .bangumi(let seasonID):
+            let zoomID = zoomRegistry.register(key: key)
+            actions.onNavigate(.bangumiDetail(seasonID, zoom: RouteZoomSource(id: zoomID)))
         default: break
         }
     }
@@ -1542,7 +1557,8 @@ private final class SpaceShelfHeaderCell: SpaceStackCell {
         }
         let title = UILabel()
         title.text = NSLocalizedString(tab.rawValue, comment: "")
-        title.font = UIKitFeedFont.systemFont(textStyle: .title3, weight: .bold, traitCollection: traitCollection)
+        title.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
+        title.adjustsFontForContentSizeCategory = true
         title.numberOfLines = 0
         let chevron = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote)))
         let number = UILabel()

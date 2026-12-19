@@ -33,8 +33,7 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
     private let supportsPadSplit: Bool
     private let displayDivision: @MainActor (UIView) -> CGRect?
     private let sidebar: MessageSidebarTableViewController
-    private let separator = UIView()
-    private lazy var separatorWidth = separator.widthAnchor.constraint(equalToConstant: AppStroke.hairlineWidth)
+    private let columns = UIStackView()
     private let right = UIStackView()
     private let lifetime = ContentLinkLifetime()
     private var detail: (any UIKitCollectionControllable)?
@@ -53,7 +52,6 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
     private(set) var linkContext: ContentLinkContext?
     private var animateScroll = false
     private var reduceTransparency = false
-    private var avatar: UIKitMessageAvatarView?
     private lazy var sidebarWidth = sidebar.view.widthAnchor.constraint(equalToConstant: 340)
 
     init(page: MessageCenterPage = MessageCenterPage(), coordinator: AppCoordinator,
@@ -114,19 +112,16 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
         view.backgroundColor = .systemBackground
         right.axis = .vertical
         right.isHidden = true
-        separator.isHidden = true
-        separator.backgroundColor = AppDivider.standard.color
         addChild(sidebar)
-        let stack = UIStackView(arrangedSubviews: [sidebar.view, separator, right])
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        let line = separatorWidth
-        line.priority = UILayoutPriority(999)
+        columns.addArrangedSubview(sidebar.view)
+        columns.addArrangedSubview(right)
+        columns.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(columns)
         sidebarWidth.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
-            line, stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            columns.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), columns.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            columns.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            columns.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
         ])
         sidebar.didMove(toParent: self)
         registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self,
@@ -165,16 +160,15 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
             let panes = DetailSplitPolicy.panes(in: view.safeAreaLayoutGuide.layoutFrame, division: division, rtl: rtl)
             let width = panes?.primary.width
                 ?? MessageCenterPage.sidebarWidth(for: view.safeAreaLayoutGuide.layoutFrame.width)
-            let gap = panes == nil ? AppDivider.thickness(traitCollection) : max(AppStroke.hairlineWidth, division?.width ?? 0)
-            if separatorWidth.constant != gap { separatorWidth.constant = gap }
-            separator.backgroundColor = panes == nil ? AppDivider.standard.color : .clear
+            // Both columns already inset their content. Only a physical fold needs a gap.
+            let gap = panes == nil ? 0 : (division?.width ?? 0)
+            if columns.spacing != gap { columns.spacing = gap }
             if sidebarWidth.constant != width { sidebarWidth.constant = width }
         }
         guard split != wide else { return }
         split = wide
         sidebar.setSplit(wide)
         sidebarWidth.isActive = wide
-        separator.isHidden = !wide
         updateDetail()
     }
 
@@ -231,13 +225,9 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
             }, for: .touchUpInside)
             backToList = notifications.backButton
             next = notifications
-        case let .chat(id, name, face):
+        case let .chat(id, name, _):
             if pushedRoute == nil {
-                right.addArrangedSubview(chatHeader(id: id, name: name, face: face))
-                let divider = UIView()
-                divider.backgroundColor = AppDivider.standard.color
-                AppDivider.constraint(for: divider).isActive = true
-                right.addArrangedSubview(divider)
+                right.addArrangedSubview(chatHeader(id: id, name: name))
             }
             next = ChatPageController(model: makeChat(id), coordinator: coordinator)
         case nil:
@@ -282,38 +272,19 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
         }
     }
 
-    private func chatHeader(id: Int, name: String, face: String?) -> UIView {
-        let button = UIControl()
-        button.isAccessibilityElement = true
-        button.accessibilityTraits = .button
+    private func chatHeader(id: Int, name: String) -> UIView {
+        let button = UIButton(type: .system)
+        button.setTitle(name, for: .normal)
+        button.setTitleColor(.label, for: .normal)
+        button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.titleLabel?.lineBreakMode = .byTruncatingTail
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         button.accessibilityLabel = String(format: String(localized: "Open %@'s profile"), name)
         button.addAction(UIAction { [weak self] _ in
             guard let self, !closed, page.selection?.talkerId == id else { return }
             coordinator.navigate(to: .userSpace(id))
         }, for: .touchUpInside)
-        let icon = UIKitMessageAvatarView(size: 32)
-        icon.configure(urlString: face, onTap: nil)
-        avatar = icon
-        let label = UILabel()
-        label.text = name
-        label.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
-        label.adjustsFontForContentSizeCategory = true
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let chevron = UIImageView(image: UIImage(systemName: "chevron.forward"))
-        chevron.preferredSymbolConfiguration = .init(textStyle: .caption1)
-        chevron.tintColor = .tertiaryLabel
-        let row = UIStackView(arrangedSubviews: [icon, label, chevron])
-        row.spacing = 10
-        row.alignment = .center
-        row.isUserInteractionEnabled = false
-        row.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(row)
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: AppSpacing.xl),
-            row.trailingAnchor.constraint(lessThanOrEqualTo: button.trailingAnchor, constant: -AppSpacing.xl),
-            row.topAnchor.constraint(equalTo: button.topAnchor, constant: 10),
-            row.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -10),
-        ])
         let back = UIButton(type: .system)
         back.setImage(NavigationButtonStyle.backImage, for: .normal)
         back.accessibilityLabel = String(localized: "Messages")
@@ -322,10 +293,23 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
             guard let self, !closed, !split, page.selection?.talkerId == id else { return }
             page.clearSelection()
         }, for: .touchUpInside)
-        let header = UIStackView(arrangedSubviews: [back, button])
-        let target = back.widthAnchor.constraint(equalToConstant: 44)
-        target.priority = .defaultHigh
-        target.isActive = true
+        let header = UIView()
+        for item in [back, button] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            header.addSubview(item)
+        }
+        NSLayoutConstraint.activate([
+            back.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            back.widthAnchor.constraint(equalToConstant: 44),
+            back.topAnchor.constraint(equalTo: header.topAnchor),
+            back.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+            button.centerXAnchor.constraint(equalTo: header.centerXAnchor),
+            button.leadingAnchor.constraint(greaterThanOrEqualTo: back.trailingAnchor),
+            button.topAnchor.constraint(equalTo: header.topAnchor),
+            button.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+        ])
         backToList = back
         return header
     }
@@ -347,8 +331,6 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
     private func clearDetail() {
         lifetime.invalidate()
         coordinator.contentLinks.cancel(lifetimeID: lifetime.id)
-        avatar?.cancelLoad()
-        avatar = nil
         backToList = nil
         detail?.willMove(toParent: nil)
         detail?.tearDown()

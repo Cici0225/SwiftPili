@@ -886,6 +886,18 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
         )
     }
 
+    func currentAmbientPixelBufferSource() -> DisplayedFrameCaptureSource? {
+        let renderer = displayView.sampleBufferLayer.sampleBufferRenderer
+        let liveBuffer = displayRate > 0 ? latestAmbientPixelBuffer : nil
+        guard let pixelBuffer = frontmostNonWarmPresentationPixelBuffer()
+            ?? liveBuffer
+            ?? renderer.displayedPixelBuffer()
+            ?? latestAmbientPixelBuffer else {
+            return nil
+        }
+        return DisplayedFrameCaptureSource(pixelBuffer: pixelBuffer, displayScale: 1)
+    }
+
     func currentAmbientSampleImage(targetSize: CGSize) -> UIImage? {
         let targetRect = CGRect(origin: .zero, size: targetSize).integral
         let width = Int(targetRect.width)

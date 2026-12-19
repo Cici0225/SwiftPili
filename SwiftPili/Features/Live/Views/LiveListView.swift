@@ -9,10 +9,10 @@ enum LiveRootPage {
         let revision = accounts.identityRevision
         let generation = auth.sessionGeneration
         let loggedIn = auth.isLoggedIn
-        let controller = LiveListPageController(model: LiveListViewModel(), isLoggedIn: { auth.isLoggedIn }) { room in
+        let controller = LiveListPageController(model: LiveListViewModel(), isLoggedIn: { auth.isLoggedIn }) { room, zoom in
             guard accounts.identityRevision == revision, auth.sessionGeneration == generation,
                   auth.isLoggedIn == loggedIn else { return }
-            coordinator.navigate(to: .liveRoom(room, zoom: .none))
+            coordinator.navigate(to: .liveRoom(room, zoom: zoom))
         }
         return ShellRootPage(controller) { _, _ in }
     }

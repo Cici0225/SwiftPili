@@ -79,6 +79,8 @@ final class CompactSeekBar: UIView {
     private var thumbWidth: CGFloat = 0
     private var chromeDuration: TimeInterval = 0
     private var morphCapsule = false
+    private var thumbShadowPathSize: CGSize = .zero
+    private var thumbShadowPathRadius: CGFloat = -1
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -394,24 +396,50 @@ final class CompactSeekBar: UIView {
              opacity: config.reverseBuffered ? alpha.played * 0.38 : alpha.buffer)
         tint(played, config.accent, opacity: alpha.played)
         let active = config.scrubbing && chapters.count > 1 ? chapter(at: progress) : nil
-        if resized || maskHeight != height || activeChapter != active {
-            let path = CGMutablePath()
-            for segment in chapters {
-                let h: CGFloat = active == nil || segment.index == active ? height : 5
-                let rect = CGRect(x: segment.minX, y: (height - h) / 2, width: segment.width, height: h)
-                let radius = config.style == .mini ? 0 : min(h, segment.width) / 2
-                path.addRoundedRect(in: rect, cornerWidth: radius, cornerHeight: radius)
+        if chapters.count > 1 {
+            if track.mask !== maskShape {
+                track.masksToBounds = false
+                track.cornerRadius = 0
+                track.mask = maskShape
             }
-            if animated, let old = maskShape.presentation()?.path ?? maskShape.path {
-                let duration = chromeDuration > 0 ? chromeDuration : (portrait ? 0.16 : 0.15)
-                animate(maskShape, "path", from: old, duration: duration)
-            } else { maskShape.removeAnimation(forKey: "path") }
-            maskShape.contentsScale = max(1, traitCollection.displayScale)
-            maskShape.frame = track.bounds
-            maskShape.path = path
-            maskHeight = height
-            activeChapter = active
-            bandsDirty = true
+            if resized || maskHeight != height || activeChapter != active {
+                let path = CGMutablePath()
+                for segment in chapters {
+                    let h: CGFloat = active == nil || segment.index == active ? height : 5
+                    let rect = CGRect(x: segment.minX, y: (height - h) / 2, width: segment.width, height: h)
+                    let radius = config.style == .mini ? 0 : min(h, segment.width) / 2
+                    path.addRoundedRect(in: rect, cornerWidth: radius, cornerHeight: radius)
+                }
+                if animated, let old = maskShape.presentation()?.path ?? maskShape.path {
+                    let duration = chromeDuration > 0 ? chromeDuration : (portrait ? 0.16 : 0.15)
+                    animate(maskShape, "path", from: old, duration: duration)
+                } else { maskShape.removeAnimation(forKey: "path") }
+                maskShape.contentsScale = max(1, traitCollection.displayScale)
+                maskShape.frame = track.bounds
+                maskShape.path = path
+                maskHeight = height
+                activeChapter = active
+                bandsDirty = true
+            }
+        } else {
+            if track.mask != nil {
+                maskShape.removeAnimation(forKey: "path")
+                track.mask = nil
+            }
+            track.masksToBounds = true
+            let radius = config.style == .mini ? 0 : min(height, width) / 2
+            if track.cornerRadius != radius {
+                if animated {
+                    let duration = chromeDuration > 0 ? chromeDuration : (portrait ? 0.16 : 0.15)
+                    animate(track, "cornerRadius", from: (track.presentation() ?? track).cornerRadius, duration: duration)
+                }
+                track.cornerRadius = radius
+            }
+            if resized || maskHeight != height || activeChapter != nil {
+                maskHeight = height
+                activeChapter = nil
+                bandsDirty = true
+            }
         }
         if bandsDirty { layoutBands(bright: bright) }
         let showShimmer = config.buffering && !config.scrubbing && window != nil && width > 0
@@ -490,6 +518,22 @@ final class CompactSeekBar: UIView {
         thumb.layer.shadowOpacity = portrait ? (capsule ? 0.36 : 0.45) : (capsule ? 0.34 : 0.40)
         thumb.layer.shadowRadius = capsule ? 3 : (portrait ? 2.5 : 2)
         thumb.layer.shadowOffset = CGSize(width: 0, height: capsule || portrait ? 1 : 0)
+        let thumbBounds = CGRect(origin: .zero, size: rect.size)
+        let shadowRadius = thumbBounds.height / 2
+        if thumbBounds.width > 0 && thumbBounds.height > 0 {
+            if thumbShadowPathSize != thumbBounds.size || thumbShadowPathRadius != shadowRadius {
+                thumb.layer.shadowPath = UIBezierPath(
+                    roundedRect: thumbBounds,
+                    cornerRadius: shadowRadius
+                ).cgPath
+                thumbShadowPathSize = thumbBounds.size
+                thumbShadowPathRadius = shadowRadius
+            }
+        } else if thumbShadowPathSize != .zero || thumbShadowPathRadius >= 0 {
+            thumb.layer.shadowPath = nil
+            thumbShadowPathSize = .zero
+            thumbShadowPathRadius = -1
+        }
     }
 
     private func updateThumb(_ view: UIView, frame: CGRect, visible: Bool) {

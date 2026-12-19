@@ -176,8 +176,8 @@ final class MineHistoryCell: UITableViewCell {
     let cover = UIKitCoverBoxView()
     private let progress = UIKitWatchProgressBar()
     private let duration = UIKitDurationBadge()
-    private let title = MinePageContent.label("", style: .subheadline)
-    private let meta = MinePageContent.label("", style: .caption1, tint: .secondaryLabel)
+    private let title = UILabel()
+    private let meta = UILabel()
     private lazy var height = cover.heightAnchor.constraint(equalToConstant: 63)
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -188,7 +188,12 @@ final class MineHistoryCell: UITableViewCell {
             cover.addSubview(child)
         }
         title.numberOfLines = 2
+        title.textColor = .label
+        title.adjustsFontForContentSizeCategory = true
         meta.numberOfLines = 2
+        meta.textColor = .secondaryLabel
+        meta.adjustsFontForContentSizeCategory = true
+        applyFonts()
         let text = UIStackView(arrangedSubviews: [title, meta])
         text.axis = .vertical
         text.spacing = 6
@@ -203,15 +208,34 @@ final class MineHistoryCell: UITableViewCell {
             duration.trailingAnchor.constraint(equalTo: cover.trailingAnchor, constant: -4),
             duration.bottomAnchor.constraint(equalTo: cover.bottomAnchor, constant: -4),
         ])
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]) { (cell: MineHistoryCell, _) in
+            cell.applyFonts()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private func applyFonts() {
+        title.font = UIKitFeedFont.font(for: .libraryRowTitle, weight: .semibold, traitCollection: traitCollection)
+        meta.font = UIKitFeedFont.font(for: .libraryRowMeta, traitCollection: traitCollection)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        cover.resetCover()
+        title.text = nil
+        meta.text = nil
+    }
+
     func configure(_ item: HistoryResult.HistoryItem) {
+        applyFonts()
         let presentation = CoverPresentationStore.shared.presentation
-        height.constant = presentation.height(forWidth: 112)
+        let targetHeight = presentation.height(forWidth: 112)
+        if abs(height.constant - targetHeight) > 0.5 {
+            height.constant = targetHeight
+        }
         cover.setCover(request: UIKitCoverPipeline.request(sources: HistoryItemRouting.coverSources(for: item),
-            drawnBox: CGSize(width: 112, height: height.constant), presentation: presentation,
+            drawnBox: CGSize(width: 112, height: targetHeight), presentation: presentation,
             scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)))
         duration.configure(duration: item.duration, traits: traitCollection)
         let fraction = item.duration > 0 && item.progress != 0

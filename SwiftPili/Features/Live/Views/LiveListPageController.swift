@@ -5,7 +5,7 @@ import UIKit
 final class LiveListPageController: UIViewController, UIKitCollectionControllable {
     private let model: LiveListViewModel
     private let isLoggedIn: () -> Bool
-    private let openRoom: (Int) -> Void
+    private let openRoom: (Int, RouteZoomSource) -> Void
     private let header = LiveListHeader()
     private let container = UIView()
     private let sheet = PageNavigationSheet()
@@ -20,10 +20,15 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
     private var catalogTask: Task<Void, Never>?
     private(set) var pageTask: Task<Bool, Never>?
 
-    init(model: LiveListViewModel, isLoggedIn: @escaping () -> Bool, openRoom: @escaping (Int) -> Void) {
+    convenience init(model: LiveListViewModel, isLoggedIn: @escaping () -> Bool, openRoom: @escaping (Int) -> Void) {
+        self.init(model: model, isLoggedIn: isLoggedIn, openRoomWithZoom: { room, _ in openRoom(room) })
+    }
+
+    init(model: LiveListViewModel, isLoggedIn: @escaping () -> Bool,
+         openRoomWithZoom: @escaping (Int, RouteZoomSource) -> Void) {
         self.model = model
         self.isLoggedIn = isLoggedIn
-        self.openRoom = openRoom
+        self.openRoom = openRoomWithZoom
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -186,9 +191,9 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
         feed.update(state: state, loading: loading, onLastAppear: { [weak self] in
             guard let self, self.acceptsInput(section), self.model.loadFailure == nil else { return }
             self.start(.pagination)
-        }, onSelectRoom: { [weak self] room in
+        }, onSelectRoom: { [weak self] room, zoom in
             guard let self, self.acceptsInput(section) else { return }
-            self.openRoom(room)
+            self.openRoom(room, zoom)
         })
         if empty && !loading {
             var config = UIContentUnavailableConfiguration.empty()

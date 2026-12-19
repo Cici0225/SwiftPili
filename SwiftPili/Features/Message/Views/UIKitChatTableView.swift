@@ -1712,7 +1712,6 @@ private final class ChatRichCardView: UIView {
     private let subtitleLabel = UILabel()
     private let modulesContainer = UIView()
     private let modulesStack = UIStackView()
-    private let divider = UIView()
     private let footerRow = UIStackView()
     private let footerLabel = UILabel()
     private let footerChevron = UIImageView()
@@ -1764,11 +1763,6 @@ private final class ChatRichCardView: UIView {
             modulesStack.trailingAnchor.constraint(equalTo: modulesContainer.trailingAnchor, constant: -AppSpacing.s),
         ])
 
-        divider.backgroundColor = AppDivider.standard.color
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        let dividerHeight = AppDivider.constraint(for: divider)
-        dividerHeight.priority = UILayoutPriority(999)
-        dividerHeight.isActive = true
 
         footerLabel.textColor = .biliAccent
         footerLabel.numberOfLines = 1
@@ -1792,7 +1786,6 @@ private final class ChatRichCardView: UIView {
         stack.addArrangedSubview(titleLabel)
         stack.addArrangedSubview(subtitleLabel)
         stack.addArrangedSubview(modulesContainer)
-        stack.addArrangedSubview(divider)
         stack.addArrangedSubview(footerRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
@@ -1924,7 +1917,6 @@ private final class ChatRichCardView: UIView {
         }
 
         let isInteractive = actionURL != nil
-        divider.isHidden = !isInteractive
         footerRow.isHidden = !isInteractive
         footerLabel.font = controlFont
         footerLabel.text = card.jumpText ?? String(localized: "View Details")

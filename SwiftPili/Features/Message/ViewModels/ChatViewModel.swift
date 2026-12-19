@@ -105,12 +105,30 @@ final class ChatViewModel {
             if runID == run { stopVisibleRun() }
         }
         await awaitRead(beginRead(loadedOnce ? .latest : .initial))
+        var idlePolls = 0
+        let backoffSeconds: [Int] = [5, 10, 20, 30]
         while isActive(run) {
+            let intervalSeconds: Int
+            if historyFailure != nil {
+                intervalSeconds = 15
+            } else {
+                let base = backoffSeconds[min(idlePolls, backoffSeconds.count - 1)]
+                intervalSeconds = ProcessInfo.processInfo.isLowPowerModeEnabled ? max(base, 15) : base
+            }
             do {
-                try await Task.sleep(for: historyFailure == nil ? .seconds(5) : .seconds(15))
+                try await Task.sleep(for: .seconds(intervalSeconds))
             } catch { return }
             guard isActive(run) else { return }
-            if loadedOnce { await awaitRead(beginRead(.latest)) }
+            if loadedOnce {
+                let previousSeqno = latestSeqno
+                let previousCount = messages.count
+                await awaitRead(beginRead(.latest))
+                if latestSeqno != previousSeqno || messages.count != previousCount {
+                    idlePolls = 0
+                } else {
+                    idlePolls = min(idlePolls + 1, backoffSeconds.count - 1)
+                }
+            }
         }
     }
 

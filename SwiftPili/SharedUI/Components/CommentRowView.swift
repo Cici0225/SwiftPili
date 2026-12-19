@@ -2,6 +2,30 @@ import Kingfisher
 import Observation
 import UIKit
 
+@MainActor
+private enum CommentOrnamentPreference {
+    private static var cached: Bool?
+    private static var observer: NSObjectProtocol?
+
+    static var isEnabled: Bool {
+        if let cached { return cached }
+        let value = UserDefaults.standard.bool(forKey: "show_comment_ornaments")
+        cached = value
+        if observer == nil {
+            observer = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification,
+                object: UserDefaults.standard,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    cached = UserDefaults.standard.bool(forKey: "show_comment_ornaments")
+                }
+            }
+        }
+        return value
+    }
+}
+
 /// Callbacks are constructed by each surface so receipt and navigation checks
 /// remain with their original owners.
 @MainActor
@@ -58,12 +82,22 @@ struct NativeCommentCellConfiguration: UIContentConfiguration {
     let row: CommentRowView
     let openURL: (URL) -> Void
     let openProfile: (Int) -> Void
+    // Copies of one configuration share their immutable payload and callbacks. An explicit
+    // rebind (even for the same rpid) must deliver its new URL, menu and navigation handlers.
+    private final class Binding {}
+    private let binding = Binding()
     var highlighted = false
     var divider = false
     var dividerInset: CGFloat = 0
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = 0
     var initialWidth: CGFloat? = nil
+
+    func isSameBinding(as previous: Self) -> Bool {
+        binding === previous.binding && highlighted == previous.highlighted && divider == previous.divider
+            && dividerInset == previous.dividerInset && topInset == previous.topInset
+            && bottomInset == previous.bottomInset && initialWidth == previous.initialWidth
+    }
 
     func makeContentView() -> any UIView & UIContentView { NativeCommentRow(configuration: self) }
     nonisolated func updated(for state: any UIConfigurationState) -> Self { self }
@@ -271,9 +305,10 @@ private final class CommentBadgePillView: UIView {
 
 @MainActor
 final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDelegate {
-    private struct HeightCacheKey: Hashable {
-        let rpid: Int
-        let widthHalfPt: Int
+    private struct HeightCacheKey: Equatable {
+        let message: UInt64
+        let previews: [UInt64]
+        let width: CGFloat
         let categoryRaw: String
         let sizeClassRaw: Int
         let displayScale: Int
@@ -302,7 +337,11 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         let divider: Bool
     }
 
-    private static var heightCache: [HeightCacheKey: CGFloat] = [:]
+    // Keep only the last fit per comment. Rotating two bounded batches prevents both an
+    // unbounded invalidation table and throwing away every recent fit at the capacity limit.
+    private typealias HeightEntry = (key: HeightCacheKey, height: CGFloat)
+    private static var heightCache: [Int: HeightEntry] = [:]
+    private static var previousHeights: [Int: HeightEntry] = [:]
     private static let avatarPlaceholder = UIImage(systemName: "person.crop.circle.fill")
     private static let localizedUpLiked = String(localized: "Liked by UP")
     private static let localizedPinned = String(localized: "Pinned")
@@ -318,10 +357,13 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     private static var resolvedVideoTitles: [VideoID: String] = [:]
 
     private var config: NativeCommentCellConfiguration
+    private var needsRebind = false
     var configuration: any UIContentConfiguration {
         get { config }
         set {
             guard let next = newValue as? NativeCommentCellConfiguration else { return }
+            guard needsRebind || !next.isSameBinding(as: config) else { return }
+            needsRebind = false
             let sameComment = next.row.comment.rpid == config.row.comment.rpid
             let wasHighlighted = config.highlighted
             if !sameComment {
@@ -385,6 +427,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     private let columnContainer = UIView()
     private let mediaGrid = UIKitDynamicDrawGridView()
     private var columnVerticalConstraints: [NSLayoutConstraint] = []
+    private var columnChains: [Int: [NSLayoutConstraint]] = [:]
     private var lastColumnLayoutSignature: Int = -1
     private let headerStack = UIStackView()
     private let authorRow = UIStackView()
@@ -397,7 +440,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     private let moreButton = ContentActionButton(type: .custom)
     private let metaLabel = UILabel()
 
-    private let primaryMessage = NativeCommentMessage()
+    private let primaryMessage = NativeCommentMessage(allowsExpansion: true)
 
     private let upLikedRow = UIStackView()
     private let upLikedTag = UIStackView()
@@ -411,11 +454,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     private let replyButton = CommentLiteActionButton(trailingSymbol: false)
 
     private let repliesBox = UIStackView()
-    private let previewSlots: [NativeCommentMessage] = [
-        NativeCommentMessage(),
-        NativeCommentMessage(),
-        NativeCommentMessage(),
-    ]
+    private var previewSlots: [NativeCommentMessage] = []
     private let repliesExtrasStack = UIStackView()
     private let allRepliesButton = CommentLiteActionButton(trailingSymbol: true, hugsContent: false)
 
@@ -571,9 +610,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         // Primary message (mounted once)
         primaryMessage.addInteraction(UIContextMenuInteraction(delegate: self))
         primaryMessage.onExpand = { [weak self] in
-            guard let self else { return }
-            Self.invalidateCachedHeights(for: self.comment.rpid)
-            self.invalidateFittedSize()
+            self?.invalidateFittedSize()
         }
         primaryMessage.onHeightChange = { [weak self] in
             guard let self, !self.isRendering, self.window != nil else { return }
@@ -617,21 +654,12 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         reactionsRow.addArrangedSubview(replyButton)
         reactionsRow.addArrangedSubview(reactionsSpacer)
 
-        // Inline replies preview box (persistent 3-slot pool)
+        // Grow the reusable preview pool only when a comment actually shows replies.
         repliesBox.axis = .vertical
         repliesBox.spacing = 7
         repliesBox.isLayoutMarginsRelativeArrangement = true
         repliesBox.directionalLayoutMargins = .init(top: 10, leading: 12, bottom: 10, trailing: 12)
         styleInset(repliesBox)
-        for slot in previewSlots {
-            slot.isHidden = true
-            slot.onHeightChange = { [weak self] in
-                guard let self, !self.isRendering, self.window != nil else { return }
-                Self.invalidateCachedHeights(for: self.comment.rpid)
-                self.invalidateFittedSize()
-            }
-            repliesBox.addArrangedSubview(slot)
-        }
         repliesExtrasStack.axis = .vertical
         repliesExtrasStack.spacing = 5
         repliesExtrasStack.isHidden = true
@@ -682,8 +710,13 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
         if !columnVerticalConstraints.isEmpty {
             NSLayoutConstraint.deactivate(columnVerticalConstraints)
-            columnVerticalConstraints.removeAll(keepingCapacity: true)
         }
+        if let existing = columnChains[signature] {
+            columnVerticalConstraints = existing
+            NSLayoutConstraint.activate(existing)
+            return
+        }
+        columnVerticalConstraints = []
 
         var visible: [UIView] = [headerStack, primaryMessage]
         if showUpLiked { visible.append(upLikedRow) }
@@ -721,6 +754,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
             columnVerticalConstraints.append(slot.topAnchor.constraint(equalTo: columnContainer.topAnchor))
         }
 
+        columnChains[signature] = columnVerticalConstraints
         NSLayoutConstraint.activate(columnVerticalConstraints)
     }
 
@@ -998,8 +1032,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         let media = CommentRowView.mediaItems(comment)
         currentMediaCount = media.count
         if let firstSize = media.first?.pixelSize, firstSize.width.isFinite, firstSize.height.isFinite {
-            currentFirstMediaWidth = Int(firstSize.width.rounded())
-            currentFirstMediaHeight = Int(firstSize.height.rounded())
+            currentFirstMediaWidth = Int(exactly: firstSize.width.rounded()) ?? 0
+            currentFirstMediaHeight = Int(exactly: firstSize.height.rounded()) ?? 0
         } else {
             currentFirstMediaWidth = 0
             currentFirstMediaHeight = 0
@@ -1070,7 +1104,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
         if let rawImage = comment.member.userSailing?.cardbg?.image,
            !rawImage.isEmpty,
-           UserDefaults.standard.bool(forKey: "show_comment_ornaments") {
+           CommentOrnamentPreference.isEnabled {
             let request = UIKitCoverPipeline.request(
                 urlString: rawImage.httpsURL,
                 drawnBox: CGSize(width: 80, height: 24),
@@ -1195,6 +1229,20 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         }
     }
 
+    private func previewSlot(at index: Int) -> NativeCommentMessage {
+        if index < previewSlots.count { return previewSlots[index] }
+        let slot = NativeCommentMessage(allowsExpansion: false)
+        slot.onHeightChange = { [weak self] in
+            guard let self, !isRendering, window != nil else { return }
+            Self.invalidateCachedHeights(for: comment.rpid)
+            invalidateFittedSize()
+        }
+        // Insert before the extras and the "all replies" control.
+        repliesBox.insertArrangedSubview(slot, at: previewSlots.count)
+        previewSlots.append(slot)
+        return slot
+    }
+
     private func configureReplies(accent: UIColor) {
         guard row.showsInlineReplies, comment.rcount > 0 else {
             if !repliesBox.isHidden { repliesBox.isHidden = true }
@@ -1263,9 +1311,9 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
                 }
                 repliesExtrasStack.addArrangedSubview(btn)
                 hasRareExtras = true
-            } else if usedPreviewCount < previewSlots.count {
+            } else {
                 let slotIndex = usedPreviewCount
-                let slot = previewSlots[slotIndex]
+                let slot = previewSlot(at: slotIndex)
                 usedPreviewCount += 1
                 let assessment = aiEnabled
                     ? engine.assessment(for: reply, upMid: row.upMid, revision: replyRevisions[reply.rpid])
@@ -1458,7 +1506,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     }
 
     private static func invalidateCachedHeights(for rpid: Int) {
-        heightCache = heightCache.filter { $0.key.rpid != rpid }
+        heightCache.removeValue(forKey: rpid)
+        previousHeights.removeValue(forKey: rpid)
     }
 
     private func heightCacheKey(for width: CGFloat) -> HeightCacheKey? {
@@ -1467,8 +1516,9 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
             return nil
         }
         return HeightCacheKey(
-            rpid: comment.rpid,
-            widthHalfPt: Int((width * 2).rounded()),
+            message: primaryMessage.layoutID,
+            previews: currentShownReplyCount > 0 ? previewSlots.prefix(currentShownReplyCount).map(\.layoutID) : [],
+            width: width,
             categoryRaw: traitCollection.preferredContentSizeCategory.rawValue,
             sizeClassRaw: traitCollection.horizontalSizeClass.rawValue,
             displayScale: Int(max(1, traitCollection.displayScale).rounded()),
@@ -1533,6 +1583,10 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     }
 
     func prepareMediaForReuse() {
+        needsRebind = true
+        observationGeneration &+= 1
+        videoPreviewTask?.cancel()
+        videoPreviewTask = nil
         fittedSize = nil
         polls.values.forEach { $0.prepareForReuse() }
         polls.removeAll(keepingCapacity: true)
@@ -1559,7 +1613,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         }
         let bypassHeightCache = currentHasPoll || !polls.isEmpty
         let key = bypassHeightCache ? nil : heightCacheKey(for: width)
-        if let key, let cachedHeight = Self.heightCache[key] {
+        let id = comment.rpid
+        if let key, let cached = Self.heightCache[id] ?? Self.previousHeights[id], cached.key == key {
             let colW = columnWidth(total: width)
             if !mediaGrid.isHidden { mediaGrid.updateAvailableWidth(colW) }
             if !isCurrentlyCollapsed {
@@ -1571,7 +1626,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
                     }
                 }
             }
-            let size = CGSize(width: width, height: cachedHeight)
+            let size = CGSize(width: width, height: cached.height)
             fittedSize = (width, size)
             return size
         }
@@ -1583,10 +1638,12 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         if size.height.isFinite, size.height > 0, size.height < UIView.layoutFittingExpandedSize.height {
             fittedSize = (width, size)
             if let key {
-                if Self.heightCache.count >= 512 {
-                    Self.heightCache.removeAll(keepingCapacity: true)
+                if Self.heightCache.count >= 256 {
+                    Self.previousHeights = Self.heightCache
+                    Self.heightCache = [:]
                 }
-                Self.heightCache[key] = size.height
+                Self.previousHeights.removeValue(forKey: id)
+                Self.heightCache[id] = (key, size.height)
             }
         }
         return size
@@ -1809,21 +1866,27 @@ private final class NativeCommentMessage: UIView {
         let emoteURLs: [String: String]
         let prefix: AuthorPrefix?
         let fontSizeTenths: Int
+        let sizeCategory: UIContentSizeCategory
+        let displayScale: CGFloat
         let accentRGB: UInt32
         let isDark: Bool
     }
 
     private struct CachedMessage {
+        let layoutID: UInt64
         let attributed: NSAttributedString
         let hasLinks: Bool
     }
 
+    // Reuse the identity of the exact rendered text, including author prefix, links and emotes,
+    // without retaining text in the height cache or sorting dictionaries during sizing.
+    private static var nextLayoutID: UInt64 = 0
+    private(set) var layoutID: UInt64 = 0
     private static let linkAttributeKey = NSAttributedString.Key("SwiftPiliCommentLinkURL")
     private static var messageCache: [AttributedCacheKey: CachedMessage] = [:]
 
     private let label = UILabel()
-    private let more = UIButton(type: .system)
-    private let stack = UIStackView()
+    private let more: UIButton?
     private var comment: CommentResult.CommentItem?
     struct AuthorPrefix: Equatable, Hashable {
         let name: String
@@ -1847,7 +1910,8 @@ private final class NativeCommentMessage: UIView {
     var onExpand: (() -> Void)?
     var onHeightChange: (() -> Void)?
 
-    init() {
+    init(allowsExpansion: Bool) {
+        more = allowsExpansion ? UIButton(type: .system) : nil
         super.init(frame: .zero)
         label.backgroundColor = .clear
         label.numberOfLines = lineLimit
@@ -1858,28 +1922,34 @@ private final class NativeCommentMessage: UIView {
         let recognizer = UITapGestureRecognizer(target: self, action: #selector(didTap(_:)))
         label.addGestureRecognizer(recognizer)
 
-        more.setTitle(String(localized: "View Full Text"), for: .normal)
-        more.contentHorizontalAlignment = .leading
-        more.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
-        more.isHidden = true
-        more.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            expanded = true
-            updateLimit(width: measuredWidth)
-            onExpand?()
-        }, for: .touchUpInside)
-
-        stack.axis = .vertical
-        stack.spacing = 2
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(label)
-        stack.addArrangedSubview(more)
-        addSubview(stack)
+        let content: UIView
+        if let more {
+            more.setTitle(String(localized: "View Full Text"), for: .normal)
+            more.contentHorizontalAlignment = .leading
+            more.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+            more.titleLabel?.adjustsFontForContentSizeCategory = true
+            more.isHidden = true
+            more.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                expanded = true
+                updateLimit(width: measuredWidth)
+                onExpand?()
+            }, for: .touchUpInside)
+            let stack = UIStackView(arrangedSubviews: [label, more])
+            stack.axis = .vertical
+            stack.spacing = 2
+            content = stack
+        } else {
+            // Inline replies always open the thread. They have no disclosure button to lay out.
+            content = label
+        }
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor),
+            content.topAnchor.constraint(equalTo: topAnchor),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) { (self: NativeCommentMessage, previousTraits) in
             let hadResolvedTraits = previousTraits.horizontalSizeClass != .unspecified
@@ -1911,6 +1981,7 @@ private final class NativeCommentMessage: UIView {
         emoteAttachments.removeAll(keepingCapacity: true)
         hasPendingEmotes = false
         comment = nil
+        layoutID = 0
         prefix = nil
         expanded = false
         renderedAttributed = nil
@@ -1985,7 +2056,7 @@ private final class NativeCommentMessage: UIView {
         let font = messageFont
         let accent = UIColor.biliAccent
         renderedAccent = accent
-        more.tintColor = accent
+        more?.tintColor = accent
 
         let cacheKey = AttributedCacheKey(
             rpid: comment.rpid,
@@ -1994,11 +2065,14 @@ private final class NativeCommentMessage: UIView {
             emoteURLs: comment.content.emoteURLs,
             prefix: prefix,
             fontSizeTenths: Int((font.pointSize * 10).rounded()),
+            sizeCategory: traitCollection.preferredContentSizeCategory,
+            displayScale: traitCollection.displayScale,
             accentRGB: accentKey(accent),
             isDark: traitCollection.userInterfaceStyle == .dark
         )
 
         if !hasPendingEmotes, let cached = Self.messageCache[cacheKey] {
+            layoutID = cached.layoutID
             renderedAttributed = cached.attributed
             hasLinks = cached.hasLinks
             label.attributedText = cached.attributed
@@ -2066,13 +2140,15 @@ private final class NativeCommentMessage: UIView {
             }
         }
 
+        Self.nextLayoutID &+= 1
+        layoutID = Self.nextLayoutID
         renderedAttributed = result
         hasLinks = foundLink
         if !hasPendingEmotes {
             if Self.messageCache.count >= 512 {
                 Self.messageCache.removeAll(keepingCapacity: true)
             }
-            Self.messageCache[cacheKey] = CachedMessage(attributed: result, hasLinks: foundLink)
+            Self.messageCache[cacheKey] = CachedMessage(layoutID: layoutID, attributed: result, hasLinks: foundLink)
         }
         label.attributedText = result
         updateLimit(width: measuredWidth)
@@ -2181,7 +2257,7 @@ private final class NativeCommentMessage: UIView {
         let truncated = !expanded && prefix == nil && width > 0 && UIKitDynamicRichTextBuilder.isAttributedText(
             renderedAttributed ?? NSAttributedString(), truncatedAtWidth: width, lineLimit: lineLimit
         )
-        if more.isHidden == truncated { more.isHidden = !truncated }
+        if let more, more.isHidden == truncated { more.isHidden = !truncated }
     }
 
     @objc private func didTap(_ recognizer: UITapGestureRecognizer) {

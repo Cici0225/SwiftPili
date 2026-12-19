@@ -25,7 +25,7 @@ enum UIKitCoverPipeline {
             displayMode: CoverDisplayMode,
             sourceURL: String,
             bypassesDownsampling: Bool = false,
-            onlyLoadFirstFrame: Bool = false
+            onlyLoadFirstFrame: Bool = true
         ) {
             let validBox = requestBox.width > 0 && requestBox.height > 0
                 && Int(exactly: requestBox.width.rounded()) != nil
@@ -101,7 +101,7 @@ enum UIKitCoverPipeline {
             requestsServerCrop: false,
             headroom: headroom,
             scale: scale,
-            onlyLoadFirstFrame: false
+            onlyLoadFirstFrame: true
         ))
     }
 
@@ -111,7 +111,7 @@ enum UIKitCoverPipeline {
         displayMode: CoverDisplayMode = .fill,
         requestsServerCrop: Bool = false,
         scale: CGFloat,
-        onlyLoadFirstFrame: Bool = false
+        onlyLoadFirstFrame: Bool = true
     ) -> CoverRequest {
         makeRequest(RequestSpec(
             sourceURL: urlString.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -148,7 +148,8 @@ enum UIKitCoverPipeline {
             requestBox: box,
             scale: safeScale,
             displayMode: .fill,
-            sourceURL: trimmed
+            sourceURL: trimmed,
+            onlyLoadFirstFrame: true
         )
     }
 
@@ -184,25 +185,34 @@ enum UIKitCoverPipeline {
         if let cached = optionsCache[key] {
             return cached
         }
-        var items = KingfisherManager.shared.defaultOptions
+        // Strip .backgroundDecode when DownsamplingImageProcessor is active because
+        // CGImageSourceCreateThumbnailAtIndex already produces a fully decoded CGImage;
+        // keeping .backgroundDecode forces a second full-bitmap redraw on every image.
+        var items = KingfisherManager.shared.defaultOptions.filter { option in
+            if !request.bypassesDownsampling, case .backgroundDecode = option {
+                return false
+            }
+            return true
+        }
         let processorID: String
         if !request.bypassesDownsampling {
             let processor = DownsamplingImageProcessor(size: request.requestBox)
             processorID = processor.identifier
             items.append(.processor(processor))
+            items.append(.cacheOriginalImage)
         } else {
             processorID = ""
+            items.append(.backgroundDecode)
         }
         if request.onlyLoadFirstFrame {
             items.append(.onlyLoadFirstFrame)
         }
         items.append(contentsOf: [
-            .backgroundDecode,
             .scaleFactor(request.scale),
             .transition(.none),
         ])
         let entry = CachedOptionsEntry(options: items, processorIdentifier: processorID)
-        if optionsCache.count >= 128 {
+        if optionsCache.count >= 512 {
             optionsCache.removeAll(keepingCapacity: true)
         }
         optionsCache[key] = entry
@@ -365,6 +375,11 @@ enum UIKitCoverPipeline {
 @MainActor
 final class UIKitPrefetchCoordinator {
     private static let maxConcurrentPrefetches = 6
+    var isActive = true {
+        didSet {
+            if oldValue && !isActive { cancelAll() }
+        }
+    }
 
     private struct QueuedJob {
         let token: UInt64
@@ -397,6 +412,7 @@ final class UIKitPrefetchCoordinator {
         at indexPaths: [IndexPath],
         requestsForIndexPath: (IndexPath) -> [UIKitCoverPipeline.CoverRequest]
     ) {
+        guard isActive else { return }
         let memoryCache = KingfisherManager.shared.cache.memoryStorage
         for indexPath in indexPaths where !trackedIndexPaths.contains(indexPath) {
             let valid = requestsForIndexPath(indexPath).filter { $0.url != nil }

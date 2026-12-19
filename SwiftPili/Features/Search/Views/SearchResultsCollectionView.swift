@@ -127,6 +127,8 @@ struct SearchResultsActions {
     let onSelectArticle: (Int) -> Void
     let onSwitchToType: (SearchType) -> Void
     var onRetry: (SearchViewModel.LoadFailure) -> Void = { _ in }
+    var onSelectLiveRoomWithZoom: ((Int, RouteZoomSource) -> Void)? = nil
+    var onSelectBangumiWithZoom: ((Int, RouteZoomSource) -> Void)? = nil
 }
 
 @MainActor
@@ -161,7 +163,16 @@ enum SearchCellKey: Hashable, Sendable {
 
 @MainActor
 final class SearchResultsCollectionViewController: UIKitBaseCollectionViewController,
-    UICollectionViewDataSourcePrefetching {
+    UICollectionViewDataSourcePrefetching, ZoomTransitionSourceProviding {
+    private let zoomRegistry = ZoomSourceRegistry<SearchCellKey>()
+
+    func zoomTransitionSourceView(for token: UUID) -> UIView? {
+        zoomRegistry.resolve(token: token) { [weak self] cellKey in
+            guard let self, let indexPath = dataSource?.indexPath(for: cellKey),
+                  let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+            return (cell as? ZoomCoverCellProviding)?.zoomCoverView ?? cell.contentView
+        }
+    }
     private struct PaginationKey: Hashable {
         let generation: UInt64
         let count: Int
@@ -347,8 +358,10 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
     }
 
     override func didSelectItem(at indexPath: IndexPath) {
-        guard let actions, actions.isCurrentResult(generation), let item = item(at: indexPath) else { return }
-        routeSelection(for: item.kind, actions: actions)
+        guard let actions, actions.isCurrentResult(generation),
+              let cellKey = dataSource?.itemIdentifier(for: indexPath),
+              let item = item(at: indexPath) else { return }
+        routeSelection(for: item.kind, cellKey: cellKey, actions: actions)
     }
 
     @objc func collectionView(
@@ -382,12 +395,32 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
         return VideoCardContextMenuBuilder.configuration(for: target)
     }
 
-    private func routeSelection(for kind: SearchResultItemData.Kind, actions: SearchResultsActions) {
+    private func routeSelection(for kind: SearchResultItemData.Kind, cellKey: SearchCellKey, actions: SearchResultsActions) {
         switch kind {
-        case .video(let payload): payload.routeTarget.map(actions.onSelectVideo)
-        case .bangumi(let payload): payload.seasonID.map(actions.onSelectBangumi)
+        case .video(let payload):
+            if let target = payload.routeTarget {
+                let zoomID = zoomRegistry.register(key: cellKey)
+                actions.onSelectVideo(target.opening(from: zoomID))
+            }
+        case .bangumi(let payload):
+            if let seasonID = payload.seasonID {
+                let zoomID = zoomRegistry.register(key: cellKey)
+                if let withZoom = actions.onSelectBangumiWithZoom {
+                    withZoom(seasonID, RouteZoomSource(id: zoomID))
+                } else {
+                    actions.onSelectBangumi(seasonID)
+                }
+            }
         case .user(let payload): payload.mid.map(actions.onSelectUser)
-        case .liveRoom(let payload): payload.roomID.map(actions.onSelectLiveRoom)
+        case .liveRoom(let payload):
+            if let roomID = payload.roomID {
+                let zoomID = zoomRegistry.register(key: cellKey)
+                if let withZoom = actions.onSelectLiveRoomWithZoom {
+                    withZoom(roomID, RouteZoomSource(id: zoomID))
+                } else {
+                    actions.onSelectLiveRoom(roomID)
+                }
+            }
         case .article(let payload): payload.articleID.map(actions.onSelectArticle)
         }
     }

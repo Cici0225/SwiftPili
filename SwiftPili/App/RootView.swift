@@ -47,7 +47,13 @@ final class RootShellController: UIViewController {
         coverAnchor.frame = view.bounds
         coverAnchor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         coverAnchor.onPresentationStateChanged = { [weak self] in
-            self?.refresh()
+            guard let self else { return }
+            let blocksRoot = self.coverAnchor.blocksRootInteraction
+            self.tabs.view.isUserInteractionEnabled = !blocksRoot
+            self.tabs.view.accessibilityElementsHidden = blocksRoot
+            if !blocksRoot {
+                self.refresh()
+            }
         }
         view.addSubview(coverAnchor)
 

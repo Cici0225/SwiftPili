@@ -1,4 +1,98 @@
 import SwiftUI
+import UIKit
+
+@MainActor
+protocol ZoomCoverCellProviding: AnyObject {
+    var zoomCoverView: UIView { get }
+}
+
+@MainActor
+protocol ZoomTransitionSourceProviding: AnyObject {
+    /// Returns the visible media cover/thumbnail view corresponding to the zoom token,
+    /// or `nil` if offscreen, hidden, or recycled.
+    func zoomTransitionSourceView(for token: UUID) -> UIView?
+}
+
+extension MinePageController: ZoomTransitionSourceProviding {
+    func zoomTransitionSourceView(for token: UUID) -> UIView? {
+        historyZoomSource(id: token)
+    }
+}
+
+extension DownloadsPageController: ZoomTransitionSourceProviding {
+    func zoomTransitionSourceView(for token: UUID) -> UIView? {
+        nativeZoomSource(for: token)
+    }
+}
+
+@MainActor
+final class ZoomSourceRegistry<ItemKey: Hashable> {
+    private var token: UUID?
+    private var key: ItemKey?
+
+    func register(key: ItemKey) -> UUID {
+        let id = UUID()
+        self.token = id
+        self.key = key
+        return id
+    }
+
+    func resolve(token: UUID, lookup: (ItemKey) -> UIView?) -> UIView? {
+        guard self.token == token, let key,
+              let view = lookup(key),
+              view.window != nil, !view.isHidden, view.alpha > 0.01, !view.bounds.isEmpty
+        else { return nil }
+        return view
+    }
+
+    func reset() {
+        token = nil
+        key = nil
+    }
+}
+
+extension UIViewController {
+    @MainActor
+    func resolveZoomTransitionSource(for token: UUID) -> UIView? {
+        if let provider = self as? ZoomTransitionSourceProviding,
+           let view = provider.zoomTransitionSourceView(for: token) {
+            return view
+        }
+        for child in children.reversed() {
+            if let view = child.resolveZoomTransitionSource(for: token) {
+                return view
+            }
+        }
+        return nil
+    }
+}
+
+enum PlayerZoomTransition {
+    @MainActor
+    static func make(
+        for displayedController: UIViewController,
+        sourceViewProvider: @escaping @MainActor () -> UIView?
+    ) -> UIViewController.Transition {
+        let options = UIViewController.Transition.ZoomOptions()
+        options.interactiveDismissShouldBegin = { [weak displayedController] context in
+            guard let view = displayedController?.viewIfLoaded else { return false }
+            let width = view.bounds.width
+            let isRTL = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            let x = context.location.x
+            let edgeThreshold: CGFloat = 44
+            let startsAtLeadingEdge = isRTL ? (width > 0 && x >= width - edgeThreshold) : (x <= edgeThreshold)
+            guard startsAtLeadingEdge else { return false }
+            let dx = context.velocity.dx
+            let dy = context.velocity.dy
+            let forwardHorizontal = isRTL ? dx < 0 : dx > 0
+            return forwardHorizontal && abs(dx) >= abs(dy)
+        }
+        return .zoom(options: options) { _ in
+            sourceViewProvider()
+        }
+    }
+}
+
 struct RouteZoomSource: Hashable, Sendable {
     let id: UUID?
 
@@ -223,8 +317,7 @@ extension Route {
         switch self {
         case .videoDetail(let target): target.zoomSourceID
         case .liveRoom(_, let zoom), .bangumiDetail(_, let zoom), .bangumiHistory(_, _, let zoom): zoom.id
-        // Zoom's interactive dismissal competes with vertical paging and the metadata list.
-        case .offlinePlayer, .offlinePager: nil
+        case .offlinePlayer(_, let zoom), .offlinePager(_, let zoom): zoom.id
         default: nil
         }
     }

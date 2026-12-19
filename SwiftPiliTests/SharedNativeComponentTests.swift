@@ -134,6 +134,7 @@ struct SharedNativeComponentTests {
                 presentation: CoverPresentation(aspect: .sixteenByNine, display: mode), scale: 3
             )
             #expect(request == feed)
+            #expect(request.onlyLoadFirstFrame)
             #expect(request.url != nil)
             #expect(request.contentMode == (mode == .fill ? .scaleAspectFill : .scaleAspectFit))
         }
@@ -146,6 +147,7 @@ struct SharedNativeComponentTests {
             requestsServerCrop: true, headroom: .officialCoverAspects, scale: 2
         )
         #expect(request.requestBox == CGSize(width: 256, height: 144))
+        #expect(request.onlyLoadFirstFrame)
         #expect(request.url?.absoluteString == "https://i0.hdslb.com/bfs/archive/poster.jpg@512w_288h_1c.webp")
     }
 

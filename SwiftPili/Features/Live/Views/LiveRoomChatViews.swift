@@ -14,6 +14,14 @@ final class LiveRoomChatPanelController: UIViewController {
     private var onSelectUser: ((Int) -> Void)?
     private var observationRevision: UInt64 = 0
     private var mode: LiveChatMode
+    private var renderingActive = false
+    private var routeActive = true
+    var sceneActive = true {
+        didSet { if sceneActive != oldValue { updateRendering() } }
+    }
+    var hasSpace = true {
+        didSet { if hasSpace != oldValue { updateRendering() } }
+    }
 
     init(mode: LiveChatMode) {
         self.mode = mode
@@ -63,25 +71,38 @@ final class LiveRoomChatPanelController: UIViewController {
         }
     }
 
-    func bind(_ model: LiveRoomViewModel, mode: LiveChatMode, onSelectUser: @escaping (Int) -> Void) {
+    func bind(_ model: LiveRoomViewModel, mode: LiveChatMode, active: Bool = true,
+              onSelectUser: @escaping (Int) -> Void) {
         loadViewIfNeeded()
         let changed = source !== model || self.mode != mode
         if source !== model { strip.reset() }
         source = model
         self.onSelectUser = onSelectUser
         self.mode = mode
+        routeActive = active
         header.isHidden = mode == .immersive
         divider.isHidden = header.isHidden
-        if changed {
+        updateRendering(bindingChanged: changed)
+    }
+
+    private func updateRendering(bindingChanged: Bool = false) {
+        guard let model = source, let onSelectUser else { return }
+        let active = routeActive && sceneActive && hasSpace
+        if bindingChanged || renderingActive != active {
+            renderingActive = active
             observationRevision &+= 1
-            refreshPanel()
+            strip.clockEnabled = active
+            if active {
+                refreshPanel()
+            } else {
+                spinner.stopAnimating()
+            }
         }
-        chat.bind(model, mode: mode, onSelectUser: onSelectUser)
-        view.setNeedsLayout()
+        chat.bind(model, mode: mode, active: active, onSelectUser: onSelectUser)
     }
 
     private func refreshPanel() {
-        guard let model = source else { return }
+        guard renderingActive, let model = source else { return }
         let (connection, messages) = withObservationTracking {
             (model.connectionState, model.activeSuperChats)
         } onChange: { [weak self, revision = observationRevision] in
@@ -107,6 +128,7 @@ final class LiveRoomChatPanelController: UIViewController {
 
     func unbind() {
         observationRevision &+= 1
+        renderingActive = false
         onSelectUser = nil
         source = nil
         spinner.stopAnimating()

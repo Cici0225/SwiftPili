@@ -30,6 +30,8 @@ enum DynamicsEmptyFeedbackState: Equatable, Hashable, Sendable {
             config.secondaryText = String(localized: "Sign in to view dynamics.")
             config.button = .filled()
             config.button.title = String(localized: "Sign In")
+            config.button.baseBackgroundColor = .biliAccent
+            config.button.baseForegroundColor = .white
             config.buttonProperties.primaryAction = UIAction { _ in onAction() }
         case .error(let message):
             config.image = UIImage(systemName: "exclamationmark.triangle")
@@ -37,6 +39,8 @@ enum DynamicsEmptyFeedbackState: Equatable, Hashable, Sendable {
             config.secondaryText = message
             config.button = .filled()
             config.button.title = String(localized: "Retry")
+            config.button.baseBackgroundColor = .biliAccent
+            config.button.baseForegroundColor = .white
             config.buttonProperties.primaryAction = UIAction { _ in onAction() }
         case .empty(.category(.all)), .empty(.people):
             config.image = UIImage(systemName: "bolt.horizontal")
@@ -96,6 +100,7 @@ struct DynamicsFeedCollectionActions {
     let onOpenVideo: (VideoRouteTarget) -> Void
     let onOpenArticle: (Int) -> Void
     let onOpenLiveRoom: (Int) -> Void
+    var onOpenLiveRoomWithZoom: ((Int, RouteZoomSource) -> Void)? = nil
     let onImageTap: (ImagePreviewItem) -> Void
     let onRepost: (DynamicFeedResult.DynamicItem) -> Void
     let onComment: (DynamicFeedResult.DynamicItem) -> Void
@@ -107,7 +112,6 @@ struct DynamicsFeedCollectionActions {
 
 struct DynamicsFeedSnapshot {
     let items: [DynamicFeedResult.DynamicItem]
-    let fingerprints: [DynamicsItemFingerprint]
     let itemsRevision: UInt64
     let peopleHeader: DynamicsPeopleHeaderState?
     let feedback: DynamicsEmptyFeedbackState
@@ -151,7 +155,16 @@ private final class DynamicsLoadingFooterCell: UICollectionViewCell {
 
 @MainActor
 final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewController,
-    UICollectionViewDataSourcePrefetching {
+    UICollectionViewDataSourcePrefetching, ZoomTransitionSourceProviding {
+    private let zoomRegistry = ZoomSourceRegistry<String>()
+
+    func zoomTransitionSourceView(for token: UUID) -> UIView? {
+        zoomRegistry.resolve(token: token) { [weak self] itemID in
+            guard let self, let indexPath = dataSource?.indexPath(for: .item(itemID)),
+                  let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+            return (cell as? ZoomCoverCellProviding)?.zoomCoverView ?? cell.contentView
+        }
+    }
     private struct PaginationKey: Hashable {
         let count: Int
         let lastID: String?
@@ -179,7 +192,6 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
     private var dataSource: UICollectionViewDiffableDataSource<DynamicsSectionKey, DynamicsCellKey>?
     private var currentSections: [DynamicsSectionKey] = []
     private var items: [DynamicFeedResult.DynamicItem] = []
-    private var fingerprints: [DynamicsItemFingerprint] = []
     private var lastItemsRevision: UInt64?
     private var fingerprintByID: [String: DynamicsItemFingerprint] = [:]
     private var itemByID: [String: DynamicFeedResult.DynamicItem] = [:]
@@ -344,8 +356,12 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
             }
         }
 
-        let itemsChanged = snapshot.itemsRevision != lastItemsRevision
-            && !items.elementsEqual(snapshot.items, by: { $0.payloadRevision == $1.payloadRevision })
+        let revisionChanged = snapshot.itemsRevision != lastItemsRevision
+        // A decoded post is immutable. Reuse its summary, poll data and measured
+        // frames only while the entire previously displayed prefix is unchanged.
+        let retainsPrefix = revisionChanged && snapshot.items.count >= items.count
+            && items.elementsEqual(snapshot.items.prefix(items.count), by: { $0.payloadRevision == $1.payloadRevision })
+        let itemsChanged = revisionChanged && (!retainsPrefix || items.count != snapshot.items.count)
         lastItemsRevision = snapshot.itemsRevision
         let peopleChanged = snapshot.peopleHeader != peopleHeader
         let feedbackChanged = snapshot.feedback != feedback
@@ -360,10 +376,7 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
         let previousPeopleHeader = peopleHeader
         let previousHeaderHeight = resolvedPeopleHeaderHeight(for: previousPeopleHeader)
 
-        if itemsChanged {
-            items = snapshot.items
-            fingerprints = snapshot.fingerprints
-        }
+        if itemsChanged { items = snapshot.items }
         peopleHeader = snapshot.peopleHeader
         feedback = snapshot.feedback
         placeholderCount = snapshot.placeholderCount
@@ -374,7 +387,11 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 
         var reconfigure = Set<DynamicsCellKey>()
         if itemsChanged {
-            rebuildItemCaches(reconfiguring: &reconfigure)
+            if retainsPrefix && previousCount > 0 {
+                appendItemCaches(startingAt: previousCount)
+            } else {
+                rebuildItemCaches(reconfiguring: &reconfigure)
+            }
             if items.count != previousCount || orderedItemIDs.last != previousLastID { resetPaginationGate() }
         }
         guard isViewLoaded else { return }
@@ -549,6 +566,20 @@ private extension DynamicsFeedCollectionViewController {
         return computed
     }
 
+    func appendItemCaches(startingAt start: Int) {
+        for item in items[start...] {
+            let fingerprint = DynamicsItemFingerprint(item)
+            let id = fingerprint.stableID
+            guard itemByID[id] == nil else { continue }
+            itemIndexByID[id] = orderedItemIDs.count
+            orderedItemIDs.append(id)
+            itemByID[id] = item
+            fingerprintByID[id] = fingerprint
+            summaryByID[id] = DynamicsWaterfallPrewarmCache.summary(for: item.payloadRevision)
+                ?? DynamicsWaterfallSummary.extract(from: item)
+        }
+    }
+
     func rebuildItemCaches(reconfiguring changed: inout Set<DynamicsCellKey>) {
         var ids: [String] = []
         var itemsMap: [String: DynamicFeedResult.DynamicItem] = [:]
@@ -562,13 +593,14 @@ private extension DynamicsFeedCollectionViewController {
         indexMap.reserveCapacity(items.count)
         fingerprintMap.reserveCapacity(items.count)
 
-        for (offset, item) in items.enumerated() {
-            let id = fingerprints[offset].stableID
+        for item in items {
+            let fingerprint = DynamicsItemFingerprint(item)
+            let id = fingerprint.stableID
             guard itemsMap[id] == nil else { continue }
             indexMap[id] = ids.count
             ids.append(id)
             itemsMap[id] = item
-            fingerprintMap[id] = fingerprints[offset]
+            fingerprintMap[id] = fingerprint
             if itemByID[id]?.payloadRevision == item.payloadRevision, let previous = summaryByID[id] {
                 summariesMap[id] = previous
                 continue
@@ -577,7 +609,7 @@ private extension DynamicsFeedCollectionViewController {
                 ?? DynamicsWaterfallSummary.extract(from: item)
             summariesMap[id] = summary
             if let previous = summaryByID[id] {
-                if previous != summary || fingerprintByID[id] != fingerprints[offset]
+                if previous != summary || fingerprintByID[id] != fingerprint
                     || itemByID[id]?.modules?.moduleAuthor?.pubTs != item.modules?.moduleAuthor?.pubTs {
                     changed.insert(.item(id))
                 }
@@ -674,11 +706,24 @@ private extension DynamicsFeedCollectionViewController {
                 actions?.onOpenPost(postID)
             }
         }
+        let itemID = DynamicsViewModel.stableItemID(item)
         let directMediaPlay: (() -> Void)? = switch summary.primaryTarget {
         case .video(let target):
-            { [weak self] in self?.actions?.onOpenVideo(target) }
+            { [weak self] in
+                guard let self else { return }
+                let zoomID = self.zoomRegistry.register(key: itemID)
+                self.actions?.onOpenVideo(target.opening(from: zoomID))
+            }
         case .liveRoom(let roomID):
-            { [weak self] in self?.actions?.onOpenLiveRoom(roomID) }
+            { [weak self] in
+                guard let self else { return }
+                let zoom = RouteZoomSource(id: self.zoomRegistry.register(key: itemID))
+                if let withZoom = self.actions?.onOpenLiveRoomWithZoom {
+                    withZoom(roomID, zoom)
+                } else {
+                    self.actions?.onOpenLiveRoom(roomID)
+                }
+            }
         case .article(let cvid):
             { [weak self] in self?.actions?.onOpenArticle(cvid) }
         case .url(let url):

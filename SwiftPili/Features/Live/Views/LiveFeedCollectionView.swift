@@ -21,7 +21,7 @@ private struct LiveFeedConfiguration {
     let canLoadMore: Bool
     let paginationCursor: String
     let onLastAppear: () -> Void
-    let onSelectRoom: (Int) -> Void
+    let onSelectRoom: (Int, RouteZoomSource) -> Void
 }
 
 private enum LiveFeedSectionKey: Hashable, Sendable {
@@ -36,7 +36,16 @@ private enum LiveFeedCellKey: Hashable, Sendable {
 
 @MainActor
 final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
-    UICollectionViewDataSourcePrefetching {
+    UICollectionViewDataSourcePrefetching, ZoomTransitionSourceProviding {
+    private let zoomRegistry = ZoomSourceRegistry<LiveFeedCellKey>()
+
+    func zoomTransitionSourceView(for token: UUID) -> UIView? {
+        zoomRegistry.resolve(token: token) { [weak self] cellKey in
+            guard let self, let indexPath = dataSource?.indexPath(for: cellKey),
+                  let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+            return (cell as? ZoomCoverCellProviding)?.zoomCoverView ?? cell.contentView
+        }
+    }
     private struct PaginationKey: Hashable {
         let count: Int
         let lastID: Int?
@@ -55,7 +64,7 @@ final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
     private var canLoadMore = false
     private var paginationCursor = ""
     private var onLastAppear: () -> Void = {}
-    private var onSelectRoom: (Int) -> Void = { _ in }
+    private var onSelectRoom: (Int, RouteZoomSource) -> Void = { _, _ in }
     private var geometryTask: Task<Void, Never>?
 
     struct Panes: Equatable {
@@ -157,7 +166,7 @@ final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
     }
 
     func update(state: LiveListViewModel.SectionState, loading: Bool,
-                onLastAppear: @escaping () -> Void, onSelectRoom: @escaping (Int) -> Void) {
+                onLastAppear: @escaping () -> Void, onSelectRoom: @escaping (Int, RouteZoomSource) -> Void) {
         let cards = state.cards
         let rows = lastCardsRevision == state.cardsRevision ? items : cards.map { card in
             LiveFeedItemData(id: card.id, roomID: card.roomid, title: card.title, uname: card.uname,
@@ -246,7 +255,7 @@ final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
     override func tearDown() {
         gridInteraction.tearDown()
         onLastAppear = {}
-        onSelectRoom = { _ in }
+        onSelectRoom = { _, _ in }
         collectionView.backgroundView = nil
         geometryTask?.cancel()
         geometryTask = nil
@@ -258,8 +267,10 @@ final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
     }
 
     override func didSelectItem(at indexPath: IndexPath) {
-        guard let roomID = roomID(at: indexPath) else { return }
-        onSelectRoom(roomID)
+        guard let roomID = roomID(at: indexPath),
+              let cellKey = dataSource?.itemIdentifier(for: indexPath) else { return }
+        let zoomID = zoomRegistry.register(key: cellKey)
+        onSelectRoom(roomID, RouteZoomSource(id: zoomID))
     }
 
     override func willDisplayItem(at indexPath: IndexPath) {

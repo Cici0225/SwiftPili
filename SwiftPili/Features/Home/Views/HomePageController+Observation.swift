@@ -55,7 +55,6 @@ final class HomePageObservation: NSObject {
         let layout: HomeLayoutMode
         let showsHero: Bool
         let selected: Bool
-        let scrollTick: Int
     }
 
     func snapshot(regular: Bool) -> Snapshot {
@@ -86,6 +85,6 @@ final class HomePageObservation: NSObject {
         return Snapshot(header: header,
                         layout: HomeLayoutMode(rawValue: defaults.string(forKey: HomeLayoutMode.storageKey) ?? "") ?? .grid,
                         showsHero: defaults.object(forKey: HomeLayoutMode.showsHeroKey) as? Bool ?? true,
-                        selected: coordinator.selectedTab == .home, scrollTick: coordinator.scrollToTopTick)
+                        selected: coordinator.selectedTab == .home)
     }
 }

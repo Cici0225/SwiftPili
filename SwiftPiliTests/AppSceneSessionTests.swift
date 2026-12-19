@@ -677,6 +677,92 @@ struct AppSceneSessionTests {
         #expect(nav.stack(for: .home).isEmpty)
     }
 
+    @Test func reselectScrollTickIsScopedToTheSelectedRoot() throws {
+        let scene = session()
+        scene.attach(account: 1)
+        defer { scene.detach() }
+        let row = try #require(SidebarDestination.myContent.first)
+        func select(_ selection: SidebarSelection) {
+            scene.selectShell(selection, account: 1, sidebar: true,
+                              shellRevision: scene.detailPresentation.shellRevision)
+        }
+        for _ in 0..<12 { select(.tab(.home)) }
+        #expect(scene.scrollTick(for: .tab(.home)) == 12)
+        for tab in AppTab.allCases where tab != .home {
+            select(.tab(tab))
+            #expect(scene.scrollTick(for: .tab(tab)) == 0)
+        }
+        select(.row(row))
+        #expect(scene.scrollTick(for: .row(row)) == 0)
+        select(.row(row))
+        #expect(scene.scrollTick(for: .row(row)) == 13)
+        select(.tab(.home))
+        #expect(scene.scrollTick(for: .tab(.home)) == 12)
+        scene.coordinator.handleTabReselect(.home)
+        scene.syncScrollTick()
+        #expect(scene.scrollTick(for: .tab(.live)) == 0)
+        #expect(scene.scrollTick(for: .tab(.home)) == 14)
+    }
+
+    @Test(arguments: [true, false])
+    func retainedWebCloseUsesCommittedPathAfterPop(rebind: Bool) async throws {
+        let windowScene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: windowScene)
+        let scene = session()
+        let stack = ShellTabSessions.Stack()
+        let nav = stack.controller
+        scene.attach(account: 1)
+        scene.coordinator.select(.tab(.search))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            stack.driver.detach()
+            scene.detach()
+        }
+        let store = try AppStorageContainer.makeInMemoryModelContainer()
+        var env = AppServiceEnvironment()
+        env.modelContext = store.mainContext
+        env.horizontalSizeClass = .compact
+        func bind() {
+            let request = scene.shellPathRequest(for: .tab(.search), account: 1)
+            stack.driver.bind(nav, session: scene, tab: .search, history: stack.history,
+                              request: request, path: request.origin, environment: env,
+                              motion: .init(reduceMotion: true, prefersCrossFade: false),
+                              bottom: 0, downloads: stack.downloads)
+        }
+        let web = Route.inAppWeb(try #require(URL(string: "about:blank")))
+        scene.coordinator.navigate(to: web)
+        if rebind { bind() }
+        scene.coordinator.navigate(to: .downloads)
+        bind()
+        let controller = try #require(nav.viewControllers.dropLast().last as? InAppWebPageController)
+        window.rootViewController = nav
+        window.isHidden = false
+        nav.view.layoutIfNeeded()
+        // UIKit reports the initial appearance on a subsequent run-loop pass.
+        // Exercise the real delegate, including its path revision after didShow.
+        let deadline = ContinuousClock.now + .seconds(3)
+        repeat {
+            try await Task.sleep(for: .milliseconds(10))
+        } while (nav.topViewController?.viewIfLoaded?.window == nil || nav.transitionCoordinator != nil
+                 || nav.topViewController?.isMovingToParent == true) && ContinuousClock.now < deadline
+        try #require(nav.popViewController(animated: false) != nil)
+        while (nav.transitionCoordinator != nil || controller.viewIfLoaded?.window == nil
+               || scene.coordinator.activeDetailRoute != web),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(nav.topViewController === controller && scene.coordinator.activeDetailRoute == web)
+        if rebind { bind() }
+        let toolbar = try #require(controller.view.subviews.compactMap { $0 as? UIToolbar }.first)
+        let close = try #require(toolbar.items?.last?.primaryAction)
+        UIButton().sendAction(close)
+        #expect(scene.coordinator.stack(for: .search).isEmpty)
+        scene.coordinator.navigate(to: .history)
+        UIButton().sendAction(close)
+        #expect(scene.coordinator.stack(for: .search) == [.history])
+    }
+
     @Test func detailSubscriptionFollowsWindowAndRetiresQueuedChanges() async {
         let scene = session()
         let probe = AppSceneWindowView(session: scene)
@@ -1399,6 +1485,16 @@ struct AppSceneSessionTests {
 
         #expect(root.presentedViewController === blockingModal)
         #expect(!anchor.blocksRootInteraction)
+        await withCheckedContinuation { continuation in
+            root.dismiss(animated: false) { continuation.resume() }
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !anchor.blocksRootInteraction, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(anchor.blocksRootInteraction)
+        #expect(root.presentedViewController is DetailCoverNavigationController)
+        anchor.update(nil, environment: .init(), animated: false)
     }
 
     @Test func playerMatchesScenePreventsCrossWindowFullscreenLockout() {

@@ -7,6 +7,41 @@ import UIKit
 @Suite("SeekBar & Buffering Polish")
 struct SeekBarAndBufferingPolishTests {
     @Test @MainActor
+    func cachedChapterTicksFollowDurationSourceAndChapterRevision() {
+        let store = PlayerChapterStore()
+        let runtime = SeekStripRuntime()
+        store.record([.init(id: "A", title: "First", from: 10, to: 20, imgURL: nil)], aid: 1, cid: 2)
+        #expect(runtime.chapterTicks(aid: 1, cid: 2, duration: 100, store: store) == [0.1])
+        #expect(runtime.chapterTicks(aid: 1, cid: 2, duration: 100, store: store) == [0.1])
+        #expect(runtime.chapterTicks(aid: 1, cid: 2, duration: 40, store: store) == [0.25])
+        #expect(runtime.chapterTicks(aid: 1, cid: 3, duration: 40, store: store).isEmpty)
+        store.record([.init(id: "B", title: "Next", from: 20, to: 30, imgURL: nil)], aid: 1, cid: 3)
+        #expect(runtime.chapterTicks(aid: 1, cid: 3, duration: 40, store: store) == [0.5])
+        store.clear()
+        #expect(runtime.chapterTicks(aid: 1, cid: 3, duration: 40, store: store).isEmpty)
+    }
+
+    @Test @MainActor
+    func thumbReusesLocalShadowWhileMovingAndRebuildsItForANewSize() throws {
+        let bar = CompactSeekBar(frame: CGRect(x: 0, y: 0, width: 300, height: 24))
+        var config = CompactSeekBar.Configuration(progress: 0.25)
+        bar.configure(config)
+        bar.layoutIfNeeded()
+        let thumb = try #require(bar.subviews.compactMap { $0 as? UILabel }.first)
+        let path = try #require(thumb.layer.shadowPath)
+        #expect(path.boundingBoxOfPath.size == thumb.bounds.size)
+        config.progress = 0.75
+        bar.configure(config)
+        bar.layoutIfNeeded()
+        #expect(thumb.layer.shadowPath === path)
+        config.scrubbing = true
+        bar.configure(config)
+        bar.layoutIfNeeded()
+        #expect(thumb.layer.shadowPath?.boundingBoxOfPath.size == thumb.bounds.size)
+        #expect(thumb.bounds.size != path.boundingBoxOfPath.size)
+    }
+
+    @Test @MainActor
     func nativeStripSwitchesModesAndDetachesWithoutOwnership() {
         let view = InlineSeekStripView(frame: CGRect(x: 0, y: 0, width: 320, height: 24))
         let display = PlayerControlsDisplay(sceneID: nil, active: false, scale: 2, accent: .orange,
@@ -79,7 +114,8 @@ struct SeekBarAndBufferingPolishTests {
             SeekStripRuntime.cadence(duration: 6, width: width, scale: 2, seeking: seeking,
                                      canSample: !seeking, rate: rate)
         }
-        #expect(interval() == 1.0 / 60)
+        let expected = ProcessInfo.processInfo.isLowPowerModeEnabled ? BufferedTimeUIProjection.defaultCadence : 1.0 / 15
+        #expect(interval() == expected)
         #expect(interval(rate: 0) == nil)
         #expect(interval(rate: .nan) == nil)
         #expect(interval(seeking: true, rate: 0) == BufferedTimeUIProjection.defaultCadence)
@@ -260,7 +296,7 @@ struct SeekBarAndBufferingPolishTests {
                                                 pinned: true, accent: .orange, reduceMotion: true)
         bar.configure(props)
         bar.layoutIfNeeded()
-        let track = try #require(bar.layer.sublayers?.first { $0.mask is CAShapeLayer })
+        let track = try #require(bar.layer.sublayers?.first { $0.mask is CAShapeLayer || ($0.sublayers?.count ?? 0) >= 2 })
         let fills = try #require(track.sublayers)
         try #require(fills.count >= 2)
         let buffer = fills[0], played = fills[1]
@@ -342,7 +378,7 @@ struct SeekBarAndBufferingPolishTests {
         props.scrubbing = true
         bar.configure(props)
         bar.layoutIfNeeded()
-        let track = try #require(bar.layer.sublayers?.first { $0.mask is CAShapeLayer })
+        let track = try #require(bar.layer.sublayers?.first { $0.mask is CAShapeLayer || ($0.sublayers?.count ?? 0) >= 2 })
         let mask = try #require(track.mask as? CAShapeLayer)
         let first = try #require(mask.path)
         #expect(track.frame.height == 7.5 && track.frame.maxY == 24)
@@ -378,13 +414,13 @@ struct SeekBarAndBufferingPolishTests {
         var props = CompactSeekBar.Configuration(progress: 0.25, prominent: false, pinned: true)
         bar.configure(props)
         bar.layoutIfNeeded()
-        let track = try #require(bar.layer.sublayers?.first { $0.mask is CAShapeLayer })
+        let track = try #require(bar.layer.sublayers?.first { $0.mask is CAShapeLayer || ($0.sublayers?.count ?? 0) >= 2 })
         let thumb = try #require(descendants(bar, of: UILabel.self).first)
         props.prominent = true
         bar.configure(props)
         bar.layoutIfNeeded()
         #expect(track.animation(forKey: "bounds.size.height")?.duration == 0.2)
-        #expect(track.mask?.animation(forKey: "path")?.duration == 0.2)
+        #expect(track.mask?.animation(forKey: "path")?.duration == 0.2 || track.animation(forKey: "cornerRadius")?.duration == 0.2)
         props.scrubbing = true
         props.progress = 0.75
         bar.configure(props)

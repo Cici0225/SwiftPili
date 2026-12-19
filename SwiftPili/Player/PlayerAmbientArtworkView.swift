@@ -86,7 +86,8 @@ final class AmbientLiveLayerHostView: UIView {
             if animated, !reduceMotion, !UIAccessibility.isReduceMotionEnabled {
                 let transition = CATransition()
                 transition.type = .fade
-                transition.duration = 0.25
+                transition.duration = 0.45
+                transition.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
                 layer.add(transition, forKey: "ambientFade")
             } else {
                 layer.removeAnimation(forKey: "ambientFade")

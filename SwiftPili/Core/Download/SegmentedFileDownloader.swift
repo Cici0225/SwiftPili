@@ -920,9 +920,9 @@ private actor SegmentedDownloadCoordinator {
     private static let maxPieceRetries = 10
     private static let maxCooldownWaits = 3
     private static let progressReportInterval: TimeInterval = DownloadProgressEventCoalescer.defaultMinimumInterval
-    private static let checkpointInterval: TimeInterval = 1.5
-    private static let checkpointByteThreshold: Int64 = 4 * 1024 * 1024
-    private static let stallWatchInterval: TimeInterval = 0.50
+    private static let checkpointInterval: TimeInterval = 8.0
+    private static let checkpointByteThreshold: Int64 = 32 * 1024 * 1024
+    private static let stallWatchInterval: TimeInterval = 1.0
     private static let zeroByteStallDelay: TimeInterval = 2.0
     private static let midPieceStallDelay: TimeInterval = 2.5
     private static let tailSlowDelay: TimeInterval = 3.0

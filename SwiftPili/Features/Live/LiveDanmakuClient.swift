@@ -1,6 +1,7 @@
 import Compression
 import Foundation
 import os
+import UIKit
 
 struct LiveDanmakuEvent: Equatable, Sendable {
     let uid: Int
@@ -123,6 +124,7 @@ final class LiveDanmakuClient: @unchecked Sendable {
         var receiveTask: Task<Void, Never>?
         var reconnectTask: Task<Void, Never>?
         var isManuallyDisconnected = false
+        var isSuspendedForBackground = false
         var connectionEpoch: UInt64 = 0
         var reconnectAttempt = 0
         var roomID = 0
@@ -130,7 +132,9 @@ final class LiveDanmakuClient: @unchecked Sendable {
         var token = ""
     }
 
+    private static let maxReconnectAttempts = 10
     private let lock = OSAllocatedUnfairLock(initialState: State())
+    private var lifecycleObservers: [NSObjectProtocol] = []
     private let onCommands: @Sendable ([LiveDanmakuParsedCommand]) -> Void
     private let onPopularity: @Sendable (Int) -> Void
     private let onConnectionStateChange: @Sendable (LiveDanmakuConnectionState) -> Void
@@ -148,10 +152,60 @@ final class LiveDanmakuClient: @unchecked Sendable {
         self.onPopularity = onPopularity
         self.onConnectionStateChange = onConnectionStateChange
         self.tokenRefresher = tokenRefresher
+        let center = NotificationCenter.default
+        let bgToken = center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.suspendForBackground()
+        }
+        let fgToken = center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.resumeFromBackground()
+        }
+        lifecycleObservers = [bgToken, fgToken]
     }
 
     deinit {
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
         disconnect()
+    }
+
+    func suspendForBackground() {
+        let suspended: Bool = lock.withLock { state in
+            guard !state.isManuallyDisconnected, state.roomID != 0, !state.isSuspendedForBackground else {
+                return false
+            }
+            state.isSuspendedForBackground = true
+            state.connectionEpoch &+= 1
+            cancelSocketAndTasks(&state)
+            return true
+        }
+        if suspended {
+            PlayerLog.log("[DanmakuWS] suspended for background")
+        }
+    }
+
+    func resumeFromBackground() {
+        let resumePlan: (epoch: UInt64, roomID: Int, hosts: [String], token: String)? = lock.withLock { state in
+            guard !state.isManuallyDisconnected, state.isSuspendedForBackground, state.roomID != 0 else {
+                return nil
+            }
+            state.isSuspendedForBackground = false
+            state.reconnectAttempt = 0
+            state.connectionEpoch &+= 1
+            return (state.connectionEpoch, state.roomID, state.hosts, state.token)
+        }
+        guard let plan = resumePlan else { return }
+        onConnectionStateChange(.connecting)
+        let host = plan.hosts.first ?? Self.fallbackHost
+        openSocket(roomID: plan.roomID, token: plan.token, host: host, epoch: plan.epoch)
     }
 
     func connect(roomID: Int, token: String, host: String) {
@@ -161,8 +215,9 @@ final class LiveDanmakuClient: @unchecked Sendable {
     func connect(roomID: Int, token: String, hosts: [String]) {
         let normalizedHosts = Self.normalizeHosts(hosts)
         let epoch: UInt64 = lock.withLock { state in
-            cancelActiveResources(&state)
+            cancelSocketAndTasks(&state)
             state.isManuallyDisconnected = false
+            state.isSuspendedForBackground = false
             state.connectionEpoch &+= 1
             state.reconnectAttempt = 0
             state.roomID = roomID
@@ -180,6 +235,7 @@ final class LiveDanmakuClient: @unchecked Sendable {
                 || state.webSocket != nil
                 || state.reconnectTask != nil
             state.isManuallyDisconnected = true
+            state.isSuspendedForBackground = false
             state.connectionEpoch &+= 1
             cancelActiveResources(&state)
             return wasActive
@@ -190,7 +246,7 @@ final class LiveDanmakuClient: @unchecked Sendable {
         }
     }
 
-    private func cancelActiveResources(_ state: inout State) {
+    private func cancelSocketAndTasks(_ state: inout State) {
         state.reconnectTask?.cancel()
         state.reconnectTask = nil
         state.heartbeatTask?.cancel()
@@ -199,6 +255,10 @@ final class LiveDanmakuClient: @unchecked Sendable {
         state.receiveTask = nil
         state.webSocket?.cancel(with: .goingAway, reason: nil)
         state.webSocket = nil
+    }
+
+    private func cancelActiveResources(_ state: inout State) {
+        cancelSocketAndTasks(&state)
         state.session?.invalidateAndCancel()
         state.session = nil
     }
@@ -225,25 +285,23 @@ final class LiveDanmakuClient: @unchecked Sendable {
             return
         }
 
-        let newSession = URLSession(configuration: .default)
-        let socket = newSession.webSocketTask(with: url)
-
-        let installed = lock.withLock { state -> Bool in
-            guard !state.isManuallyDisconnected, state.connectionEpoch == epoch else { return false }
+        let socket: URLSessionWebSocketTask? = lock.withLock { state in
+            guard !state.isManuallyDisconnected, !state.isSuspendedForBackground, state.connectionEpoch == epoch else {
+                return nil
+            }
             state.heartbeatTask?.cancel()
             state.heartbeatTask = nil
             state.receiveTask?.cancel()
             state.receiveTask = nil
             state.webSocket?.cancel(with: .goingAway, reason: nil)
-            state.session?.invalidateAndCancel()
-            state.session = newSession
-            state.webSocket = socket
-            return true
+            let session = state.session ?? URLSession(configuration: .default)
+            state.session = session
+            let task = session.webSocketTask(with: url)
+            state.webSocket = task
+            return task
         }
 
-        guard installed else {
-            socket.cancel(with: .goingAway, reason: nil)
-            newSession.invalidateAndCancel()
+        guard let socket else {
             return
         }
 
@@ -257,21 +315,20 @@ final class LiveDanmakuClient: @unchecked Sendable {
     private func scheduleReconnect(fromEpoch failedEpoch: UInt64) {
         let plan: (nextEpoch: UInt64, attempt: Int, delay: TimeInterval, roomID: Int, hosts: [String], token: String)? =
             lock.withLock { state in
-                guard !state.isManuallyDisconnected, state.connectionEpoch == failedEpoch else {
+                guard !state.isManuallyDisconnected,
+                      !state.isSuspendedForBackground,
+                      state.connectionEpoch == failedEpoch else {
                     return nil
                 }
-                state.heartbeatTask?.cancel()
-                state.heartbeatTask = nil
-                state.receiveTask?.cancel()
-                state.receiveTask = nil
-                state.webSocket?.cancel(with: .goingAway, reason: nil)
-                state.webSocket = nil
-                state.session?.invalidateAndCancel()
-                state.session = nil
+                cancelSocketAndTasks(&state)
 
                 state.connectionEpoch &+= 1
                 state.reconnectAttempt += 1
                 let attempt = state.reconnectAttempt
+                guard attempt <= Self.maxReconnectAttempts else {
+                    state.isSuspendedForBackground = true
+                    return nil
+                }
                 let delay = LiveDanmakuReconnectPolicy.delaySeconds(forAttempt: attempt)
                 return (
                     nextEpoch: state.connectionEpoch,

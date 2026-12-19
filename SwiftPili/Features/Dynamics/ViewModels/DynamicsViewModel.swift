@@ -102,13 +102,14 @@ final class DynamicsViewModel {
 
     private struct CachedFeed {
         var rawItems: [DynamicFeedResult.DynamicItem]
-        var items: [DynamicFeedResult.DynamicItem]
         var offset: String?
         var hasMore: Bool
         var hasLoaded: Bool
     }
 
     @ObservationIgnored private var rawItems: [DynamicFeedResult.DynamicItem] = []
+    @ObservationIgnored private var retainedIDs: Set<String> = []
+    @ObservationIgnored private var appliedFilter: DynamicsFeedFilter?
     @ObservationIgnored private var offset: String?
     @ObservationIgnored private var hasMore = true
     @ObservationIgnored private var admission = FeedLoadAdmission()
@@ -125,10 +126,10 @@ final class DynamicsViewModel {
 
     func removeDeletedMoment(id: String) {
         rawItems.removeAll { $0.idStr == id }
+        retainedIDs.remove("dynamic:\(id)")
         items.removeAll { $0.idStr == id }
         for key in Array(cachedFeeds.keys) {
             cachedFeeds[key]?.rawItems.removeAll { $0.idStr == id }
-            cachedFeeds[key]?.items.removeAll { $0.idStr == id }
         }
     }
 
@@ -260,7 +261,6 @@ final class DynamicsViewModel {
         if hasLoaded {
             cachedFeeds[selection] = CachedFeed(
                 rawItems: rawItems,
-                items: items,
                 offset: offset,
                 hasMore: hasMore,
                 hasLoaded: hasLoaded
@@ -271,14 +271,15 @@ final class DynamicsViewModel {
         selection = newSelection
         errorMessage = nil
         if let cached = cachedFeeds[newSelection] {
-            rawItems = cached.rawItems
-            items = filteredFeedItems(from: cached.rawItems, for: newSelection)
+            replaceFeed(with: cached.rawItems)
             offset = cached.offset
             hasMore = cached.hasMore
             hasLoaded = cached.hasLoaded
             return
         }
         rawItems = []
+        retainedIDs.removeAll()
+        appliedFilter = nil
         items = []
         hasLoaded = false
         offset = nil
@@ -287,33 +288,48 @@ final class DynamicsViewModel {
     }
 
     func reapplyContentFilters() {
-        guard !rawItems.isEmpty else {
-            if !items.isEmpty { items = [] }
-            return
-        }
-        let filtered = filteredFeedItems(from: rawItems, for: selection)
-        guard filtered.map(Self.stableItemID) != items.map(Self.stableItemID) else { return }
-        items = filtered
-        if var cached = cachedFeeds[selection] {
-            cached.items = filtered
-            cachedFeeds[selection] = cached
+        let next = currentFilter(for: selection)
+        guard next != appliedFilter else { return }
+        appliedFilter = next
+        let filtered = rawItems.filter(next.includes)
+        if !filtered.elementsEqual(items, by: { $0.payloadRevision == $1.payloadRevision }) {
+            items = filtered
         }
     }
 
     func displayedItems(for target: DynamicFeedSelection) -> [DynamicFeedResult.DynamicItem] {
         if target == selection { return items }
-        return filteredFeedItems(from: cachedFeeds[target]?.rawItems ?? [], for: target)
+        return (cachedFeeds[target]?.rawItems ?? []).filter(currentFilter(for: target).includes)
     }
 
-    private func filteredFeedItems(
-        from raw: [DynamicFeedResult.DynamicItem],
-        for targetSelection: DynamicFeedSelection
-    ) -> [DynamicFeedResult.DynamicItem] {
-        let contentFiltered = raw.filter { !Self.shouldHideDynamic($0) }
-        guard case .category(.all) = targetSelection, let allowedMIDs = activeFollowGroupMIDs else {
-            return contentFiltered
+    private func currentFilter(for target: DynamicFeedSelection) -> DynamicsFeedFilter {
+        let cloud = BlocklistManager.shared
+        return DynamicsFeedFilter(local: LocalContentFilterStore.shared.snapshot,
+                                  blocked: cloud.isEnabled ? cloud.blockedMids : [],
+                                  allowed: target == .category(.all) ? activeFollowGroupMIDs : nil)
+    }
+
+    func replaceFeed(with page: [DynamicFeedResult.DynamicItem]) {
+        retainedIDs.removeAll(keepingCapacity: true)
+        rawItems = page.filter { retainedIDs.insert(Self.stableItemID($0)).inserted }
+        let filter = currentFilter(for: selection)
+        appliedFilter = filter
+        items = rawItems.filter(filter.includes)
+    }
+
+    func appendFeed(_ page: [DynamicFeedResult.DynamicItem]) {
+        // A blocklist or group may have changed while the page was in flight.
+        // Re-evaluate the retained posts only if that filtering context changed.
+        let filter = currentFilter(for: selection)
+        let incoming = page.filter { retainedIDs.insert(Self.stableItemID($0)).inserted }
+        if !incoming.isEmpty { rawItems.append(contentsOf: incoming) }
+        guard filter == appliedFilter else {
+            appliedFilter = filter
+            items = rawItems.filter(filter.includes)
+            return
         }
-        return DynamicsFollowGroupFilterPolicy.filter(items: contentFiltered, allowedMIDs: allowedMIDs)
+        let accepted = incoming.filter(filter.includes)
+        if !accepted.isEmpty { items.append(contentsOf: accepted) }
     }
 
     func displayedHasLoaded(for target: DynamicFeedSelection) -> Bool {
@@ -464,16 +480,10 @@ private extension DynamicsViewModel {
         guard isCurrentFeedRequest(request) else { return false }
 
         if replacing {
-            rawItems = FeedCollectionPolicy.replaceDeduplicated(result.items ?? [], id: Self.stableItemID)
-            items = filteredFeedItems(from: rawItems, for: request.selection)
+            replaceFeed(with: result.items ?? [])
             interactions.reset()
         } else {
-            FeedCollectionPolicy.appendDeduplicated(
-                to: &rawItems,
-                incoming: result.items ?? [],
-                id: Self.stableItemID
-            )
-            items = filteredFeedItems(from: rawItems, for: request.selection)
+            appendFeed(result.items ?? [])
         }
         offset = result.offset
         hasMore = result.hasMore ?? false
@@ -481,7 +491,6 @@ private extension DynamicsViewModel {
         errorMessage = nil
         cachedFeeds[request.selection] = CachedFeed(
             rawItems: rawItems,
-            items: items,
             offset: offset,
             hasMore: hasMore,
             hasLoaded: hasLoaded
@@ -533,22 +542,38 @@ private extension DynamicsViewModel {
         }
     }
 
-    static func shouldHideDynamic(_ item: DynamicFeedResult.DynamicItem) -> Bool {
-        if matchesDynamicPayload(item) {
-            return true
-        }
-        if let orig = item.orig?.item, matchesDynamicPayload(orig) {
-            return true
-        }
-        return false
+}
+
+/// A single snapshot per page keeps filtering consistent across originals and reposts.
+struct DynamicsFeedFilter: Equatable {
+    let local: LocalContentFilterStore.CompiledSnapshot
+    let blocked: Set<Int>
+    let allowed: Set<Int>?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.local.revision == rhs.local.revision && lhs.blocked == rhs.blocked && lhs.allowed == rhs.allowed
     }
 
-    private static func matchesDynamicPayload(_ item: DynamicFeedResult.DynamicItem) -> Bool {
+    func includes(_ item: DynamicFeedResult.DynamicItem) -> Bool {
+        if let allowed {
+            guard let mid = item.modules?.moduleAuthor?.mid, allowed.contains(mid) else { return false }
+        }
+        if matchesDynamicPayload(item) { return false }
+        if let original = item.orig?.item, matchesDynamicPayload(original) { return false }
+        return true
+    }
+
+    private func matchesDynamicPayload(_ item: DynamicFeedResult.DynamicItem) -> Bool {
         let mid = item.modules?.moduleAuthor?.mid
+        if let mid, mid > 0, blocked.contains(mid) { return true }
         let major = item.modules?.moduleDynamic?.major
         let archive = major?.archive
         let aid = archive?.aid.flatMap(Int.init) ?? major?.ugcSeason?.aid
         let bvid = archive?.bvid
+        if local.matchesSessionDisliked(aid: aid, bvid: bvid) { return true }
+        guard local.isEnabled else { return false }
+        if local.matchesLocalVideo(aid: aid, bvid: bvid, mid: mid, title: nil) { return true }
+        guard !local.titleSubstrings.isEmpty || !local.titleRegexes.isEmpty else { return false }
         let titleParts: [String] = [
             archive?.title,
             major?.opus?.title,
@@ -563,12 +588,6 @@ private extension DynamicsViewModel {
             }
             return trimmed
         }
-        let combinedText = titleParts.isEmpty ? nil : titleParts.joined(separator: "\n")
-        return LocalContentFilterStore.shared.shouldHideVideo(
-            aid: aid,
-            bvid: bvid,
-            mid: mid,
-            title: combinedText
-        )
+        return !titleParts.isEmpty && local.matchesTitle(titleParts.joined(separator: "\n"))
     }
 }

@@ -179,6 +179,18 @@ final class UIKitMediaBadgeView: UIView {
         stack.addArrangedSubview(label)
     }
 
+    private static let eyeSymbolImage = UIImage(systemName: "eye")
+    private static var symbolConfigCache: [Int: UIImage.SymbolConfiguration] = [:]
+
+    private static func cachedSymbolConfig(for font: UIFont, scale: UIImage.SymbolScale = .small) -> UIImage.SymbolConfiguration {
+        let key = Int((font.pointSize * 10).rounded()) &* 8 &+ scale.rawValue
+        if let cached = symbolConfigCache[key] { return cached }
+        let config = UIImage.SymbolConfiguration(font: font, scale: scale)
+        if symbolConfigCache.count >= 64 { symbolConfigCache.removeAll(keepingCapacity: true) }
+        symbolConfigCache[key] = config
+        return config
+    }
+
     func configureOnlineCount(_ text: String, traitCollection: UITraitCollection) {
         guard !text.isEmpty else {
             isHidden = true
@@ -187,15 +199,16 @@ final class UIKitMediaBadgeView: UIView {
         isHidden = false
         dotView.isHidden = true
         iconView.isHidden = false
-        iconView.image = UIImage(systemName: "eye")
-        iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
-            font: UIKitFeedFont.systemFont(textStyle: .caption2, traitCollection: traitCollection)
-        )
+        if iconView.image !== Self.eyeSymbolImage {
+            iconView.image = Self.eyeSymbolImage
+        }
+        let iconFont = UIKitFeedFont.systemFont(textStyle: .caption2, traitCollection: traitCollection)
+        iconView.preferredSymbolConfiguration = Self.cachedSymbolConfig(for: iconFont, scale: .default)
         label.text = text
         label.textColor = .white
         label.font = UIKitFeedFont.font(
             for: .overlayBadge,
-            weight: .medium,
+            weight: .semibold,
             monospacedDigit: true,
             traitCollection: traitCollection
         )
@@ -258,7 +271,7 @@ final class UIKitWatchProgressBar: UIView {
         guard let fraction = fraction(value) else { return nil }
         if fraction == 1 { return String(localized: "Watched") }
         let percent = min(99, max(1, Int(fraction * 100)))
-        return String(format: String(localized: "Watched %@"), (Double(percent) / 100).formatted(.percent))
+        return String(format: String(localized: "Watched %@"), "\(percent)%")
     }
 
     private let fillLayer = CALayer()
@@ -301,16 +314,16 @@ final class UIKitWatchProgressBar: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        fillLayer.backgroundColor = UIColor(AccentStore.shared.semanticAccent)
-            .resolvedColor(with: traitCollection).cgColor
-        fillLayer.frame = CGRect(
+        let nextFrame = CGRect(
             x: 0,
             y: 0,
             width: bounds.width * progress,
             height: bounds.height
         )
+        guard fillLayer.frame != nextFrame else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fillLayer.frame = nextFrame
         CATransaction.commit()
     }
 }

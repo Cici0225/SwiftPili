@@ -797,7 +797,16 @@ final class AppCoordinator {
             return
         }
         if let route = BiliURLParser.parse(url) {
-            navigate(to: route)
+            if let destination = SidebarDestination.myContent.first(where: { $0.root == route }) {
+                if selectedSidebarRow != nil {
+                    select(.row(destination))
+                } else {
+                    selectedTab = destination.parentTab
+                    navigate(to: route)
+                }
+            } else {
+                navigate(to: route)
+            }
             return
         }
         if let unwrapped = BiliURLParser.unwrappedSwiftPiliOpenURL(from: url) {

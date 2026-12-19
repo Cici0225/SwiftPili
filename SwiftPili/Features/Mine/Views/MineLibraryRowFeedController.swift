@@ -177,7 +177,20 @@ struct LibraryRowDivision {
 
 @MainActor
 final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
-    UICollectionViewDataSourcePrefetching {
+    UICollectionViewDataSourcePrefetching, ZoomTransitionSourceProviding {
+    private let zoomRegistry = ZoomSourceRegistry<MineRowID>()
+
+    func registerZoomSource(for id: MineRowID) -> RouteZoomSource {
+        RouteZoomSource(id: zoomRegistry.register(key: id))
+    }
+
+    func zoomTransitionSourceView(for token: UUID) -> UIView? {
+        zoomRegistry.resolve(token: token) { [weak self] rowID in
+            guard let self, let indexPath = dataSource?.indexPath(for: .item(rowID)),
+                  let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+            return (cell as? ZoomCoverCellProviding)?.zoomCoverView ?? cell.contentView
+        }
+    }
     private struct PaginationKey: Hashable {
         let count: Int
         let lastID: MineRowID?
@@ -559,7 +572,7 @@ private extension MineLibraryRowFeedController {
                 title: title,
                 showsDivider: false,
                 textStyle: isMultiSection ? .subheadline : .footnote,
-                weight: isMultiSection ? .semibold : .medium,
+                weight: .semibold,
                 color: .secondaryLabel
             )
         }

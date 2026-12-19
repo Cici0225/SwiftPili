@@ -133,23 +133,25 @@ enum UIKitDynamicRichTextBuilder {
 
         let rawString = attributed.string
         var newlineCount = 0
-        var mayHaveAttachment = false
+        var attachmentByteCount = 0
         for byte in rawString.utf8 {
             if byte == 0x0A { // '\n'
                 newlineCount += 1
                 if newlineCount > lineLimit { return true }
             } else if byte == 0xEF { // UTF-8 lead byte of U+FFFC (NSTextAttachment)
-                mayHaveAttachment = true
+                attachmentByteCount += 1
             }
         }
+        let mayHaveAttachment = attachmentByteCount > 0
 
         let firstFont = attributed.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
-        // Fast O(1) early-out: short single-paragraph text with no attachments cannot exceed lineLimit.
-        // Using max(pointSize, 12) * 1.15 as a conservative upper bound on CJK/wide glyph advance.
-        if newlineCount == 0, !mayHaveAttachment, lineLimit >= 2, let font = firstFont {
+        // Fast O(1) early-out: short single-paragraph text cannot exceed lineLimit even with
+        // inline emotes (counting each potential attachment conservatively as 2.5 wide glyphs).
+        if newlineCount == 0, lineLimit >= 2, let font = firstFont {
             let maxGlyphAdvance = max(font.pointSize, 12) * 1.15
             let safeCharBudget = Int(floor((width * CGFloat(lineLimit - 1)) / maxGlyphAdvance))
-            if attributed.length <= safeCharBudget {
+            let effectiveLength = attributed.length + attachmentByteCount * 2
+            if effectiveLength <= safeCharBudget {
                 return false
             }
         }

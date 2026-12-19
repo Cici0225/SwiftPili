@@ -5,25 +5,37 @@ import Translation
 #endif
 
 /// Single UIKit container for Apple's SwiftUI-only `.translationTask` modifier.
+/// Lazily mounts the underlying `UIHostingController` only when subtitle translation
+/// or the subtitle sheet/drawer is actually active so player entry never pays SwiftUI
+/// hosting graph bootstrap on the transition frame.
 @MainActor
 final class SystemTranslationHostController: UIViewController {
-    private let host = UIHostingController(
-        rootView: SystemTranslationSurface(configuration: nil, immersive: false, sceneID: nil, admits: nil)
-    )
+    private var host: UIHostingController<SystemTranslationSurface>?
+    private var hostHasContent = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
         view.accessibilityElementsHidden = true
-        host.safeAreaRegions = .container
-        host.view.backgroundColor = .clear
-        host.view.isUserInteractionEnabled = false
-        host.view.accessibilityElementsHidden = true
-        host.view.frame = .zero
-        addChild(host)
-        view.addSubview(host.view)
-        host.didMove(toParent: self)
+    }
+
+    private func ensureHostMounted() -> UIHostingController<SystemTranslationSurface> {
+        if let host { return host }
+        loadViewIfNeeded()
+        let created = UIHostingController(
+            rootView: SystemTranslationSurface(configuration: nil, immersive: false, sceneID: nil, admits: nil)
+        )
+        created.safeAreaRegions = .container
+        created.view.backgroundColor = .clear
+        created.view.isUserInteractionEnabled = false
+        created.view.accessibilityElementsHidden = true
+        created.view.frame = .zero
+        addChild(created)
+        view.addSubview(created.view)
+        created.didMove(toParent: self)
+        host = created
+        return created
     }
 
     func update(
@@ -32,17 +44,38 @@ final class SystemTranslationHostController: UIViewController {
         sceneID: UUID? = nil,
         admits: (@MainActor () -> Bool)? = nil
     ) {
-        loadViewIfNeeded()
-        host.rootView = SystemTranslationSurface(
+        guard let configuration, Self.needsTranslationHost(configuration: configuration, admits: admits) else {
+            clear()
+            return
+        }
+        let mounted = ensureHostMounted()
+        mounted.rootView = SystemTranslationSurface(
             configuration: configuration,
             immersive: immersive,
             sceneID: sceneID,
             admits: admits
         )
+        hostHasContent = true
     }
 
     func clear() {
+        guard hostHasContent, let host else { return }
         host.rootView = SystemTranslationSurface(configuration: nil, immersive: false, sceneID: nil, admits: nil)
+        hostHasContent = false
+    }
+
+    private static func needsTranslationHost(
+        configuration: PlayerViewportController.Configuration,
+        admits: (@MainActor () -> Bool)?
+    ) -> Bool {
+        guard admits?() ?? true else { return false }
+        if configuration.panels.subtitleID != nil { return true }
+        if let drawer = configuration.overlays.drawer, case .subtitles = drawer.page { return true }
+        if configuration.interaction.presentations?.request?.sheet == .subtitles { return true }
+        let player = configuration.input.player
+        return configuration.input.active
+            && !configuration.input.casting
+            && (player.hasAnyActiveSubtitle || player.isAutoTranslationEnabled)
     }
 }
 

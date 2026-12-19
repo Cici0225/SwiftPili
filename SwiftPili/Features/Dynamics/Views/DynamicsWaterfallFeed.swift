@@ -628,7 +628,9 @@ private final class WaterfallLikeControl: UIControl {
 @MainActor
 final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     UIContextMenuInteractionDelegate,
-    UIGestureRecognizerDelegate {
+    UIGestureRecognizerDelegate,
+    ZoomCoverCellProviding {
+    var zoomCoverView: UIView { coverImageView.isHidden ? contentView : coverImageView }
     struct Actions {
         var onCardTap: (() -> Void)?
         var onDirectMediaPlay: (() -> Void)?
@@ -1050,6 +1052,28 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         configureBadges(summary)
     }
 
+    private struct BadgeSizeCacheKey: Hashable {
+        let text: String
+        let hasSymbol: Bool
+        let sizeCategory: UIContentSizeCategory
+    }
+
+    private static var badgeSizeCache: [BadgeSizeCacheKey: CGSize] = [:]
+    private static let twoDigits: [String] = (0..<100).map { $0 < 10 ? "0\($0)" : "\($0)" }
+
+    private func cachedBadgeSize(text: String, hasSymbol: Bool, measure: () -> CGSize) -> CGSize {
+        let key = BadgeSizeCacheKey(
+            text: text,
+            hasSymbol: hasSymbol,
+            sizeCategory: traitCollection.preferredContentSizeCategory
+        )
+        if let cached = Self.badgeSizeCache[key] { return cached }
+        let measured = measure()
+        if Self.badgeSizeCache.count >= 256 { Self.badgeSizeCache.removeAll(keepingCapacity: true) }
+        Self.badgeSizeCache[key] = measured
+        return measured
+    }
+
     private func configureBadges(_ summary: DynamicsWaterfallSummary) {
         directPlayButton.isHidden = true
         topBadgeView.isHidden = true
@@ -1057,22 +1081,32 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         guard !coverImageView.isHidden else { return }
 
         durationBadge.configure(text: summary.bottomDuration, traits: traitCollection)
-        if !durationBadge.isHidden {
-            durationBadgeSize = durationBadge.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        if !durationBadge.isHidden, let durationText = summary.bottomDuration {
+            durationBadgeSize = cachedBadgeSize(text: durationText, hasSymbol: false) {
+                durationBadge.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+            }
         }
         guard let badge = summary.topBadge else { return }
+        let badgeKeyText: String
+        let hasSymbol: Bool
         switch badge {
         case .videoPlay:
             directPlayButton.isHidden = actions.onDirectMediaPlay == nil
             return
         case .photoCount(let count):
-            topBadgeView.configurePill(text: String(count), backgroundColor: MediaBadgeStyle.fill,
+            badgeKeyText = String(count)
+            hasSymbol = true
+            topBadgeView.configurePill(text: badgeKeyText, backgroundColor: MediaBadgeStyle.fill,
                                        symbol: "photo.on.rectangle", traitCollection: traitCollection)
         case .label(let text, let isAccent):
+            badgeKeyText = text
+            hasSymbol = false
             topBadgeView.configurePill(text: text, backgroundColor: isAccent ? .biliAccent : MediaBadgeStyle.fill,
                                        traitCollection: traitCollection)
         }
-        topBadgeSize = topBadgeView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        topBadgeSize = cachedBadgeSize(text: badgeKeyText, hasSymbol: hasSymbol) {
+            topBadgeView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        }
     }
 
     private func layoutBadgesOnCover(coverFrame: CGRect) {
@@ -1110,10 +1144,13 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
             return
         }
         let date = Date(timeIntervalSince1970: TimeInterval(stamp))
-        let calendar = Calendar.autoupdatingCurrent
-        let parts = calendar.dateComponents([.hour, .minute], from: date)
-        clockLabel.text = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
-        dayLabel.text = date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
+        let parts = Calendar.autoupdatingCurrent.dateComponents([.month, .day, .hour, .minute], from: date)
+        let h = min(max(parts.hour ?? 0, 0), 99)
+        let m = min(max(parts.minute ?? 0, 0), 99)
+        let mo = min(max(parts.month ?? 1, 0), 99)
+        let d = min(max(parts.day ?? 1, 0), 99)
+        clockLabel.text = "\(Self.twoDigits[h]):\(Self.twoDigits[m])"
+        dayLabel.text = "\(Self.twoDigits[mo])/\(Self.twoDigits[d])"
     }
 
     private func configureAuthor(summary: DynamicsWaterfallSummary) {

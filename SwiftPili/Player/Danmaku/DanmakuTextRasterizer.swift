@@ -64,8 +64,9 @@ final class DanmakuTextRasterizer: @unchecked Sendable {
     private static let maxFontCacheEntries = 32
     private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
     private static let strokeColor = CGColor(gray: 0, alpha: 0.72)
-    private static let shadowColor = CGColor(gray: 0, alpha: 0.50)
     private static let foregroundKey = NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String)
+    private static let strokeWidthKey = NSAttributedString.Key(rawValue: kCTStrokeWidthAttributeName as String)
+    private static let strokeColorKey = NSAttributedString.Key(rawValue: kCTStrokeColorAttributeName as String)
 
     private struct FontCacheKey: Hashable, Sendable {
         let name: String
@@ -246,10 +247,11 @@ final class DanmakuTextRasterizer: @unchecked Sendable {
     private static func makeLineMetrics(
         text: String,
         font: CTFont,
+        fontSize: CGFloat,
         fontAscent: CGFloat,
         fontDescent: CGFloat,
         color: CGColor,
-        hasStroke: Bool
+        strokeEdge: CGFloat
     ) -> LineMetrics {
         let colorLine = CTLineCreateWithAttributedString(
             NSAttributedString(string: text, attributes: [
@@ -257,14 +259,19 @@ final class DanmakuTextRasterizer: @unchecked Sendable {
                 foregroundKey: color,
             ])
         )
-        let blackLine: CTLine? = hasStroke
-            ? CTLineCreateWithAttributedString(
+        let blackLine: CTLine?
+        if strokeEdge > 0, fontSize > 0 {
+            let strokePercent = Double(strokeEdge * 2.0 / fontSize * 100.0)
+            blackLine = CTLineCreateWithAttributedString(
                 NSAttributedString(string: text, attributes: [
                     .font: font,
-                    foregroundKey: strokeColor,
+                    strokeWidthKey: NSNumber(value: strokePercent),
+                    strokeColorKey: strokeColor,
                 ])
             )
-            : nil
+        } else {
+            blackLine = nil
+        }
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         let lineWidth = CGFloat(CTLineGetTypographicBounds(colorLine, &ascent, &descent, nil))
@@ -279,7 +286,7 @@ final class DanmakuTextRasterizer: @unchecked Sendable {
 
     private static func render(_ key: Key, canRender: @Sendable (CGFloat) -> Bool) -> Image? {
         guard !key.text.isEmpty else { return nil }
-        let requestedScale = key.scale > 0 ? key.scale : 1
+        let requestedScale = min(key.scale > 0 ? key.scale : 1, 2.0)
         let fontSize: CGFloat
         if let presentation = key.presentation {
             fontSize = CGFloat(DanmakuRenderPreferences.bulletPointSize(
@@ -294,6 +301,7 @@ final class DanmakuTextRasterizer: @unchecked Sendable {
                 fontScale: Double(key.fontScale)
             ))
         }
+        let edge: CGFloat = key.hasStroke ? max(0.85, 2.0 / requestedScale) : 0
         let cached = cachedFont(named: key.fontPostScriptName, size: fontSize)
         let font = cached.font
         let fontAscent = cached.ascent
@@ -314,10 +322,11 @@ final class DanmakuTextRasterizer: @unchecked Sendable {
             let line = makeLineMetrics(
                 text: key.text,
                 font: font,
+                fontSize: fontSize,
                 fontAscent: fontAscent,
                 fontDescent: fontDescent,
                 color: color,
-                hasStroke: key.hasStroke
+                strokeEdge: edge
             )
             singleLine = line
             maxLineWidth = line.width
@@ -336,10 +345,11 @@ final class DanmakuTextRasterizer: @unchecked Sendable {
                 let line = makeLineMetrics(
                     text: String(rawLine),
                     font: font,
+                    fontSize: fontSize,
                     fontAscent: fontAscent,
                     fontDescent: fontDescent,
                     color: color,
-                    hasStroke: key.hasStroke
+                    strokeEdge: edge
                 )
                 widest = max(widest, line.width)
                 heightSum += line.height
@@ -351,7 +361,6 @@ final class DanmakuTextRasterizer: @unchecked Sendable {
         }
         guard maxLineWidth > 0, totalLineHeight > 0 else { return nil }
 
-        let edge: CGFloat = key.hasStroke ? max(0.85, 2.0 / requestedScale) : 0
         let shadowPad: CGFloat = key.hasStroke ? 1.5 : 0
         let frameInset: CGFloat = key.selfSentFrame
             ? Self.selfSentFrameWidth + Self.selfSentFramePadding
@@ -431,39 +440,17 @@ final class DanmakuTextRasterizer: @unchecked Sendable {
         colorLine: CTLine,
         blackLine: CTLine?,
         baseline: CGPoint,
-        edge: CGFloat
+        edge _: CGFloat
     ) {
         if let blackLine {
-            let diag = edge * 0.72
-            let bx = baseline.x
-            let by = baseline.y
-            context.textPosition = CGPoint(x: bx - edge, y: by)
+            context.saveGState()
+            context.setLineJoin(.round)
+            context.setLineCap(.round)
+            context.textPosition = baseline
             CTLineDraw(blackLine, context)
-            context.textPosition = CGPoint(x: bx + edge, y: by)
-            CTLineDraw(blackLine, context)
-            context.textPosition = CGPoint(x: bx, y: by - edge)
-            CTLineDraw(blackLine, context)
-            context.textPosition = CGPoint(x: bx, y: by + edge)
-            CTLineDraw(blackLine, context)
-            context.textPosition = CGPoint(x: bx - diag, y: by - diag)
-            CTLineDraw(blackLine, context)
-            context.textPosition = CGPoint(x: bx + diag, y: by - diag)
-            CTLineDraw(blackLine, context)
-            context.textPosition = CGPoint(x: bx - diag, y: by + diag)
-            CTLineDraw(blackLine, context)
-            context.textPosition = CGPoint(x: bx + diag, y: by + diag)
-            CTLineDraw(blackLine, context)
-        }
-        context.saveGState()
-        if blackLine != nil {
-            context.setShadow(
-                offset: CGSize(width: 0, height: -0.6),
-                blur: 1.2,
-                color: shadowColor
-            )
+            context.restoreGState()
         }
         context.textPosition = baseline
         CTLineDraw(colorLine, context)
-        context.restoreGState()
     }
 }

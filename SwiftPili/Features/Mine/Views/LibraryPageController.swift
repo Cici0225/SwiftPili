@@ -32,6 +32,10 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
         super.init(nibName: nil, bundle: nil)
     }
 
+    func zoomSource(for id: MineRowID) -> RouteZoomSource {
+        feed.registerZoomSource(for: id)
+    }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func viewDidLoad() {

@@ -250,6 +250,11 @@ final class UIKitDynamicDrawGridView: UIView {
     }
 
     func prepareForReuse() {
+        guard !items.isEmpty || !currentURLs.isEmpty || onImageTap != nil
+                || (heightConstraint?.constant ?? 0) > 0.5
+                || tiles.contains(where: { $0.activeRequest != nil || !$0.isHidden }) else {
+            return
+        }
         originGeneration = UUID()
         currentURLs = []
         items = []

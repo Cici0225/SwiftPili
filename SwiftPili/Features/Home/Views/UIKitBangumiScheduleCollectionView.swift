@@ -4,7 +4,22 @@ import UIKit
 final class BangumiScheduleCollectionController: UIViewController,
     UICollectionViewDataSource,
     UICollectionViewDelegate,
-    UICollectionViewDataSourcePrefetching {
+    UICollectionViewDataSourcePrefetching,
+    ZoomTransitionSourceProviding {
+    private let zoomRegistry = ZoomSourceRegistry<Int>()
+
+    func zoomTransitionSourceView(for token: UUID) -> UIView? {
+        zoomRegistry.resolve(token: token) { [weak self] seasonID in
+            guard let self, let collectionView else { return nil }
+            for (section, group) in groups.enumerated() {
+                if let item = group.episodes.firstIndex(where: { $0.seasonId == seasonID }),
+                   let cell = collectionView.cellForItem(at: IndexPath(item: item, section: section)) {
+                    return (cell as? ZoomCoverCellProviding)?.zoomCoverView ?? cell.contentView
+                }
+            }
+            return nil
+        }
+    }
     private var collectionView: UICollectionView!
     private let refreshControl = UIRefreshControl()
     private let prefetchCoordinator = UIKitPrefetchCoordinator()
@@ -17,6 +32,7 @@ final class BangumiScheduleCollectionController: UIViewController,
     private var accentToken: ScheduleAccentToken?
     private var badgeRevision: UInt64 = 0
     var onSelectEpisode: ((TimelineEpisode) -> Void)?
+    var onSelectEpisodeWithZoom: ((TimelineEpisode, RouteZoomSource) -> Void)?
     var onRefresh: (() -> Void)?
     private var lastColumns = 1
     private var margins = HomeFeedMargins(width: 0, division: nil)
@@ -72,6 +88,7 @@ final class BangumiScheduleCollectionController: UIViewController,
     func tearDown() {
         onRefresh = nil
         onSelectEpisode = nil
+        onSelectEpisodeWithZoom = nil
         endRefreshing()
         collectionView?.backgroundView = nil
         collectionView?.prefetchDataSource = nil
@@ -319,7 +336,12 @@ final class BangumiScheduleCollectionController: UIViewController,
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         let episode = groups[indexPath.section].episodes[indexPath.item]
-        onSelectEpisode?(episode)
+        let zoom = RouteZoomSource(id: zoomRegistry.register(key: episode.seasonId))
+        if let onSelectEpisodeWithZoom {
+            onSelectEpisodeWithZoom(episode, zoom)
+        } else {
+            onSelectEpisode?(episode)
+        }
     }
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
@@ -397,7 +419,8 @@ private final class BangumiScheduleTimeHeaderView: UICollectionReusableView {
 // MARK: - Pure UIKit Episode Card Cell
 
 @MainActor
-private final class BangumiScheduleEpisodeCell: UICollectionViewCell {
+private final class BangumiScheduleEpisodeCell: UICollectionViewCell, ZoomCoverCellProviding {
+    var zoomCoverView: UIView { coverView }
     static let reuseIdentifier = "BangumiScheduleEpisodeCell"
 
     private let cardView = UIView()

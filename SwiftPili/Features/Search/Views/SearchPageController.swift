@@ -121,7 +121,10 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
             reloadHistory()
         }
         observe()
+        didLoadInitialView = true
     }
+
+    private var didLoadInitialView = false
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
@@ -188,7 +191,11 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
         super.viewWillAppear(animated)
         guard !retired else { return }
         visible = true
-        reloadHistory()
+        let isFirstAppear = didLoadInitialView
+        didLoadInitialView = false
+        if !isFirstAppear {
+            reloadHistory()
+        }
         if submitOnAppearance {
             submitOnAppearance = false
             if !model.hasSearched { submit() }
@@ -202,7 +209,9 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
                 _ = await (words, term)
             }
         }
-        render()
+        if !isFirstAppear {
+            render()
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -409,7 +418,13 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
             onSelectBangumi: { [weak self] in self?.coordinator.navigate(to: .bangumiDetail($0, zoom: .none)) },
             onSelectArticle: { [weak self] in self?.coordinator.navigate(to: .articleReader($0)) },
             onSwitchToType: { [weak self] in self?.selectType($0) },
-            onRetry: { [weak self] in self?.retry($0) }
+            onRetry: { [weak self] in self?.retry($0) },
+            onSelectLiveRoomWithZoom: { [weak self] id, zoom in
+                self?.coordinator.navigate(to: .liveRoom(id, zoom: zoom))
+            },
+            onSelectBangumiWithZoom: { [weak self] id, zoom in
+                self?.coordinator.navigate(to: .bangumiDetail(id, zoom: zoom))
+            }
         )
     }
 

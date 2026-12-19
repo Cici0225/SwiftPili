@@ -1,8 +1,9 @@
 import UIKit
 
 @MainActor
-final class UIKitRowVideoCell: UICollectionViewListCell {
+final class UIKitRowVideoCell: UICollectionViewListCell, ZoomCoverCellProviding {
     private lazy var row = UIKitVideoRowLayout(in: contentView)
+    var zoomCoverView: UIView { row.contextMenuPreviewView }
     var contextMenuPreviewView: UIView { row.contextMenuPreviewView }
     var contextMenuPreviewCornerRadius: CGFloat { row.contextMenuPreviewCornerRadius }
 

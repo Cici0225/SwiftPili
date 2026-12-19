@@ -271,10 +271,14 @@ extension PlayerViewModel {
     }
 
     func probeVideoAcrossHosts(videoURL: URL, generation: Int) {
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
         guard let admittedVideo = Self.admittedNetworkURL(videoURL, stage: "delivery-probe") else {
             return
         }
         let currentHost = CDNHostPolicy.canonicalHost(admittedVideo.host()) ?? ""
+        if !currentHost.isEmpty, SmartCDNSelector.shared.hasFreshHealthyRamp(for: currentHost) {
+            return
+        }
         let armKey = "\(generation)|\(currentHost)"
         guard armKey != lastArmedProbeKey else { return }
         var candidates = [admittedVideo]

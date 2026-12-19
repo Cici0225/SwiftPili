@@ -1641,7 +1641,7 @@ final class DownloadManager {
         return operation.stagePhases[.audio]
     }
 
-    private static let progressPublishMinimumInterval: TimeInterval = 0.20
+    private static let progressPublishMinimumInterval: TimeInterval = 0.50
 
     private func applySegmentedProgress(
         id: String,

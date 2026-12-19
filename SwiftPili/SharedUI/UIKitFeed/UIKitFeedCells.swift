@@ -1,7 +1,8 @@
 import UIKit
 
 @MainActor
-final class UIKitGridVideoCell: UICollectionViewCell {
+final class UIKitGridVideoCell: UICollectionViewCell, ZoomCoverCellProviding {
+    var zoomCoverView: UIView { coverBox }
     static func captionHeight(traits: UITraitCollection) -> CGFloat {
         let title = UIKitFeedFont.font(for: .cardTitle, weight: .semibold, traitCollection: traits)
         let owner = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
@@ -218,7 +219,7 @@ final class UIKitGridVideoCell: UICollectionViewCell {
             lastAppliedTraitKey = traitKey
             let badgeFont = UIKitFeedFont.font(
                 for: .overlayBadge,
-                weight: .medium,
+                weight: .semibold,
                 monospacedDigit: true,
                 traitCollection: traits
             )

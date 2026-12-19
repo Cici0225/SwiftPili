@@ -6,7 +6,8 @@ extension HomeFeedCollectionViewController {
               let target = itemByID[itemID]?.routeTarget else {
             return
         }
-        onSelectVideo(target)
+        let zoomID = zoomRegistry.register(key: itemID)
+        onSelectVideo(target.opening(from: zoomID))
     }
 
     override func shouldSelectItem(at indexPath: IndexPath) -> Bool {

@@ -66,7 +66,7 @@ final class LiveRoomPortraitController: UIViewController {
     private var playbackRevision = 0
 
     func observePlayback(_ player: PlayerViewModel, render: Bool = false) {
-        guard let config = configuration else { return }
+        guard let config = configuration, config.active else { return }
         playbackRevision &+= 1
         let revision = playbackRevision
         let value = withObservationTracking {
@@ -114,6 +114,7 @@ final class LiveRoomPortraitController: UIViewController {
         var textScale: CGFloat? = nil
         let reduceTransparency: Bool
         let reduceMotion: Bool
+        var active = true
     }
 
     struct Actions {
@@ -195,9 +196,9 @@ final class LiveRoomPortraitController: UIViewController {
         source = model
         self.draft = draft
         self.actions = actions
-        view.isUserInteractionEnabled = true
+        view.isUserInteractionEnabled = config.active
         refreshHeader()
-        chat.bind(model, mode: .immersive, onSelectUser: actions.profile)
+        chat.bind(model, mode: .immersive, active: config.active, onSelectUser: actions.profile)
         transport.isHidden = !config.hasTransport
         if !config.hasTransport { transport.unbind() }
         let focused = config.hasInput && config.focused
@@ -271,6 +272,7 @@ final class LiveRoomPortraitController: UIViewController {
         header.isHidden = heights.header == 0 || (config.layout.keyboardDisplacement > 0 && header.frame.maxY > transportTop)
         chat.view.isHidden = !metrics.showsChatList
         chat.view.frame = CGRect(x: left, y: transportTop - metrics.chatHeight, width: safeWidth, height: metrics.chatHeight)
+        chat.hasSpace = metrics.showsChatList && safeWidth > 0
         let top = header.isHidden ? 0 : header.frame.maxY
         dismissArea.frame = CGRect(x: 0, y: top, width: width, height: max(0, chat.view.frame.minY - top))
         report(heights)

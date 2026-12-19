@@ -65,12 +65,19 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
             name: UserDefaults.didChangeNotification, object: UserDefaults.standard
         )
         refreshSummaries()
+        didRunInitialSummaries = true
     }
+
+    private var didRunInitialSummaries = false
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         guard !retired else { return }
-        refreshSummaries()
+        if didRunInitialSummaries {
+            didRunInitialSummaries = false
+        } else {
+            refreshSummaries()
+        }
         refreshCache()
     }
 

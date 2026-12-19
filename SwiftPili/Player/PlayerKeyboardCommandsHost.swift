@@ -857,6 +857,7 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
             let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.cancelRightArrowHoldIfNeeded()
+                    self?.cancelFocusRecoveryMonitor()
                 }
             }
             focusObserverTokens.append(token)
@@ -890,10 +891,11 @@ final class PlayerKeyboardCommandsViewController: UIViewController {
         guard focusRecoveryTask == nil, isEligibleIgnoringModal else { return }
         focusRecoveryTask = Task { @MainActor [weak self] in
             defer { self?.focusRecoveryTask = nil }
-            while !Task.isCancelled {
+            for _ in 0..<12 {
                 try? await Task.sleep(for: .milliseconds(160))
                 guard !Task.isCancelled, let self else { return }
                 guard self.isEligibleIgnoringModal,
+                      UIApplication.shared.applicationState == .active,
                       let window = self.viewIfLoaded?.window else {
                     return
                 }

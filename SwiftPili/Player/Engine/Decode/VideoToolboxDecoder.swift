@@ -448,6 +448,11 @@ final class VideoToolboxDecoder: MediaVideoDecoding, MediaVideoDecodeTimingRepor
                 "VTDecompressionSessionCreate status=\(status)"
             )
         }
+        VTSessionSetProperty(
+            created,
+            key: kVTDecompressionPropertyKey_RealTime,
+            value: kCFBooleanTrue
+        )
         self.session = created
         self.formatDescription = formatDescription
         self.opened = true

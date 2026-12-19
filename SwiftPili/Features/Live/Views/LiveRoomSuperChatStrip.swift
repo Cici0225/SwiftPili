@@ -17,6 +17,9 @@ final class LiveRoomSuperChatStrip: UIView {
     private var events: [LiveSuperChatEvent] = []
     private var mode: LiveChatMode = .immersive
     private var ticker: Task<Void, Never>?
+    var clockEnabled = true {
+        didSet { if oldValue != clockEnabled { updateClock() } }
+    }
     private var onSelectUser: ((Int) -> Void)?
     var onHeightChange: (() -> Void)?
 
@@ -71,7 +74,7 @@ final class LiveRoomSuperChatStrip: UIView {
     }
 
     private func updateClock() {
-        guard window != nil, !events.isEmpty else {
+        guard clockEnabled, window != nil, !events.isEmpty else {
             ticker?.cancel()
             ticker = nil
             return
@@ -79,8 +82,10 @@ final class LiveRoomSuperChatStrip: UIView {
         guard ticker == nil else { return }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                let active = UIApplication.shared.applicationState == .active
+                do { try await Task.sleep(for: .seconds(active ? 1 : 5)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
+                guard UIApplication.shared.applicationState == .active else { continue }
                 self.refresh(at: .now)
             }
         }

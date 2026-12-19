@@ -83,6 +83,13 @@ struct WatchLaterPage: LibraryPageSource {
                       let target = routeTarget(item) else { return }
                 coordinator.navigateToVideo(target)
             },
+            onSelectItemWithZoom: { id, zoom in
+                guard case .int(let aid) = id,
+                      let item = model.items.first(where: { $0.id == aid }),
+                      !item.isUnavailable,
+                      let target = routeTarget(item) else { return }
+                coordinator.navigateToVideo(zoom.id.map(target.opening(from:)) ?? target)
+            },
             makeMenu: { id, sourceView, page in
                 guard !model.isBusy,
                       case .int(let aid) = id,

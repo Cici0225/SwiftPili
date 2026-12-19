@@ -150,7 +150,7 @@ class PortraitDetailsPageCell: UICollectionViewCell {
         avatar.heightAnchor.constraint(equalToConstant: 38).isActive = true
         avatar.configure(url: owner.face, size: 38, scale: traitCollection.displayScale)
         let name = UILabel()
-        name.font = UIKitFeedFont.font(for: .screenOwner, weight: .medium, traitCollection: traitCollection)
+        name.font = UIKitFeedFont.font(for: .screenOwner, weight: .semibold, traitCollection: traitCollection)
         name.text = owner.name
         name.numberOfLines = 2
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

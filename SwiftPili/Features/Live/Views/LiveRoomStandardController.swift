@@ -102,12 +102,12 @@ final class LiveRoomStandardController: UIViewController {
         } else {
             header.unbind()
         }
-        if model.roomInfo == nil && model.isLoading { spinner.startAnimating() } else { spinner.stopAnimating() }
+        if config.active && model.roomInfo == nil && model.isLoading { spinner.startAnimating() } else { spinner.stopAnimating() }
 
         let showsChat = model.roomInfo != nil && !config.availability.isOffline
         chat.view.isHidden = !showsChat
         if showsChat {
-            chat.bind(model, mode: .standard(isWide: wide), onSelectUser: actions.profile)
+            chat.bind(model, mode: .standard(isWide: wide), active: config.active, onSelectUser: actions.profile)
         } else {
             chat.unbind()
         }
@@ -168,6 +168,7 @@ final class LiveRoomStandardController: UIViewController {
         let reserve = input.isHidden ? 0 : (layout.wide ? heights.input + AppSpacing.m
             : LivePortraitOverlayMetrics.reservedInput(inputHeight: heights.input))
         chat.view.frame = CGRect(x: 0, y: 0, width: panel.bounds.width, height: max(0, panel.bounds.height - reserve))
+        chat.hasSpace = !chat.view.bounds.isEmpty
         guard heights != lastMeasurement else { return }
         lastMeasurement = heights
         measurementTask?.cancel()

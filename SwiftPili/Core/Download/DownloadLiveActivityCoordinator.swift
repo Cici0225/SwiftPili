@@ -5,7 +5,7 @@ import ActivityKit
 #endif
 
 struct DownloadLiveActivityUpdatePolicy: Sendable {
-    static let minimumProgressInterval: TimeInterval = 0.8
+    static let minimumProgressInterval: TimeInterval = 3.0
 
     enum Decision: Equatable, Sendable {
         case ignore

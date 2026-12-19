@@ -6,6 +6,7 @@ final class RootBottomProgressRing: UIView {
     private let arrow = UIImageView(image: UIImage(systemName: "arrow.down"))
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var itemID: String?
+    private var lastPathBounds: CGRect = .zero
 
     init(diameter: CGFloat, lineWidth: CGFloat, iconSize: CGFloat) {
         super.init(frame: .zero)
@@ -31,21 +32,30 @@ final class RootBottomProgressRing: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        spinner.center = center
-        arrow.frame = bounds
-        let path = UIBezierPath(arcCenter: center, radius: bounds.width / 2,
-                                startAngle: -.pi / 2, endAngle: .pi * 1.5, clockwise: true).cgPath
-        track.path = path
-        arc.path = path
+        if bounds != lastPathBounds {
+            lastPathBounds = bounds
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            spinner.center = center
+            arrow.frame = bounds
+            let path = UIBezierPath(arcCenter: center, radius: bounds.width / 2,
+                                    startAngle: -.pi / 2, endAngle: .pi * 1.5, clockwise: true).cgPath
+            track.path = path
+            arc.path = path
+        }
+        updateStrokeColors()
+    }
+
+    private func updateStrokeColors() {
         track.strokeColor = UIColor.label.withAlphaComponent(0.16).resolvedColor(with: traitCollection).cgColor
         arc.strokeColor = arrow.tintColor.resolvedColor(with: traitCollection).cgColor
     }
 
     func configure(item: DownloadManager.ActiveDownload, accent: UIColor, animated: Bool) {
-        spinner.color = accent
-        arrow.tintColor = accent
-        setNeedsLayout()
+        if spinner.color != accent { spinner.color = accent }
+        if arrow.tintColor != accent {
+            arrow.tintColor = accent
+            updateStrokeColors()
+        }
         let fraction = item.capsuleBarFraction
         track.isHidden = fraction == nil
         arc.isHidden = fraction == nil
@@ -53,19 +63,20 @@ final class RootBottomProgressRing: UIView {
         guard let fraction else {
             itemID = nil
             arc.removeAnimation(forKey: "strokeEnd")
-            spinner.startAnimating()
+            if !spinner.isAnimating { spinner.startAnimating() }
             return
         }
-        spinner.stopAnimating()
+        if spinner.isAnimating { spinner.stopAnimating() }
         let end = CGFloat(fraction)
         if !animated || itemID != item.id {
             arc.removeAnimation(forKey: "strokeEnd")
-        } else if end != arc.strokeEnd, window != nil {
+        } else if abs(end - arc.strokeEnd) >= 0.004, window != nil {
             let change = CABasicAnimation(keyPath: "strokeEnd")
             change.fromValue = arc.presentation()?.strokeEnd ?? arc.strokeEnd
             change.toValue = end
-            change.duration = 0.18
+            change.duration = 0.25
             change.timingFunction = CAMediaTimingFunction(name: .linear)
+            change.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
             arc.add(change, forKey: "strokeEnd")
         }
         CATransaction.begin()

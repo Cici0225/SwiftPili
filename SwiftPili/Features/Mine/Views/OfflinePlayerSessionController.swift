@@ -214,6 +214,8 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
         self.session = session
         self.target = target ?? PlayerViewportTarget()
         super.init(nibName: nil, bundle: nil)
+        hidesBottomBarWhenPushed = true
+        navigationItem.largeTitleDisplayMode = .never
         session.onRequestExport = { [weak self] file, title in
             self?.presentOfflineExport(file: file, title: title)
         }
@@ -509,7 +511,9 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
         ]) { (controller: OfflinePlayerSessionController, _: UITraitCollection) in
             controller.scheduleRefresh()
         }
+        overrideUserInterfaceStyle = .dark
         view.backgroundColor = PlayerAmbientPolicy.groundColor
+        view.tintColor = .label
         backdrop.frame = view.bounds
         backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         backdrop.overrideUserInterfaceStyle = .dark
@@ -517,12 +521,6 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
         backdrop.accessibilityElementsHidden = true
         backdrop.alpha = 0
         view.addSubview(backdrop)
-        let host = SystemTranslationHostController()
-        addChild(host)
-        host.view.frame = .zero
-        view.addSubview(host.view)
-        host.didMove(toParent: self)
-        translationHost = host
         addChild(page)
         page.view.frame = view.bounds
         page.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -680,9 +678,10 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
                 }
             }
         }
+        let playerHeight: CGFloat? = stage.layout.isSplit ? nil : stage.layout.playerFrame.height
         backdrop.showBackdrop(
             source: source,
-            style: .cinematic(safeTop: max(48, view.safeAreaInsets.top), playerHeight: nil),
+            style: .cinematic(safeTop: view.safeAreaInsets.top, playerHeight: playerHeight),
             animateChanges: session.isActiveOfflineRoute,
             reduceTransparency: UIAccessibility.isReduceTransparencyEnabled,
             increasedContrast: traitCollection.accessibilityContrast == .high,
@@ -706,6 +705,8 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
         if playbackEnvironment == nil {
             environment.applyUIKitTraits(traitCollection)
         }
+        environment.colorScheme = .dark
+        environment.appSurface = .cinematic
         let configuration = applyPlayback(stage, environment: environment)
         isModalInPresentation = configuration?.ownsTouch == true
         if let presentation = session.presentationContext {
@@ -721,7 +722,24 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
         }
 
         let immersive = stage.layout.isImmersive
-        translationHost?.update(configuration: configuration, immersive: immersive, sceneID: environment.appSceneID)
+        if let configuration {
+            let host = installTranslationHostIfNeeded()
+            layoutTranslationHost(stage)
+            host.update(configuration: configuration, immersive: immersive, sceneID: environment.appSceneID)
+        } else {
+            translationHost?.clear()
+        }
+    }
+
+    private func installTranslationHostIfNeeded() -> SystemTranslationHostController {
+        if let translationHost { return translationHost }
+        let host = SystemTranslationHostController()
+        addChild(host)
+        host.view.frame = .zero
+        view.insertSubview(host.view, aboveSubview: backdrop)
+        host.didMove(toParent: self)
+        translationHost = host
+        return host
     }
 
     private func layoutTranslationHost(_ stage: Stage) {

@@ -446,7 +446,7 @@ private final class SearchRepresentativeVideoTile: UIButton {
         coverBox.setCover(request: request)
 
         let badgeFont = UIKitFeedFont.font(
-            for: .overlayBadge, weight: .medium, monospacedDigit: true, traitCollection: traits
+            for: .overlayBadge, weight: .semibold, monospacedDigit: true, traitCollection: traits
         )
         playIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
             font: UIKitFeedFont.systemFont(textStyle: .caption2, traitCollection: traits),
@@ -464,7 +464,7 @@ private final class SearchRepresentativeVideoTile: UIButton {
         }
 
         videoTitleLabel.text = item.title
-        videoTitleLabel.font = UIKitFeedFont.font(for: .shelfCardTitle, weight: .medium, traitCollection: traits)
+        videoTitleLabel.font = UIKitFeedFont.font(for: .shelfCardTitle, weight: .semibold, traitCollection: traits)
 
         var a11y = [item.title, FormatUtils.viewCount(item.playCount)]
         if item.durationSeconds > 0 { a11y.append(FormatUtils.duration(item.durationSeconds)) }

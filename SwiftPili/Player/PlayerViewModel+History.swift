@@ -186,7 +186,7 @@ extension PlayerViewModel {
         lastPersistedOfflineSecond = -1
         offlineProgressTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: .seconds(60))
                 guard !Task.isCancelled, let self else { return }
                 self.persistOfflineProgressNow()
             }

@@ -366,7 +366,7 @@ private extension UIKitDynamicSourceContentView {
             let isDetail = expanded && !quoted
             opusTitleLabel.font = UIKitFeedFont.systemFont(
                 textStyle: isDetail ? .title3 : (expanded ? .headline : .body),
-                weight: isDetail ? .semibold : .medium,
+                weight: .semibold,
                 traitCollection: traits
             )
             let isA11y = traits.preferredContentSizeCategory.isAccessibilityCategory

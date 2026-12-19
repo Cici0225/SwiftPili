@@ -364,7 +364,9 @@ private extension BangumiStageOverlay {
         }
         view.showToast(model.visibleToast, reduceMotion: reduceMotion)
         view.setNeedsLayout()
-        view.layoutIfNeeded()
+        if view.window != nil {
+            view.layoutIfNeeded()
+        }
         view.transitionBanner(visible: episode != nil, reduceMotion: reduceMotion)
         let duration: TimeInterval = (reduceMotion || view.window == nil) ? 0 : 0.22
         if duration > 0 {
@@ -376,7 +378,9 @@ private extension BangumiStageOverlay {
         } else {
             view.placePanel(width: geometry.panelWidth, visible: panelVisible,
                             docked: docked, reduceMotion: reduceMotion)
-            view.layoutIfNeeded()
+            if view.window != nil {
+                view.layoutIfNeeded()
+            }
         }
     }
 }

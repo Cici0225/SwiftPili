@@ -1,7 +1,16 @@
 import UIKit
 
 @MainActor
-final class MyBangumiPageController: UIViewController, UIKitCollectionControllable, UITableViewDataSource, UITableViewDelegate {
+final class MyBangumiPageController: UIViewController, UIKitCollectionControllable, UITableViewDataSource, UITableViewDelegate, ZoomTransitionSourceProviding {
+    private let zoomRegistry = ZoomSourceRegistry<Int>()
+
+    func zoomTransitionSourceView(for token: UUID) -> UIView? {
+        zoomRegistry.resolve(token: token) { [weak self] seasonID in
+            guard let self, let row = rows.firstIndex(where: { $0.seasonId == seasonID }),
+                  let cell = table.cellForRow(at: IndexPath(row: row, section: 0)) else { return nil }
+            return (cell as? ZoomCoverCellProviding)?.zoomCoverView ?? cell.contentView
+        }
+    }
     private let model: MyBangumiViewModel
     private let jump: BangumiEpisodeJumpRequest
     private let navigate: (Route) -> Void
@@ -282,7 +291,8 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
         } else {
             jump.clear()
         }
-        navigate(.bangumiDetail(item.seasonId))
+        let zoom = RouteZoomSource(id: zoomRegistry.register(key: item.seasonId))
+        navigate(.bangumiDetail(item.seasonId, zoom: zoom))
     }
 
     func menu(for item: MyBangumiViewModel.Item) -> UIMenu {

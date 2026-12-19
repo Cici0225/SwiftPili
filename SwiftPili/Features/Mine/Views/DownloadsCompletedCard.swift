@@ -37,6 +37,7 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
     private var row: DownloadsCompletedRow?
     private var presentation: CoverPresentation?
     private var accent: UIColor = .systemBlue
+    private var cachedLibraryHeight: (width: CGFloat, height: CGFloat)?
     var onAction: ((DownloadsCompletedRow, DownloadsRowAction) -> Void)?
 
     override init(frame: CGRect) {
@@ -137,6 +138,7 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
         self.presentation = presentation
         self.accent = accent
         let archive = row.kind == .archive
+        cachedLibraryHeight = nil
         let hasSpace = row.selection == nil && (row.mid ?? 0) > 0
         title.text = row.title
         title.textColor = row.missing > 0 && row.isChild ? .secondaryLabel : .label
@@ -251,7 +253,7 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
         } else {
             badge.removeFromSuperview()
         }
-        let font = UIKitFeedFont.font(for: .overlayBadge, weight: .medium, monospacedDigit: true, traitCollection: traitCollection)
+        let font = UIKitFeedFont.font(for: .overlayBadge, weight: .semibold, monospacedDigit: true, traitCollection: traitCollection)
         duration.configure(duration: row.duration, traits: traitCollection)
         seriesBadge.isHidden = true
         if case .group(.series, let files) = row.kind {
@@ -374,10 +376,17 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
                 ))
                 configuredWidth = column
             }
-            let height = ceil(libraryContent.systemLayoutSizeFitting(
-                CGSize(width: column, height: 0), withHorizontalFittingPriority: .required,
-                verticalFittingPriority: .fittingSizeLevel
-            ).height)
+            let height: CGFloat
+            if let cached = cachedLibraryHeight, abs(cached.width - column) < 0.5 {
+                height = cached.height
+            } else {
+                let measured = ceil(libraryContent.systemLayoutSizeFitting(
+                    CGSize(width: column, height: 0), withHorizontalFittingPriority: .required,
+                    verticalFittingPriority: .fittingSizeLevel
+                ).height)
+                cachedLibraryHeight = (column, measured)
+                height = measured
+            }
             if apply {
                 libraryContent.frame = frame(start, inset, column, height)
                 check.frame = frame(0, inset, 44, height)

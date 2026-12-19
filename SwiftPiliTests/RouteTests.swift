@@ -334,11 +334,11 @@ struct RouteTests {
         }
     }
 
-    @Test("Even restored offline routes with a source use standard navigation")
+    @Test("Zoomed offline routes preserve their zoom source on the compact stack")
     func zoomedOfflineRouteRemainsCompact() {
         let zoom = RouteZoomSource(id: UUID())
         for route in [Route.offlinePlayer("local", zoom: zoom), .offlinePager(.single("next"), zoom: zoom)] {
-            #expect(route.zoomSourceID == nil)
+            #expect(route.zoomSourceID == zoom.id)
             #expect(NavigationProjection.compactOccurrences(from: [.downloads, route], tab: .mine).map(\.route) == [.downloads, route])
         }
         #expect(Route.liveRoom(777, zoom: zoom).zoomSourceID == zoom.id)

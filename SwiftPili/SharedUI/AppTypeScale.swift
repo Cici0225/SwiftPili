@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 enum AppTextRole: CaseIterable {
     case cardTitle
@@ -27,6 +28,21 @@ enum AppTextRole: CaseIterable {
     case messageBody
     case messageMeta
     case controlLabel
+
+    var defaultWeight: UIFont.Weight {
+        switch self {
+        case .editorialTitle, .profileTitle, .screenTitle:
+            .bold
+        case .sectionTitle, .cardTitle, .narrowCardTitle, .rowTitle, .libraryRowTitle,
+             .shelfCardTitle, .screenOwner, .commentAuthor, .messageTitle, .overlayBadge:
+            .semibold
+        case .controlLabel, .commentAction:
+            .medium
+        case .cardMeta, .narrowCardMeta, .rowMeta, .libraryRowMeta, .libraryRowFooter,
+             .screenSummary, .screenStat, .commentBody, .commentMeta, .messageBody, .messageMeta:
+            .regular
+        }
+    }
 }
 
 enum AppTextStyle {
@@ -70,7 +86,7 @@ enum AppTypeScale {
         case .libraryRowFooter:
             isRegularWidth ? .caption : .caption2
         case .shelfCardTitle:
-            isRegularWidth ? .caption : .caption2
+            isRegularWidth ? .subheadline : .footnote
         case .screenTitle:
             isRegularWidth ? .title3 : .headline
         case .editorialTitle:

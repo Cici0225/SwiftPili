@@ -449,8 +449,11 @@ extension SeekStripRuntime {
         guard canSample() else { return nil }
         let speed = rate()
         guard speed.isFinite, speed > 0 else { return nil }
-        let interval = duration / Double(width * scale) / speed
-        return min(max(interval, 1.0 / 60), BufferedTimeUIProjection.defaultCadence)
+        let floorInterval: TimeInterval = ProcessInfo.processInfo.isLowPowerModeEnabled
+            ? BufferedTimeUIProjection.defaultCadence
+            : (1.0 / 15)
+        let interval = duration / Double(width) / speed
+        return min(max(interval, floorInterval), BufferedTimeUIProjection.defaultCadence)
     }
 
     @MainActor
@@ -586,7 +589,7 @@ extension SeekStripRuntime {
             let source = mounted ? scrubSource : nil
             // A deferred observer callback can outlive a drag even on the same source.
             let observedID = runtime.scrub.interactionID
-            let chapters = mounted ? VideoChapter.tickFractions(for: player.videoChapters, duration: player.duration) : []
+            let chapters = mounted ? runtime.chapterTicks(for: player) : []
             let points = mounted ? runtime.points : []
             let speed = mounted ? displayedThumbSpeedText : nil
             let preview = mounted && showsPreview ? previewBubble : nil
@@ -959,6 +962,25 @@ final class SeekStripRuntime {
     @ObservationIgnored private var source: PlayerBarScrub.Source?
     @ObservationIgnored private var energy: Energy?
     @ObservationIgnored private var scrubbing = false
+    @ObservationIgnored private var chapterCache: (key: PlayerChapterStore.ContentKey, duration: Double,
+                                                   revision: UInt64, ticks: [Double])?
+
+    fileprivate func chapterTicks(for player: PlayerViewModel) -> [Double] {
+        guard player.mode.usesOnlineVODServices, let aid = player.currentAid, let cid = player.currentCid else {
+            return []
+        }
+        return chapterTicks(aid: aid, cid: cid, duration: player.duration, store: .shared)
+    }
+
+    func chapterTicks(aid: Int, cid: Int, duration: Double, store: PlayerChapterStore) -> [Double] {
+        let key = PlayerChapterStore.ContentKey(aid: aid, cid: cid)
+        let revision = store.revision
+        if let chapterCache, chapterCache.key == key, chapterCache.duration == duration,
+           chapterCache.revision == revision { return chapterCache.ticks }
+        let ticks = VideoChapter.tickFractions(for: store.chapters(aid: aid, cid: cid), duration: duration)
+        chapterCache = (key, duration, revision, ticks)
+        return ticks
+    }
 
     private struct Energy: Equatable {
         let key: PlayerHighEnergyStore.ContentKey
@@ -990,8 +1012,12 @@ final class SeekStripRuntime {
         guard let next else { return }
         clock = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(next)) } catch { return }
+                let effectiveInterval: TimeInterval = UIApplication.shared.applicationState == .active
+                    ? next
+                    : 1.0
+                do { try await Task.sleep(for: .seconds(effectiveInterval)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
+                guard UIApplication.shared.applicationState == .active else { continue }
                 self.samplePosition()
             }
         }
@@ -1062,6 +1088,7 @@ final class SeekStripRuntime {
 
     func stop() {
         sample(every: nil)
+        chapterCache = nil
         retainSpeed(nil, allowed: false)
         fallback?.cancel()
         fallback = nil

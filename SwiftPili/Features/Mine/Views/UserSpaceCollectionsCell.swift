@@ -27,7 +27,7 @@ final class UserSpaceCollectionsCell: UITableViewCell {
         cover.backgroundColor = .clear
         cover.imageView.tintColor = .secondaryLabel
         cover.imageView.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.15)
-        nameLabel.font = UIKitFeedFont.systemFont(textStyle: .subheadline, weight: isArchive ? .medium : .semibold,
+        nameLabel.font = UIKitFeedFont.systemFont(textStyle: .subheadline, weight: .semibold,
                                                 traitCollection: traitCollection)
         nameLabel.numberOfLines = isArchive ? 2 : 1
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
