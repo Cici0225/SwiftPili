@@ -34,6 +34,23 @@ struct DynamicsWaterfallSummary: Equatable, Sendable {
     let fallbackLikeCount: Int
     let fallbackLiked: Bool
     let commentCount: Int
+    var clockText: String = "—"
+    var dayText: String? = nil
+
+    private static let twoDigits: [String] = (0..<100).map { $0 < 10 ? "0\($0)" : "\($0)" }
+
+    private static func formatTimestamp(pubTs: Int?, pubTime: String?) -> (clock: String, day: String?) {
+        guard let stamp = pubTs, stamp > 0 else {
+            return (pubTime ?? "—", nil)
+        }
+        let date = Date(timeIntervalSince1970: TimeInterval(stamp))
+        let parts = Calendar.current.dateComponents([.month, .day, .hour, .minute], from: date)
+        let h = min(max(parts.hour ?? 0, 0), 99)
+        let m = min(max(parts.minute ?? 0, 0), 99)
+        let mo = min(max(parts.month ?? 1, 0), 99)
+        let d = min(max(parts.day ?? 1, 0), 99)
+        return ("\(twoDigits[h]):\(twoDigits[m])", "\(twoDigits[mo])/\(twoDigits[d])")
+    }
 
     func hasSameLayout(as other: Self) -> Bool {
         (coverURL != nil) == (other.coverURL != nil)
@@ -91,6 +108,8 @@ struct DynamicsWaterfallSummary: Equatable, Sendable {
         let resolvedTopBadge: TopBadge? = extractedMedia.topBadge
             ?? pinnedText.map { .label($0, isAccent: true) }
 
+        let timestamp = Self.formatTimestamp(pubTs: author?.pubTs, pubTime: author?.pubTime)
+
         return DynamicsWaterfallSummary(
             postID: postID,
             primaryTarget: isRepost ? .post : extractedMedia.target,
@@ -107,7 +126,9 @@ struct DynamicsWaterfallSummary: Equatable, Sendable {
             authorMID: authorMID,
             fallbackLikeCount: likeCount,
             fallbackLiked: liked,
-            commentCount: commentCount
+            commentCount: commentCount,
+            clockText: timestamp.clock,
+            dayText: timestamp.day
         )
     }
 
@@ -559,6 +580,11 @@ private final class WaterfallLikeControl: UIControl {
         .withRenderingMode(.alwaysTemplate)
     private static let regularFont = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     private static let semiboldFont = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+    private struct WidthCacheKey: Hashable {
+        let text: String
+        let liked: Bool
+    }
+    private static var widthCache: [WidthCacheKey: CGFloat] = [:]
 
     private let iconView = UIImageView()
     private let countLabel = UILabel()
@@ -584,21 +610,30 @@ private final class WaterfallLikeControl: UIControl {
 
     func configure(liked: Bool, count: Int, color: UIColor) {
         accessibilityTraits = liked ? [.button, .selected] : .button
-        accessibilityValue = FormatUtils.viewCount(count)
         iconView.image = liked ? Self.likeFilledImage : Self.likeOutlineImage
         iconView.tintColor = color
         if count > 0 {
             let text = FormatUtils.viewCount(count)
+            accessibilityValue = text
             let font = liked ? Self.semiboldFont : Self.regularFont
             countLabel.isHidden = false
             countLabel.font = font
             countLabel.textColor = color
             countLabel.text = text
-            let measured = ceil((text as NSString).size(withAttributes: [.font: font]).width)
+            let key = WidthCacheKey(text: text, liked: liked)
+            let measured: CGFloat
+            if let cached = Self.widthCache[key] {
+                measured = cached
+            } else {
+                measured = ceil((text as NSString).size(withAttributes: [.font: font]).width)
+                if Self.widthCache.count >= 256 { Self.widthCache.removeAll(keepingCapacity: true) }
+                Self.widthCache[key] = measured
+            }
             hasCountText = true
             textWidth = measured
             requiredWidth = min(76, max(38, 4 + 13 + 3 + measured))
         } else {
+            accessibilityValue = "0"
             countLabel.isHidden = true
             countLabel.text = nil
             hasCountText = false
@@ -619,6 +654,149 @@ private final class WaterfallLikeControl: UIControl {
             countLabel.frame = CGRect(x: startX + iconSize + 3, y: 0, width: textWidth, height: h)
         } else {
             iconView.frame = CGRect(x: bounds.width - iconSize, y: (h - iconSize) / 2, width: iconSize, height: iconSize)
+        }
+    }
+}
+
+// MARK: - Pure Frame-Based Waterfall Badges (Zero Auto Layout)
+
+@MainActor
+private final class WaterfallDurationBadge: UIView {
+    private let label = UILabel()
+    private var lastFontSizeCategory: UIContentSizeCategory?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = MediaBadgeStyle.fill
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = AppRadius.badge
+        isUserInteractionEnabled = false
+        label.textColor = .white
+        label.numberOfLines = 1
+        label.isUserInteractionEnabled = false
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(text: String?, traits: UITraitCollection, measureSize: Bool) -> CGSize {
+        guard let text, !text.isEmpty else {
+            isHidden = true
+            return .zero
+        }
+        isHidden = false
+        let category = traits.preferredContentSizeCategory
+        if lastFontSizeCategory != category {
+            lastFontSizeCategory = category
+            label.font = MediaBadgeStyle.standard.font(traits: traits)
+        }
+        label.text = text
+        guard measureSize else { return .zero }
+        let font = label.font ?? MediaBadgeStyle.standard.font(traits: traits)
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        let w = ceil(textSize.width) + MediaBadgeStyle.standard.horizontal * 2
+        let h = ceil(font.lineHeight) + MediaBadgeStyle.standard.vertical * 2
+        return CGSize(width: w, height: h)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let hPad = MediaBadgeStyle.standard.horizontal
+        let vPad = MediaBadgeStyle.standard.vertical
+        label.frame = CGRect(
+            x: hPad,
+            y: vPad,
+            width: max(0, bounds.width - hPad * 2),
+            height: max(0, bounds.height - vPad * 2)
+        )
+    }
+}
+
+@MainActor
+private final class WaterfallTopBadge: UIView {
+    private static let photoSymbolImage = UIImage(systemName: "photo.on.rectangle")
+    private static var symbolConfigCache: [Int: UIImage.SymbolConfiguration] = [:]
+
+    private let iconView = UIImageView()
+    private let label = UILabel()
+    private var hasSymbol = false
+    private var iconWidth: CGFloat = 0
+    private var lastFontSizeCategory: UIContentSizeCategory?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = AppRadius.badge
+        iconView.tintColor = .white
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+        iconView.isHidden = true
+        addSubview(iconView)
+        label.textColor = .white
+        label.numberOfLines = 1
+        label.isUserInteractionEnabled = false
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private static func cachedSymbolConfig(for font: UIFont) -> UIImage.SymbolConfiguration {
+        let key = Int((font.pointSize * 10).rounded())
+        if let cached = symbolConfigCache[key] { return cached }
+        let config = UIImage.SymbolConfiguration(font: font, scale: .small)
+        if symbolConfigCache.count >= 64 { symbolConfigCache.removeAll(keepingCapacity: true) }
+        symbolConfigCache[key] = config
+        return config
+    }
+
+    func configure(
+        text: String,
+        backgroundColor: UIColor,
+        showsPhotoSymbol: Bool,
+        traits: UITraitCollection,
+        measureSize: Bool
+    ) -> CGSize {
+        isHidden = false
+        self.backgroundColor = backgroundColor
+        let category = traits.preferredContentSizeCategory
+        if lastFontSizeCategory != category {
+            lastFontSizeCategory = category
+            label.font = MediaBadgeStyle.standard.font(traits: traits, weight: .semibold)
+        }
+        let font = label.font ?? MediaBadgeStyle.standard.font(traits: traits, weight: .semibold)
+        label.text = text
+        hasSymbol = showsPhotoSymbol
+        if showsPhotoSymbol {
+            iconView.isHidden = false
+            if iconView.image !== Self.photoSymbolImage {
+                iconView.image = Self.photoSymbolImage
+            }
+            iconView.preferredSymbolConfiguration = Self.cachedSymbolConfig(for: font)
+            iconWidth = ceil(font.pointSize * 1.15)
+        } else {
+            iconView.isHidden = true
+            iconWidth = 0
+        }
+        guard measureSize else { return .zero }
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        let symbolSpan = showsPhotoSymbol ? (iconWidth + MediaBadgeStyle.spacing) : 0
+        let w = ceil(textSize.width) + symbolSpan + MediaBadgeStyle.standard.horizontal * 2
+        let h = ceil(font.lineHeight) + MediaBadgeStyle.standard.vertical * 2
+        return CGSize(width: w, height: h)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let hPad = MediaBadgeStyle.standard.horizontal
+        let vPad = MediaBadgeStyle.standard.vertical
+        let innerH = max(0, bounds.height - vPad * 2)
+        if hasSymbol {
+            iconView.frame = CGRect(x: hPad, y: vPad, width: iconWidth, height: innerH)
+            let labelX = hPad + iconWidth + MediaBadgeStyle.spacing
+            label.frame = CGRect(x: labelX, y: vPad, width: max(0, bounds.width - labelX - hPad), height: innerH)
+        } else {
+            label.frame = CGRect(x: hPad, y: vPad, width: max(0, bounds.width - hPad * 2), height: innerH)
         }
     }
 }
@@ -649,9 +827,9 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     private let dayLabel = UILabel()
     private let coverImageView = UIImageView()
     private var coverScrimLayer: CAGradientLayer?
-    private let topBadgeView = UIKitMediaBadgeView()
+    private let topBadgeView = WaterfallTopBadge()
     private let directPlayButton = UIButton(type: .custom)
-    private let durationBadge = UIKitDurationBadge()
+    private let durationBadge = WaterfallDurationBadge()
 
     private let repostLabel = UILabel()
     private let headlineLabel = UILabel()
@@ -695,6 +873,10 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     private var lastAppliedWidth: CGFloat = 0
     private var lastSurfaceStyleKey: SurfaceStyleKey?
     private var lastRenderedLikeState: LikeRenderKey?
+    private var lastFontSizeCategory: UIContentSizeCategory?
+    private var lastBodyHasHeadline: Bool?
+    private var cachedBodyFontWithHeadline: UIFont?
+    private var cachedBodyFontWithoutHeadline: UIFont?
     private var durationBadgeSize: CGSize = .zero
     private var topBadgeSize: CGSize = .zero
     private var actions = Actions()
@@ -715,7 +897,6 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         coverImageView.layer.cornerRadius = AppRadius.thumbnail
         coverImageView.layer.cornerCurve = .continuous
         platter.layer.allowsGroupOpacity = false
-        platter.clipsToBounds = true
         contentView.addSubview(platter)
         rail.backgroundColor = AppDivider.standard.color
         node.layer.cornerRadius = 4
@@ -724,8 +905,6 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         dayLabel.textColor = .secondaryLabel
         for label in [clockLabel, dayLabel] {
             label.textAlignment = .right
-            label.adjustsFontSizeToFitWidth = true
-            label.minimumScaleFactor = 0.8
         }
         for view in [rail, node, clockLabel, dayLabel] {
             view.isUserInteractionEnabled = false
@@ -841,7 +1020,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         applySurfaceColors()
         applyTypography(summary: summary)
         configureCoverAndBadges(summary: summary, coverSize: frames.coverFrame.size)
-        configureTimestamp(item)
+        configureTimestamp(summary)
         configureAuthor(summary: summary)
         refreshLikeAppearance()
         setNeedsLayout()
@@ -968,12 +1147,21 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
                 UIColor.black.withAlphaComponent(0.48).cgColor,
             ]
             gradient.locations = [0.0, 0.45, 1.0]
-            coverImageView.layer.addSublayer(gradient)
+            gradient.cornerRadius = AppRadius.thumbnail
+            gradient.cornerCurve = .continuous
+            gradient.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            // Sibling above coverImageView.layer so coverImageView stays sublayer-free (zero offscreen render pass).
+            platter.layer.insertSublayer(gradient, above: coverImageView.layer)
             coverScrimLayer = gradient
         }
         gradient.isHidden = false
         let scrimH = min(44, coverFrame.height)
-        let targetFrame = CGRect(x: 0, y: coverFrame.height - scrimH, width: coverFrame.width, height: scrimH)
+        let targetFrame = CGRect(
+            x: coverFrame.minX,
+            y: coverFrame.maxY - scrimH,
+            width: coverFrame.width,
+            height: scrimH
+        )
         if gradient.frame != targetFrame {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -1003,32 +1191,42 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
 
     private func applyTypography(summary: DynamicsWaterfallSummary) {
         let traits = traitCollection
+        let category = traits.preferredContentSizeCategory
+        if lastFontSizeCategory != category {
+            lastFontSizeCategory = category
+            lastBodyHasHeadline = nil
+            repostLabel.font = DynamicsWaterfallMetrics.repostFont(traits: traits)
+            headlineLabel.font = DynamicsWaterfallMetrics.headlineFont(traits: traits)
+            cachedBodyFontWithHeadline = DynamicsWaterfallMetrics.bodyFont(hasHeadline: true, traits: traits)
+            cachedBodyFontWithoutHeadline = DynamicsWaterfallMetrics.bodyFont(hasHeadline: false, traits: traits)
+            authorNameLabel.font = UIKitFeedFont.systemFont(
+                textStyle: .subheadline,
+                weight: .semibold,
+                traitCollection: traits
+            )
+        }
+
         repostLabel.isHidden = summary.repostHeader == nil
         repostLabel.text = summary.repostHeader
-        repostLabel.font = DynamicsWaterfallMetrics.repostFont(traits: traits)
 
         let hasHeadline = summary.headlineText != nil
         headlineLabel.isHidden = !hasHeadline
         headlineLabel.text = summary.headlineText
-        headlineLabel.font = DynamicsWaterfallMetrics.headlineFont(traits: traits)
         headlineLabel.numberOfLines = 2
 
         let hasBody = summary.bodyText != nil
         bodyLabel.isHidden = !hasBody
         bodyLabel.text = summary.bodyText
-        bodyLabel.font = DynamicsWaterfallMetrics.bodyFont(hasHeadline: hasHeadline, traits: traits)
-        bodyLabel.textColor = hasHeadline ? .secondaryLabel : .label
+        if lastBodyHasHeadline != hasHeadline {
+            lastBodyHasHeadline = hasHeadline
+            bodyLabel.font = hasHeadline ? cachedBodyFontWithHeadline : cachedBodyFontWithoutHeadline
+            bodyLabel.textColor = hasHeadline ? .secondaryLabel : .label
+        }
         bodyLabel.numberOfLines = (!hasHeadline && summary.coverURL == nil) ? 5 : (hasHeadline ? 2 : 3)
 
         let hasPoll = summary.pollTitle != nil
         pollBadge.isHidden = !hasPoll
         pollLabel.text = summary.pollTitle
-
-        authorNameLabel.font = UIKitFeedFont.systemFont(
-            textStyle: .subheadline,
-            weight: .semibold,
-            traitCollection: traits
-        )
     }
 
     private func configureCoverAndBadges(summary: DynamicsWaterfallSummary, coverSize: CGSize) {
@@ -1059,19 +1257,24 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     }
 
     private static var badgeSizeCache: [BadgeSizeCacheKey: CGSize] = [:]
-    private static let twoDigits: [String] = (0..<100).map { $0 < 10 ? "0\($0)" : "\($0)" }
 
-    private func cachedBadgeSize(text: String, hasSymbol: Bool, measure: () -> CGSize) -> CGSize {
+    private func cachedBadgeSize(text: String, hasSymbol: Bool) -> CGSize? {
         let key = BadgeSizeCacheKey(
             text: text,
             hasSymbol: hasSymbol,
             sizeCategory: traitCollection.preferredContentSizeCategory
         )
-        if let cached = Self.badgeSizeCache[key] { return cached }
-        let measured = measure()
+        return Self.badgeSizeCache[key]
+    }
+
+    private func storeBadgeSize(_ size: CGSize, text: String, hasSymbol: Bool) {
+        let key = BadgeSizeCacheKey(
+            text: text,
+            hasSymbol: hasSymbol,
+            sizeCategory: traitCollection.preferredContentSizeCategory
+        )
         if Self.badgeSizeCache.count >= 256 { Self.badgeSizeCache.removeAll(keepingCapacity: true) }
-        Self.badgeSizeCache[key] = measured
-        return measured
+        Self.badgeSizeCache[key] = size
     }
 
     private func configureBadges(_ summary: DynamicsWaterfallSummary) {
@@ -1080,32 +1283,53 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         durationBadge.isHidden = true
         guard !coverImageView.isHidden else { return }
 
-        durationBadge.configure(text: summary.bottomDuration, traits: traitCollection)
-        if !durationBadge.isHidden, let durationText = summary.bottomDuration {
-            durationBadgeSize = cachedBadgeSize(text: durationText, hasSymbol: false) {
-                durationBadge.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        if let durationText = summary.bottomDuration, !durationText.isEmpty {
+            if let cached = cachedBadgeSize(text: durationText, hasSymbol: false) {
+                _ = durationBadge.configure(text: durationText, traits: traitCollection, measureSize: false)
+                durationBadgeSize = cached
+            } else {
+                let measured = durationBadge.configure(text: durationText, traits: traitCollection, measureSize: true)
+                storeBadgeSize(measured, text: durationText, hasSymbol: false)
+                durationBadgeSize = measured
             }
         }
         guard let badge = summary.topBadge else { return }
-        let badgeKeyText: String
-        let hasSymbol: Bool
         switch badge {
         case .videoPlay:
             directPlayButton.isHidden = actions.onDirectMediaPlay == nil
             return
         case .photoCount(let count):
-            badgeKeyText = String(count)
-            hasSymbol = true
-            topBadgeView.configurePill(text: badgeKeyText, backgroundColor: MediaBadgeStyle.fill,
-                                       symbol: "photo.on.rectangle", traitCollection: traitCollection)
+            let text = String(count)
+            if let cached = cachedBadgeSize(text: text, hasSymbol: true) {
+                _ = topBadgeView.configure(
+                    text: text, backgroundColor: MediaBadgeStyle.fill,
+                    showsPhotoSymbol: true, traits: traitCollection, measureSize: false
+                )
+                topBadgeSize = cached
+            } else {
+                let measured = topBadgeView.configure(
+                    text: text, backgroundColor: MediaBadgeStyle.fill,
+                    showsPhotoSymbol: true, traits: traitCollection, measureSize: true
+                )
+                storeBadgeSize(measured, text: text, hasSymbol: true)
+                topBadgeSize = measured
+            }
         case .label(let text, let isAccent):
-            badgeKeyText = text
-            hasSymbol = false
-            topBadgeView.configurePill(text: text, backgroundColor: isAccent ? .biliAccent : MediaBadgeStyle.fill,
-                                       traitCollection: traitCollection)
-        }
-        topBadgeSize = cachedBadgeSize(text: badgeKeyText, hasSymbol: hasSymbol) {
-            topBadgeView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+            let bg: UIColor = isAccent ? .biliAccent : MediaBadgeStyle.fill
+            if let cached = cachedBadgeSize(text: text, hasSymbol: false) {
+                _ = topBadgeView.configure(
+                    text: text, backgroundColor: bg,
+                    showsPhotoSymbol: false, traits: traitCollection, measureSize: false
+                )
+                topBadgeSize = cached
+            } else {
+                let measured = topBadgeView.configure(
+                    text: text, backgroundColor: bg,
+                    showsPhotoSymbol: false, traits: traitCollection, measureSize: true
+                )
+                storeBadgeSize(measured, text: text, hasSymbol: false)
+                topBadgeSize = measured
+            }
         }
     }
 
@@ -1136,21 +1360,9 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         }
     }
 
-    private func configureTimestamp(_ item: DynamicFeedResult.DynamicItem) {
-        let author = item.modules?.moduleAuthor
-        guard let stamp = author?.pubTs, stamp > 0 else {
-            clockLabel.text = author?.pubTime ?? "—"
-            dayLabel.text = nil
-            return
-        }
-        let date = Date(timeIntervalSince1970: TimeInterval(stamp))
-        let parts = Calendar.autoupdatingCurrent.dateComponents([.month, .day, .hour, .minute], from: date)
-        let h = min(max(parts.hour ?? 0, 0), 99)
-        let m = min(max(parts.minute ?? 0, 0), 99)
-        let mo = min(max(parts.month ?? 1, 0), 99)
-        let d = min(max(parts.day ?? 1, 0), 99)
-        clockLabel.text = "\(Self.twoDigits[h]):\(Self.twoDigits[m])"
-        dayLabel.text = "\(Self.twoDigits[mo])/\(Self.twoDigits[d])"
+    private func configureTimestamp(_ summary: DynamicsWaterfallSummary) {
+        clockLabel.text = summary.clockText
+        dayLabel.text = summary.dayText
     }
 
     private func configureAuthor(summary: DynamicsWaterfallSummary) {
@@ -1698,7 +1910,9 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
             return bucket.filter { $0.frame.intersects(rect) }
         }
         var results: [UICollectionViewLayoutAttributes] = []
+        results.reserveCapacity(16)
         var seen: Set<IndexPath> = []
+        seen.reserveCapacity(16)
         for stripe in minStripe...maxStripe {
             guard let bucket = stripeBuckets[stripe] else { continue }
             for attr in bucket where attr.frame.intersects(rect) {

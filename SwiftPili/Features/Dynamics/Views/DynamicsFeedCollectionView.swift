@@ -189,6 +189,8 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 
     private let waterfallLayout = DynamicsWaterfallCollectionLayout()
     private var lastDivision: CGRect?
+    private var lastMeasuredBoundsWidth: CGFloat = 0
+    private var cachedColumnWidth: CGFloat?
     private var dataSource: UICollectionViewDiffableDataSource<DynamicsSectionKey, DynamicsCellKey>?
     private var currentSections: [DynamicsSectionKey] = []
     private var items: [DynamicFeedResult.DynamicItem] = []
@@ -279,25 +281,36 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        let boundsWidth = collectionView.bounds.width
+        let widthChanged = abs(boundsWidth - lastMeasuredBoundsWidth) > 0.5
         let division = collectionView.activeVerticalDivision.map {
             CGRect(x: $0.minX - collectionView.bounds.minX, y: 0, width: $0.width, height: 0)
         }
-        guard division != lastDivision else { return }
+        let divisionChanged = division != lastDivision
+        guard widthChanged || divisionChanged else { return }
+        lastMeasuredBoundsWidth = boundsWidth
         lastDivision = division
-        prefetchCoordinator.cancelAll()
-        DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
-        waterfallLayout.invalidateLayout()
+        cachedColumnWidth = nil
+        if divisionChanged {
+            prefetchCoordinator.cancelAll()
+            DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
+            waterfallLayout.invalidateLayout()
+        } else if boundsWidth > 1 {
+            DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
+        }
     }
 
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
         guard abs(newWidth - lastReconfiguredWidth) > 0.5 else { return }
         prefetchCoordinator.cancelAll()
         lastReconfiguredWidth = newWidth
+        cachedColumnWidth = nil
         DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
         waterfallLayout.invalidateLayout()
     }
 
     override func traitsDidChange() {
+        cachedColumnWidth = nil
         framesCache.removeAll(keepingCapacity: true)
         itemHeightEpoch &+= 1
         DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
@@ -327,7 +340,7 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
         }
         let key = PaginationKey(count: orderedItemIDs.count, lastID: orderedItemIDs.last)
         triggerNearEndPaginationIfNeeded(
-            index: index, totalCount: orderedItemIDs.count, key: key, thresholdOffset: 4,
+            index: index, totalCount: orderedItemIDs.count, key: key, thresholdOffset: 8,
             action: { [weak self] in self?.actions?.onNearEndAppear() }
         )
     }
@@ -477,9 +490,19 @@ private extension DynamicsFeedCollectionViewController {
     }
 
     var activeColumnWidth: CGFloat {
-        if collectionView.bounds.width > 1 { return DynamicsWaterfallCollectionLayout.columns(in: collectionView).width }
-        return DynamicsWaterfallCollectionLayout.columns(width: currentContentWidth, division: nil,
-            accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory).width
+        if let cached = cachedColumnWidth { return cached }
+        let width: CGFloat
+        if collectionView.bounds.width > 1 {
+            width = DynamicsWaterfallCollectionLayout.columns(in: collectionView).width
+        } else {
+            width = DynamicsWaterfallCollectionLayout.columns(
+                width: currentContentWidth,
+                division: nil,
+                accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+            ).width
+        }
+        cachedColumnWidth = width
+        return width
     }
 
     func resolvedPeopleHeaderHeight(for state: DynamicsPeopleHeaderState?) -> CGFloat {
