@@ -3,7 +3,7 @@ import UIKit
 // MARK: - Floating Playlist Capsule (VideoDetail Bottom Overlay)
 
 final class FloatingPlaylistButton: UIButton {
-    private let surface = UIVisualEffectView()
+    private let surface = GlassBackdropSurface()
     private let playback = UIImageView()
     private let name = UILabel()
     private let order = UIImageView()
@@ -22,13 +22,11 @@ final class FloatingPlaylistButton: UIButton {
         accessibilityIdentifier = "videoDetail.playlistCapsule"
         accessibilityHint = String(localized: "Open playlist")
         addTarget(self, action: #selector(openPlaylist), for: .touchUpInside)
-        surface.clipsToBounds = true
-        surface.isUserInteractionEnabled = false
         addSubview(surface)
         for view in [playback, name, order, position, chevron] {
             view.isAccessibilityElement = false
             view.isUserInteractionEnabled = false
-            surface.contentView.addSubview(view)
+            addSubview(view)
         }
         for icon in [playback, order, chevron] { icon.contentMode = .scaleAspectFit }
         name.lineBreakMode = .byTruncatingTail
@@ -39,12 +37,13 @@ final class FloatingPlaylistButton: UIButton {
         order.tintColor = .secondaryLabel
         chevron.tintColor = .tertiaryLabel
         updateFonts()
-        updateBorder()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]) {
             (view: FloatingPlaylistButton, _) in view.updateFonts()
         }
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: FloatingPlaylistButton, _) in
-            view.updateBorder()
+            if let opaque = view.opaqueSurface {
+                view.applySurface(opaque: opaque)
+            }
         }
     }
 
@@ -89,27 +88,22 @@ final class FloatingPlaylistButton: UIButton {
         setNeedsLayout()
     }
 
-    private func updateBorder() {
-        let border = AppStroke.glassBorder(for: traitCollection.userInterfaceStyle == .dark ? .dark : .light)
-        surface.layer.borderColor = UIColor(border).resolvedColor(with: traitCollection).cgColor
-    }
-
     private func updateSurface(opaque: Bool) {
         guard opaqueSurface != opaque else { return }
         opaqueSurface = opaque
-        surface.backgroundColor = opaque ? UIColor(AppFill.card) : .clear
-        surface.layer.borderWidth = AppStroke.hairlineWidth
-        if opaque {
-            surface.effect = nil
-        } else if #available(iOS 26.0, *) {
-            let glass = UIGlassEffect(style: .regular)
-            glass.isInteractive = true
-            surface.effect = glass
-            surface.cornerConfiguration = .capsule()
-            surface.layer.borderWidth = 0
-        } else {
-            surface.effect = UIBlurEffect(style: .systemUltraThinMaterial)
-        }
+        applySurface(opaque: opaque)
+    }
+
+    private func applySurface(opaque: Bool) {
+        surface.apply(.init(
+            shape: .capsule,
+            interactive: true,
+            reduceTransparency: opaque,
+            fallbackBlur: .systemUltraThinMaterial,
+            reducedBackground: UIColor(AppFill.card),
+            fallbackBorderWidth: AppStroke.hairlineWidth,
+            fallbackBorderColor: UIColor(AppStroke.glassBorder(for: traitCollection.userInterfaceStyle == .dark ? .dark : .light))
+        ))
     }
 
     override func didMoveToWindow() {
@@ -163,8 +157,7 @@ final class FloatingPlaylistButton: UIButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        surface.frame = bounds
-        surface.layer.cornerRadius = min(bounds.width, bounds.height) / 2
+        surface.syncFrame(to: bounds)
         let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
         let inset = min(14, bounds.width / 2)
         let width = bounds.width - 2 * inset

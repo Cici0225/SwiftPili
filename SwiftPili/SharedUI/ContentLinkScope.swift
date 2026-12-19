@@ -524,7 +524,7 @@ private final class ContentLinkLoadingCapsule: UIView {
         stack.alignment = .center
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
-        material.contentView.addSubview(stack)
+        addSubview(stack)
         NSLayoutConstraint.activate([
             material.leadingAnchor.constraint(equalTo: leadingAnchor),
             material.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -543,7 +543,6 @@ private final class ContentLinkLoadingCapsule: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        material.layer.cornerRadius = bounds.height / 2
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height / 2).cgPath
     }
 

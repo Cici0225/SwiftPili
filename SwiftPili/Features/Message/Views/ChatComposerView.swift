@@ -48,12 +48,13 @@ final class ChatComposerView: UIView, UITextViewDelegate {
 
     let editor = UITextView()
     private let placeholder = UILabel()
-    private let surface = UIVisualEffectView()
+    private let barContainer = UIView()
+    private let surface = GlassBackdropSurface()
     private let addButton = UIButton(type: .system)
     private let sendButton = UIButton(type: .system)
     private let strip = UIScrollView()
     private let thumbnails = UIStackView()
-    private lazy var barHeight = surface.heightAnchor.constraint(equalToConstant: UnifiedComposerMetrics.barMinHeight)
+    private lazy var barHeight = barContainer.heightAnchor.constraint(equalToConstant: UnifiedComposerMetrics.barMinHeight)
     private var lastWidth: CGFloat = 0
     private var reducedTransparency: Bool?
     private var submission = CommentComposerSubmission()
@@ -88,7 +89,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        let stack = UIStackView(arrangedSubviews: [strip, surface])
+        let stack = UIStackView(arrangedSubviews: [strip, barContainer])
         stack.axis = .vertical
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -121,7 +122,9 @@ final class ChatComposerView: UIView, UITextViewDelegate {
             onPick?(slots)
         }, for: .touchUpInside)
         sendButton.addAction(UIAction { [weak self] _ in self?.send() }, for: .touchUpInside)
-        let bar = surface.contentView
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        barContainer.addSubview(surface)
+        let bar = barContainer
         for child in [editor, placeholder, addButton, sendButton] {
             child.translatesAutoresizingMaskIntoConstraints = false
             bar.addSubview(child)
@@ -129,6 +132,10 @@ final class ChatComposerView: UIView, UITextViewDelegate {
         let hit = UnifiedComposerMetrics.hitTargetSize
         let padding = UnifiedComposerMetrics.fieldVerticalPadding
         NSLayoutConstraint.activate([
+            surface.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            surface.topAnchor.constraint(equalTo: bar.topAnchor),
+            surface.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -169,22 +176,13 @@ final class ChatComposerView: UIView, UITextViewDelegate {
     func applySurface(reduceTransparency: Bool) {
         guard reducedTransparency != reduceTransparency else { return }
         reducedTransparency = reduceTransparency
-        let radius = UnifiedComposerMetrics.collapsedCornerRadius
-        surface.layer.cornerRadius = radius
-        surface.layer.cornerCurve = .continuous
-        surface.clipsToBounds = true
-        surface.backgroundColor = reduceTransparency ? .secondarySystemBackground : .clear
-        if reduceTransparency {
-            surface.effect = nil
-        } else if #available(iOS 26.0, *) {
-            let glass = UIGlassEffect(style: .regular)
-            glass.isInteractive = true
-            surface.clipsToBounds = false
-            surface.cornerConfiguration = .corners(radius: .fixed(radius))
-            surface.effect = glass
-        } else {
-            surface.effect = UIBlurEffect(style: .systemMaterial)
-        }
+        surface.apply(.init(
+            shape: .fixed(UnifiedComposerMetrics.collapsedCornerRadius),
+            interactive: true,
+            reduceTransparency: reduceTransparency,
+            fallbackBlur: .systemMaterial,
+            reducedBackground: .secondarySystemBackground
+        ))
     }
 
     private func updateFont() {

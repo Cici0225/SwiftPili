@@ -424,6 +424,7 @@ extension UIKitCommentFeedViewController {
                     }
                     self?.hostEnvironment.coordinator?.navigate(to: .userSpace(mid))
                 },
+                interactionState: rowInteractionState,
                 highlighted: config.highlightedItemID == nativeItem.id,
                 divider: divider, dividerInset: config.dividerLeadingInset,
                 topInset: usesDividers && nativeItem.id != orderedItemIDs.first ? gap : 0,

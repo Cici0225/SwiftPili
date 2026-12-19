@@ -36,6 +36,7 @@ final class UIKitCommentFeedViewController: UIViewController,
 
     let refreshControl = UIRefreshControl()
     let prefetchCoordinator = UIKitPrefetchCoordinator()
+    let rowInteractionState = CommentRowInteractionState()
     var dataSource: UICollectionViewDiffableDataSource<CommentFeedSectionKey, CommentFeedCellKey>?
     var currentSections: [CommentFeedSectionKey] = []
 
@@ -161,6 +162,7 @@ final class UIKitCommentFeedViewController: UIViewController,
         paginationTask = nil
         pendingPaginationID = nil
         prefetchCoordinator.cancelAll()
+        rowInteractionState.reset()
     }
 
     func apply(

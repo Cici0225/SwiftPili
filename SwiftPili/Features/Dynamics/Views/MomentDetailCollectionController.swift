@@ -66,6 +66,7 @@ final class MomentDetailCollectionViewController: UIViewController,
 
     private let refreshControl = UIRefreshControl()
     private let prefetchCoordinator = UIKitPrefetchCoordinator()
+    private let rowInteractionState = CommentRowInteractionState()
     private var dataSource: UICollectionViewDiffableDataSource<MomentDetailSectionKey, MomentDetailCellKey>?
     private var currentSections: [MomentDetailSectionKey] = []
 
@@ -187,6 +188,7 @@ final class MomentDetailCollectionViewController: UIViewController,
         sectionScrollTask?.cancel()
         sectionScrollTask = nil
         prefetchCoordinator.cancelAll()
+        rowInteractionState.reset()
     }
 
     func apply(
@@ -533,6 +535,7 @@ private extension MomentDetailCollectionViewController {
             row: actions.makeCommentRow(comment),
             openURL: { [weak self] url in self?.hostEnvironment.openURL?(url) },
             openProfile: actions.onOpenProfile,
+            interactionState: rowInteractionState,
             divider: divider, dividerInset: 48,
             topInset: rpid != commentCache.orderedIDs.first ? 11 : 0,
             bottomInset: divider ? 11 : 0,

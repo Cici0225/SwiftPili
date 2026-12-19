@@ -306,7 +306,7 @@ final class ContentFilterUndoCapsule: UIView {
     let item: ContentFilterUndoToastCenter.ToastItem
     var onUndo: (() -> Void)?
     var onDismiss: (() -> Void)?
-    private let surface = UIVisualEffectView()
+    private let surface = GlassBackdropSurface()
     private let icon = UIImageView()
     private let message = UILabel()
     private let undo = UIButton(type: .system)
@@ -319,8 +319,6 @@ final class ContentFilterUndoCapsule: UIView {
     init(item: ContentFilterUndoToastCenter.ToastItem) {
         self.item = item
         super.init(frame: .zero)
-        surface.isUserInteractionEnabled = false
-        surface.clipsToBounds = true
         addSubview(surface)
         icon.image = UIImage(systemName: item.systemImage)
         icon.tintColor = .secondaryLabel
@@ -379,24 +377,18 @@ final class ContentFilterUndoCapsule: UIView {
             return output
         }
         undo.configuration = config
-        if #available(iOS 26.0, *) {
-            surface.cornerConfiguration = large ? .corners(radius: .fixed(24)) : .capsule()
-        }
+        surface.apply(.init(
+            shape: large ? .fixed(24) : .capsule,
+            interactive: true,
+            reduceTransparency: reduced,
+            fallbackBlur: .regular,
+            reducedBackground: .secondarySystemBackground,
+            fallbackBorderWidth: 0.5,
+            fallbackBorderColor: UIColor.label.withAlphaComponent(0.10)
+        ))
         if !reduced, #available(iOS 26.0, *) {
-            if !(surface.effect is UIGlassEffect) {
-                let glass = UIGlassEffect(style: .regular)
-                glass.isInteractive = true
-                surface.effect = glass
-            }
-            surface.backgroundColor = .clear
-            surface.layer.borderWidth = 0
             layer.shadowOpacity = 0
         } else {
-            if reduced { surface.effect = nil }
-            else if surface.effect == nil { surface.effect = UIBlurEffect(style: .regular) }
-            surface.backgroundColor = reduced ? .secondarySystemBackground : .clear
-            surface.layer.borderColor = UIColor.label.withAlphaComponent(0.10).resolvedColor(with: traitCollection).cgColor
-            surface.layer.borderWidth = 0.5
             layer.shadowOpacity = 0.16
             layer.shadowRadius = 12
             layer.shadowOffset = CGSize(width: 0, height: 4)
@@ -406,8 +398,7 @@ final class ContentFilterUndoCapsule: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        surface.frame = bounds
-        if #unavailable(iOS 26.0) { surface.layer.cornerRadius = cornerRadius }
+        surface.syncFrame(to: bounds)
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).cgPath
     }
 

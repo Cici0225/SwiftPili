@@ -368,4 +368,89 @@ struct CommentPresentationTests {
         RunLoop.main.run(until: Date().addingTimeInterval(0.35))
         #expect(CFAbsoluteTimeGetCurrent() - startVisible < 2.0)
     }
+
+    @Test @MainActor func glassBackdropContainersDoNotHangDuringAnimatedRotation() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
+        let root = UIViewController()
+        defer { window.isHidden = true }
+
+        let commentComposer = CommentComposerPanelView(frame: .zero)
+        let chatComposer = ChatComposerView(frame: .zero)
+        let playlistButton = FloatingPlaylistButton(frame: .zero)
+        let bottomContent = UILabel()
+        bottomContent.text = "Bottom"
+        let rootBottomSurface = RootBottomSurface(content: bottomContent, showsSurface: true)
+        let standaloneBackdrop = GlassBackdropSurface(frame: .zero)
+        standaloneBackdrop.apply(.init(shape: .capsule, interactive: true))
+
+        let views: [UIView] = [
+            commentComposer,
+            chatComposer,
+            playlistButton,
+            rootBottomSurface,
+            standaloneBackdrop,
+        ]
+        for view in views {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.view.addSubview(view)
+        }
+
+        NSLayoutConstraint.activate([
+            standaloneBackdrop.topAnchor.constraint(equalTo: root.view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            standaloneBackdrop.centerXAnchor.constraint(equalTo: root.view.centerXAnchor),
+            standaloneBackdrop.widthAnchor.constraint(equalToConstant: 200),
+            standaloneBackdrop.heightAnchor.constraint(equalToConstant: 44),
+
+            playlistButton.topAnchor.constraint(equalTo: standaloneBackdrop.bottomAnchor, constant: 12),
+            playlistButton.centerXAnchor.constraint(equalTo: root.view.centerXAnchor),
+            playlistButton.heightAnchor.constraint(equalToConstant: 44),
+
+            rootBottomSurface.topAnchor.constraint(equalTo: playlistButton.bottomAnchor, constant: 12),
+            rootBottomSurface.centerXAnchor.constraint(equalTo: root.view.centerXAnchor),
+            rootBottomSurface.heightAnchor.constraint(equalToConstant: 44),
+
+            chatComposer.leadingAnchor.constraint(equalTo: root.view.leadingAnchor, constant: 12),
+            chatComposer.trailingAnchor.constraint(equalTo: root.view.trailingAnchor, constant: -12),
+            chatComposer.bottomAnchor.constraint(equalTo: commentComposer.topAnchor, constant: -12),
+
+            commentComposer.leadingAnchor.constraint(equalTo: root.view.leadingAnchor, constant: 12),
+            commentComposer.trailingAnchor.constraint(equalTo: root.view.trailingAnchor, constant: -12),
+            commentComposer.bottomAnchor.constraint(equalTo: root.view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+        ])
+
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+
+        let startToLandscape = CFAbsoluteTimeGetCurrent()
+        UIView.animate(withDuration: 0.25) {
+            window.frame = CGRect(x: 0, y: 0, width: 956, height: 440)
+            window.layoutIfNeeded()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        #expect(CFAbsoluteTimeGetCurrent() - startToLandscape < 2.0)
+
+        let startToPortrait = CFAbsoluteTimeGetCurrent()
+        UIView.animate(withDuration: 0.25) {
+            window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
+            window.layoutIfNeeded()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        #expect(CFAbsoluteTimeGetCurrent() - startToPortrait < 2.0)
+    }
+
+    @Test @MainActor func commentRowInteractionStateIsolatesFeeds() {
+        let feedA = CommentRowInteractionState()
+        let feedB = CommentRowInteractionState()
+
+        feedA.markMessageExpanded(1234)
+        #expect(feedA.isMessageExpanded(1234))
+        #expect(!feedB.isMessageExpanded(1234))
+
+        feedA.reset()
+        #expect(!feedA.isMessageExpanded(1234))
+        #expect(!feedB.isMessageExpanded(1234))
+    }
 }

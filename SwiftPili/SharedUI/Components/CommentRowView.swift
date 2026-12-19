@@ -77,11 +77,55 @@ struct CommentRowView {
     }
 }
 
+/// Per-feed externalized interaction state for comment cells so scrolling, cell reuse,
+/// and diffable reconfigurations never lose or cross-contaminate expanded text or
+/// revealed moderation/AI collapse states.
+@MainActor
+final class CommentRowInteractionState {
+    private static let maxEntries = 512
+
+    private(set) var expandedMessageIDs: Set<Int> = []
+    private(set) var revealedLocalIDs: Set<Int> = []
+    private(set) var revealedAIIDs: Set<Int> = []
+    private(set) var revealedPreviewIDs: Set<Int> = []
+
+    func isMessageExpanded(_ rpid: Int) -> Bool { expandedMessageIDs.contains(rpid) }
+    func markMessageExpanded(_ rpid: Int) { insert(rpid, into: &expandedMessageIDs) }
+
+    func isLocalRevealed(_ rpid: Int) -> Bool { revealedLocalIDs.contains(rpid) }
+    func setLocalRevealed(_ revealed: Bool, for rpid: Int) {
+        if revealed { insert(rpid, into: &revealedLocalIDs) } else { revealedLocalIDs.remove(rpid) }
+    }
+
+    func isAIRevealed(_ rpid: Int) -> Bool { revealedAIIDs.contains(rpid) }
+    func setAIRevealed(_ revealed: Bool, for rpid: Int) {
+        if revealed { insert(rpid, into: &revealedAIIDs) } else { revealedAIIDs.remove(rpid) }
+    }
+
+    func isPreviewRevealed(_ rpid: Int) -> Bool { revealedPreviewIDs.contains(rpid) }
+    func markPreviewRevealed(_ rpid: Int) { insert(rpid, into: &revealedPreviewIDs) }
+
+    func reset() {
+        expandedMessageIDs.removeAll(keepingCapacity: false)
+        revealedLocalIDs.removeAll(keepingCapacity: false)
+        revealedAIIDs.removeAll(keepingCapacity: false)
+        revealedPreviewIDs.removeAll(keepingCapacity: false)
+    }
+
+    private func insert(_ id: Int, into set: inout Set<Int>) {
+        if set.count >= Self.maxEntries {
+            set.removeAll(keepingCapacity: true)
+        }
+        set.insert(id)
+    }
+}
+
 @MainActor
 struct NativeCommentCellConfiguration: UIContentConfiguration {
     let row: CommentRowView
     let openURL: (URL) -> Void
     let openProfile: (Int) -> Void
+    var interactionState: CommentRowInteractionState = CommentRowInteractionState()
     // Copies of one configuration share their immutable payload and callbacks. An explicit
     // rebind (even for the same rpid) must deliver its new URL, menu and navigation handlers.
     private final class Binding {}
@@ -94,7 +138,8 @@ struct NativeCommentCellConfiguration: UIContentConfiguration {
     var initialWidth: CGFloat? = nil
 
     func isSameBinding(as previous: Self) -> Bool {
-        binding === previous.binding && highlighted == previous.highlighted && divider == previous.divider
+        binding === previous.binding && interactionState === previous.interactionState
+            && highlighted == previous.highlighted && divider == previous.divider
             && dividerInset == previous.dividerInset && topInset == previous.topInset
             && bottomInset == previous.bottomInset && initialWidth == previous.initialWidth
     }
@@ -368,9 +413,6 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
             let wasHighlighted = config.highlighted
             if !sameComment {
                 action = CommentActionState()
-                revealedLocal = false
-                revealedAI = false
-                revealedPreviews.removeAll(keepingCapacity: true)
                 primaryMessage.prepareForReuse()
                 mediaGrid.prepareForReuse()
                 for preview in previewSlots {
@@ -391,9 +433,14 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     }
 
     private var action = CommentActionState()
-    private var revealedLocal = false
-    private var revealedAI = false
-    private var revealedPreviews: Set<Int> = []
+    private var revealedLocal: Bool {
+        get { config.interactionState.isLocalRevealed(comment.rpid) }
+        set { config.interactionState.setLocalRevealed(newValue, for: comment.rpid) }
+    }
+    private var revealedAI: Bool {
+        get { config.interactionState.isAIRevealed(comment.rpid) }
+        set { config.interactionState.setAIRevealed(newValue, for: comment.rpid) }
+    }
     private var observationGeneration = 0
     private var replyRevisions: [Int: CommentAIFilterEngine.ReplyRevision] = [:]
     private var fittedSize: (width: CGFloat, size: CGSize)?
@@ -611,6 +658,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         primaryMessage.addInteraction(UIContextMenuInteraction(delegate: self))
         primaryMessage.onExpand = { [weak self] in
             guard let self else { return }
+            self.config.interactionState.markMessageExpanded(self.comment.rpid)
             Self.invalidateCachedHeights(for: self.comment.rpid)
             self.invalidateFittedSize()
         }
@@ -1009,7 +1057,13 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         configureAuthorHeader(ai: ai, accent: accent, actionFont: actionFont)
 
         // 2. Primary Message
-        primaryMessage.configure(comment, prefix: nil, lineLimit: 6, openURL: config.openURL) { [weak self] in
+        primaryMessage.configure(
+            comment,
+            prefix: nil,
+            lineLimit: 6,
+            isExpanded: config.interactionState.isMessageExpanded(comment.rpid),
+            openURL: config.openURL
+        ) { [weak self] in
             guard let self else { return }
             row.onReply?(comment)
         }
@@ -1292,12 +1346,12 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
         for reply in entries {
             let filtered = filter.matchComment(mid: reply.mid, content: reply.content.displayMessage) != nil
-            if filtered, !revealedPreviews.contains(reply.rpid) {
+            if filtered, !config.interactionState.isPreviewRevealed(reply.rpid) {
                 if filter.collapseFilteredComments {
                     let btn = CommentLiteActionButton(trailingSymbol: false, hugsContent: false)
                     btn.configure(title: Self.localizedLocalFiltered, symbol: "eye.slash", font: actionFont, color: accent, horizontalPadding: 4) { [weak self] in
                         guard let self else { return }
-                        self.revealedPreviews.insert(reply.rpid)
+                        self.config.interactionState.markPreviewRevealed(reply.rpid)
                         Self.invalidateCachedHeights(for: self.comment.rpid)
                         self.refresh()
                         self.invalidateFittedSize()
@@ -1905,7 +1959,6 @@ private final class NativeCommentMessage: UIView {
         let showsAI: Bool
     }
 
-    private static var expandedCommentIDs: Set<Int> = []
     private var prefix: AuthorPrefix?
     private var lineLimit = 6
     private var expanded = false
@@ -1943,12 +1996,6 @@ private final class NativeCommentMessage: UIView {
             more.isHidden = true
             more.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
-                if let rpid = comment?.rpid, prefix == nil {
-                    if Self.expandedCommentIDs.count >= 256 {
-                        Self.expandedCommentIDs.removeAll(keepingCapacity: true)
-                    }
-                    Self.expandedCommentIDs.insert(rpid)
-                }
                 expanded = true
                 updateLimit(width: measuredWidth)
                 onExpand?()
@@ -2009,7 +2056,7 @@ private final class NativeCommentMessage: UIView {
     }
 
     func configure(_ comment: CommentResult.CommentItem, prefix: AuthorPrefix?, lineLimit: Int,
-                   openURL: @escaping (URL) -> Void, onTap: @escaping () -> Void) {
+                   isExpanded: Bool = false, openURL: @escaping (URL) -> Void, onTap: @escaping () -> Void) {
         open = openURL
         tap = onTap
         label.accessibilityCustomActions = prefix == nil ? nil : [
@@ -2026,7 +2073,7 @@ private final class NativeCommentMessage: UIView {
         self.prefix = prefix
         let limitChanged = self.lineLimit != lineLimit
         self.lineLimit = lineLimit
-        let desiredExpanded = prefix == nil && Self.expandedCommentIDs.contains(comment.rpid)
+        let desiredExpanded = prefix == nil && isExpanded
         if !same {
             expanded = desiredExpanded
             prepareEmotes()

@@ -95,7 +95,7 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
     private nonisolated(unsafe) var windowKeyObserver: NSObjectProtocol?
 
     // Persistent UIKit Subviews (created ONCE, never rebuilt on keystrokes)
-    private let backdropView = UIVisualEffectView()
+    private let backdropView = GlassBackdropSurface()
     private let contentStack = UIStackView()
 
     // 0. Inline Mention Tray (lazy pure UIKit, keeps keyboard open & avoids cold-launch UITableView cost)
@@ -168,13 +168,12 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
         backgroundColor = .clear
 
         backdropView.translatesAutoresizingMaskIntoConstraints = false
-        backdropView.layer.cornerCurve = .continuous
         addSubview(backdropView)
 
         contentStack.axis = .vertical
         contentStack.spacing = 0
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        backdropView.contentView.addSubview(contentStack)
+        addSubview(contentStack)
 
         NSLayoutConstraint.activate([
             backdropView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -182,10 +181,10 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
             backdropView.topAnchor.constraint(equalTo: topAnchor),
             backdropView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            contentStack.leadingAnchor.constraint(equalTo: backdropView.contentView.leadingAnchor),
-            contentStack.trailingAnchor.constraint(equalTo: backdropView.contentView.trailingAnchor),
-            contentStack.topAnchor.constraint(equalTo: backdropView.contentView.topAnchor),
-            contentStack.bottomAnchor.constraint(equalTo: backdropView.contentView.bottomAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentStack.topAnchor.constraint(equalTo: topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
         setupReplyBanner()
@@ -498,25 +497,18 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
     }
 
     private func applySurfaceStyle(reduceTransparency: Bool) {
+        backdropView.apply(.init(
+            shape: .fixed(AppRadius.panel),
+            interactive: false,
+            reduceTransparency: reduceTransparency,
+            fallbackBlur: .systemMaterial,
+            reducedBackground: .secondarySystemBackground
+        ))
         if reduceTransparency {
-            backdropView.effect = nil
-            backdropView.backgroundColor = .secondarySystemBackground
-            backdropView.layer.cornerRadius = AppRadius.panel
-            backdropView.clipsToBounds = true
             layer.shadowOpacity = 0
         } else if #available(iOS 26.0, *) {
-            let glass = UIGlassEffect(style: .regular)
-            glass.isInteractive = false
-            backdropView.backgroundColor = .clear
-            backdropView.clipsToBounds = false
-            backdropView.cornerConfiguration = .corners(radius: .fixed(AppRadius.panel))
-            backdropView.effect = glass
             layer.shadowOpacity = 0
         } else {
-            backdropView.backgroundColor = .clear
-            backdropView.effect = UIBlurEffect(style: .systemMaterial)
-            backdropView.layer.cornerRadius = AppRadius.panel
-            backdropView.clipsToBounds = true
             layer.shadowColor = UIColor.black.cgColor
             layer.shadowOpacity = 0.14
             layer.shadowRadius = 12
