@@ -74,10 +74,10 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 
     private func observePage() {
         guard let source else { return }
-        withObservationTracking {
-            let page = source.page
-            page.apply(to: self)
-            tasks.updateNotice(page.notice?.id, clear: source.clearNotice)
+        let page = withObservationTracking {
+            _ = CoverPresentationStore.shared.presentation
+            _ = AccentStore.shared.semanticAccent
+            return source.page
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, self.source != nil else { return }
@@ -85,6 +85,8 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
                 self.didFinishHostUpdate()
             }
         }
+        page.apply(to: self)
+        tasks.updateNotice(page.notice?.id, clear: source.clearNotice)
     }
 
     func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
@@ -180,7 +182,7 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
     }
 
     private func installNavigation() {
-        guard onSearch != nil, let candidate = libraryNavigationOwner else { return }
+        guard onSearch != nil, let candidate = libraryChromeOwner else { return }
         if candidate !== owner { removeNavigation() }
         owner = candidate
         let item = candidate.navigationItem

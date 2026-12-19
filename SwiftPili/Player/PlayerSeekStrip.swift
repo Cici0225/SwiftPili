@@ -219,7 +219,17 @@ final class InlineSeekStripView: UIView {
             }
             render()
         }
-        refresh?()
+        // Nested observation also subscribes the page that called bind. Start
+        // clock tracking outside its render pass, but clear inactive strips now.
+        guard display.active, isCurrentOwner, window != nil else {
+            refresh?()
+            return
+        }
+        revision &+= 1
+        Task { @MainActor [weak self, revision] in
+            guard let self, self.revision == revision else { return }
+            self.refresh?()
+        }
     }
 
     fileprivate func apply(_ sample: CompactSeekBar.Configuration, lifecycle: SeekStripRuntime.Lifecycle,
@@ -670,6 +680,9 @@ extension SeekStripRuntime {
         }
 
         private func cancelObservedScrub(_ id: UUID?) {
+            // A mutating call on @Observable scrub invalidates its observers even
+            // when cancelObserved returns false. Never rebind an idle strip.
+            guard let id, runtime.scrub.interactionID == id else { return }
             let source = runtime.scrub.active
             if runtime.scrub.cancelObserved(id, display: gestureDisplay), source == scrubSource {
                 player.scheduleHideControls()
@@ -1012,10 +1025,13 @@ final class SeekStripRuntime {
         guard let next else { return }
         clock = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                let effectiveInterval: TimeInterval = UIApplication.shared.applicationState == .active
-                    ? next
-                    : 1.0
-                do { try await Task.sleep(for: .seconds(effectiveInterval)) } catch { return }
+                if UIApplication.shared.applicationState != .active {
+                    await PlayerViewModel.waitUntilAppBecomesActive()
+                    guard let self, !Task.isCancelled else { return }
+                    self.samplePosition()
+                    continue
+                }
+                do { try await Task.sleep(for: .seconds(next)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
                 guard UIApplication.shared.applicationState == .active else { continue }
                 self.samplePosition()

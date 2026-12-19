@@ -1138,6 +1138,7 @@ struct PlayerStageInput {
         let leadingReserve: CGFloat = !isFullscreenPresentation || isPortraitImmersiveFullscreen
             ? Self.systemBackEdgeReserve : 0
         let drawer = stageDrawer
+        let insets = chromeInsets
         let stage = PlayerViewportController.Configuration(input: .init(
                 player: vm,
                 backdrop: .init(lease: isOwner && !isActiveCastingForOwner ? screenLease : nil,
@@ -1153,7 +1154,7 @@ struct PlayerStageInput {
                 danmakuInset: !isActiveCastingForOwner && PlayerDanmakuMountPolicy.shouldMount(
                     mode: vm.mode, source: vm.currentURL, isOwner: isOwner, hasSurfaceLease: surfaceLease != nil,
                     enabled: danmakuEnabled, hasOfflineDanmaku: vm.hasRegisteredOfflineDanmaku
-                ) ? (isPortraitImmersiveFullscreen ? chromeInsets.top : 0) : nil,
+                ) ? (isPortraitImmersiveFullscreen ? insets.top : 0) : nil,
                 frame: stageFrame,
                 cover: PlayerStageCover(url: resolvedPlaceholderCoverURL, viewport: usableCoverViewportSize,
                                         portraitImmersive: isPortraitImmersiveFullscreen),
@@ -1168,20 +1169,20 @@ struct PlayerStageInput {
                 onSize: publishSurfaceSizeIfAllowed,
                 touch: .init(leadingReserve: leadingReserve, paging: verticalPagingGestureSink != nil,
                              enabled: surfaceInputEnabled, send: handleSurfaceEvent),
-                lifecycle: stageLifecycle, paging: pagingBinding(leadingReserve: leadingReserve), status: playbackStatus
-            ), chrome: playbackControls(isFullscreenTransitioning: isFullscreenTransitioning),
+                lifecycle: stageLifecycle, paging: pagingBinding(leadingReserve: leadingReserve), status: playbackStatus(insets: insets)
+            ), chrome: playbackControls(isFullscreenTransitioning: isFullscreenTransitioning, insets: insets),
             panels: session.morePanels,
-            overlays: .init(insets: chromeInsets, drawer: drawer, stats: vm.showStats ? gestureDisplay : nil,
+            overlays: .init(insets: insets, drawer: drawer, stats: vm.showStats ? gestureDisplay : nil,
                             currentOwner: isOwner && !isPlaybackUnavailable),
             layout: layout, allocatedInlineSize: allocatedInlineViewport, ownsTouch: surfaceGestures.ownsTouch,
-            accessories: stageAccessories, interaction: interactionInput, motion: motion)
+            accessories: stageAccessories(insets: insets), interaction: interactionInput(insets: insets), motion: motion)
         return stage
     }
 
-    private func playbackControls(isFullscreenTransitioning: Bool) -> PlayerStageController.Chrome {
+    private func playbackControls(isFullscreenTransitioning: Bool, insets: PlayerChromeInsets) -> PlayerStageController.Chrome {
         if isActiveCastingForOwner {
             let reserves = !isFullscreenPresentation && (pageNavigationActions?.pageOwnsInlineNavigation ?? false)
-            return .cast(cover: resolvedPlaceholderCoverURL, live: vm.mode == .live, insets: chromeInsets,
+            return .cast(cover: resolvedPlaceholderCoverURL, live: vm.mode == .live, insets: insets,
                          fullscreen: isFullscreenPresentation, reserved: reserves,
                          back: !isFullscreenPresentation && !reserves ? pageNavigationActions?.onBack : nil,
                          toggle: {
@@ -1201,7 +1202,7 @@ struct PlayerStageInput {
                     presentationReceipt: presentationReceipt,
                     fullscreenHostIdentity: fullscreenHostIdentity,
                     gestureDisplay: gestureDisplay,
-                    chromeInsets: chromeInsets,
+                    chromeInsets: insets,
                     isScrubbingOrFastForwarding: swipeSeekActive
                         || isSeeking
                         || surfaceHoldEngaged
@@ -1230,7 +1231,7 @@ struct PlayerStageInput {
                 liveQualityControl: liveQualityControl,
                 pageNavigationActions: pageNavigationActions,
                 showsAnimeOptions: showsAnimeOptions,
-                chromeInsets: chromeInsets,
+                chromeInsets: insets,
                 transportPlacement: transportPlacement,
                 suppressTransportRow: isPlaybackUnavailable,
                 containerHeight: resolvedContainerHeight,
@@ -1254,11 +1255,11 @@ struct PlayerStageInput {
         ), visible: visible)
     }
 
-    private var playbackStatus: PlayerMediaStageView.Status? {
+    private func playbackStatus(insets: PlayerChromeInsets) -> PlayerMediaStageView.Status? {
         guard !isActiveCastingForOwner, let lease = surfaceLease else { return nil }
         let generation = vm.loadGeneration
         if let error = ownerPlaybackError {
-            return .error(error, vm.unavailability, isImmersiveStagePresentation, chromeInsets) {
+            return .error(error, vm.unavailability, isImmersiveStagePresentation, insets) {
                 guard surfaceLease == lease, vm.loadGeneration == generation, ownerPlaybackError == error,
                       !isActiveCastingForOwner, vm.unavailability?.isRetryable != false else { return }
                 vm.retryPlayback()
@@ -1270,7 +1271,7 @@ struct PlayerStageInput {
         }
         return .ended(.init(
             isFullscreen: isImmersiveStagePresentation, isPortraitFullscreen: isPortraitImmersiveFullscreen,
-            chromeInsets: chromeInsets, transportPlacement: transportPlacement,
+            chromeInsets: insets, transportPlacement: transportPlacement,
             autoAdvance: vm.endedAutoAdvance, recommendations: resolvedEndedRecommendations,
             onReplay: { if valid() { vm.play() } },
             onNextEpisode: vm.endedNextEpisodeAction.map { action in { if valid() { action() } } },
@@ -1283,7 +1284,7 @@ struct PlayerStageInput {
         ))
     }
 
-    private var stageAccessories: PlayerStageAccessories {
+    private func stageAccessories(insets: PlayerChromeInsets) -> PlayerStageAccessories {
         let isFullscreenTransitioning = surfaceRole == .fullscreen
             && PlayerFullscreenTransitionState.shared.isGeometryTransitioning
         let fullscreenControlsOverlayActive = !isHovering && (vm.showControls
@@ -1304,22 +1305,22 @@ struct PlayerStageInput {
         let fullscreenSurface = surfaceRole == .fullscreen || isInlinePortraitImmersive
         let captions: PlayerSubtitleOverlayView.Presentation? = isActiveCastingForOwner ? nil : .init(
             fullscreenSurface: fullscreenSurface,
-            portraitInset: isPortraitImmersiveFullscreen ? chromeInsets.bottom : 0,
+            portraitInset: isPortraitImmersiveFullscreen ? insets.bottom : 0,
             portraitImmersive: isPortraitImmersiveFullscreen,
             controlsVisible: !isHovering && !isPortraitImmersiveFullscreen &&
                 (vm.showControls || gestureDisplay.isSeeking || isPlaybackUnavailable || isPlaybackEnded),
-            bottomSafeArea: isHovering ? 0 : chromeInsets.bottom
+            bottomSafeArea: isHovering ? 0 : insets.bottom
         )
         let showStrip = mountsInlineSeekStrip && !isPlaybackUnavailable &&
             !isActiveCastingForOwner && !isPortraitImmersiveFullscreen
         let strip: PlayerStageAccessories.Strip? = showStrip ? .init(
             owner: owner, current: isOwner, radius: inlineCornerRadius,
-            mode: .inline(gestureDisplay: gestureDisplay, chromeInsets: chromeInsets,
+            mode: .inline(gestureDisplay: gestureDisplay, chromeInsets: insets,
                           containerHeight: resolvedContainerHeight, suppressScrubPreview: swipeSeekActive,
                           animation: controlAnimation)
         ) : nil
         return PlayerStageAccessories(
-                    player: vm, captions: captions, strip: strip, chrome: chromeInsets, fullscreen: isFullscreenPresentation,
+                    player: vm, captions: captions, strip: strip, chrome: insets, fullscreen: isFullscreenPresentation,
                     portrait: isPortraitImmersiveFullscreen, controls: fullscreenControlsOverlayActive,
                     corner: surfaceRole == .fullscreen && vm.isFullscreen && !isActiveCastingForOwner,
                     stalled: isFullscreenStalled,
@@ -1341,7 +1342,7 @@ struct PlayerStageInput {
         )
     }
 
-    private var interactionInput: PlayerInteractionMount {
+    private func interactionInput(insets: PlayerChromeInsets) -> PlayerInteractionMount {
         let comments = portraitCommentContext
         let request = sheetRequest
         let presentations = PlayerInteractionMount.Presentations(
@@ -1358,7 +1359,7 @@ struct PlayerStageInput {
             player: vm, owner: screenLease, choices: shouldMountInteractiveChoiceOverlay,
             danmaku: surfaceLease != nil && !isActiveCastingForOwner,
             fullscreen: isImmersiveStagePresentation, portrait: isPortraitImmersiveFullscreen,
-            ended: isPlaybackEnded, chrome: chromeInsets, hud: stageHUD, presentations: presentations
+            ended: isPlaybackEnded, chrome: insets, hud: stageHUD(insets: insets), presentations: presentations
         )
     }
 
@@ -1404,7 +1405,7 @@ struct PlayerStageInput {
         }
     }
 
-    private var stageHUD: PlayerStageHUD {
+    private func stageHUD(insets: PlayerChromeInsets) -> PlayerStageHUD {
         let showsMute = isOwner && surfaceLease != nil && !isPlaybackUnavailable && !isPlaybackEnded
             && !isActiveCastingForOwner && vm.muteAuthority.holds(.userMute)
         let showsPreview = swipeSeekActive && (!isPortraitImmersiveFullscreen || vm.portraitPureViewEnabled)
@@ -1420,7 +1421,7 @@ struct PlayerStageInput {
         }
         let unmute: (() -> Void)? = showsMute ? { unmuteFromBadge() } : nil
         return PlayerStageHUD(
-            top: noticeTopPadding, muteTop: muteBadgeTopPadding, leading: chromeInsets.horizontal + 12,
+            top: noticeTopPadding(insets: insets), muteTop: muteBadgeTopPadding(insets: insets), leading: insets.horizontal + 12,
             command: nil, fastForward: vm.isHoldFastForwarding,
             banner: isOwner ? vm.activeNoticeBanner : nil,
             isVolume: session.verticalAdjustIsVolume, onUnmute: unmute,
@@ -1450,14 +1451,14 @@ struct PlayerStageInput {
         )
     }
 
-    private var muteBadgeTopPadding: CGFloat {
+    private func muteBadgeTopPadding(insets: PlayerChromeInsets) -> CGFloat {
         if isPortraitImmersiveFullscreen {
-            return chromeInsets.top + (vm.portraitPureViewEnabled ? 10 : 54)
+            return insets.top + (vm.portraitPureViewEnabled ? 10 : 54)
         }
         if vm.showControls || isPlaybackUnavailable || isPlaybackEnded {
-            return chromeInsets.top + (isFullscreenPresentation ? 54 : 46)
+            return insets.top + (isFullscreenPresentation ? 54 : 46)
         }
-        return chromeInsets.top + (isFullscreenPresentation ? 10 : 4)
+        return insets.top + (isFullscreenPresentation ? 10 : 4)
     }
 
     private func unmuteFromBadge() {
@@ -1466,14 +1467,14 @@ struct PlayerStageInput {
         vm.setMute(.userMute, false)
     }
 
-    private var noticeTopPadding: CGFloat {
+    private func noticeTopPadding(insets: PlayerChromeInsets) -> CGFloat {
         if isPortraitImmersiveFullscreen {
-            return chromeInsets.top + 56
+            return insets.top + 56
         }
         if vm.showControls || isPlaybackUnavailable || isPlaybackEnded {
-            return chromeInsets.top + (isFullscreenPresentation ? 58 : 56)
+            return insets.top + (isFullscreenPresentation ? 58 : 56)
         }
-        return chromeInsets.top + (isFullscreenPresentation ? 14 : 12)
+        return insets.top + (isFullscreenPresentation ? 14 : 12)
     }
 
 

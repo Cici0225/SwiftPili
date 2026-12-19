@@ -214,7 +214,12 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
-            tearDown()
+            // Defer fallback teardown so navigation didShow / presentationControllerDidDismiss
+            // can commit the route change and hand playback off to the in-app mini-player first.
+            Task { @MainActor [weak self] in
+                guard let self, self.parent == nil, self.viewIfLoaded?.window == nil else { return }
+                self.tearDown()
+            }
         }
     }
 
@@ -346,7 +351,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
         let nested = refreshing
         refreshing = true
         defer { refreshing = nested }
-        let request = withObservationTracking {
+        let snapshot = withObservationTracking {
             lifecycle.prepareCommentTransfer(toWide: detail.isWideLayout, stageVisible: detail.stagePresentation == .stage)
             let player = detail.player
             let ownsScene = player.matchesScene(detail.playbackSceneID)
@@ -355,31 +360,47 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
             let radius = detail.showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
             let state = VideoDetailStageState(detail, cornerRadius: radius)
             let context = stageUpdate(state, covered: covered)
-            layout.update(state, context: context)
-            layout.view.isUserInteractionEnabled = !covered
-            layout.view.accessibilityElementsHidden = covered
-            isModalInPresentation = state.stage.configuration?.ownsTouch == true
-            dismissal.setHeld(state.comments.active, policy: .videoDetailBrowsing)
-            let hidden = isSceneFullscreen || state.immersive
-            if hidesStatus != hidden {
-                hidesStatus = hidden
-                setNeedsStatusBarAppearanceUpdate()
-                navigationController?.setNeedsStatusBarAppearanceUpdate()
-            }
-            if let presentation = detail.presentationContext {
-                chrome.attach(to: self)
-                chrome.update(.init(presentation: presentation, navigation: detail.coordinator,
-                                    sceneID: detail.playbackSceneID, fullscreen: isSceneFullscreen,
-                                    presentationActive: covered, actions: detail.playerPageNavigation))
-            } else { chrome.detach() }
-            handoff.update(appeared ? detail.handoffTarget : nil, on: self)
-            return lifecycle.batchDownload
+            let presentation = detail.presentationContext
+            let navActions = presentation == nil ? nil : detail.playerPageNavigation
+            let handoffTarget = appeared ? detail.handoffTarget : nil
+            return (
+                state: state,
+                context: context,
+                covered: covered,
+                isSceneFullscreen: isSceneFullscreen,
+                presentation: presentation,
+                navActions: navActions,
+                handoffTarget: handoffTarget,
+                request: lifecycle.batchDownload
+            )
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, self.revision == token else { return }
                 self.refresh()
             }
         }
+        // Apply imperative UI updates outside withObservationTracking so child views
+        // (player seek bar, transport time, artwork, comments) cannot leak high-frequency
+        // observable reads or synchronous mutations back into the route's observation scope.
+        layout.update(snapshot.state, context: snapshot.context)
+        layout.view.isUserInteractionEnabled = !snapshot.covered
+        layout.view.accessibilityElementsHidden = snapshot.covered
+        isModalInPresentation = snapshot.state.stage.configuration?.ownsTouch == true
+        dismissal.setHeld(snapshot.state.comments.active, policy: .videoDetailBrowsing)
+        let hidden = snapshot.isSceneFullscreen || snapshot.state.immersive
+        if hidesStatus != hidden {
+            hidesStatus = hidden
+            setNeedsStatusBarAppearanceUpdate()
+            navigationController?.setNeedsStatusBarAppearanceUpdate()
+        }
+        if let presentation = snapshot.presentation, let actions = snapshot.navActions {
+            chrome.attach(to: self)
+            chrome.update(.init(presentation: presentation, navigation: detail.coordinator,
+                                sceneID: detail.playbackSceneID, fullscreen: snapshot.isSceneFullscreen,
+                                presentationActive: snapshot.covered, actions: actions))
+        } else { chrome.detach() }
+        handoff.update(snapshot.handoffTarget, on: self)
+        let request = snapshot.request
         if batch?.id != request?.presentation.id {
             batch?.finish()
             batch = request.map { VideoDetailBatchPresenter(id: $0.presentation.id) }
@@ -1440,14 +1461,14 @@ final class VideoDetailErrorController: UIViewController {
         detail.lifecycle.partsPage.dismissVideoActions()
         let liveScene = view.window?.windowScene ?? owningScene
         let sceneActive = liveScene.map { $0.activationState == .foregroundActive } ?? detail.isSceneActive
-        if sceneActive, !detail.isActiveVideoRoute {
-            detail.coordinator.cancelVideoNavigation(detail.routeVideoID)
-        }
-        guard sceneActive else {
+        // During an interactive pop UIKit can hide this child before didShow commits
+        // the route. Keep its lease until detachPage so the mini player can claim it.
+        // A cancelled pop or temporary cover clears deferredRelease on reappearance.
+        guard sceneActive, !detail.isActiveVideoRoute else {
             deferredRelease = true
-            PlayerLog.log("[Detail] playback release deferred sceneActive=\(sceneActive)")
             return
         }
+        detail.coordinator.cancelVideoNavigation(detail.routeVideoID)
         releasePagePlayback(detail)
     }
 

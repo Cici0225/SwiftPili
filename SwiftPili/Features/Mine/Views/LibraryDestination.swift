@@ -232,7 +232,7 @@ final class LibraryPageHostController: UIViewController, UIKitCollectionControll
     }
 
     private func installTitleIfNeeded() {
-        guard identity?.page == .myBangumi, let owner = libraryNavigationOwner else { return }
+        guard identity?.page == .myBangumi, let owner = libraryChromeOwner else { return }
         guard owner !== titleOwner else { return }
         restoreTitle()
         titleOwner = owner

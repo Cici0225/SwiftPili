@@ -80,10 +80,15 @@ final class LiveRoomSuperChatStrip: UIView {
             return
         }
         guard ticker == nil else { return }
-        ticker = Task { [weak self] in
+        ticker = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                let active = UIApplication.shared.applicationState == .active
-                do { try await Task.sleep(for: .seconds(active ? 1 : 5)) } catch { return }
+                if UIApplication.shared.applicationState != .active {
+                    await PlayerViewModel.waitUntilAppBecomesActive()
+                    guard let self, !Task.isCancelled else { return }
+                    self.refresh(at: .now)
+                    continue
+                }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
                 guard UIApplication.shared.applicationState == .active else { continue }
                 self.refresh(at: .now)

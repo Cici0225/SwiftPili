@@ -195,7 +195,10 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
         super.viewDidDisappear(animated)
         handoff.detach()
         if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
-            tearDown()
+            Task { @MainActor [weak self] in
+                guard let self, self.parent == nil, self.viewIfLoaded?.window == nil else { return }
+                self.tearDown()
+            }
         }
     }
 
@@ -232,75 +235,103 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
         let config = BangumiPageConfiguration(pageState: page, stageEnvironment: env,
             coordinator: coordinator, sizeClass: traitCollection.horizontalSizeClass == .regular ? .regular : .compact,
             motion: motion)
-        withObservationTracking {
+        let snapshot = withObservationTracking {
             page.prepareCommentTransfer(toWide: config.isWideLayout)
             let layout = BangumiRouteLifecycle.Host.pageLayout(page, wide: config.isWideLayout)
             let detail = config.column(layout)
             let animate = active && view.window != nil && !motion.reducesGeometry
-            column.update(detail.state, viewport: detail.viewport, actions: detail.actions,
-                          target: detail.target, mode: detail.mode, navigation: detail.navigation,
-                          style: .dark, cinematic: true, reduced: env.effectiveReduceTransparency,
-                          animated: animate, duration: animate ? 0.2 : 0)
-            if detail.mode == .live {
-                let stage = page.makeStageConfiguration(layout: layout, coordinator: coordinator,
-                                                        environment: env, motion: motion)
-                page.bindStage(source, stage: stage, environment: env, animated: animate,
-                               disablesAnimations: !animate)
-                translation.update(configuration: stage, immersive: false, sceneID: env.appSceneID,
-                                   admits: { stage.input.active && !stage.input.casting })
-                isModalInPresentation = stage.ownsTouch
-            } else {
-                source.disconnect()
-                translation.clear()
-                isModalInPresentation = false
-            }
+            let stage: PlayerViewportController.Configuration? = detail.mode == .live
+                ? page.makeStageConfiguration(layout: layout, coordinator: coordinator,
+                                              environment: env, motion: motion)
+                : nil
             let ownsScene = player.matchesScene(env.appSceneID)
             let covered = ownsScene && player.isFullscreenPresentationActive
             let isSceneFullscreen = ownsScene && player.isFullscreen
-            if let flags = input.bangumiFlags {
-                let notice = active && page.isActive(coordinator)
-                    && !covered && config.showsNotice
-                let ownsTouch = isModalInPresentation
-                Task { @MainActor [weak self] in
-                    guard self?.revision == token else { return }
-                    if flags.ownsTouch != ownsTouch { flags.ownsTouch = ownsTouch }
-                    if flags.showsNotice != notice { flags.showsNotice = notice }
-                }
-            }
-            lifecycle.bind(config.bangumiRouteLifecycle(layout)) { overlay, host in
-                overlay.applyNative(host, environment: env)
-            }
-            column.view.isUserInteractionEnabled = !covered
-            column.view.accessibilityElementsHidden = covered
-            lifecycle.view.isUserInteractionEnabled = !covered
-            lifecycle.view.accessibilityElementsHidden = covered
-            if fullscreen != isSceneFullscreen {
-                fullscreen = isSceneFullscreen
-                setNeedsStatusBarAppearanceUpdate()
-                view.setNeedsLayout()
-            }
-            if active, let context = page.presentationContext(coordinator) {
-                chrome.attach(to: self)
-                chrome.update(.init(presentation: context, navigation: coordinator, sceneID: env.appSceneID,
-                                    fullscreen: fullscreen, presentationActive: covered,
-                                    actions: page.navigation(coordinator)))
-            } else { chrome.detach() }
+            let notice = active && page.isActive(coordinator) && !covered && config.showsNotice
+            let lifecycleHost = config.bangumiRouteLifecycle(layout)
+            let presentationContext = active ? page.presentationContext(coordinator) : nil
+            let navActions = presentationContext == nil ? nil : page.navigation(coordinator)
             let artwork = CinematicBackdrop(coverURL: page.placeholderCoverURL, player: player,
                 ownerLease: page.viewModel.playerLease, isRouteActive: page.isActive(coordinator))
-            backdrop.showBackdrop(source: artwork.sourceForDisplay,
-                style: .cinematic(safeTop: view.safeAreaInsets.top, playerHeight: layout.size.height),
-                animateChanges: animate, reduceTransparency: env.effectiveReduceTransparency,
-                increasedContrast: env.effectiveColorSchemeContrast == .increased, reduceMotion: env.effectiveReduceMotion)
-            handoff.update(active && view.window != nil ? config.handoffTarget : nil, on: self)
-            if picks != page.episodePicks {
-                picks = page.episodePicks
-                if active { UISelectionFeedbackGenerator().selectionChanged() }
-            }
+            let backdropSource = artwork.sourceForDisplay
+            let handoffTarget = active && view.window != nil ? config.handoffTarget : nil
+            let episodePicks = page.episodePicks
+            return (
+                layout: layout,
+                detail: detail,
+                animate: animate,
+                stage: stage,
+                covered: covered,
+                isSceneFullscreen: isSceneFullscreen,
+                notice: notice,
+                lifecycleHost: lifecycleHost,
+                presentationContext: presentationContext,
+                navActions: navActions,
+                backdropSource: backdropSource,
+                handoffTarget: handoffTarget,
+                episodePicks: episodePicks
+            )
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, self.revision == token else { return }
                 self.refresh()
             }
+        }
+        let layout = snapshot.layout
+        let detail = snapshot.detail
+        let animate = snapshot.animate
+        let covered = snapshot.covered
+        let isSceneFullscreen = snapshot.isSceneFullscreen
+        column.update(detail.state, viewport: detail.viewport, actions: detail.actions,
+                      target: detail.target, mode: detail.mode, navigation: detail.navigation,
+                      style: .dark, cinematic: true, reduced: env.effectiveReduceTransparency,
+                      animated: animate, duration: animate ? 0.2 : 0)
+        if let stage = snapshot.stage {
+            page.bindStage(source, stage: stage, environment: env, animated: animate,
+                           disablesAnimations: !animate)
+            translation.update(configuration: stage, immersive: false, sceneID: env.appSceneID,
+                               admits: { stage.input.active && !stage.input.casting })
+            isModalInPresentation = stage.ownsTouch
+        } else {
+            source.disconnect()
+            translation.clear()
+            isModalInPresentation = false
+        }
+        if let flags = input.bangumiFlags {
+            let notice = snapshot.notice
+            let ownsTouch = isModalInPresentation
+            Task { @MainActor [weak self] in
+                guard self?.revision == token else { return }
+                if flags.ownsTouch != ownsTouch { flags.ownsTouch = ownsTouch }
+                if flags.showsNotice != notice { flags.showsNotice = notice }
+            }
+        }
+        lifecycle.bind(snapshot.lifecycleHost) { overlay, host in
+            overlay.applyNative(host, environment: env)
+        }
+        column.view.isUserInteractionEnabled = !covered
+        column.view.accessibilityElementsHidden = covered
+        lifecycle.view.isUserInteractionEnabled = !covered
+        lifecycle.view.accessibilityElementsHidden = covered
+        if fullscreen != isSceneFullscreen {
+            fullscreen = isSceneFullscreen
+            setNeedsStatusBarAppearanceUpdate()
+            view.setNeedsLayout()
+        }
+        if let context = snapshot.presentationContext, let actions = snapshot.navActions {
+            chrome.attach(to: self)
+            chrome.update(.init(presentation: context, navigation: coordinator, sceneID: env.appSceneID,
+                                fullscreen: fullscreen, presentationActive: covered,
+                                actions: actions))
+        } else { chrome.detach() }
+        backdrop.showBackdrop(source: snapshot.backdropSource,
+            style: .cinematic(safeTop: view.safeAreaInsets.top, playerHeight: layout.size.height),
+            animateChanges: animate, reduceTransparency: env.effectiveReduceTransparency,
+            increasedContrast: env.effectiveColorSchemeContrast == .increased, reduceMotion: env.effectiveReduceMotion)
+        handoff.update(snapshot.handoffTarget, on: self)
+        if picks != snapshot.episodePicks {
+            picks = snapshot.episodePicks
+            if active { UISelectionFeedbackGenerator().selectionChanged() }
         }
     }
 

@@ -79,7 +79,10 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
         super.viewDidDisappear(animated)
         appeared = false
         if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
-            tearDown()
+            Task { @MainActor [weak self] in
+                guard let self, self.parent == nil, self.viewIfLoaded?.window == nil else { return }
+                self.tearDown()
+            }
         }
     }
 
@@ -107,7 +110,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
         let player = PlayerViewModel.shared
         // Read fast-changing portrait controls outside the route's observation scope.
         let controls = LiveRoomPortraitController.Playback(player)
-        let (resolved, active, context, source, handoffTarget, fullscreen, covered) = withObservationTracking {
+        let (resolved, active, context, source, handoffTarget, fullscreen, covered, animate) = withObservationTracking {
             var route = LiveNativeRoute(roomID: roomID, routePosition: position, viewModel: model,
                 stageState: state, viewportTarget: target, playbackSession: session,
                 environment: env, coordinator: coordinator, motion: input.motion)
@@ -124,10 +127,6 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
                 ? HandoffTarget.live(roomID: roomID, title: model.roomInfo?.title ?? "") : nil
             let binding = resolved.0
             let immersive = binding.outer.standard == nil
-            if isImmersive != immersive {
-                isImmersive = immersive
-                view.setNeedsLayout()
-            }
             let ready = active && !player.isFullscreenPresentationActive && !player.isFullscreen && state.viewport != nil
                 && view.window != nil && !stage.view.bounds.isEmpty
             let animate = ready && appeared && transitionCoordinator == nil
@@ -135,23 +134,11 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
                 && previousAspect != resolved.2 && !input.motion.reducesGeometry
             previousImmersive = ready ? immersive : nil
             previousAspect = resolved.2
-            if animate { stage.view.layoutIfNeeded() }
-            stage.updateRoom(binding, controls: controls, environment: env, coordinator: coordinator,
-                             dismiss: dismiss)
-            stage.applyPlayback(binding.playback, target: target) { viewport, configuration in
-                viewport.apply(configuration, environment: env, animated: animate,
-                               disablesAnimations: input.motion.reducesGeometry)
-            }
-            if animate {
-                UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.9,
-                               initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-                    self.stage.view.layoutIfNeeded()
-                }
-            }
             let ownsScene = player.matchesScene(env.appSceneID)
             return (resolved, active, context, source, activity,
                     ownsScene && player.isFullscreen,
-                    ownsScene && player.isFullscreenPresentationActive)
+                    ownsScene && player.isFullscreenPresentationActive,
+                    animate)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, self.revision == token else { return }
@@ -160,6 +147,23 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
         }
         let (binding, _, _) = resolved
         let immersive = binding.outer.standard == nil
+        if isImmersive != immersive {
+            isImmersive = immersive
+            view.setNeedsLayout()
+        }
+        if animate { stage.view.layoutIfNeeded() }
+        stage.updateRoom(binding, controls: controls, environment: env, coordinator: coordinator,
+                         dismiss: dismiss)
+        stage.applyPlayback(binding.playback, target: target) { viewport, configuration in
+            viewport.apply(configuration, environment: env, animated: animate,
+                           disablesAnimations: input.motion.reducesGeometry)
+        }
+        if animate {
+            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.9,
+                           initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.stage.view.layoutIfNeeded()
+            }
+        }
         if immersive { stage.portrait?.observePlayback(player) }
         if let flags = input.liveFlags {
             let ownsTouch = binding.playback?.ownsTouch == true

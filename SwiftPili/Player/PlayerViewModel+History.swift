@@ -123,10 +123,12 @@ extension PlayerViewModel {
             historyReportMid = AuthManager.shared.dedeUserID
         }
         lastReportClock = CACurrentMediaTime()
-        historyReportTask = Task { [weak self] in
+        historyReportTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
+                let sleepSeconds = (self?.isPlaying == true) ? 15 : 30
+                try? await Task.sleep(for: .seconds(sleepSeconds))
                 guard !Task.isCancelled, let self else { return }
+                guard self.isPlaying else { continue }
                 self.reportHistoryNow()
             }
         }

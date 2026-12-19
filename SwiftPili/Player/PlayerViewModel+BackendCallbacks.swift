@@ -372,19 +372,20 @@ extension PlayerViewModel {
                 self.autoSkipIfNeeded(at: currentTime)
                 self.autoSkipSponsorIfNeeded(at: currentTime)
                 self.lastDisplayUpdate = now
+                if !backgroundAudioOnly {
+                    self.sampleAmbientLiveFrameIfNeeded(at: now)
+                    // Faster cadence while the stats overlay is visible; enhancement telemetry is a cheap
+                    // window summary, so it refreshes at 4 Hz there.
+                    if now - (self.lastDropSample?.at ?? 0) >= (self.showStats ? 0.5 : 1.0) {
+                        self.lastEnhancementTelemetryRefresh = now
+                        self.updateDynamicStats()
+                    } else if self.showStats, now - self.lastEnhancementTelemetryRefresh >= 0.25 {
+                        self.lastEnhancementTelemetryRefresh = now
+                        self.refreshVideoEnhancementTelemetry()
+                    }
+                }
             }
             self.lastOnPlayAt = now
-            guard !backgroundAudioOnly else { return }
-            self.sampleAmbientLiveFrameIfNeeded(at: now)
-            // Faster cadence while the stats overlay is visible; enhancement telemetry is a cheap
-            // window summary, so it refreshes at 4 Hz there.
-            if now - (self.lastDropSample?.at ?? 0) >= (self.showStats ? 0.5 : 1.0) {
-                self.lastEnhancementTelemetryRefresh = now
-                self.updateDynamicStats()
-            } else if self.showStats, now - self.lastEnhancementTelemetryRefresh >= 0.25 {
-                self.lastEnhancementTelemetryRefresh = now
-                self.refreshVideoEnhancementTelemetry()
-            }
         }
 
         backend.onBufferChanged = { [weak self] consumeTime in

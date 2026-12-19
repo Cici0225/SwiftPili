@@ -28,7 +28,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
     private var contentTopSafe: NSLayoutConstraint?
     private var toastBottomConstraint: NSLayoutConstraint?
     private var folderController: FavoritesCollectionViewController?
-    private let searchController = LibraryPageController()
+    private var searchController: LibraryPageController?
     private var activeContent: UIViewController?
     private weak var navigationOwner: UIViewController?
     private let model: FavoritesViewModel
@@ -106,6 +106,8 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         installNavigationChrome()
+        guard !closed else { return }
+        tasks.appear(model.loadInitial)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -151,7 +153,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 
     private func applyContentEnvironment() {
         var env = hostEnvironment
-        if activeContent === searchController {
+        if let searchController, activeContent === searchController {
             env.onRefresh = { [model] in await model.refreshSearch(); return false }
             searchController.applyHostEnvironment(env)
         } else {
@@ -161,7 +163,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
     }
 
     func didFinishHostUpdate() {
-        if activeContent === searchController {
+        if let searchController, activeContent === searchController {
             searchController.didFinishHostUpdate()
         } else {
             folderController?.didFinishHostUpdate()
@@ -170,12 +172,15 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 
     private func observe() {
         guard !closed else { return }
-        withObservationTracking {
-            render(FavoritesPageState(viewModel: model, coordinator: coordinator,
-                                      authManager: authManager, accountManager: accountManager))
+        let state = withObservationTracking {
+            _ = CoverPresentationStore.shared.presentation
+            _ = AccentStore.shared.semanticAccent
+            return FavoritesPageState(viewModel: model, coordinator: coordinator,
+                                      authManager: authManager, accountManager: accountManager)
         } onChange: { [weak self] in
             Task { @MainActor in self?.observe() }
         }
+        render(state)
     }
 
     private func configureTabs() {
@@ -256,7 +261,8 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
         search.searchResultsUpdater = nil
         search.searchBar.delegate = nil
         removeNavigationChrome()
-        searchController.tearDown()
+        searchController?.tearDown()
+        searchController = nil
         folderController?.tearDown()
         folderController = nil
     }
@@ -277,7 +283,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
     }
 
     private func installNavigationChrome() {
-        guard !closed, let owner = libraryNavigationOwner else { return }
+        guard !closed, let owner = libraryChromeOwner else { return }
         if owner !== navigationOwner { removeNavigationChrome() }
         navigationOwner = owner
         owner.navigationItem.title = String(localized: "Favorites")
@@ -312,18 +318,20 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
     }
 
     private func installSearchControllerIfNeeded() -> LibraryPageController {
-        guard searchController.parent == nil else { return searchController }
-        addChild(searchController)
-        searchController.view.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(searchController.view)
+        if let existing = searchController, existing.parent != nil { return existing }
+        let controller = searchController ?? LibraryPageController()
+        searchController = controller
+        addChild(controller)
+        controller.view.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(controller.view)
         NSLayoutConstraint.activate([
-            searchController.view.topAnchor.constraint(equalTo: content.topAnchor),
-            searchController.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            searchController.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            searchController.view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            controller.view.topAnchor.constraint(equalTo: content.topAnchor),
+            controller.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            controller.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            controller.view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
-        searchController.didMove(toParent: self)
-        return searchController
+        controller.didMove(toParent: self)
+        return controller
     }
 
     private func switchTo(_ controller: UIViewController) {

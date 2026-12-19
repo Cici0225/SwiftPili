@@ -14,9 +14,20 @@ extension PlayerViewModel {
         faultTicks = 0
         healthOutcome = nil
         coalescedRecoveryWatchdog = nil
-        playbackWatchdogTask = Task { [weak self] in
+        playbackWatchdogTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
+                let sleepSeconds: Int
+                if let self {
+                    let idle = !self.isPlaying && !self.isBuffering && !self.userWantsPlaying
+                    if idle && UIApplication.shared.applicationState != .active {
+                        await Self.waitUntilAppBecomesActive()
+                        continue
+                    }
+                    sleepSeconds = idle ? 15 : 5
+                } else {
+                    return
+                }
+                try? await Task.sleep(for: .seconds(sleepSeconds))
                 guard !Task.isCancelled, let self else { return }
                 self.watchdogTick()
             }

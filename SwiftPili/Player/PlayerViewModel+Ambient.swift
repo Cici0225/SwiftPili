@@ -275,22 +275,25 @@ extension PlayerViewModel {
     }
 
     func sampleAmbientLiveFrameIfNeeded(at now: TimeInterval, force: Bool = false) {
-        guard let lease = currentOwnerLease,
+        guard ambientModeEnabled,
+              force || (isPlaying && !isBuffering && now - lastAmbientLiveSampleWall >= 0.75),
+              let lease = currentOwnerLease,
               ambientVideoLoadedOwner == lease,
-              ambientModeEnabled,
+              !isSeekInFlight,
+              pendingSeekTarget == nil,
+              resumeAtTime == nil,
               ExperimentalSettingsPolicy.isAllowed(.ambient),
               UIApplication.shared.applicationState == .active,
               ambientSystemSurfaceAllowsWork,
-              !ProcessInfo.processInfo.isLowPowerModeEnabled,
-              ProcessInfo.processInfo.thermalState != .critical,
-              AmbientLiveFrameBroadcaster.shared.hasVisibleSink,
-              !isSeekInFlight,
-              pendingSeekTarget == nil,
-              resumeAtTime == nil else {
+              !ProcessInfo.processInfo.isLowPowerModeEnabled else {
             return
         }
-        let sampleInterval: TimeInterval = ProcessInfo.processInfo.thermalState == .serious ? 0.75 : 0.50
-        guard force || (isPlaying && !isBuffering && now - lastAmbientLiveSampleWall >= sampleInterval) else {
+        let thermal = ProcessInfo.processInfo.thermalState
+        guard thermal != .critical else { return }
+        if !force, thermal == .serious, now - lastAmbientLiveSampleWall < 1.25 {
+            return
+        }
+        guard AmbientLiveFrameBroadcaster.shared.hasVisibleSink else {
             return
         }
         if let pixelSource = backend.currentAmbientPixelBufferSource() {

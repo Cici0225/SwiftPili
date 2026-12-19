@@ -76,6 +76,8 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         installNavigation()
+        guard !closed else { return }
+        tasks.appear(model.loadInitial)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -154,7 +156,7 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
     }
 
     private func installNavigation() {
-        guard !closed, let next = libraryNavigationOwner else { return }
+        guard !closed, let next = libraryChromeOwner else { return }
         if next !== owner { removeNavigation() }
         let item = next.navigationItem
         if owner !== next {

@@ -21,6 +21,19 @@ extension UIViewController {
         }
         return nil
     }
+
+    /// Returns the pushed navigation owner when already on a stack, or the hosting
+    /// `LibraryPageHostController` before `pushViewController` begins so navigation chrome
+    /// (title, stacked search bar, bar buttons) is configured before frame 0 of the transition.
+    var libraryChromeOwner: UIViewController? {
+        if let owner = libraryNavigationOwner { return owner }
+        var current: UIViewController? = self
+        while let candidate = current {
+            if candidate is LibraryPageHostController { return candidate }
+            current = candidate.parent
+        }
+        return nil
+    }
 }
 
 @MainActor

@@ -30,10 +30,19 @@ extension PlayerViewModel {
 
             while !Task.isCancelled {
                 let sleepDuration: Duration
+                let isBackground: Bool
                 if let player = self,
                    fence.accepts(currentStreamGeneration: player.loadGeneration) {
-                    if UIApplication.shared.applicationState != .active {
-                        sleepDuration = .seconds(2)
+                    let active = UIApplication.shared.applicationState == .active
+                    isBackground = !active
+                    if !active {
+                        if !player.isPlaying && !player.isBuffering && !player.isSeekInFlight {
+                            await Self.waitUntilAppBecomesActive()
+                            continue
+                        }
+                        sleepDuration = .seconds(5)
+                    } else if !player.isPlaying && !player.isBuffering && !player.isSeekInFlight {
+                        sleepDuration = .seconds(5)
                     } else if player.shouldUseFastSpeedSampling(
                         now: CACurrentMediaTime(),
                         startedAt: samplingStartedAt
@@ -67,7 +76,7 @@ extension PlayerViewModel {
                     healthGoodput = nil
                 }
 
-                if shouldRunSlowTick {
+                if shouldRunSlowTick && !isBackground {
                     self.sampleMultiConnectionDisplay()
                 }
                 self.publishNetworkSpeedSample(
@@ -76,16 +85,24 @@ extension PlayerViewModel {
                     evaluateHealth: shouldRunSlowTick,
                     healthGoodputOverride: healthGoodput
                 )
-                if shouldRunSlowTick {
+                if shouldRunSlowTick && !isBackground {
                     self.stressTick()
                 }
             }
         }
     }
 
+    static func waitUntilAppBecomesActive() async {
+        guard UIApplication.shared.applicationState != .active else { return }
+        for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
+            break
+        }
+    }
+
     private func shouldUseFastSpeedSampling(now: TimeInterval, startedAt: TimeInterval) -> Bool {
         guard UIApplication.shared.applicationState == .active else { return false }
         if isBuffering { return true }
+        guard isPlaying else { return false }
         if now - startedAt < 4.0 { return true }
         if lastStreamStartAt > 0, now - lastStreamStartAt < 4.0 { return true }
         guard PlayerPlaybackPreferences.loadingDisplayMode == .seekBarCapsule
