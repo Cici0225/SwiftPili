@@ -22,11 +22,6 @@ on:
         required: false
         type: boolean
         default: false
-      publish_release:
-        description: 'Publish IPA to the nightly GitHub Release'
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -178,14 +173,6 @@ jobs:
               exit 1
             fi
             IPA_NAME="SwiftPili-${RELEASE_TAG}.ipa"
-          elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
-            RELEASE_MODE="nightly"
-            RELEASE_TAG="nightly"
-            IPA_NAME="SwiftPili.ipa"
-          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${{ inputs.publish_release }}" == "true" ]]; then
-            RELEASE_MODE="nightly"
-            RELEASE_TAG="nightly"
-            IPA_NAME="SwiftPili.ipa"
           fi
 
           rm -rf build/Payload
@@ -261,19 +248,7 @@ jobs:
           IPA_PATH="build/${IPA_NAME}"
           SHA_PATH="build/${IPA_NAME}.sha256"
 
-          if [ "$RELEASE_MODE" = "nightly" ]; then
-            if gh release view nightly >/dev/null 2>&1; then
-              gh release delete nightly --yes --cleanup-tag
-            else
-              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" >/dev/null 2>&1 || true
-            fi
-            gh release create nightly "$IPA_PATH" "$SHA_PATH" build/altsource.json \
-              --target "$GITHUB_SHA" \
-              --title "SwiftPili Nightly (${SHORT_SHA})" \
-              --notes-file build/release-notes.md \
-              --prerelease \
-              --latest=false
-          elif [ "$RELEASE_MODE" = "tag" ]; then
+          if [ "$RELEASE_MODE" = "tag" ]; then
             PRERELEASE_ARGS=(--latest)
             if [[ "$RELEASE_TAG" == *-* ]]; then
               PRERELEASE_ARGS=(--prerelease --latest=false)
