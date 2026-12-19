@@ -135,7 +135,11 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
         let navigation = DetailCoverNavigationController()
         let usesZoom = DetailTransitionStyle.current.allowsZoom(stack.motion)
             && shell(in: root)?.detailZoomSource(for: route) != nil
-        navigation.modalPresentationStyle = usesZoom ? .fullScreen : .overFullScreen
+        // Always present the detail cover as `.fullScreen`. Using `.overFullScreen`
+        // keeps the underlying tab shell mounted and causes nested `.overFullScreen`
+        // rotation bugs (half-screen black) when PlayerFullscreenHostController rotates
+        // to landscape, as well as top safe-area/status-bar misalignment on entry.
+        navigation.modalPresentationStyle = .fullScreen
         navigation.modalPresentationCapturesStatusBarAppearance = true
         navigation.bind(stack, environment: environment, animated: false)
         guard navigation.topViewController != nil else { navigation.detach(); return }

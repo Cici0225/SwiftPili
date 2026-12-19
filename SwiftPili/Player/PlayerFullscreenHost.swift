@@ -829,91 +829,138 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
             ?? RotationPlan(generation: 0, mode: .steadyFullscreen)
         let rotationGen = plan.generation
         let completedKind = plan.mode.kind
+        let targetBounds = CGRect(origin: .zero, size: size)
 
         switch plan.mode {
         case .entering:
             cancelActiveTransition()
             let gen = transitionGeneration
             stageIsPinnedToFullBounds = false
-            let reduceMotion = prefersReducedMotion
-            stageContainerView.autoresizingMask = reduceMotion ? [.flexibleWidth, .flexibleHeight] : []
-            if reduceMotion {
-                layoutFullscreenStage(in: CGRect(origin: .zero, size: size))
+            let immediate = prefersReducedMotion || !coordinator.isAnimated
+            stageContainerView.autoresizingMask = immediate ? [.flexibleWidth, .flexibleHeight] : []
+            if immediate {
+                backdropView.alpha = 1
+                stageContainerView.alpha = 1
+                layoutFullscreenStage(in: targetBounds)
             }
-            coordinator.animate(alongsideTransition: { [weak self] _ in
+            let finishEntering: @MainActor (Bool) -> Void = { [weak self] cancelled in
+                guard let self, self.sizeTransitionGeneration == sizeGeneration, self.isTransitioningSize else { return }
+                self.isTransitioningSize = false
+                if self.transitionGeneration == gen, !cancelled,
+                   PlayerViewModel.shared.isFullscreen,
+                   self.presenter?.acceptsRotationPinning(self, generation: rotationGen) == true {
+                    self.pinStageToFullBounds()
+                }
+                self.settleRotation()
+                self.presenter?.hostDidCompleteRotation(
+                    self,
+                    completedMode: completedKind,
+                    generation: rotationGen,
+                    cancelled: cancelled
+                )
+            }
+            let scheduled = coordinator.animate(alongsideTransition: { [weak self] _ in
                 guard let self, self.sizeTransitionGeneration == sizeGeneration,
                       self.transitionGeneration == gen else { return }
                 self.backdropView.alpha = 1
                 self.stageContainerView.alpha = 1
-                self.layoutFullscreenStage(in: CGRect(origin: .zero, size: size))
-            }, completion: { [weak self] ctx in
-                MainActor.assumeIsolated {
-                    guard let self, self.sizeTransitionGeneration == sizeGeneration else { return }
-                    self.isTransitioningSize = false
-                    if self.transitionGeneration == gen, !ctx.isCancelled,
-                       PlayerViewModel.shared.isFullscreen,
-                       self.presenter?.acceptsRotationPinning(self, generation: rotationGen) == true {
-                        self.pinStageToFullBounds()
-                    }
-                    self.settleRotation()
-                    self.presenter?.hostDidCompleteRotation(
-                        self,
-                        completedMode: completedKind,
-                        generation: rotationGen,
-                        cancelled: ctx.isCancelled
-                    )
-                }
+                self.layoutFullscreenStage(in: targetBounds)
+            }, completion: { ctx in
+                MainActor.assumeIsolated { finishEntering(ctx.isCancelled) }
             })
+            if !scheduled {
+                backdropView.alpha = 1
+                stageContainerView.alpha = 1
+                layoutFullscreenStage(in: targetBounds)
+                finishEntering(false)
+            } else {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard let self, self.sizeTransitionGeneration == sizeGeneration, self.isTransitioningSize else { return }
+                    self.backdropView.alpha = 1
+                    self.stageContainerView.alpha = 1
+                    self.layoutFullscreenStage(in: targetBounds)
+                    finishEntering(false)
+                }
+            }
 
         case .leaving(let snapshot):
             cancelActiveTransition()
             let gen = transitionGeneration
             stageIsPinnedToFullBounds = false
             let target = resolvedInlineTarget(snapshot: snapshot, in: size)
-            let reduceMotion = prefersReducedMotion || target == nil
-            coordinator.animate(alongsideTransition: { [weak self] _ in
+            let reduceMotion = prefersReducedMotion || target == nil || !coordinator.isAnimated
+            let finishLeaving: @MainActor (Bool) -> Void = { [weak self] cancelled in
+                guard let self, self.sizeTransitionGeneration == sizeGeneration, self.isTransitioningSize else { return }
+                self.isTransitioningSize = false
+                self.settleRotation()
+                self.presenter?.hostDidCompleteRotation(
+                    self,
+                    completedMode: completedKind,
+                    generation: rotationGen,
+                    cancelled: cancelled
+                )
+            }
+            let scheduled = coordinator.animate(alongsideTransition: { [weak self] _ in
                 guard let self, self.sizeTransitionGeneration == sizeGeneration,
                       self.transitionGeneration == gen else { return }
                 self.applyExitLayout(reduceMotion ? nil : target)
-            }, completion: { [weak self] ctx in
-                MainActor.assumeIsolated {
-                    guard let self, self.sizeTransitionGeneration == sizeGeneration else { return }
-                    self.isTransitioningSize = false
-                    self.settleRotation()
-                    self.presenter?.hostDidCompleteRotation(
-                        self,
-                        completedMode: completedKind,
-                        generation: rotationGen,
-                        cancelled: ctx.isCancelled
-                    )
-                }
+            }, completion: { ctx in
+                MainActor.assumeIsolated { finishLeaving(ctx.isCancelled) }
             })
+            if !scheduled {
+                applyExitLayout(reduceMotion ? nil : target)
+                finishLeaving(false)
+            } else {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard let self, self.sizeTransitionGeneration == sizeGeneration, self.isTransitioningSize else { return }
+                    self.applyExitLayout(reduceMotion ? nil : target)
+                    finishLeaving(false)
+                }
+            }
 
         case .steadyFullscreen:
             let gen = transitionGeneration
-            coordinator.animate(alongsideTransition: { [weak self] _ in
+            let finishSteady: @MainActor (Bool) -> Void = { [weak self] cancelled in
+                guard let self, self.sizeTransitionGeneration == sizeGeneration, self.isTransitioningSize else { return }
+                self.isTransitioningSize = false
+                self.settleRotation()
+                self.presenter?.hostDidCompleteRotation(
+                    self,
+                    completedMode: completedKind,
+                    generation: rotationGen,
+                    cancelled: cancelled
+                )
+            }
+            let scheduled = coordinator.animate(alongsideTransition: { [weak self] _ in
                 guard let self, self.sizeTransitionGeneration == sizeGeneration,
                       self.transitionGeneration == gen else { return }
                 if self.stageIsPinnedToFullBounds {
-                    self.layoutFullscreenStage(in: CGRect(origin: .zero, size: size))
+                    self.layoutFullscreenStage(in: targetBounds)
                     return
                 }
                 guard !self.isBeingDismissed, self.view.window != nil else { return }
                 self.stageContainerView.layoutIfNeeded()
                 self.layoutStageChildren()
-            }, completion: { [weak self] ctx in
-                MainActor.assumeIsolated {
-                    guard let self, self.sizeTransitionGeneration == sizeGeneration else { return }
-                    self.isTransitioningSize = false
-                    self.settleRotation()
-                    self.presenter?.hostDidCompleteRotation(
-                        self,
-                        completedMode: completedKind,
-                        generation: rotationGen,
-                        cancelled: ctx.isCancelled
-                    )
-                }
+            }, completion: { ctx in
+                MainActor.assumeIsolated { finishSteady(ctx.isCancelled) }
             })
+            if !scheduled {
+                if stageIsPinnedToFullBounds {
+                    layoutFullscreenStage(in: targetBounds)
+                }
+                finishSteady(false)
+            } else {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard let self, self.sizeTransitionGeneration == sizeGeneration, self.isTransitioningSize else { return }
+                    if self.stageIsPinnedToFullBounds {
+                        self.layoutFullscreenStage(in: targetBounds)
+                    }
+                    finishSteady(false)
+                }
+            }
         }
     }
 

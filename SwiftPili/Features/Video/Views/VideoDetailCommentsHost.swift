@@ -287,6 +287,7 @@ final class VideoDetailToastOverlay: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard message != nil || toast.alpha > 0.01 else { return }
         let margin = panelWidth == nil ? 0 : DetailStageLayout.outerMargin
         let width = max(0, min(panelWidth ?? bounds.width, bounds.width - margin))
         let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
@@ -297,8 +298,13 @@ final class VideoDetailToastOverlay: UIView {
             size = toast.systemLayoutSizeFitting(CGSize(width: width, height: 0),
                 withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
         }
-        toast.bounds.size = size
-        toast.center = CGPoint(x: x + width / 2, y: bounds.maxY - bottom - size.height / 2)
+        let targetCenter = CGPoint(x: x + width / 2, y: bounds.maxY - bottom - size.height / 2)
+        if abs(toast.bounds.width - size.width) > 0.5 || abs(toast.bounds.height - size.height) > 0.5 {
+            toast.bounds.size = size
+        }
+        if abs(toast.center.x - targetCenter.x) > 0.5 || abs(toast.center.y - targetCenter.y) > 0.5 {
+            toast.center = targetCenter
+        }
     }
 
     func update(_ next: ToastMessage?, panelWidth: CGFloat?, immersiveInset: CGFloat?,

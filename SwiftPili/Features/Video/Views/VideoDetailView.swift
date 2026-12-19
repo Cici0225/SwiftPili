@@ -609,13 +609,9 @@ private final class VideoDetailLayoutController: UIViewController {
 
     private func updateBackdrop(_ page: VideoDetailStageState, context: VideoStageUpdate) {
         backdrop.isHidden = page.immersive
-        let detail = page.comments.detail
-        let height = detail.expandedInlineVideoHeight
-        let artwork = CinematicBackdrop(coverURL: detail.placeholderCoverURL, player: detail.player,
-            ownerLease: detail.viewModel.playerLease, isRouteActive: page.comments.active)
         let env = context.environment
-        backdrop.showBackdrop(source: page.immersive ? nil : artwork.sourceForDisplay,
-            style: .cinematic(safeTop: view.safeAreaInsets.top, playerHeight: height),
+        backdrop.showBackdrop(source: page.backdropSource,
+            style: .cinematic(safeTop: view.safeAreaInsets.top, playerHeight: page.backdropHeight),
             animateChanges: page.comments.active && !context.disablesAnimations,
             reduceTransparency: env.effectiveReduceTransparency,
             increasedContrast: env.effectiveColorSchemeContrast == .increased, reduceMotion: env.effectiveReduceMotion)
@@ -1002,6 +998,8 @@ private struct VideoDetailStageState {
     let origin: CGPoint
     let report: ((CGSize) -> Void)?
     let comments: VideoDetailPageState
+    let backdropHeight: CGFloat
+    let backdropSource: PlayerAmbientSource?
 
     init(_ detail: VideoDetailView, cornerRadius: CGFloat) {
         comments = VideoDetailPageState(detail)
@@ -1011,6 +1009,10 @@ private struct VideoDetailStageState {
         let player = detail.player
         let isImmersiveStage = detail.rendersFullBleedImmersiveStage
         immersive = isImmersiveStage
+        backdropHeight = detail.expandedInlineVideoHeight
+        let artwork = CinematicBackdrop(coverURL: detail.placeholderCoverURL, player: player,
+            ownerLease: detail.viewModel.playerLease, isRouteActive: comments.active)
+        backdropSource = isImmersiveStage ? nil : artwork.sourceForDisplay
         configureColumn = detail.columnUpdate(immersive: isImmersiveStage)
         let compact = detail.isWideLayout ? nil : detail.compactCommentsOverlayConfiguration
         drawer = compact?.drawer(reducesMotion: detail.motion.reducesGeometry, interfaceStyle: .dark)

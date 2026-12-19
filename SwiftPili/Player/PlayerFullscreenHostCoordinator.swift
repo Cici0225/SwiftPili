@@ -380,7 +380,7 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
         logEvent("presentRequested", detail: "style:overFullScreen")
         reservedHost = nil
         presentInFlight = true
-        present(controller, animated: false) { [weak self, weak controller] in
+        presenter.present(controller, animated: false) { [weak self, weak controller] in
             guard let self, let controller else { return }
             self.presentInFlight = false
             guard self.accepts(controller) else {

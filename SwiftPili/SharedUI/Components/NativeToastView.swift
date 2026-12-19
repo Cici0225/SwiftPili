@@ -4,6 +4,8 @@ import UIKit
 final class NativeToastView: UIView {
     private let surface = UIVisualEffectView(effect: nil)
     private let stack = ToastContentView()
+    private var lastLaidOutBounds: CGRect = .zero
+    private var lastShadowOpacity: Float = -1
 
     convenience init(effect: UIVisualEffect?) {
         self.init(frame: .zero)
@@ -13,9 +15,15 @@ final class NativeToastView: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         clipsToBounds = false
+        // Keep `surface` as a frame-laid-out background leaf with no subviews or
+        // Auto Layout constraints back to `self`. Constraining `stack` to
+        // `surface.contentView.layoutMarginsGuide` while `surface` uses iOS 26+
+        // `UIGlassEffect` + `.capsule()` creates a recursive layout/additive-animation
+        // loop during window rotation (`0x8BADF00D` watchdog hang).
         surface.layer.cornerCurve = .continuous
         surface.isUserInteractionEnabled = false
-        surface.translatesAutoresizingMaskIntoConstraints = false
+        surface.translatesAutoresizingMaskIntoConstraints = true
+        surface.autoresizingMask = []
         addSubview(surface)
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowRadius = 10
@@ -29,18 +37,13 @@ final class NativeToastView: UIView {
             (view: NativeToastView, _: UITraitCollection) in
             view.updateBorderColor()
         }
-        surface.contentView.directionalLayoutMargins = .init(top: 10, leading: 16, bottom: 10, trailing: 16)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        surface.contentView.addSubview(stack)
+        addSubview(stack)
         NSLayoutConstraint.activate([
-            surface.topAnchor.constraint(equalTo: topAnchor),
-            surface.leadingAnchor.constraint(equalTo: leadingAnchor),
-            surface.trailingAnchor.constraint(equalTo: trailingAnchor),
-            surface.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.topAnchor.constraint(equalTo: surface.contentView.layoutMarginsGuide.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: surface.contentView.layoutMarginsGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: surface.contentView.layoutMarginsGuide.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: surface.contentView.layoutMarginsGuide.bottomAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
         ])
     }
 
@@ -79,7 +82,9 @@ final class NativeToastView: UIView {
             updateBorderColor()
             layer.shadowOpacity = 0.14
         }
-        setNeedsLayout()
+        if !bounds.isEmpty {
+            setNeedsLayout()
+        }
     }
 
     private func updateBorderColor() {
@@ -89,12 +94,22 @@ final class NativeToastView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let radius = bounds.height / 2
-        if #unavailable(iOS 26.0) {
-            surface.layer.cornerRadius = radius
+        let currentBounds = bounds
+        let currentShadowOpacity = layer.shadowOpacity
+        guard currentBounds != lastLaidOutBounds || currentShadowOpacity != lastShadowOpacity else { return }
+        lastLaidOutBounds = currentBounds
+        lastShadowOpacity = currentShadowOpacity
+        let radius = currentBounds.height / 2
+        UIView.performWithoutAnimation {
+            if surface.frame != currentBounds {
+                surface.frame = currentBounds
+            }
+            if #unavailable(iOS 26.0) {
+                surface.layer.cornerRadius = radius
+            }
         }
-        layer.shadowPath = layer.shadowOpacity > 0
-            ? UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath : nil
+        layer.shadowPath = currentShadowOpacity > 0
+            ? UIBezierPath(roundedRect: currentBounds, cornerRadius: radius).cgPath : nil
     }
 
     func configure(_ message: ToastMessage?) {
