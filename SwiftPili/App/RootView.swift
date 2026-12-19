@@ -18,8 +18,31 @@ final class RootShellController: UIViewController {
     private var lastCoverRoot: DetailRouteOccurrence?
     private var lastBottomInset: CGFloat = 0
     private var verticalBar = false
-    private var revision = 0
+    private let binder = ObservationBinder<Snapshot>()
     private var detached = false
+
+    private struct Snapshot {
+        let account: UInt64
+        let authGen: UUID
+        let scrollTick: Int
+        let activeDetailRoute: Route?
+        let activePlayerDestination: PlayerRouteDestination?
+        let hasBottomChrome: Bool
+        let projectionHeld: Bool
+        let layout: AppSceneSession.ShellLayout
+        let cover: AppSceneSession.DetailCover
+        let coverPresented: Bool
+        let coverRoot: DetailRouteOccurrence?
+        let coverLinks: ContentLinkLifetime?
+        let coverPushed: [DetailRouteOccurrence]
+        let tint: Color?
+        let covers: CoverPresentation
+        let isFullscreen: Bool
+        let liveOwnsTouch: Bool
+        let liveImmersive: Bool
+        let bangumiOwnsTouch: Bool
+        let bangumiShowsNotice: Bool
+    }
 
     init(modelContainer: ModelContainer, session: AppSceneSession) {
         self.modelContainer = modelContainer
@@ -102,7 +125,7 @@ final class RootShellController: UIViewController {
         session.onActivityChanged = { [weak self] in self?.refresh() }
         lastBottomInset = max(0, view.safeAreaInsets.bottom)
         verticalBar = traitCollection.shellUsesVerticalBar
-        refresh()
+        startBinder()
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -186,57 +209,70 @@ final class RootShellController: UIViewController {
         return env
     }
 
+    private func startBinder() {
+        binder.start(
+            derive: { [unowned self] in
+                self.deriveSnapshot()
+            },
+            apply: { [weak self] snapshot, _ in
+                guard let self, !self.detached, self.isViewLoaded else { return }
+                self.applySnapshot(snapshot)
+            }
+        )
+    }
+
     private func refresh() {
         guard !detached, isViewLoaded else { return }
-        revision &+= 1
-        let token = revision
+        if binder.isObserving {
+            binder.invalidate(forceApply: true)
+        } else {
+            startBinder()
+        }
+    }
+
+    private func deriveSnapshot() -> Snapshot {
+        let account = AccountManager.shared.identityRevision
+        let authGen = AuthManager.shared.sessionGeneration
+        let coordinator = session.coordinator
+        _ = coordinator.shellSelection
+        let scrollTick = coordinator.scrollToTopTick
+        let activeDetailRoute = coordinator.activeDetailRoute
+        let activePlayerDestination = coordinator.activePlayerDestination
+        let hasBottomChrome = session.hasBottomChrome
+        let detailPresentation = session.detailPresentation
+        _ = detailPresentation.shellRevision
+        let projectionHeld = detailPresentation.projectionHeld
+        var layout = session.shellLayout(fallbackRegularWidth: traitCollection.horizontalSizeClass == .regular)
+        layout.verticalBar = verticalBar
+        let cover = session.detailCover(account: account, sidebar: layout.sidebar)
+        let coverPresented = cover.presented.wrappedValue
+        let coverRoot = cover.root
+        let coverLinks = detailPresentation.coverLinks
+        let coverPushed = coverRoot.map { cover.path(for: $0).wrappedValue } ?? []
+        let tint = AccentStore.shared.navigationTint
+        let covers = CoverPresentationStore.shared.presentation
+        let isFullscreen = PlayerViewModel.existingShared.map {
+            $0.isFullscreen && $0.matchesScene(session.id)
+        } ?? false
+        let liveOwnsTouch = liveFlags.ownsTouch
+        let liveImmersive = liveFlags.immersive
+        let bangumiOwnsTouch = bangumiFlags.ownsTouch
+        let bangumiShowsNotice = bangumiFlags.showsNotice
+        return Snapshot(
+            account: account, authGen: authGen, scrollTick: scrollTick,
+            activeDetailRoute: activeDetailRoute, activePlayerDestination: activePlayerDestination,
+            hasBottomChrome: hasBottomChrome, projectionHeld: projectionHeld,
+            layout: layout, cover: cover, coverPresented: coverPresented,
+            coverRoot: coverRoot, coverLinks: coverLinks, coverPushed: coverPushed,
+            tint: tint, covers: covers, isFullscreen: isFullscreen,
+            liveOwnsTouch: liveOwnsTouch, liveImmersive: liveImmersive,
+            bangumiOwnsTouch: bangumiOwnsTouch, bangumiShowsNotice: bangumiShowsNotice
+        )
+    }
+
+    private func applySnapshot(_ snapshot: Snapshot) {
         let motion = AppMotionPreferences.current
         let rootLinkContext = session.rootLinks.capture()
-
-        let snapshot = withObservationTracking {
-            let account = AccountManager.shared.identityRevision
-            let authGen = AuthManager.shared.sessionGeneration
-            let coordinator = session.coordinator
-            _ = coordinator.shellSelection
-            let scrollTick = coordinator.scrollToTopTick
-            let activeDetailRoute = coordinator.activeDetailRoute
-            let activePlayerDestination = coordinator.activePlayerDestination
-            let hasBottomChrome = session.hasBottomChrome
-            let detailPresentation = session.detailPresentation
-            _ = detailPresentation.shellRevision
-            let projectionHeld = detailPresentation.projectionHeld
-            var layout = session.shellLayout(fallbackRegularWidth: traitCollection.horizontalSizeClass == .regular)
-            layout.verticalBar = verticalBar
-            let cover = session.detailCover(account: account, sidebar: layout.sidebar)
-            let coverPresented = cover.presented.wrappedValue
-            let coverRoot = cover.root
-            let coverLinks = detailPresentation.coverLinks
-            let coverPushed = coverRoot.map { cover.path(for: $0).wrappedValue } ?? []
-            let tint = AccentStore.shared.navigationTint
-            let covers = CoverPresentationStore.shared.presentation
-            let isFullscreen = PlayerViewModel.existingShared.map {
-                $0.isFullscreen && $0.matchesScene(session.id)
-            } ?? false
-            let liveOwnsTouch = liveFlags.ownsTouch
-            let liveImmersive = liveFlags.immersive
-            let bangumiOwnsTouch = bangumiFlags.ownsTouch
-            let bangumiShowsNotice = bangumiFlags.showsNotice
-            return (
-                account: account, authGen: authGen, scrollTick: scrollTick,
-                activeDetailRoute: activeDetailRoute, activePlayerDestination: activePlayerDestination,
-                hasBottomChrome: hasBottomChrome, projectionHeld: projectionHeld,
-                layout: layout, cover: cover, coverPresented: coverPresented,
-                coverRoot: coverRoot, coverLinks: coverLinks, coverPushed: coverPushed,
-                tint: tint, covers: covers, isFullscreen: isFullscreen,
-                liveOwnsTouch: liveOwnsTouch, liveImmersive: liveImmersive,
-                bangumiOwnsTouch: bangumiOwnsTouch, bangumiShowsNotice: bangumiShowsNotice
-            )
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.revision == token, !self.detached else { return }
-                self.refresh()
-            }
-        }
 
         if let prevAccount = lastAccount, let prevAuth = lastAuthGeneration,
            prevAccount != snapshot.account || prevAuth != snapshot.authGen {
@@ -308,7 +344,7 @@ final class RootShellController: UIViewController {
     func detach() {
         guard !detached else { return }
         detached = true
-        revision &+= 1
+        binder.stop()
         session.onActivityChanged = nil
         for name in [
             UIAccessibility.reduceMotionStatusDidChangeNotification,

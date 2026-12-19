@@ -65,12 +65,16 @@ final class PlayerStagePlaybackObserver {
         var verticalSizeChanged: ((UIUserInterfaceSizeClass) -> Void)? = nil
     }
 
+    private struct PlaybackSnapshot: Equatable {
+        let time: TimeInterval?
+        let ended: Bool
+        let source: Source?
+    }
+
     private var input: Input?
     private var revision = 0
-    private var lastTime: TimeInterval?
-    private var lastEnded = false
-    private var lastSource: Source?
-    private var lastSurface: Surface?
+    private let playbackBinder = ObservationBinder<PlaybackSnapshot>()
+    private let surfaceBinder = ObservationBinder<Surface>()
 
     func bind(_ next: Input?) {
         let replaced = next?.gestures !== input?.gestures || next?.owner != input?.owner
@@ -79,42 +83,49 @@ final class PlayerStagePlaybackObserver {
         input = next
         guard replaced else { return }
         revision &+= 1
-        lastTime = nil
-        lastSource = nil
-        lastSurface = nil
+        playbackBinder.stop()
+        surfaceBinder.stop()
         NotificationCenter.default.removeObserver(self, name: PlayerKeyboardShortcutPolicy.keyboardHUDNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
-        guard next != nil else { return }
+        guard let next else { return }
         NotificationCenter.default.addObserver(self, selector: #selector(orientationDidChange),
             name: UIDevice.orientationDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboard(_:)),
             name: PlayerKeyboardShortcutPolicy.keyboardHUDNotification, object: nil)
-        observe(initial: true)
-        if next?.surface != nil {
-            let expected = revision
+        let expected = revision
+        playbackBinder.start {
+            PlaybackSnapshot(time: next.gestures.isSeeking ? next.gestures.seekValue : nil,
+                             ended: next.ended(),
+                             source: next.source?())
+        } apply: { [weak self] state, previous in
+            guard let self, let input = self.input, let previous else { return }
+            if let source = state.source, let previousSource = previous.source, previousSource != source {
+                input.sourceChanged?(previousSource, source)
+            }
+            guard self.revision == expected else { return }
+            if state.time != previous.time { input.preview(state.time, previous.time == nil) }
+            if state.ended != previous.ended, self.revision == expected { input.playbackEnded(state.ended) }
+        }
+        if let read = next.surface {
+            // Keep ownership and haptics independent of the high-frequency seek clock.
             Task { @MainActor [weak self] in
-                guard let self, revision == expected else { return }
-                observeSurface()
+                guard let self, self.revision == expected else { return }
+                self.surfaceBinder.start(derive: read) { [weak self] state, previous in
+                    guard let self, self.revision == expected else { return }
+                    self.input?.surfaceChanged?(previous, state)
+                }
             }
         }
     }
 
-    // Keep ownership and haptics independent of the high-frequency seek clock.
-    private func observeSurface() {
-        guard let input, let read = input.surface else { return }
-        let expected = revision
-        let state = withObservationTracking {
-            read()
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.revision == expected else { return }
-                self.observeSurface()
-            }
-        }
-        guard state != lastSurface else { return }
-        let previous = lastSurface
-        lastSurface = state
-        input.surfaceChanged?(previous, state)
+    func suspend() {
+        playbackBinder.suspend()
+        surfaceBinder.suspend()
+    }
+
+    func resume() {
+        playbackBinder.resume()
+        surfaceBinder.resume()
     }
 
     @objc private func keyboard(_ notification: Notification) {
@@ -128,32 +139,6 @@ final class PlayerStagePlaybackObserver {
     func verticalSizeChanged(_ size: UIUserInterfaceSizeClass) {
         guard size != .unspecified else { return }
         input?.verticalSizeChanged?(size)
-    }
-
-    private func observe(initial: Bool) {
-        guard let input else { return }
-        let expected = revision
-        let (time, ended, source) = withObservationTracking {
-            (input.gestures.isSeeking ? input.gestures.seekValue : nil, input.ended(), input.source?())
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.revision == expected else { return }
-                self.observe(initial: false)
-            }
-        }
-        let previousTime = lastTime
-        let previousEnded = lastEnded
-        let previousSource = lastSource
-        lastTime = time
-        lastEnded = ended
-        lastSource = source
-        guard !initial else { return }
-        if let source, let previousSource, previousSource != source {
-            input.sourceChanged?(previousSource, source)
-        }
-        guard revision == expected else { return }
-        if time != previousTime { input.preview(time, previousTime == nil) }
-        if ended != previousEnded, revision == expected { input.playbackEnded(ended) }
     }
 }
 
@@ -212,6 +197,7 @@ final class PlayerStageHUDView: UIView {
     private var gestureIsVolume = false
     private var gestureRevision: UInt64 = 0
     private var gesture: PlayerStageHUD.Gesture?
+    private let gestureBinder = ObservationBinder<(bubble: PlayerScrubPreviewBubble?, value: Double?)>()
     private var hudAnimation: Animation?
 
     override init(frame: CGRect) {
@@ -249,12 +235,16 @@ final class PlayerStageHUDView: UIView {
 
         gestureRevision &+= 1
         gesture = input.gesture
-        if gesture != nil {
+        if let activeGesture = gesture {
             // Read continuous values outside the enclosing route's observation scope.
-            Task { @MainActor [weak self, gestureRevision] in
-                self?.observeGesture(revision: gestureRevision)
+            gestureBinder.stop()
+            let expected = gestureRevision
+            Task { @MainActor [weak self] in
+                guard let self, self.gestureRevision == expected else { return }
+                self.startGestureObservation(activeGesture)
             }
         } else {
+            gestureBinder.stop()
             gestureAdjustment = input.adjustment
             displayPreview(input.preview)
         }
@@ -295,25 +285,35 @@ final class PlayerStageHUDView: UIView {
         }
     }
 
-    private func observeGesture(revision: UInt64) {
-        guard revision == gestureRevision, let gesture else { return }
-        let (bubble, value): (PlayerScrubPreviewBubble?, Double?) = withObservationTracking {
-            switch gesture {
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            gestureBinder.suspend()
+            playbackObserver.suspend()
+        } else {
+            gestureBinder.resume()
+            playbackObserver.resume()
+        }
+    }
+
+    private func startGestureObservation(_ activeGesture: PlayerStageHUD.Gesture) {
+        gestureBinder.start(derive: {
+            switch activeGesture {
             case .swipe(let display, let base):
                 return (PlayerScrubPreviewBubble(player: .shared, seekTime: display.seekValue,
                                                  style: .swipe(base: base)), nil)
             case .adjust(let display):
                 return (nil, display.verticalAdjustValue)
             }
-        } onChange: { [weak self] in
-            Task { @MainActor in self?.observeGesture(revision: revision) }
-        }
-        displayPreview(bubble)
-        if gestureAdjustment != value {
-            gestureAdjustment = value
-            displayAdjustment()
-        }
-        setNeedsLayout()
+        }, apply: { [weak self] snapshot, _ in
+            guard let self else { return }
+            self.displayPreview(snapshot.bubble)
+            if self.gestureAdjustment != snapshot.value {
+                self.gestureAdjustment = snapshot.value
+                self.displayAdjustment()
+            }
+            self.setNeedsLayout()
+        })
     }
 
     private func displayPreview(_ bubble: PlayerScrubPreviewBubble?) {
@@ -421,6 +421,7 @@ final class PlayerStageHUDView: UIView {
     func reset() {
         gestureRevision &+= 1
         gesture = nil
+        gestureBinder.stop()
         playbackObserver.bind(nil)
         clearKeyboard()
         suppliedCommand = nil
@@ -560,7 +561,7 @@ final class PlayerStageAccessoriesView: UIView {
     private var fullscreen = false
     private var portrait = false
     private var skip: Skip?
-    private var observeSpeed: UUID?
+    private let speedBinder = ObservationBinder<String?>()
     private weak var player: PlayerViewModel?
     private var stalled = false
     private var reduced = false
@@ -584,12 +585,12 @@ final class PlayerStageAccessoriesView: UIView {
         self.portrait = portrait
         self.reduced = reduceMotion
         self.stalled = stalled
-        if self.player !== player { observeSpeed = nil }
+        if self.player !== player { speedBinder.stop() }
         self.player = player
         if cornerVisible {
             updateCorner()
         } else {
-            observeSpeed = nil
+            speedBinder.stop()
             corner.reset()
         }
         let animate = !reduceMotion && window != nil && bounds.width > 0
@@ -632,30 +633,32 @@ final class PlayerStageAccessoriesView: UIView {
         effectiveUserInterfaceLayoutDirection == .rightToLeft ? -item.frame.maxX : bounds.width - item.frame.minX
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            speedBinder.suspend()
+        } else {
+            speedBinder.resume()
+        }
+    }
+
     private func updateCorner() {
         guard let player else { return }
-        var speed: String?
         if player.mode != .offline && (stalled || corner.isPresented) {
-            if observeSpeed == nil {
-                let token = UUID()
-                observeSpeed = token
-                _ = withObservationTracking {
-                    player.stats.networkSpeed
-                } onChange: { [weak self] in
-                    Task { @MainActor in
-                        guard let self, self.observeSpeed == token else { return }
-                        self.observeSpeed = nil
-                        self.updateCorner()
-                    }
-                }
-            }
-            speed = PlayerBufferingPresentationPolicy.formattedNetworkSpeed(player.stats.networkSpeed, mode: player.mode)
+            speedBinder.start(derive: {
+                PlayerBufferingPresentationPolicy.formattedNetworkSpeed(player.stats.networkSpeed, mode: player.mode)
+            }, apply: { [weak self] speed, _ in
+                guard let self else { return }
+                self.corner.configure(style: .corner, buffering: self.stalled, suppressed: false, speed: speed,
+                                      reports: false, reduceMotion: self.reduced, accent: .biliAccent)
+                self.setNeedsLayout()
+            })
         } else {
-            observeSpeed = nil
+            speedBinder.stop()
+            corner.configure(style: .corner, buffering: stalled, suppressed: false, speed: nil,
+                             reports: false, reduceMotion: reduced, accent: .biliAccent)
+            setNeedsLayout()
         }
-        corner.configure(style: .corner, buffering: stalled, suppressed: false, speed: speed,
-                         reports: false, reduceMotion: reduced, accent: .biliAccent)
-        setNeedsLayout()
     }
 
     override func layoutSubviews() {
@@ -693,7 +696,7 @@ final class PlayerStageAccessoriesView: UIView {
     func detach() {
         removeSubtitles()
         removeSeekStrip()
-        observeSpeed = nil
+        speedBinder.stop()
         player = nil
         corner.reset()
         skip = nil

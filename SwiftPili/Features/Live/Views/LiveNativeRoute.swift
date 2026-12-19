@@ -16,13 +16,27 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
     private let screenID = UUID()
     private let handoff = NativeShellHandoff()
     private var input: NativeRouteInput?
-    private var revision = 0
+    private let routeBinder = ObservationBinder<RouteSnapshot?>()
+    private var applyGeneration = 0
     private var hostActive = true
     private var appeared = false
     private var previousImmersive: Bool?
     private var previousAspect: Int?
     private var hiddenStatus = false
     private var isImmersive = false
+
+    private struct RouteSnapshot {
+        let input: NativeRouteInput
+        let env: AppServiceEnvironment
+        let resolved: (LiveRoomStageBinding, Animation?, Int?)
+        let active: Bool
+        let context: PlayerScreenPresentationContext?
+        let source: PlayerAmbientSource?
+        let handoffTarget: HandoffTarget?
+        let fullscreen: Bool
+        let covered: Bool
+        let animate: Bool
+    }
 
     init(roomID: Int, position: PlayerRoutePosition?) {
         self.roomID = roomID
@@ -99,53 +113,87 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
     }
 
     private func refresh() {
-        guard let input else { return }
-        revision &+= 1
-        let token = revision
+        guard input != nil else { return }
+        if routeBinder.isObserving {
+            routeBinder.invalidate(forceApply: true)
+            return
+        }
+        routeBinder.start(
+            derive: { [weak self] in
+                guard let self else { return nil }
+                return self.deriveRouteSnapshot()
+            },
+            apply: { [weak self] snapshot, _ in
+                guard let self, let snapshot else { return }
+                self.applyRouteSnapshot(snapshot)
+            }
+        )
+    }
+
+    private func deriveRouteSnapshot() -> RouteSnapshot? {
+        guard let input else { return nil }
         var env = input.environment
         env.appSurface = .cinematic
         env.colorScheme = .dark
         let coordinator = input.coordinator
         let dismiss = input.nativeDismiss ?? { coordinator.goBack() }
         let player = PlayerViewModel.shared
+        var route = LiveNativeRoute(roomID: roomID, routePosition: position, viewModel: model,
+            stageState: state, viewportTarget: target, playbackSession: session,
+            environment: env, coordinator: coordinator, motion: input.motion)
+        route.hostActive = hostActive
+        route.onBack = dismiss
+        let resolved = route.resolve()
+        let active = route.isActiveLiveRoute
+        let ownsPlayback = active && route.ownsPlayback
+        let context = ownsPlayback ? player.presentationContext(screenID: screenID, lease: model.playerOwnerLease,
+            route: .live(roomID), position: position, source: .live(roomID: roomID)) : nil
+        let source = CinematicBackdrop(coverURL: model.roomInfo?.coverURL(for: .roomPoster),
+            player: player, ownerLease: model.playerOwnerLease, isRouteActive: active).sourceForDisplay
+        let activity = ownsPlayback && roomID > 0
+            ? HandoffTarget.live(roomID: roomID, title: model.roomInfo?.title ?? "") : nil
+        let binding = resolved.0
+        let immersive = binding.outer.standard == nil
+        let ready = active && !player.isFullscreenPresentationActive && !player.isFullscreen && state.viewport != nil
+            && view.window != nil && !stage.view.bounds.isEmpty
+        let animate = ready && appeared && transitionCoordinator == nil
+            && previousImmersive == immersive && resolved.1 != nil
+            && previousAspect != resolved.2 && !input.motion.reducesGeometry
+        previousImmersive = ready ? immersive : nil
+        previousAspect = resolved.2
+        let ownsScene = player.matchesScene(env.appSceneID)
+        return RouteSnapshot(
+            input: input,
+            env: env,
+            resolved: resolved,
+            active: active,
+            context: context,
+            source: source,
+            handoffTarget: activity,
+            fullscreen: ownsScene && player.isFullscreen,
+            covered: ownsScene && player.isFullscreenPresentationActive,
+            animate: animate
+        )
+    }
+
+    private func applyRouteSnapshot(_ snapshot: RouteSnapshot) {
+        applyGeneration &+= 1
+        let token = applyGeneration
+        let input = snapshot.input
+        let env = snapshot.env
+        let coordinator = input.coordinator
+        let dismiss = input.nativeDismiss ?? { coordinator.goBack() }
+        let player = PlayerViewModel.shared
         // Read fast-changing portrait controls outside the route's observation scope.
         let controls = LiveRoomPortraitController.Playback(player)
-        let (resolved, active, context, source, handoffTarget, fullscreen, covered, animate) = withObservationTracking {
-            var route = LiveNativeRoute(roomID: roomID, routePosition: position, viewModel: model,
-                stageState: state, viewportTarget: target, playbackSession: session,
-                environment: env, coordinator: coordinator, motion: input.motion)
-            route.hostActive = hostActive
-            route.onBack = dismiss
-            let resolved = route.resolve()
-            let active = route.isActiveLiveRoute
-            let ownsPlayback = active && route.ownsPlayback
-            let context = ownsPlayback ? player.presentationContext(screenID: screenID, lease: model.playerOwnerLease,
-                route: .live(roomID), position: position, source: .live(roomID: roomID)) : nil
-            let source = CinematicBackdrop(coverURL: model.roomInfo?.coverURL(for: .roomPoster),
-                player: player, ownerLease: model.playerOwnerLease, isRouteActive: active).sourceForDisplay
-            let activity = ownsPlayback && roomID > 0
-                ? HandoffTarget.live(roomID: roomID, title: model.roomInfo?.title ?? "") : nil
-            let binding = resolved.0
-            let immersive = binding.outer.standard == nil
-            let ready = active && !player.isFullscreenPresentationActive && !player.isFullscreen && state.viewport != nil
-                && view.window != nil && !stage.view.bounds.isEmpty
-            let animate = ready && appeared && transitionCoordinator == nil
-                && previousImmersive == immersive && resolved.1 != nil
-                && previousAspect != resolved.2 && !input.motion.reducesGeometry
-            previousImmersive = ready ? immersive : nil
-            previousAspect = resolved.2
-            let ownsScene = player.matchesScene(env.appSceneID)
-            return (resolved, active, context, source, activity,
-                    ownsScene && player.isFullscreen,
-                    ownsScene && player.isFullscreenPresentationActive,
-                    animate)
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.revision == token else { return }
-                self.refresh()
-            }
-        }
-        let (binding, _, _) = resolved
+        let (binding, _, _) = snapshot.resolved
+        let active = snapshot.active
+        let context = snapshot.context
+        let source = snapshot.source
+        let handoffTarget = snapshot.handoffTarget
+        let fullscreen = snapshot.fullscreen
+        let covered = snapshot.covered
+        let animate = snapshot.animate
         let immersive = binding.outer.standard == nil
         if isImmersive != immersive {
             isImmersive = immersive
@@ -168,7 +216,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
         if let flags = input.liveFlags {
             let ownsTouch = binding.playback?.ownsTouch == true
             Task { @MainActor [weak self] in
-                guard self?.revision == token else { return }
+                guard self?.applyGeneration == token else { return }
                 if flags.immersive != immersive { flags.immersive = immersive }
                 if flags.ownsTouch != ownsTouch { flags.ownsTouch = ownsTouch }
             }
@@ -198,7 +246,8 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
         input = nil
         previousImmersive = nil
         previousAspect = nil
-        revision &+= 1
+        applyGeneration &+= 1
+        routeBinder.stop()
         handoff.detach()
         chrome.detach()
         backdrop.detach()

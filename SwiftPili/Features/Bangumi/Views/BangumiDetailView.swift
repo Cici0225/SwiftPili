@@ -140,10 +140,29 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
     private let handoff = NativeShellHandoff()
     private let translation = SystemTranslationHostController()
     private var input: NativeRouteInput?
-    private var revision = 0
+    private let routeBinder = ObservationBinder<RouteSnapshot?>()
+    private var applyGeneration = 0
     private var active = true
     private var fullscreen = false
     private var picks = 0
+
+    private struct RouteSnapshot {
+        let input: NativeRouteInput
+        let env: AppServiceEnvironment
+        let layout: BangumiRouteLifecycle.Host.PageLayout
+        let detail: BangumiDetailColumn
+        let animate: Bool
+        let stage: PlayerViewportController.Configuration?
+        let covered: Bool
+        let isSceneFullscreen: Bool
+        let notice: Bool
+        let lifecycleHost: BangumiRouteLifecycle
+        let presentationContext: PlayerScreenPresentationContext?
+        let navActions: PlayerPageNavigationActions?
+        let backdropSource: PlayerAmbientSource?
+        let handoffTarget: HandoffTarget?
+        let episodePicks: Int
+    }
 
     init(seasonID: Int, episode: BangumiHistoryEpisode?, position: PlayerRoutePosition?) {
         page = BangumiDetailPageState(seasonId: seasonID, routePosition: position, historyEpisode: episode)
@@ -223,9 +242,25 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
     }
 
     private func refresh() {
-        guard let input else { return }
-        revision &+= 1
-        let token = revision
+        guard input != nil else { return }
+        if routeBinder.isObserving {
+            routeBinder.invalidate(forceApply: true)
+            return
+        }
+        routeBinder.start(
+            derive: { [weak self] in
+                guard let self else { return nil }
+                return self.deriveRouteSnapshot()
+            },
+            apply: { [weak self] snapshot, _ in
+                guard let self, let snapshot else { return }
+                self.applyRouteSnapshot(snapshot)
+            }
+        )
+    }
+
+    private func deriveRouteSnapshot() -> RouteSnapshot? {
+        guard let input else { return nil }
         var env = input.environment
         env.colorScheme = .dark
         env.appSurface = .cinematic
@@ -235,48 +270,51 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
         let config = BangumiPageConfiguration(pageState: page, stageEnvironment: env,
             coordinator: coordinator, sizeClass: traitCollection.horizontalSizeClass == .regular ? .regular : .compact,
             motion: motion)
-        let snapshot = withObservationTracking {
-            page.prepareCommentTransfer(toWide: config.isWideLayout)
-            let layout = BangumiRouteLifecycle.Host.pageLayout(page, wide: config.isWideLayout)
-            let detail = config.column(layout)
-            let animate = active && view.window != nil && !motion.reducesGeometry
-            let stage: PlayerViewportController.Configuration? = detail.mode == .live
-                ? page.makeStageConfiguration(layout: layout, coordinator: coordinator,
-                                              environment: env, motion: motion)
-                : nil
-            let ownsScene = player.matchesScene(env.appSceneID)
-            let covered = ownsScene && player.isFullscreenPresentationActive
-            let isSceneFullscreen = ownsScene && player.isFullscreen
-            let notice = active && page.isActive(coordinator) && !covered && config.showsNotice
-            let lifecycleHost = config.bangumiRouteLifecycle(layout)
-            let presentationContext = active ? page.presentationContext(coordinator) : nil
-            let navActions = presentationContext == nil ? nil : page.navigation(coordinator)
-            let artwork = CinematicBackdrop(coverURL: page.placeholderCoverURL, player: player,
-                ownerLease: page.viewModel.playerLease, isRouteActive: page.isActive(coordinator))
-            let backdropSource = artwork.sourceForDisplay
-            let handoffTarget = active && view.window != nil ? config.handoffTarget : nil
-            let episodePicks = page.episodePicks
-            return (
-                layout: layout,
-                detail: detail,
-                animate: animate,
-                stage: stage,
-                covered: covered,
-                isSceneFullscreen: isSceneFullscreen,
-                notice: notice,
-                lifecycleHost: lifecycleHost,
-                presentationContext: presentationContext,
-                navActions: navActions,
-                backdropSource: backdropSource,
-                handoffTarget: handoffTarget,
-                episodePicks: episodePicks
-            )
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.revision == token else { return }
-                self.refresh()
-            }
-        }
+        page.prepareCommentTransfer(toWide: config.isWideLayout)
+        let layout = BangumiRouteLifecycle.Host.pageLayout(page, wide: config.isWideLayout)
+        let detail = config.column(layout)
+        let animate = active && view.window != nil && !motion.reducesGeometry
+        let stage: PlayerViewportController.Configuration? = detail.mode == .live
+            ? page.makeStageConfiguration(layout: layout, coordinator: coordinator,
+                                          environment: env, motion: motion)
+            : nil
+        let ownsScene = player.matchesScene(env.appSceneID)
+        let covered = ownsScene && player.isFullscreenPresentationActive
+        let isSceneFullscreen = ownsScene && player.isFullscreen
+        let notice = active && page.isActive(coordinator) && !covered && config.showsNotice
+        let lifecycleHost = config.bangumiRouteLifecycle(layout)
+        let presentationContext = active ? page.presentationContext(coordinator) : nil
+        let navActions = presentationContext == nil ? nil : page.navigation(coordinator)
+        let artwork = CinematicBackdrop(coverURL: page.placeholderCoverURL, player: player,
+            ownerLease: page.viewModel.playerLease, isRouteActive: page.isActive(coordinator))
+        let backdropSource = artwork.sourceForDisplay
+        let handoffTarget = active && view.window != nil ? config.handoffTarget : nil
+        let episodePicks = page.episodePicks
+        return RouteSnapshot(
+            input: input,
+            env: env,
+            layout: layout,
+            detail: detail,
+            animate: animate,
+            stage: stage,
+            covered: covered,
+            isSceneFullscreen: isSceneFullscreen,
+            notice: notice,
+            lifecycleHost: lifecycleHost,
+            presentationContext: presentationContext,
+            navActions: navActions,
+            backdropSource: backdropSource,
+            handoffTarget: handoffTarget,
+            episodePicks: episodePicks
+        )
+    }
+
+    private func applyRouteSnapshot(_ snapshot: RouteSnapshot) {
+        applyGeneration &+= 1
+        let token = applyGeneration
+        let input = snapshot.input
+        let env = snapshot.env
+        let coordinator = input.coordinator
         let layout = snapshot.layout
         let detail = snapshot.detail
         let animate = snapshot.animate
@@ -301,7 +339,7 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
             let notice = snapshot.notice
             let ownsTouch = isModalInPresentation
             Task { @MainActor [weak self] in
-                guard self?.revision == token else { return }
+                guard self?.applyGeneration == token else { return }
                 if flags.ownsTouch != ownsTouch { flags.ownsTouch = ownsTouch }
                 if flags.showsNotice != notice { flags.showsNotice = notice }
             }
@@ -338,7 +376,8 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
     func tearDown() {
         guard input != nil else { return }
         input = nil
-        revision &+= 1
+        applyGeneration &+= 1
+        routeBinder.stop()
         handoff.detach()
         chrome.detach()
         lifecycle.detach()

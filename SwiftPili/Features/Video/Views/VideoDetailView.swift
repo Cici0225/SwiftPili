@@ -160,13 +160,25 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
     private let handoff = NativeShellHandoff()
     private let dismissal = PresentationDismissGestureGate.ProbeView()
     private var batch: VideoDetailBatchPresenter?
-    private var revision = 0
+    private let routeBinder = ObservationBinder<RouteSnapshot?>()
     private var appeared = false
     private var hostActive = true
     private var hidesStatus = false
     private var previous: Geometry?
     private var resolved: VideoDetailView?
     private var refreshing = false
+
+    private struct RouteSnapshot {
+        let detail: VideoDetailView
+        let state: VideoDetailStageState
+        let context: VideoStageUpdate
+        let covered: Bool
+        let isSceneFullscreen: Bool
+        let presentation: PlayerScreenPresentationContext?
+        let navActions: PlayerPageNavigationActions?
+        let handoffTarget: HandoffTarget?
+        let request: VideoDetailView.BatchRequest?
+    }
 
     convenience init(target: VideoRouteTarget, position: PlayerRoutePosition) {
         self.init(target: target, position: position, lifecycle: VideoDetailView.makeLifecycle(target: target))
@@ -327,15 +339,31 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
     }
 
     private func refresh() {
-        guard var detail = binding, let layout else { return }
+        guard binding != nil, layout != nil else { return }
+        if routeBinder.isObserving {
+            routeBinder.invalidate(forceApply: true)
+            return
+        }
+        routeBinder.start(
+            derive: { [weak self] in
+                guard let self else { return nil }
+                return self.deriveRouteSnapshot()
+            },
+            apply: { [weak self] snapshot, _ in
+                guard let self, let snapshot else { return }
+                self.applyRouteSnapshot(snapshot)
+            }
+        )
+    }
+
+    private func deriveRouteSnapshot() -> RouteSnapshot? {
+        guard var detail = binding, let layout else { return nil }
         // Player callbacks can outlive the environment that installed them.
         detail.nativeDismiss = { [weak self, weak layout] in
             guard let self, let layout, self.layout === layout,
                   let current = self.binding, current.isActiveVideoRoute else { return }
             current.dismissRoute()
         }
-        revision &+= 1
-        let token = revision
         detail.environment.colorScheme = .dark
         detail.environment.appSurface = .cinematic
         let traits = traitCollection
@@ -351,34 +379,33 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
         let nested = refreshing
         refreshing = true
         defer { refreshing = nested }
-        let snapshot = withObservationTracking {
-            lifecycle.prepareCommentTransfer(toWide: detail.isWideLayout, stageVisible: detail.stagePresentation == .stage)
-            let player = detail.player
-            let ownsScene = player.matchesScene(detail.playbackSceneID)
-            let covered = ownsScene && player.isFullscreenPresentationActive
-            let isSceneFullscreen = ownsScene && player.isFullscreen
-            let radius = detail.showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
-            let state = VideoDetailStageState(detail, cornerRadius: radius)
-            let context = stageUpdate(state, covered: covered)
-            let presentation = detail.presentationContext
-            let navActions = presentation == nil ? nil : detail.playerPageNavigation
-            let handoffTarget = appeared ? detail.handoffTarget : nil
-            return (
-                state: state,
-                context: context,
-                covered: covered,
-                isSceneFullscreen: isSceneFullscreen,
-                presentation: presentation,
-                navActions: navActions,
-                handoffTarget: handoffTarget,
-                request: lifecycle.batchDownload
-            )
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.revision == token else { return }
-                self.refresh()
-            }
-        }
+        lifecycle.prepareCommentTransfer(toWide: detail.isWideLayout, stageVisible: detail.stagePresentation == .stage)
+        let player = detail.player
+        let ownsScene = player.matchesScene(detail.playbackSceneID)
+        let covered = ownsScene && player.isFullscreenPresentationActive
+        let isSceneFullscreen = ownsScene && player.isFullscreen
+        let radius = detail.showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
+        let state = VideoDetailStageState(detail, cornerRadius: radius)
+        let context = stageUpdate(state, covered: covered)
+        let presentation = detail.presentationContext
+        let navActions = presentation == nil ? nil : detail.playerPageNavigation
+        let handoffTarget = appeared ? detail.handoffTarget : nil
+        return RouteSnapshot(
+            detail: detail,
+            state: state,
+            context: context,
+            covered: covered,
+            isSceneFullscreen: isSceneFullscreen,
+            presentation: presentation,
+            navActions: navActions,
+            handoffTarget: handoffTarget,
+            request: lifecycle.batchDownload
+        )
+    }
+
+    private func applyRouteSnapshot(_ snapshot: RouteSnapshot) {
+        guard let layout else { return }
+        let detail = snapshot.detail
         // Apply imperative UI updates outside withObservationTracking so child views
         // (player seek bar, transport time, artwork, comments) cannot leak high-frequency
         // observable reads or synchronous mutations back into the route's observation scope.
@@ -441,7 +468,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
         binding = nil
         resolved = nil
         lifecycle.onInlineScroll = nil
-        revision &+= 1
+        routeBinder.stop()
         appeared = false
         lifecycle.hostActive = false
         previous = nil

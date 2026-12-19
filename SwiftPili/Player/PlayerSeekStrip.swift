@@ -159,8 +159,8 @@ final class InlineSeekStripView: UIView {
     private weak var boundPlayer: PlayerViewModel?
     private var boundOwner: String?
     private var source: PlayerBarScrub.Source?
-    private var revision = 0
-    private var refresh: (() -> Void)?
+    private var startRevision = 0
+    private let binder = ObservationBinder<@MainActor () -> Void>()
 
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: ambient ? 2.5 : CompactSeekBar.rowHeight)
@@ -178,57 +178,51 @@ final class InlineSeekStripView: UIView {
             boundOwner = owner
             setGeometry(inset: 0, ambient: thin)
         }
-        refresh = { [weak self] in
-            guard let self else { return }
-            self.revision &+= 1
-            let token = self.revision
-            let render: @MainActor () -> Void = withObservationTracking {
-                switch mode {
-                case .inline(let gesture, let insets, let height, let suppress, let animation):
-                    let session = SeekStripRuntime.Session(runtime: self.runtime, player: player, owner: owner,
-                        isCurrentOwner: isCurrentOwner, gestureDisplay: gesture, chromeInsets: insets,
-                        inlineCornerRadius: inlineCornerRadius, containerHeight: height, suppressScrubPreview: suppress,
-                        controlAnimation: animation, highEnergyBarEnabled: preferences.highEnergy,
-                        loadingDisplayModeRaw: preferences.loading, speedCapsulePersistenceRaw: preferences.persistence,
-                        legacyShowNetworkSpeed: preferences.legacySpeed)
-                    let plan = session.plan(active: display.active, scale: display.scale)
-                    guard plan.lifecycle.mounted else { return { self.clearStrip() } }
-                    let sample = plan.bar()
-                    return {
-                        if self.source != plan.source { self.clearStrip() }
-                        self.source = plan.source
-                        self.apply(sample, lifecycle: plan.lifecycle, inset: plan.inset, visible: plan.visible,
-                                   bubble: plan.preview, layout: plan.previewLayout, animation: animation, display: display)
-                    }
-                case .ambient:
-                    let session = SeekStripRuntime.Ambient(runtime: self.runtime, player: player, owner: owner,
-                        isCurrentOwner: isCurrentOwner, inlineCornerRadius: inlineCornerRadius)
-                    let lifecycle = session.lifecycle(active: display.active, scale: display.scale)
-                    guard lifecycle.mounted else { return { self.clearStrip() } }
-                    let sample = session.track(samplingClock: lifecycle.clock.enabled)
-                    return {
-                        self.apply(sample, lifecycle: lifecycle, inset: session.horizontalInset, visible: true,
-                                   bubble: nil, layout: nil, animation: nil, display: display)
-                    }
-                }
-            } onChange: { [weak self] in
-                Task { @MainActor in
-                    guard let self, self.revision == token else { return }
-                    self.refresh?()
-                }
-            }
-            render()
-        }
         // Nested observation also subscribes the page that called bind. Start
         // clock tracking outside its render pass, but clear inactive strips now.
-        guard display.active, isCurrentOwner, window != nil else {
-            refresh?()
-            return
-        }
-        revision &+= 1
-        Task { @MainActor [weak self, revision] in
-            guard let self, self.revision == revision else { return }
-            self.refresh?()
+        startRevision &+= 1
+        let shouldDefer = display.active && isCurrentOwner && window != nil
+        if shouldDefer { binder.suspend() }
+        binder.start(derive: { [weak self] in
+            guard let self else { return {} }
+            switch mode {
+            case .inline(let gesture, let insets, let height, let suppress, let animation):
+                let session = SeekStripRuntime.Session(runtime: self.runtime, player: player, owner: owner,
+                    isCurrentOwner: isCurrentOwner, gestureDisplay: gesture, chromeInsets: insets,
+                    inlineCornerRadius: inlineCornerRadius, containerHeight: height, suppressScrubPreview: suppress,
+                    controlAnimation: animation, highEnergyBarEnabled: preferences.highEnergy,
+                    loadingDisplayModeRaw: preferences.loading, speedCapsulePersistenceRaw: preferences.persistence,
+                    legacyShowNetworkSpeed: preferences.legacySpeed)
+                let plan = session.plan(active: display.active, scale: display.scale)
+                guard plan.lifecycle.mounted else { return { [weak self] in self?.clearStrip() } }
+                let sample = plan.bar()
+                return { [weak self] in
+                    guard let self else { return }
+                    if self.source != plan.source { self.clearStrip() }
+                    self.source = plan.source
+                    self.apply(sample, lifecycle: plan.lifecycle, inset: plan.inset, visible: plan.visible,
+                               bubble: plan.preview, layout: plan.previewLayout, animation: animation, display: display)
+                }
+            case .ambient:
+                let session = SeekStripRuntime.Ambient(runtime: self.runtime, player: player, owner: owner,
+                    isCurrentOwner: isCurrentOwner, inlineCornerRadius: inlineCornerRadius)
+                let lifecycle = session.lifecycle(active: display.active, scale: display.scale)
+                guard lifecycle.mounted else { return { [weak self] in self?.clearStrip() } }
+                let sample = session.track(samplingClock: lifecycle.clock.enabled)
+                return { [weak self] in
+                    self?.apply(sample, lifecycle: lifecycle, inset: session.horizontalInset, visible: true,
+                                bubble: nil, layout: nil, animation: nil, display: display)
+                }
+            }
+        }, apply: { render, _ in
+            render()
+        })
+        if shouldDefer {
+            let expected = startRevision
+            Task { @MainActor [weak self] in
+                guard let self, self.startRevision == expected, self.window != nil else { return }
+                self.binder.resume()
+            }
         }
     }
 
@@ -253,8 +247,8 @@ final class InlineSeekStripView: UIView {
     }
 
     func detach() {
-        revision &+= 1
-        refresh = nil
+        startRevision &+= 1
+        binder.stop()
         boundPlayer = nil
         boundOwner = nil
         clearStrip()
@@ -287,6 +281,11 @@ final class InlineSeekStripView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil {
+            binder.suspend()
+        } else {
+            binder.resume()
+        }
         mount.schedule()
     }
     private var extended = false { didSet { if extended != oldValue { setNeedsLayout() } } }
@@ -879,7 +878,7 @@ final class SeekStripMount {
     private var input: SeekStripRuntime.Lifecycle?
     private var active: SeekStripRuntime.Lifecycle?
     private var revision = 0
-    private var observation = 0
+    private let metadataBinder = ObservationBinder<Void>()
 
     func bind(_ input: SeekStripRuntime.Lifecycle, to host: UIView) {
         self.host = host
@@ -905,7 +904,7 @@ final class SeekStripMount {
         Task { @MainActor [self] in
             guard revision == token else { return }
             guard host?.window != nil, let input, input.mounted else {
-                observation &+= 1
+                metadataBinder.stop()
                 if let active, active.runtime.mountID == id { active.stop() }
                 active = nil
                 return
@@ -924,18 +923,13 @@ final class SeekStripMount {
 
     // Keep one observation across clock ticks and speed label updates.
     private func observe(_ input: SeekStripRuntime.Lifecycle) {
-        observation &+= 1
-        let token = observation
-        withObservationTracking {
+        metadataBinder.start {
             _ = SeekStripSponsorBuilder.cacheKey(for: input.player)
             if input.energyEnabled { input.runtime.observeCurve(for: input.player) }
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.observation == token, self.host?.window != nil,
-                      let current = self.input, current.mounted, current.runtime.mountID == self.id else { return }
-                self.schedule()
-                self.observe(current)
-            }
+        } apply: { [weak self] _, previous in
+            guard previous != nil, let self, self.host?.window != nil,
+                  let current = self.input, current.mounted, current.runtime.mountID == self.id else { return }
+            self.schedule()
         }
     }
 }

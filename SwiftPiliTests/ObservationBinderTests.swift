@@ -1,0 +1,150 @@
+import Observation
+import Testing
+@testable import SwiftPili
+
+@MainActor
+@Suite("ObservationBinder")
+struct ObservationBinderTests {
+    @Observable
+    final class Model {
+        var tracked = 0
+        var applyOnly = 0
+        var a = 0
+        var b = 0
+        var c = 0
+        var d = 0
+        var e = 0
+    }
+
+    private func settle() async {
+        for _ in 0..<4 {
+            await Task.yield()
+        }
+    }
+
+    @Test("derive runs inside tracking and apply runs outside tracking")
+    func deriveRunsInsideTrackingAndApplyRunsOutsideTracking() async {
+        let model = Model()
+        let binder = ObservationBinder<Int>()
+        var applied: [Int] = []
+
+        binder.start(derive: {
+            model.tracked
+        }, apply: { value, _ in
+            _ = model.applyOnly
+            applied.append(value)
+        })
+
+        #expect(applied == [0])
+
+        model.applyOnly = 42
+        await settle()
+        #expect(applied == [0])
+
+        model.tracked = 1
+        await settle()
+        #expect(applied == [0, 1])
+    }
+
+    @Test("equatable snapshot skips redundant apply")
+    func equatableSnapshotSkipsRedundantApply() async {
+        let model = Model()
+        let binder = ObservationBinder<Bool>()
+        var applied: [Bool] = []
+
+        binder.start(derive: {
+            model.tracked.isMultiple(of: 2)
+        }, apply: { isEven, _ in
+            applied.append(isEven)
+        })
+
+        #expect(applied == [true])
+
+        // 0 -> 2 keeps isEven == true, so apply must be skipped.
+        model.tracked = 2
+        await settle()
+        #expect(applied == [true])
+
+        // 2 -> 3 changes isEven to false, so apply runs once.
+        model.tracked = 3
+        await settle()
+        #expect(applied == [true, false])
+    }
+
+    @Test("synchronous mutations coalesce into a single refresh")
+    func synchronousMutationsCoalesceIntoSingleRefresh() async {
+        let model = Model()
+        let binder = ObservationBinder<Int>()
+        var applied: [Int] = []
+
+        binder.start(derive: {
+            model.a + model.b + model.c + model.d + model.e
+        }, apply: { sum, _ in
+            applied.append(sum)
+        })
+
+        #expect(applied == [0])
+
+        model.a = 1
+        model.b = 2
+        model.c = 3
+        model.d = 4
+        model.e = 5
+        await settle()
+
+        #expect(applied == [0, 15])
+    }
+
+    @Test("suspend pauses tracking and resume reconciles")
+    func suspendPausesTrackingAndResumeReconciles() async {
+        let model = Model()
+        let binder = ObservationBinder<Int>()
+        var applied: [Int] = []
+
+        binder.start(derive: {
+            model.tracked
+        }, apply: { value, _ in
+            applied.append(value)
+        })
+
+        #expect(applied == [0])
+
+        binder.suspend()
+        #expect(!binder.isObserving)
+
+        model.tracked = 10
+        model.tracked = 20
+        await settle()
+        #expect(applied == [0])
+
+        binder.resume()
+        #expect(binder.isObserving)
+        #expect(applied == [0, 20])
+    }
+
+    @Test("stop cancels pending and future updates")
+    func stopCancelsPendingAndFutureUpdates() async {
+        let model = Model()
+        let binder = ObservationBinder<Int>()
+        var applied: [Int] = []
+
+        binder.start(derive: {
+            model.tracked
+        }, apply: { value, _ in
+            applied.append(value)
+        })
+
+        #expect(applied == [0])
+
+        model.tracked = 1
+        binder.stop()
+        #expect(!binder.isObserving)
+
+        await settle()
+        #expect(applied == [0])
+
+        model.tracked = 2
+        await settle()
+        #expect(applied == [0])
+    }
+}

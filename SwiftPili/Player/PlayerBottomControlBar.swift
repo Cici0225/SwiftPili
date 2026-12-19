@@ -1,4 +1,3 @@
-import Observation
 import SwiftUI
 import UIKit
 
@@ -28,10 +27,9 @@ final class PlayerControlsContainer: UIView {
     private weak var lastContent: PlayerBottomChromeContent?
     private var lastLayout: PlayerBottomChromeLayout?
     let seekRuntime = SeekStripRuntime()
-    private var controlsRevision: UInt64 = 0
-    private var stripRevision: UInt64 = 0
-    private var refreshControls: (() -> Void)?
-    private var refreshStrip: (() -> Void)?
+    private let controlsBinder = ObservationBinder<(PlayerTopControlContainer.Layout, PlayerBottomChromeContent)>()
+    private let stripBinder = ObservationBinder<(SeekStripRuntime.Session.Plan, PlayerBottomChromeView.Strip?)>()
+    private var stripStartGeneration: UInt64 = 0
 
     struct Preferences {
         let danmaku: Binding<Bool>
@@ -53,30 +51,23 @@ final class PlayerControlsContainer: UIView {
         let player = input.player
         let toggle = Binding<Bool>(get: { preferences.danmaku.wrappedValue }, set: { [weak self] value in
             preferences.danmaku.wrappedValue = value
-            self?.refreshControls?()
+            self?.controlsBinder.invalidate(forceApply: true)
         })
-        refreshControls = { [weak self] in
+        controlsBinder.start(derive: {
+            let fullscreen = player.isFullscreen
+            let layout = PlayerTopControlContainer.Layout(
+                fullscreen: fullscreen, top: PlayerPageNavigationButtons.topPadding + input.chromeInsets.top,
+                horizontal: input.chromeInsets.horizontal + (fullscreen ? 0 : PlayerPageNavigationButtons.inlineHorizontalPadding))
+            let scope = PlayerBottomChromeOwner(owner: input.owner,
+                lease: input.isCurrentOwner ? (input.screenLease ?? player.currentOwnerLease) : nil,
+                sceneID: display.sceneID, receipt: input.presentationReceipt, hostIdentity: input.fullscreenHostIdentity)
+            let actions = PlayerBottomChromeActions(player: player, scope: scope, danmakuEnabled: toggle.wrappedValue)
+            return (layout, PlayerBottomChromeContent(actions: actions,
+                showsTransport: input.transportPlacement == .playerBottomEdge && !input.suppressTransportRow,
+                showNetworkSpeed: preferences.resolvedShowNetworkSpeed))
+        }, apply: { [weak self] snapshot, _ in
             guard let self else { return }
-            self.controlsRevision &+= 1
-            let token = self.controlsRevision
-            let (layout, content) = withObservationTracking {
-                let fullscreen = player.isFullscreen
-                let layout = PlayerTopControlContainer.Layout(
-                    fullscreen: fullscreen, top: PlayerPageNavigationButtons.topPadding + input.chromeInsets.top,
-                    horizontal: input.chromeInsets.horizontal + (fullscreen ? 0 : PlayerPageNavigationButtons.inlineHorizontalPadding))
-                let scope = PlayerBottomChromeOwner(owner: input.owner,
-                    lease: input.isCurrentOwner ? (input.screenLease ?? player.currentOwnerLease) : nil,
-                    sceneID: display.sceneID, receipt: input.presentationReceipt, hostIdentity: input.fullscreenHostIdentity)
-                let actions = PlayerBottomChromeActions(player: player, scope: scope, danmakuEnabled: toggle.wrappedValue)
-                return (layout, PlayerBottomChromeContent(actions: actions,
-                    showsTransport: input.transportPlacement == .playerBottomEdge && !input.suppressTransportRow,
-                    showNetworkSpeed: preferences.resolvedShowNetworkSpeed))
-            } onChange: { [weak self] in
-                Task { @MainActor in
-                    guard let self, self.controlsRevision == token else { return }
-                    self.refreshControls?()
-                }
-            }
+            let (layout, content) = snapshot
             let bar = input.topInput(sceneID: display.sceneID, enabled: toggle, panels: panels)
             self.inlineControls = !layout.fullscreen
             self.installTop(height: layout.height).bind(bar, layout: layout)
@@ -86,35 +77,28 @@ final class PlayerControlsContainer: UIView {
                 embeddedInBottomBar: true, controlAnimation: input.controlAnimation, bottomChrome: content,
                 highEnergyBarEnabled: preferences.highEnergy, loadingDisplayModeRaw: preferences.loading,
                 speedCapsulePersistenceRaw: preferences.persistence, legacyShowNetworkSpeed: preferences.legacySpeed)
-            self.refreshStrip = { [weak self] in
-                guard let self else { return }
-                self.stripRevision &+= 1
-                let stamp = self.stripRevision
-                let (plan, strip) = withObservationTracking {
-                    let plan = session.plan(active: display.active, scale: display.scale)
-                    return (plan, plan.bottomStrip())
-                } onChange: { [weak self] in
-                    Task { @MainActor in
-                        guard let self, self.stripRevision == stamp else { return }
-                        self.refreshStrip?()
-                    }
-                }
-                self.bindBottom(player: player, gestureDisplay: input.gestureDisplay, content: content,
-                                layout: plan.layout, strip: strip, lifecycle: plan.lifecycle, display: display)
-            }
             // Subscribe the mounted strip to playback time outside the parent
             // page's observation scope. A newer bind or reset supersedes this one.
-            guard display.active, input.isCurrentOwner, self.window != nil else {
-                self.refreshStrip?()
-                return
+            self.stripStartGeneration &+= 1
+            let startToken = self.stripStartGeneration
+            let shouldDefer = display.active && input.isCurrentOwner && self.window != nil
+            if shouldDefer { self.stripBinder.suspend() }
+            self.stripBinder.start(derive: {
+                let plan = session.plan(active: display.active, scale: display.scale)
+                return (plan, plan.bottomStrip())
+            }, apply: { [weak self] stripSnapshot, _ in
+                guard let self else { return }
+                let (plan, strip) = stripSnapshot
+                self.bindBottom(player: player, gestureDisplay: input.gestureDisplay, content: content,
+                                layout: plan.layout, strip: strip, lifecycle: plan.lifecycle, display: display)
+            })
+            if shouldDefer {
+                Task { @MainActor [weak self] in
+                    guard let self, self.stripStartGeneration == startToken, self.window != nil else { return }
+                    self.stripBinder.resume()
+                }
             }
-            self.stripRevision &+= 1
-            Task { @MainActor [weak self, stamp = self.stripRevision] in
-                guard let self, self.stripRevision == stamp else { return }
-                self.refreshStrip?()
-            }
-        }
-        refreshControls?()
+        })
     }
 
     func bindBottom(player: PlayerViewModel, gestureDisplay: PlayerGestureDisplay,
@@ -181,11 +165,21 @@ final class PlayerControlsContainer: UIView {
         return hit === self ? nil : hit
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            controlsBinder.suspend()
+            stripBinder.suspend()
+        } else {
+            controlsBinder.resume()
+            stripBinder.resume()
+        }
+    }
+
     func reset() {
-        controlsRevision &+= 1
-        stripRevision &+= 1
-        refreshControls = nil
-        refreshStrip = nil
+        stripStartGeneration &+= 1
+        controlsBinder.stop()
+        stripBinder.stop()
         lastContent = nil
         lastLayout = nil
         top?.reset()
