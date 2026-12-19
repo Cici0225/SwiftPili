@@ -10,24 +10,11 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
     private weak var host: PlayerFullscreenHostController?
     private var reservedHost: PlayerFullscreenHostController?
     private weak var fullscreenKeyboardController: PlayerKeyboardCommandsViewController?
-    private enum Phase { case inline, entering, fullscreen, leaving, retired }
-    private var phase: Phase = .inline
-    private var presentInFlight = false
-    private var dismissalInFlight = false
-    private var activeAnimationPhase: Phase?
-    private var pendingMask: UIInterfaceOrientationMask?
-    private var pendingMaskLabel: String?
-    private var rotationInFlight = false
-    private var rotationGeneration: UInt64 = 0
+
+    private var machine = FullscreenTransitionMachine()
     private var rotationFallbackTask: Task<Void, Never>?
-    private var awaitingEnterAttachment = false
-    private var enterAttachmentCommitScheduled = false
     private var enterAttachmentWaitTask: Task<Void, Never>?
-    private var awaitingInlineReattach = false
-    private var inlineReattachCommitScheduled = false
     private var inlineReattachWaitTask: Task<Void, Never>?
-    private var pendingInlineDismissSource: String?
-    private var handoffWaitGeneration: UInt64 = 0
 
     private static let enterAttachmentTimeout: Duration = .milliseconds(100)
     private static let inlineReattachTimeout: Duration = .milliseconds(120)
@@ -57,7 +44,7 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
             }
             self.context = context
             receipt = nil
-            phase = .inline
+            apply(machine.resetForHostKeyChange())
         } else if self.context != context {
             self.context = context
         }
@@ -108,7 +95,7 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
 
     var coverage: PlayerPresentationCoverage {
         guard isCurrent, let controller = host else { return .none }
-        return PlayerPresentationHostPresence.coverage(of: controller, entering: phase == .entering)
+        return PlayerPresentationHostPresence.coverage(of: controller, entering: machine.isEntering)
     }
 
     var hasPresentedHost: Bool { host != nil }
@@ -126,47 +113,59 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
         isCurrent && host?.identity == identity
     }
 
-    private func cancelHandoffWaits() {
-        handoffWaitGeneration &+= 1
-        awaitingEnterAttachment = false
-        enterAttachmentCommitScheduled = false
+    private func makeEnvironment(for controller: PlayerFullscreenHostController? = nil) -> FullscreenTransitionMachine.Environment {
+        let target = controller ?? host
+        let player = PlayerViewModel.shared
+        let ownerLease = receipt?.context.ownerLease
+        let window = target?.viewIfLoaded?.window ?? AppWindowMetrics.current
+        let supportsOrientationLock = DeviceCapability.supportsOrientationLock(for: window)
+        return FullscreenTransitionMachine.Environment(
+            supportsOrientationLock: supportsOrientationLock,
+            wantsFullscreen: player.isFullscreen,
+            isPortraitContent: player.isPortraitContent,
+            hostIsPresented: target?.presentingViewController != nil,
+            hasUsableFullscreenSurface: ownerLease.map {
+                player.hasUsableRenderAttachment(forRole: .fullscreen, ownerLease: $0)
+            } ?? false,
+            hasUsableInlineSurface: ownerLease.map {
+                player.hasUsableRenderAttachment(forRole: .inline, ownerLease: $0)
+            } ?? false,
+            hasTransitionCover: target?.hasTransitionCover ?? false,
+            sceneWillRotate: { [weak self] mask in
+                self?.sceneWillRotate(to: mask) ?? false
+            }
+        )
+    }
+
+    private func cancelHandoffWaitTasks() {
         enterAttachmentWaitTask?.cancel()
         enterAttachmentWaitTask = nil
-        awaitingInlineReattach = false
-        inlineReattachCommitScheduled = false
         inlineReattachWaitTask?.cancel()
         inlineReattachWaitTask = nil
-        pendingInlineDismissSource = nil
     }
+
+    private func cancelRotationFallbackTask() {
+        rotationFallbackTask?.cancel()
+        rotationFallbackTask = nil
+    }
+
+    // MARK: - Presentation Protocol
 
     func reserveHost(
         receipt: PlayerPresentationReceipt,
         transitionCover: PlayerFullscreenTransitionCover?
     ) -> Bool {
-        guard self.receipt == receipt, isCurrent, !dismissalInFlight else { return false }
+        guard self.receipt == receipt, isCurrent, !machine.isDismissalInFlight else { return false }
         if let existingHost = host,
-           phase == .leaving,
+           machine.isLeaving,
            existingHost.presentingViewController != nil {
-            let wasAwaitingInlineReattach = awaitingInlineReattach
-            cancelHandoffWaits()
-            rotationGeneration &+= 1
-            rotationFallbackTask?.cancel()
-            rotationFallbackTask = nil
-            existingHost.cancelActiveTransition()
-            phase = .entering
-            activeAnimationPhase = nil
-            PlayerFullscreenTransitionState.shared.update(hostID: existingHost.identity, phase: .entering)
-            if wasAwaitingInlineReattach || !PlayerViewModel.shared.hasUsableRenderAttachment(
-                forRole: .fullscreen,
-                ownerLease: receipt.context.ownerLease
-            ) {
-                if let transitionCover, !existingHost.hasTransitionCover {
-                    existingHost.installTransitionCover(transitionCover)
-                }
-                armEnterSurfaceReadinessWait(for: existingHost)
-            } else {
-                existingHost.clearTransitionCover()
-            }
+            let effects = machine.reenterLeavingHost(
+                hostID: existingHost.identity,
+                hasTransitionCoverToInstall: transitionCover != nil,
+                env: makeEnvironment(for: existingHost)
+            )
+            guard !effects.isEmpty else { return false }
+            apply(effects, transitionCover: transitionCover)
             return true
         }
         guard host == nil,
@@ -186,186 +185,219 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
         controller.transitioningDelegate = self
         reservedHost = controller
         host = controller
-        // A host can resize before any orientation request. Zero is reserved
-        // for transitions that must not take over the entry animation.
-        rotationGeneration &+= 1
-        phase = .entering
-        activeAnimationPhase = nil
-        PlayerFullscreenTransitionState.shared.update(hostID: controller.identity, phase: .entering)
+        apply(machine.reserveNewHost(hostID: controller.identity))
         return true
     }
 
     func cancelReservedHost(receipt: PlayerPresentationReceipt) {
-        guard self.receipt == receipt, isCurrent, phase == .entering,
+        guard self.receipt == receipt, isCurrent, machine.isEntering,
               let controller = host else { return }
-        cancelHandoffWaits()
-        guard controller.presentingViewController == nil else {
-            reconcile()
-            return
-        }
-        rotationFallbackTask?.cancel()
-        rotationFallbackTask = nil
-        host = nil
-        reservedHost = nil
-        detachFullscreenKeyboardController()
-        presentInFlight = false
-        activeAnimationPhase = nil
-        phase = .inline
-        pendingMask = nil
-        pendingMaskLabel = nil
-        PlayerFullscreenTransitionState.shared.clear(matching: controller.identity)
+        apply(machine.cancelReservedHost(
+            hostID: controller.identity,
+            hostIsPresented: controller.presentingViewController != nil
+        ))
     }
 
     func reconcile() {
         guard isCurrent else { return }
-        if PlayerViewModel.shared.isFullscreen {
-            if reservedHost != nil {
-                presentHostIfNeeded()
-            } else if let controller = host,
-                      phase == .entering,
-                      !presentInFlight,
-                      !awaitingEnterAttachment,
-                      !rotationInFlight,
-                      pendingMask == nil,
-                      activeAnimationPhase != .entering {
-                beginEnterAnimationIfNeeded(controller)
-            }
-        } else if let controller = host {
-            if phase != .leaving, phase != .retired {
-                cancelHandoffWaits()
-                rotationGeneration &+= 1
-                phase = .leaving
-                activeAnimationPhase = nil
-                controller.cancelActiveTransition()
-                PlayerFullscreenTransitionState.shared.update(hostID: controller.identity, phase: .leaving)
-            }
-            if phase == .leaving,
-               !presentInFlight,
-               !awaitingInlineReattach,
-               !rotationInFlight,
-               pendingMask == nil,
-               activeAnimationPhase != .leaving,
-               !dismissalInFlight {
-                beginLeaveAnimationIfNeeded(controller)
-            }
-        }
+        apply(machine.reconcile(env: makeEnvironment()))
     }
 
     func applyOrientation(mask: UIInterfaceOrientationMask, label: String) {
         guard isCurrent else { return }
-        guard DeviceCapability.supportsOrientationLock else {
-            pendingMask = nil
-            pendingMaskLabel = nil
-            rotationInFlight = false
-            return
-        }
-        pendingMask = mask
-        pendingMaskLabel = label
-        if !PlayerViewModel.shared.isFullscreen, let controller = host, phase != .leaving, phase != .retired {
-            cancelHandoffWaits()
-            rotationGeneration &+= 1
-            phase = .leaving
-            activeAnimationPhase = nil
-            controller.cancelActiveTransition()
-            PlayerFullscreenTransitionState.shared.update(hostID: controller.identity, phase: .leaving)
-        }
-        if !presentInFlight,
-           !awaitingEnterAttachment,
-           (phase == .fullscreen || phase == .leaving || (phase == .entering && reservedHost == nil)) {
-            commitPendingOrientation(reason: "hostPresented")
-        } else if !PlayerViewModel.shared.isFullscreen {
-            commitPendingOrientation(reason: "entryCancelled")
-        }
+        var env = makeEnvironment()
+        env.supportsOrientationLock = DeviceCapability.supportsOrientationLock
+        apply(machine.applyOrientation(mask: mask, label: label, env: env))
     }
 
     func surfaceAttachmentDidChange() {
-        guard isCurrent, let controller = host, let receipt else { return }
-        let ownerLease = receipt.context.ownerLease
-
-        if awaitingEnterAttachment {
-            if PlayerViewModel.shared.hasUsableRenderAttachment(
-                forRole: .fullscreen,
-                ownerLease: ownerLease
-            ) {
-                scheduleEnterSurfaceReadyCommit(
-                    for: controller,
-                    generation: handoffWaitGeneration,
-                    reason: "surfaceAttached"
-                )
-            }
-            return
-        }
-
-        if awaitingInlineReattach {
-            if PlayerViewModel.shared.hasUsableRenderAttachment(
-                forRole: .inline,
-                ownerLease: ownerLease
-            ) {
-                scheduleInlineReattachDismissal(
-                    for: controller,
-                    generation: handoffWaitGeneration,
-                    source: pendingInlineDismissSource ?? "inlineSurfaceAttached"
-                )
-            }
-            return
-        }
-
-        if (phase == .entering || phase == .fullscreen),
-           controller.hasTransitionCover,
-           PlayerViewModel.shared.hasUsableRenderAttachment(
-               forRole: .fullscreen,
-               ownerLease: ownerLease
-           ) {
-            let generation = handoffWaitGeneration
-            DispatchQueue.main.async { [weak self, weak controller] in
-                MainActor.assumeIsolated {
-                    guard let self, let controller,
-                          self.accepts(controller),
-                          self.handoffWaitGeneration == generation,
-                          (self.phase == .entering || self.phase == .fullscreen) else { return }
-                    controller.clearTransitionCover()
-                }
-            }
-        }
+        guard isCurrent, let controller = host, receipt != nil else { return }
+        apply(machine.surfaceAttachmentChanged(
+            hostID: controller.identity,
+            env: makeEnvironment(for: controller)
+        ))
     }
 
     func relinquishForOwnerReplacement() {
         let outgoingHost = host
-        cancelHandoffWaits()
-        rotationGeneration &+= 1
-        phase = .retired
-        presentInFlight = false
-        activeAnimationPhase = nil
-        pendingMask = nil
-        pendingMaskLabel = nil
-        rotationInFlight = false
-        rotationFallbackTask?.cancel()
-        rotationFallbackTask = nil
-        reservedHost = nil
-        outgoingHost?.cancelActiveTransition()
-        outgoingHost?.clearTransitionCover()
-        if DeviceCapability.supportsOrientationLock, AppOrientation.shared.mask != .portrait {
-            AppOrientation.shared.set(.portrait)
-            let window = outgoingHost?.viewIfLoaded?.window ?? AppWindowMetrics.current
-            window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-            window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: [])) { _ in }
-        }
-        if PlayerViewModel.shared.isCurrentOwner(context.ownerLease),
-           PlayerViewModel.shared.activeSurfaceLease?.role == .fullscreen {
-            _ = PlayerViewModel.shared.handoffSurfaceSlot(ownerLease: context.ownerLease, to: .inline)
-        }
-        PlayerFullscreenTransitionState.shared.clear(matching: outgoingHost?.identity)
-        guard let controller = outgoingHost else { return }
-        if controller.presentingViewController == nil {
-            host = nil
-        } else {
-            requestHostDismissal(controller, animated: false)
+        let hostIsPresented = outgoingHost?.presentingViewController != nil
+        let effects = machine.relinquishForOwnerReplacement(hostIsPresented: hostIsPresented)
+        apply(effects, outgoingHost: outgoingHost)
+    }
+
+    // MARK: - Effect Interpreter
+
+    private func apply(
+        _ effects: [FullscreenTransitionMachine.Effect],
+        transitionCover: PlayerFullscreenTransitionCover? = nil,
+        outgoingHost: PlayerFullscreenHostController? = nil
+    ) {
+        for effect in effects {
+            switch effect {
+            case .cancelHandoffWaitTasks:
+                cancelHandoffWaitTasks()
+
+            case .cancelRotationFallback:
+                cancelRotationFallbackTask()
+
+            case .cancelHostActiveTransition(let hostID):
+                if let controller = host, controller.identity == hostID {
+                    controller.cancelActiveTransition()
+                }
+
+            case .installTransitionCoverIfNeeded(let hostID):
+                if let controller = host, controller.identity == hostID,
+                   let transitionCover, !controller.hasTransitionCover {
+                    controller.installTransitionCover(transitionCover)
+                }
+
+            case .clearTransitionCover(let hostID):
+                if let controller = host ?? outgoingHost, controller.identity == hostID {
+                    controller.clearTransitionCover()
+                }
+
+            case .scheduleClearTransitionCover(let hostID, let generation):
+                guard let controller = host, controller.identity == hostID else { continue }
+                DispatchQueue.main.async { [weak self, weak controller] in
+                    MainActor.assumeIsolated {
+                        guard let self, let controller,
+                              self.accepts(controller),
+                              self.machine.handoffWaitGeneration == generation,
+                              (self.machine.isEntering || self.machine.isFullscreen) else { return }
+                        controller.clearTransitionCover()
+                    }
+                }
+
+            case .syncTransitionState(let hostID, let phase):
+                PlayerFullscreenTransitionState.shared.update(hostID: hostID, phase: phase)
+
+            case .clearTransitionState(let hostID):
+                PlayerFullscreenTransitionState.shared.clear(matching: hostID)
+
+            case .presentReservedHost(let hostID):
+                if let controller = reservedHost, controller.identity == hostID {
+                    presentReservedHost(controller)
+                }
+
+            case .startEnterSurfaceTimeout(let hostID, let generation):
+                guard let controller = host, controller.identity == hostID else { continue }
+                enterAttachmentWaitTask = Task { @MainActor [weak self, weak controller] in
+                    try? await Task.sleep(for: Self.enterAttachmentTimeout)
+                    guard !Task.isCancelled, let self, let controller,
+                          self.accepts(controller),
+                          self.machine.isAwaitingEnterSurface,
+                          self.machine.handoffWaitGeneration == generation else { return }
+                    PlayerLog.log("[Fullscreen] enter surface wait timeout — continuing transition")
+                    self.apply(self.machine.finishEnterSurfaceReadiness(
+                        hostID: controller.identity,
+                        generation: generation,
+                        reason: "timeout",
+                        env: self.makeEnvironment(for: controller)
+                    ))
+                }
+
+            case .scheduleEnterSurfaceReadyCommit(let hostID, let generation, let reason):
+                guard let controller = host, controller.identity == hostID else { continue }
+                DispatchQueue.main.async { [weak self, weak controller] in
+                    MainActor.assumeIsolated {
+                        guard let self, let controller, self.accepts(controller) else { return }
+                        self.apply(self.machine.finishEnterSurfaceReadiness(
+                            hostID: controller.identity,
+                            generation: generation,
+                            reason: reason,
+                            env: self.makeEnvironment(for: controller)
+                        ))
+                    }
+                }
+
+            case .beginEnterAnimation(let hostID):
+                if let controller = host, controller.identity == hostID {
+                    runEnterAnimation(controller)
+                }
+
+            case .beginLeaveAnimation(let hostID):
+                if let controller = host, controller.identity == hostID {
+                    runLeaveAnimation(controller)
+                }
+
+            case .completeLeaveAndDismiss(let hostID, let source):
+                if let controller = host, controller.identity == hostID {
+                    completeLeaveAndDismiss(controller, source: source)
+                }
+
+            case .startInlineReattachTimeout(let hostID, let generation, let source):
+                guard let controller = host, controller.identity == hostID else { continue }
+                inlineReattachWaitTask = Task { @MainActor [weak self, weak controller] in
+                    try? await Task.sleep(for: Self.inlineReattachTimeout)
+                    guard !Task.isCancelled, let self, let controller,
+                          self.host === controller,
+                          self.machine.isAwaitingInlineSurface,
+                          self.machine.handoffWaitGeneration == generation else { return }
+                    PlayerLog.log("[Fullscreen] inline reattach wait timeout — dismissing host")
+                    self.apply(self.machine.finishInlineReattach(
+                        hostID: controller.identity,
+                        generation: generation,
+                        source: "\(source)-timeout",
+                        env: self.makeEnvironment(for: controller)
+                    ))
+                }
+
+            case .scheduleInlineReattachDismissal(let hostID, let generation, let source):
+                guard let controller = host, controller.identity == hostID else { continue }
+                DispatchQueue.main.async { [weak self, weak controller] in
+                    MainActor.assumeIsolated {
+                        guard let self, let controller, self.host === controller else { return }
+                        self.apply(self.machine.finishInlineReattach(
+                            hostID: controller.identity,
+                            generation: generation,
+                            source: source,
+                            env: self.makeEnvironment(for: controller)
+                        ))
+                    }
+                }
+
+            case .dismissHost(let hostID, let animated):
+                if let controller = host ?? outgoingHost, controller.identity == hostID {
+                    controller.dismiss(animated: animated) { [weak self, weak controller] in
+                        guard let self, let controller else { return }
+                        self.hostDidDismiss(controller, source: "completion")
+                    }
+                }
+
+            case .finalizeHostDismissal(let hostID, _, let clearSessionState):
+                finalizeHostDismissal(hostID: hostID, clearSessionState: clearSessionState)
+
+            case .cancelUnpresentedReservedHost(let hostID):
+                if host?.identity == hostID {
+                    host = nil
+                }
+                if reservedHost?.identity == hostID {
+                    reservedHost = nil
+                }
+                detachFullscreenKeyboardController()
+
+            case .applySceneOrientation(let request, let generation, let willRotate, let reason):
+                performSceneOrientationRequest(request, generation: generation, willRotate: willRotate, reason: reason)
+
+            case .activateFullscreenKeyboard:
+                fullscreenKeyboardController?.activateForFullscreenPresentation()
+
+            case .relinquishCleanup(_, let dismissHost):
+                performRelinquishCleanup(outgoingHost: outgoingHost, dismissHost: dismissHost)
+
+            case .reconcile:
+                reconcile()
+
+            case .log(let event, let detail):
+                logEvent(event, detail: detail)
+            }
         }
     }
 
-    private func presentHostIfNeeded() {
-        guard phase == .entering, let controller = reservedHost,
-              let receipt, accepts(controller) else { return }
+    // MARK: - Host Operations
+
+    private func presentReservedHost(_ controller: PlayerFullscreenHostController) {
+        guard let receipt, accepts(controller) else { return }
         guard presentedViewController == nil,
               let presenter = modalPresentingAncestor,
               presenter.viewIfLoaded?.window != nil,
@@ -377,12 +409,10 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
             reconcile()
             return
         }
-        logEvent("presentRequested", detail: "style:overFullScreen")
         reservedHost = nil
-        presentInFlight = true
+        apply(machine.beginPresent(hostID: controller.identity))
         presenter.present(controller, animated: false) { [weak self, weak controller] in
             guard let self, let controller else { return }
-            self.presentInFlight = false
             guard self.accepts(controller) else {
                 if controller.presentingViewController != nil, !controller.isBeingDismissed {
                     controller.dismiss(animated: false)
@@ -392,144 +422,48 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
             guard controller.presentingViewController != nil,
                   controller.viewIfLoaded?.window != nil else {
                 PlayerViewModel.shared.exitFullscreen(presentation: self, receipt: receipt)
-                self.completeLeaveAndDismiss(controller, source: "presentationRefused")
+                var env = self.makeEnvironment(for: controller)
+                env.hostIsPresented = false
+                self.apply(self.machine.presentCompleted(
+                    hostID: controller.identity,
+                    env: env
+                ))
                 return
             }
             controller.prepareContentForWindowPresentation()
             self.attachFullscreenKeyboardControllerIfNeeded(to: controller)
-            if !PlayerViewModel.shared.isFullscreen {
-                self.cancelHandoffWaits()
-                self.phase = .leaving
-                PlayerFullscreenTransitionState.shared.update(hostID: controller.identity, phase: .leaving)
-                self.logEvent("hostPresented")
-                self.commitPendingOrientation(reason: "presented")
-                self.reconcile()
-                return
-            }
-            self.logEvent("hostPresented")
-            self.armEnterSurfaceReadinessWait(for: controller)
+            self.apply(self.machine.presentCompleted(
+                hostID: controller.identity,
+                env: self.makeEnvironment(for: controller)
+            ))
         }
         if controller.presentingViewController == nil, accepts(controller) {
-            presentInFlight = false
             PlayerViewModel.shared.exitFullscreen(presentation: self, receipt: receipt)
-            completeLeaveAndDismiss(controller, source: "presentationRefused")
+            apply(machine.presentCompleted(
+                hostID: controller.identity,
+                env: makeEnvironment(for: controller)
+            ))
         }
     }
 
-    private func armEnterSurfaceReadinessWait(for controller: PlayerFullscreenHostController) {
-        guard accepts(controller), phase == .entering, let receipt else { return }
-        cancelHandoffWaits()
-        let waitGen = handoffWaitGeneration
-        awaitingEnterAttachment = true
-
-        if PlayerViewModel.shared.hasUsableRenderAttachment(
-            forRole: .fullscreen,
-            ownerLease: receipt.context.ownerLease
-        ) {
-            if controller.hasTransitionCover {
-                scheduleEnterSurfaceReadyCommit(
-                    for: controller,
-                    generation: waitGen,
-                    reason: "alreadyUsable"
-                )
-            } else {
-                finishEnterSurfaceReadiness(
-                    for: controller,
-                    generation: waitGen,
-                    reason: "alreadyUsable"
-                )
-            }
-            return
-        }
-
-        enterAttachmentWaitTask = Task { @MainActor [weak self, weak controller] in
-            try? await Task.sleep(for: Self.enterAttachmentTimeout)
-            guard !Task.isCancelled, let self, let controller,
-                  self.accepts(controller),
-                  self.awaitingEnterAttachment,
-                  self.handoffWaitGeneration == waitGen else { return }
-            PlayerLog.log("[Fullscreen] enter surface wait timeout — continuing transition")
-            self.finishEnterSurfaceReadiness(
-                for: controller,
-                generation: waitGen,
-                reason: "timeout"
-            )
-        }
-    }
-
-    private func scheduleEnterSurfaceReadyCommit(
-        for controller: PlayerFullscreenHostController,
-        generation: UInt64,
-        reason: String
-    ) {
-        guard awaitingEnterAttachment,
-              !enterAttachmentCommitScheduled,
-              handoffWaitGeneration == generation else { return }
-        enterAttachmentCommitScheduled = true
-        DispatchQueue.main.async { [weak self, weak controller] in
-            MainActor.assumeIsolated {
-                guard let self, let controller else { return }
-                self.finishEnterSurfaceReadiness(
-                    for: controller,
-                    generation: generation,
-                    reason: reason
-                )
-            }
-        }
-    }
-
-    private func finishEnterSurfaceReadiness(
-        for controller: PlayerFullscreenHostController,
-        generation: UInt64,
-        reason: String
-    ) {
-        guard accepts(controller),
-              awaitingEnterAttachment,
-              handoffWaitGeneration == generation else { return }
-        let currentReceipt = receipt
-        cancelHandoffWaits()
-        if let currentReceipt,
-           PlayerViewModel.shared.hasUsableRenderAttachment(
-               forRole: .fullscreen,
-               ownerLease: currentReceipt.context.ownerLease
-           ) {
-            controller.clearTransitionCover()
-        }
-        guard phase == .entering, PlayerViewModel.shared.isFullscreen else {
-            reconcile()
-            return
-        }
-        logEvent("enterSurfaceReady", detail: reason)
-        commitPendingOrientation(reason: "enterSurfaceReady")
-        reconcile()
-    }
-
-    private func beginEnterAnimationIfNeeded(_ controller: PlayerFullscreenHostController) {
-        guard accepts(controller), phase == .entering, activeAnimationPhase != .entering else { return }
-        activeAnimationPhase = .entering
+    private func runEnterAnimation(_ controller: PlayerFullscreenHostController) {
+        guard accepts(controller) else { return }
         controller.animateEnter { [weak self, weak controller] completed in
             guard let self, let controller, self.accepts(controller) else { return }
-            if self.activeAnimationPhase == .entering {
-                self.activeAnimationPhase = nil
-            }
-            if completed, self.phase == .entering, PlayerViewModel.shared.isFullscreen {
-                self.phase = .fullscreen
-                PlayerFullscreenTransitionState.shared.update(hostID: controller.identity, phase: .fullscreen)
-                self.fullscreenKeyboardController?.activateForFullscreenPresentation()
-                self.logEvent("enterSettled")
-            } else {
-                self.reconcile()
-            }
+            self.apply(self.machine.enterAnimationCompleted(
+                hostID: controller.identity,
+                completed: completed,
+                wantsFullscreen: PlayerViewModel.shared.isFullscreen
+            ))
         }
     }
 
-    private func beginLeaveAnimationIfNeeded(_ controller: PlayerFullscreenHostController) {
-        guard accepts(controller), phase == .leaving, activeAnimationPhase != .leaving, !dismissalInFlight else { return }
+    private func runLeaveAnimation(_ controller: PlayerFullscreenHostController) {
+        guard accepts(controller) else { return }
         if controller.presentingViewController == nil {
             completeLeaveAndDismiss(controller, source: "unsubmitted")
             return
         }
-        activeAnimationPhase = .leaving
         let snapshot = PlayerViewModel.shared.inlineStageSnapshot
         if controller.usesFadeOutLeave(to: snapshot),
            let receipt,
@@ -544,21 +478,17 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
         }
         controller.animateLeave(to: snapshot) { [weak self, weak controller] completed in
             guard let self, let controller, self.accepts(controller) else { return }
-            if self.activeAnimationPhase == .leaving {
-                self.activeAnimationPhase = nil
-            }
-            if completed, self.phase == .leaving, !PlayerViewModel.shared.isFullscreen {
-                self.completeLeaveAndDismiss(controller, source: "leaveAnimation")
-            } else {
-                self.reconcile()
-            }
+            self.apply(self.machine.leaveAnimationCompleted(
+                hostID: controller.identity,
+                completed: completed,
+                wantsFullscreen: PlayerViewModel.shared.isFullscreen
+            ))
         }
     }
 
     private func completeLeaveAndDismiss(_ controller: PlayerFullscreenHostController, source: String) {
-        guard host === controller, !dismissalInFlight, !awaitingInlineReattach else { return }
+        guard host === controller, !machine.isDismissalInFlight, !machine.isAwaitingInlineSurface else { return }
         if controller.presentingViewController == nil {
-            cancelHandoffWaits()
             if let receipt,
                PlayerViewModel.shared.isCurrentOwner(receipt.context.ownerLease),
                PlayerViewModel.shared.activeSurfaceLease?.role == .fullscreen {
@@ -591,151 +521,93 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
                 if isFullscreenSlot {
                     _ = PlayerViewModel.shared.handoffSurfaceSlot(ownerLease: receipt.context.ownerLease, to: .inline)
                 }
-                beginInlineReattachWait(
-                    for: controller,
-                    ownerLease: receipt.context.ownerLease,
-                    source: source
-                )
+                apply(machine.beginInlineReattachWait(
+                    hostID: controller.identity,
+                    source: source,
+                    env: makeEnvironment(for: controller)
+                ))
                 return
             }
         }
 
-        cancelHandoffWaits()
         if let receipt,
            PlayerViewModel.shared.isCurrentOwner(receipt.context.ownerLease),
            PlayerViewModel.shared.activeSurfaceLease?.role == .fullscreen {
             _ = PlayerViewModel.shared.handoffSurfaceSlot(ownerLease: receipt.context.ownerLease, to: .inline)
         }
-        requestHostDismissal(controller, animated: false)
+        apply(machine.beginDismissal(hostID: controller.identity))
     }
 
-    private func beginInlineReattachWait(
-        for controller: PlayerFullscreenHostController,
-        ownerLease: PlayerOwnerLease,
-        source: String
-    ) {
-        cancelHandoffWaits()
-        let waitGen = handoffWaitGeneration
-        awaitingInlineReattach = true
-        pendingInlineDismissSource = source
-
-        if PlayerViewModel.shared.hasUsableRenderAttachment(
-            forRole: .inline,
-            ownerLease: ownerLease
-        ) {
-            scheduleInlineReattachDismissal(
-                for: controller,
-                generation: waitGen,
-                source: source
-            )
-            return
-        }
-
-        inlineReattachWaitTask = Task { @MainActor [weak self, weak controller] in
-            try? await Task.sleep(for: Self.inlineReattachTimeout)
-            guard !Task.isCancelled, let self, let controller,
-                  self.host === controller,
-                  self.awaitingInlineReattach,
-                  self.handoffWaitGeneration == waitGen else { return }
-            PlayerLog.log("[Fullscreen] inline reattach wait timeout — dismissing host")
-            self.finishInlineReattachAndDismiss(
-                for: controller,
-                generation: waitGen,
-                source: "\(source)-timeout"
-            )
-        }
-    }
-
-    private func scheduleInlineReattachDismissal(
-        for controller: PlayerFullscreenHostController,
-        generation: UInt64,
-        source: String
-    ) {
-        guard awaitingInlineReattach,
-              !inlineReattachCommitScheduled,
-              handoffWaitGeneration == generation else { return }
-        inlineReattachCommitScheduled = true
-        DispatchQueue.main.async { [weak self, weak controller] in
-            MainActor.assumeIsolated {
-                guard let self, let controller else { return }
-                self.finishInlineReattachAndDismiss(
-                    for: controller,
-                    generation: generation,
-                    source: source
-                )
-            }
-        }
-    }
-
-    private func finishInlineReattachAndDismiss(
-        for controller: PlayerFullscreenHostController,
-        generation: UInt64,
-        source: String
-    ) {
-        guard host === controller,
-              awaitingInlineReattach,
-              handoffWaitGeneration == generation else { return }
-        cancelHandoffWaits()
-        guard phase == .leaving, !PlayerViewModel.shared.isFullscreen else {
-            reconcile()
-            return
-        }
-        if controller.presentingViewController == nil {
-            hostDidDismiss(controller, source: source)
-        } else {
-            requestHostDismissal(controller, animated: false)
-        }
-    }
-
-    private func requestHostDismissal(_ controller: PlayerFullscreenHostController, animated: Bool) {
-        guard host === controller, !dismissalInFlight else { return }
-        dismissalInFlight = true
-        controller.dismiss(animated: animated) { [weak self] in
-            self?.hostDidDismiss(controller, source: "completion")
-        }
-    }
-
-    func hostDidDismiss(_ controller: PlayerFullscreenHostController, source: String) {
-        guard host === controller else { return }
-        cancelHandoffWaits()
-        controller.clearTransitionCover()
-        rotationFallbackTask?.cancel()
-        rotationFallbackTask = nil
-        let current = accepts(controller)
-        if current, let receipt {
+    private func finalizeHostDismissal(hostID: UUID, clearSessionState: Bool) {
+        if clearSessionState, let receipt {
             if PlayerViewModel.shared.isCurrentOwner(receipt.context.ownerLease),
                PlayerViewModel.shared.activeSurfaceLease?.role == .fullscreen {
                 _ = PlayerViewModel.shared.handoffSurfaceSlot(ownerLease: receipt.context.ownerLease, to: .inline)
             }
             PlayerViewModel.shared.exitFullscreen(presentation: self, receipt: receipt)
         }
-        host = nil
-        reservedHost = nil
+        if host?.identity == hostID {
+            host = nil
+        }
+        if reservedHost?.identity == hostID {
+            reservedHost = nil
+        }
         detachFullscreenKeyboardController()
-        presentInFlight = false
-        dismissalInFlight = false
-        activeAnimationPhase = nil
-        rotationInFlight = false
-        PlayerFullscreenTransitionState.shared.clear(matching: controller.identity)
-        if current {
-            phase = .inline
-            pendingMask = nil
-            pendingMaskLabel = nil
+        if clearSessionState {
             FullscreenLoginHandoff.shared.release()
         }
         NotificationCenter.default.post(
             name: PlayerKeyboardShortcutPolicy.fullscreenHostDidDismissNotification,
             object: nil
         )
-        logEvent("hostDismissed", detail: source)
+    }
+
+    private func performRelinquishCleanup(
+        outgoingHost: PlayerFullscreenHostController?,
+        dismissHost: Bool
+    ) {
+        reservedHost = nil
+        outgoingHost?.cancelActiveTransition()
+        outgoingHost?.clearTransitionCover()
+        if DeviceCapability.supportsOrientationLock, AppOrientation.shared.mask != .portrait {
+            AppOrientation.shared.set(.portrait)
+            let window = outgoingHost?.viewIfLoaded?.window ?? AppWindowMetrics.current
+            window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: [])) { _ in }
+        }
+        if PlayerViewModel.shared.isCurrentOwner(context.ownerLease),
+           PlayerViewModel.shared.activeSurfaceLease?.role == .fullscreen {
+            _ = PlayerViewModel.shared.handoffSurfaceSlot(ownerLease: context.ownerLease, to: .inline)
+        }
+        guard let controller = outgoingHost else { return }
+        if controller.presentingViewController == nil {
+            host = nil
+        } else if dismissHost {
+            controller.dismiss(animated: false) { [weak self, weak controller] in
+                guard let self, let controller else { return }
+                self.hostDidDismiss(controller, source: "completion")
+            }
+        }
+    }
+
+    func hostDidDismiss(_ controller: PlayerFullscreenHostController, source: String) {
+        guard host === controller else { return }
+        let current = accepts(controller)
+        apply(machine.hostDidDismiss(
+            hostID: controller.identity,
+            isCurrentCoordinator: current,
+            source: source
+        ), outgoingHost: controller)
     }
 
     func hostDidDisappear(_ controller: PlayerFullscreenHostController) {
         hostDidDismiss(controller, source: "viewDidDisappear")
     }
 
+    // MARK: - Rotation Callbacks
+
     func acceptsRotationPinning(_ controller: PlayerFullscreenHostController, generation: UInt64) -> Bool {
-        accepts(controller) && generation != 0 && generation == rotationGeneration
+        accepts(controller) && machine.acceptsRotationPinning(hostID: controller.identity, generation: generation)
     }
 
     func hostRotationWillBegin(
@@ -745,51 +617,26 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
         guard accepts(controller) else {
             return .init(generation: 0, mode: .steadyFullscreen)
         }
-        let isPhone = DeviceCapability.supportsOrientationLock
+        var env = makeEnvironment(for: controller)
+        env.supportsOrientationLock = DeviceCapability.supportsOrientationLock
         let isLandscapeSize = size.width > size.height
-
-        if !PlayerViewModel.shared.isFullscreen {
-            if awaitingInlineReattach {
-                return .init(generation: 0, mode: .steadyFullscreen)
-            }
-            if isPhone, isLandscapeSize {
-                return .init(generation: 0, mode: .steadyFullscreen)
-            }
-            if awaitingEnterAttachment {
-                cancelHandoffWaits()
-            }
-            rotationFallbackTask?.cancel()
-            rotationFallbackTask = nil
-            phase = .leaving
-            activeAnimationPhase = .leaving
-            PlayerFullscreenTransitionState.shared.update(hostID: controller.identity, phase: .leaving)
+        let (decision, effects) = machine.hostRotationWillBegin(
+            hostID: controller.identity,
+            isLandscapeSize: isLandscapeSize,
+            env: env
+        )
+        apply(effects)
+        switch decision.mode {
+        case .steady:
+            return .init(generation: decision.generation, mode: .steadyFullscreen)
+        case .entering:
+            return .init(generation: decision.generation, mode: .entering)
+        case .leaving:
             return .init(
-                generation: rotationGeneration,
+                generation: decision.generation,
                 mode: .leaving(PlayerViewModel.shared.inlineStageSnapshot)
             )
         }
-        if phase == .entering {
-            if isPhone, !PlayerViewModel.shared.isPortraitContent, !isLandscapeSize {
-                return .init(generation: 0, mode: .steadyFullscreen)
-            }
-            if awaitingEnterAttachment {
-                cancelHandoffWaits()
-                if let receipt,
-                   PlayerViewModel.shared.hasUsableRenderAttachment(
-                       forRole: .fullscreen,
-                       ownerLease: receipt.context.ownerLease
-                   ) {
-                    controller.clearTransitionCover()
-                }
-            }
-            rotationFallbackTask?.cancel()
-            rotationFallbackTask = nil
-            activeAnimationPhase = .entering
-            return .init(generation: rotationGeneration, mode: .entering)
-        }
-        rotationFallbackTask?.cancel()
-        rotationFallbackTask = nil
-        return .init(generation: rotationGeneration, mode: .steadyFullscreen)
     }
 
     func hostDidCompleteRotation(
@@ -799,61 +646,19 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
         cancelled: Bool
     ) {
         guard accepts(controller) else { return }
-        let isCurrentRotation = generation != 0 && generation == rotationGeneration
-        if isCurrentRotation {
-            rotationFallbackTask?.cancel()
-            rotationFallbackTask = nil
-            rotationInFlight = false
-            if (completedMode == .entering && activeAnimationPhase == .entering)
-                || (completedMode == .leaving && activeAnimationPhase == .leaving) {
-                activeAnimationPhase = nil
-            }
+        let mode: FullscreenTransitionMachine.RotationMode = switch completedMode {
+        case .entering: .entering
+        case .leaving: .leaving
+        case .steadyFullscreen: .steady
         }
-        if pendingMask != nil {
-            commitPendingOrientation(reason: "rotationCompleted")
-        }
-        if PlayerViewModel.shared.isFullscreen {
-            if DeviceCapability.supportsOrientationLock,
-               !PlayerViewModel.shared.isPortraitContent,
-               sceneWillRotate(to: .landscape) {
-                if !rotationInFlight {
-                    pendingMask = .landscape
-                    pendingMaskLabel = "landscape"
-                    commitPendingOrientation(reason: "reenterToLandscape")
-                }
-                return
-            }
-            if isCurrentRotation, !cancelled, completedMode == .entering,
-               !rotationInFlight, phase == .entering {
-                phase = .fullscreen
-                PlayerFullscreenTransitionState.shared.update(hostID: controller.identity, phase: .fullscreen)
-                fullscreenKeyboardController?.activateForFullscreenPresentation()
-                logEvent("enterRotationSettled")
-                return
-            }
-            if !rotationInFlight {
-                reconcile()
-            }
-            return
-        }
-        if phase == .leaving {
-            if DeviceCapability.supportsOrientationLock, sceneWillRotate(to: .portrait) {
-                if !rotationInFlight {
-                    pendingMask = .portrait
-                    pendingMaskLabel = "portrait"
-                    commitPendingOrientation(reason: "reverseToPortrait")
-                }
-                return
-            }
-            if isCurrentRotation, !cancelled, completedMode == .leaving,
-               !rotationInFlight, pendingMask == nil, !dismissalInFlight {
-                completeLeaveAndDismiss(controller, source: "rotationCompletion")
-                return
-            }
-        }
-        if !rotationInFlight {
-            reconcile()
-        }
+        let effects = machine.hostDidCompleteRotation(
+            hostID: controller.identity,
+            completedMode: mode,
+            generation: generation,
+            cancelled: cancelled,
+            env: makeEnvironment(for: controller)
+        )
+        apply(effects)
     }
 
     func hostWillDisappear(_ controller: PlayerFullscreenHostController) {
@@ -870,27 +675,18 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
         return !current.isEmpty && !mask.contains(current)
     }
 
-    private func commitPendingOrientation(reason: String) {
-        guard isCurrent, let mask = pendingMask, let receipt else { return }
-        let label = pendingMaskLabel ?? Self.maskLabel(mask)
-        pendingMask = nil
-        pendingMaskLabel = nil
-        rotationFallbackTask?.cancel()
-        rotationFallbackTask = nil
-        // The cover can disappear between enqueue and presentation completion.
+    private func performSceneOrientationRequest(
+        _ request: FullscreenTransitionMachine.OrientationRequest,
+        generation expectedGeneration: UInt64,
+        willRotate: Bool,
+        reason: String
+    ) {
+        guard isCurrent, let receipt else { return }
         let window = host?.viewIfLoaded?.window ?? AppWindowMetrics.current
-        guard DeviceCapability.supportsOrientationLock(for: window) else {
-            rotationInFlight = false
-            return
-        }
-        rotationGeneration &+= 1
-        let expectedGeneration = rotationGeneration
-        let willRotate = sceneWillRotate(to: mask)
-        rotationInFlight = willRotate
-        AppOrientation.shared.set(mask)
+        AppOrientation.shared.set(request.mask)
         host?.setNeedsUpdateOfSupportedInterfaceOrientations()
         window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        logEvent("sceneRotationRequested", detail: "mask:\(label),why:\(reason)")
+        logEvent("sceneRotationRequested", detail: "mask:\(request.label),why:\(reason)")
         let rotatingHost = host
         if willRotate, let rotatingHost {
             scheduleRotationFallback(for: rotatingHost, expectedGeneration: expectedGeneration)
@@ -901,13 +697,12 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
             .iOS(interfaceOrientations: [])
         ) { [weak self, weak rotatingHost] error in
             guard let self, self.receipt == receipt, self.isCurrent,
-                  let rotatingHost, self.accepts(rotatingHost),
-                  self.rotationGeneration == expectedGeneration else { return }
-            PlayerLog.log("[Fullscreen] scene rotation rejected mask=\(label) error=\(error.localizedDescription)")
-            self.rotationFallbackTask?.cancel()
-            self.rotationFallbackTask = nil
-            self.rotationInFlight = false
-            self.reconcile()
+                  let rotatingHost, self.accepts(rotatingHost) else { return }
+            PlayerLog.log("[Fullscreen] scene rotation rejected mask=\(request.label) error=\(error.localizedDescription)")
+            self.apply(self.machine.rotationRejected(
+                hostID: rotatingHost.identity,
+                generation: expectedGeneration
+            ))
         }
     }
 
@@ -918,14 +713,19 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
         rotationFallbackTask = Task { @MainActor [weak self, weak rotatingHost] in
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled, let self, let rotatingHost,
-                  self.accepts(rotatingHost), self.rotationInFlight,
-                  self.rotationGeneration == expectedGeneration else { return }
-            PlayerLog.log("[Fullscreen] rotation fallback triggered phase=\(self.phase)")
+                  self.accepts(rotatingHost),
+                  self.machine.rotationInFlight,
+                  self.machine.rotationGeneration == expectedGeneration else { return }
+            PlayerLog.log("[Fullscreen] rotation fallback triggered phase=\(self.machine.phase)")
             self.rotationFallbackTask = nil
-            self.rotationInFlight = false
-            self.reconcile()
+            self.apply(self.machine.rotationFallbackTimedOut(
+                hostID: rotatingHost.identity,
+                generation: expectedGeneration
+            ))
         }
     }
+
+    // MARK: - Keyboard Commands
 
     private func attachFullscreenKeyboardControllerIfNeeded(
         to controller: PlayerFullscreenHostController
@@ -979,6 +779,7 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
     }
 
     // MARK: - Reporting
+
     private func logEvent(_ event: String, detail: String? = nil) {
         guard PlayerLog.isCapturing else { return }
         let window = AppWindowMetrics.current
