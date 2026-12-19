@@ -52,7 +52,10 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
     private var lastRowSignatures: [RowSignature] = []
     private var lastRowsRevision: UInt64?
     private var rowModelCache: [Int: (signature: RowSignature, model: RowModel)] = [:]
-    private var measuredRowHeights: [Int: CGFloat] = [:]
+    private var measuredRowHeights: [Int: CGFloat] = [:] {
+        didSet { if measuredRowHeights.isEmpty { estimatedRowHeights.removeAll(keepingCapacity: true) } }
+    }
+    private var estimatedRowHeights: [Int: CGFloat] = [:]
     private var measurementGeneration: UInt64 = 0
     private var lastHeaderState: HeaderState?
     private var lastLayoutWidth: CGFloat = 0
@@ -273,7 +276,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
         }
 
         let styleChanged = oldBubbleMaxWidth != bubbleMaxWidth || oldIsRegularWidth != isRegularWidth
-        if styleChanged {
+        if styleChanged || oldMyUID != myUID {
             measuredRowHeights.removeAll(keepingCapacity: true)
             measurementGeneration &+= 1
         }
@@ -354,6 +357,7 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
                         builtModels.append(reused)
                     } else {
                         measuredRowHeights.removeValue(forKey: row.id)
+                        estimatedRowHeights.removeValue(forKey: row.id)
                         let model = RowModel(row)
                         nextCache[row.id] = (signature, model)
                         builtModels.append(model)
@@ -602,7 +606,43 @@ final class ChatTableViewController: UIViewController, UITableViewDataSource, UI
 
     func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
         guard indexPath.row < models.count else { return 76 }
-        return measuredRowHeights[models[indexPath.row].row.id] ?? 76
+        let model = models[indexPath.row]
+        return measuredRowHeights[model.row.id] ?? estimatedHeight(for: model)
+    }
+
+    /// History that was never displayed still needs a height close to the real one.
+    /// A flat guess makes the content size change on most rows scrolled into view.
+    private func estimatedHeight(for model: RowModel) -> CGFloat {
+        if let cached = estimatedRowHeights[model.row.id] { return cached }
+        let width = tableView.bounds.width
+        guard width > 0 else { return 76 }
+        let bubble: CGFloat
+        switch model.payload {
+        case .text(let text):
+            let mine = model.row.message.senderUid == myUID
+            let column = min(width - 32, ReadableWidth.feed)
+            let limit = min(bubbleMaxWidth, column - 48 - (mine ? 0 : 32 + AppSpacing.s)) - 28
+            let font = UIKitFeedFont.font(for: .messageBody, traitCollection: traitCollection)
+            let body = text.isEmpty ? String(localized: "[Unsupported message]") : text
+            let bounds = (body as NSString).boundingRect(
+                with: CGSize(width: max(1, limit), height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil
+            )
+            // UITableView aligns fitted rows to display pixels, not whole points.
+            let scale = max(1, traitCollection.displayScale)
+            bubble = max(32, ceil(bounds.height * scale) / scale + 20)
+        case .image: bubble = 150
+        case .sticker: bubble = 120
+        case .recalled: bubble = 32
+        case .card, .systemNotice: return 76
+        }
+        var height = 2 + AppSpacing.s + bubble
+        if model.timestampChip != nil {
+            let meta = UIKitFeedFont.font(for: .messageMeta, traitCollection: traitCollection)
+            height += ceil(meta.lineHeight) + 2 * AppSpacing.xs + 12 + 4
+        }
+        estimatedRowHeights[model.row.id] = height
+        return height
     }
 
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
@@ -1067,8 +1107,19 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
 
     // Text bubble
     private let textSurface = ChatBubbleSurfaceView()
-    private let textView = UITextView()
-    private var linkTapGesture: UITapGestureRecognizer!
+    private let plainText = UILabel()
+    private lazy var textView: UITextView = {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.isEditable = false
+        view.isScrollEnabled = false
+        view.isSelectable = false
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTextTap(_:))))
+        return view
+    }()
+    private weak var mountedText: UIView?
 
     // Recalled label
     private let recalledLabel = UILabel()
@@ -1193,25 +1244,11 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
             bubbleMaxWidthConstraint,
         ])
 
-        // Text bubble: isSelectable = false so bubbleHost's UIContextMenuInteraction fires reliably;
-        // inline links are handled by a dedicated tap gesture with TextKit hit-testing.
+        // Only linked messages need TextKit hit testing. The bubble owns copy and recall.
         textSurface.translatesAutoresizingMaskIntoConstraints = false
-        textView.backgroundColor = .clear
-        textView.isEditable = false
-        textView.isScrollEnabled = false
-        textView.isSelectable = false
-        textView.textContainerInset = .zero
-        textView.textContainer.lineFragmentPadding = 0
-        textView.translatesAutoresizingMaskIntoConstraints = false
-        linkTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleTextTap(_:)))
-        textView.addGestureRecognizer(linkTapGesture)
-        textSurface.addSubview(textView)
-        NSLayoutConstraint.activate([
-            textView.topAnchor.constraint(equalTo: textSurface.topAnchor, constant: 10),
-            textView.bottomAnchor.constraint(equalTo: textSurface.bottomAnchor, constant: -10),
-            textView.leadingAnchor.constraint(equalTo: textSurface.leadingAnchor, constant: 14),
-            textView.trailingAnchor.constraint(equalTo: textSurface.trailingAnchor, constant: -14),
-        ])
+        plainText.numberOfLines = 0
+        plainText.lineBreakMode = .byWordWrapping
+        plainText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         // Recalled label
         recalledLabel.text = String(localized: "[Message recalled]")
@@ -1277,7 +1314,6 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
         mediaImageView.isAccessibilityElement = false
         mediaImageView.accessibilityLabel = nil
         cardView.cancelDownloads()
-        linkTapGesture.isEnabled = false
         currentTextForCopy = nil
         canRecall = false
         onTapAvatar = nil
@@ -1341,7 +1377,6 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
         }
 
         currentTextForCopy = nil
-        linkTapGesture.isEnabled = false
 
         let isMediaPayload: Bool = {
             switch payload {
@@ -1379,21 +1414,19 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
         case .text(let text):
             currentTextForCopy = text.isEmpty ? nil : text
             textSurface.configure(isMine: isMine)
-            textView.linkTextAttributes = isMine
-                ? [
-                    .foregroundColor: UIColor.white,
-                    .underlineStyle: NSUnderlineStyle.single.rawValue,
-                ]
-                : [
-                    .foregroundColor: UIColor.biliAccent,
-                ]
-            let (attributed, hasLinks) = Self.buildAttributedText(
-                text,
-                isMine: isMine,
-                font: bodyFont
-            )
-            textView.attributedText = attributed
-            linkTapGesture.isEnabled = hasLinks
+            let links = UIKitDynamicRichTextBuilder.inlineLinks(in: text)
+            if links.isEmpty {
+                plainText.font = bodyFont
+                plainText.textColor = isMine ? .white : .label
+                plainText.text = text.isEmpty ? String(localized: "[Unsupported message]") : text
+                mountText(plainText)
+            } else {
+                textView.linkTextAttributes = isMine
+                    ? [.foregroundColor: UIColor.white, .underlineStyle: NSUnderlineStyle.single.rawValue]
+                    : [.foregroundColor: UIColor.biliAccent]
+                textView.attributedText = Self.linkedText(text, links: links, isMine: isMine, font: bodyFont)
+                mountText(textView)
+            }
             activateBubbleContent(.text)
 
         case .image(let urlString):
@@ -1519,31 +1552,29 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
         )
     }
 
-    private static func buildAttributedText(
-        _ rawText: String,
-        isMine: Bool,
-        font: UIFont
-    ) -> (NSAttributedString, Bool) {
-        let displayText = rawText.isEmpty ? String(localized: "[Unsupported message]") : rawText
-        let baseColor: UIColor = isMine ? .white : .label
+    private func mountText(_ view: UIView) {
+        guard mountedText !== view else { return }
+        mountedText?.removeFromSuperview()
+        mountedText = view
+        view.translatesAutoresizingMaskIntoConstraints = false
+        textSurface.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: textSurface.topAnchor, constant: 10),
+            view.bottomAnchor.constraint(equalTo: textSurface.bottomAnchor, constant: -10),
+            view.leadingAnchor.constraint(equalTo: textSurface.leadingAnchor, constant: 14),
+            view.trailingAnchor.constraint(equalTo: textSurface.trailingAnchor, constant: -14),
+        ])
+    }
+
+    private static func linkedText(_ rawText: String, links: [String: URL], isMine: Bool, font: UIFont) -> NSAttributedString {
         let baseAttrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: baseColor,
+            .font: font, .foregroundColor: isMine ? UIColor.white : UIColor.label,
         ]
-        guard !rawText.isEmpty else {
-            return (NSAttributedString(string: displayText, attributes: baseAttrs), false)
-        }
-        let links = UIKitDynamicRichTextBuilder.inlineLinks(in: rawText)
-        guard !links.isEmpty else {
-            return (NSAttributedString(string: rawText, attributes: baseAttrs), false)
-        }
         let runs = EmoteLinkRunCache.shared.runs(rawText, links: links)
         let result = NSMutableAttributedString()
-        var hasLinks = false
         for run in runs {
             var attrs = baseAttrs
             if let url = run.url {
-                hasLinks = true
                 attrs[.link] = url
                 attrs[.foregroundColor] = isMine ? UIColor.white : UIColor.biliAccent
                 if isMine {
@@ -1552,7 +1583,7 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
             }
             result.append(NSAttributedString(string: run.text, attributes: attrs))
         }
-        return (result, hasLinks)
+        return result
     }
 
     @objc private func handleAvatarTap() {
@@ -1564,7 +1595,7 @@ private final class ChatMessageTableCell: UITableViewCell, ChatMeasuredHeightCel
     }
 
     @objc private func handleTextTap(_ recognizer: UITapGestureRecognizer) {
-        guard recognizer.state == .ended,
+        guard recognizer.state == .ended, mountedText === textView,
               let attributedText = textView.attributedText,
               attributedText.length > 0 else { return }
         let location = recognizer.location(in: textView)
@@ -1733,9 +1764,9 @@ private final class ChatRichCardView: UIView {
             modulesStack.trailingAnchor.constraint(equalTo: modulesContainer.trailingAnchor, constant: -AppSpacing.s),
         ])
 
-        divider.backgroundColor = .separator.withAlphaComponent(0.4)
+        divider.backgroundColor = AppDivider.standard.color
         divider.translatesAutoresizingMaskIntoConstraints = false
-        let dividerHeight = divider.heightAnchor.constraint(equalToConstant: 0.5)
+        let dividerHeight = AppDivider.constraint(for: divider)
         dividerHeight.priority = UILayoutPriority(999)
         dividerHeight.isActive = true
 

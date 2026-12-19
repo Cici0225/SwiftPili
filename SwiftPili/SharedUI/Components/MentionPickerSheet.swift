@@ -22,9 +22,7 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
     private let atBadge = UIImageView()
     private let titleLabel = UILabel()
     private let headerSpinner = UIActivityIndicatorView(style: .medium)
-    private let closeButton = UIButton(type: .system)
-    private let closeCircle = UIView()
-    private let closeIcon = UIImageView()
+    private let closeButton = ContentActionButton(type: .custom)
 
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let emptyBar = UIStackView()
@@ -124,7 +122,7 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
     // MARK: - Setup
 
     private func setupViews() {
-        // Header bar (34pt compact)
+        // Header bar
         headerView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(headerView)
 
@@ -153,27 +151,10 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
         headerSpinner.translatesAutoresizingMaskIntoConstraints = false
         headerView.addSubview(headerSpinner)
 
-        // Tactile circular close pill (24pt visual inside 36pt hit target)
-        closeCircle.backgroundColor = .tertiarySystemFill
-        closeCircle.layer.cornerRadius = 12
-        closeCircle.isUserInteractionEnabled = false
-        closeCircle.translatesAutoresizingMaskIntoConstraints = false
-
-        closeIcon.image = UIImage(
-            systemName: "xmark",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
-        )
-        closeIcon.tintColor = .secondaryLabel
-        closeIcon.isUserInteractionEnabled = false
-        closeIcon.translatesAutoresizingMaskIntoConstraints = false
-
-        closeButton.accessibilityLabel = String(localized: "Close")
+        NavigationButtonStyle.configureClose(closeButton)
         closeButton.addAction(UIAction { [weak self] _ in
             self?.onClose?()
         }, for: .touchUpInside)
-        closeButton.addSubview(closeCircle)
-        closeCircle.addSubview(closeIcon)
-        closeButton.translatesAutoresizingMaskIntoConstraints = false
         headerView.addSubview(closeButton)
 
         // Borderless, smooth-scrolling user list
@@ -223,7 +204,7 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
         [emptySpinner, emptyLabel, retryButton].forEach(emptyBar.addArrangedSubview)
         addSubview(emptyBar)
 
-        bottomDivider.backgroundColor = UIColor.separator.withAlphaComponent(0.28)
+        bottomDivider.backgroundColor = AppDivider.standard.color
         bottomDivider.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bottomDivider)
 
@@ -231,7 +212,7 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
         bodyHeightConstraint.priority = .defaultHigh
         let bodyMinHeight = tableView.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.compactStateHeight)
         bodyMinHeight.priority = UILayoutPriority(900)
-        let headerHeight = headerView.heightAnchor.constraint(equalToConstant: 34)
+        let headerHeight = headerView.heightAnchor.constraint(equalToConstant: NavigationButtonStyle.hitSize)
         headerHeight.priority = UILayoutPriority(999)
 
         NSLayoutConstraint.activate([
@@ -252,16 +233,6 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
 
             closeButton.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -AppSpacing.s),
             closeButton.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
-            closeButton.widthAnchor.constraint(equalToConstant: 36),
-            closeButton.heightAnchor.constraint(equalToConstant: 36),
-
-            closeCircle.centerXAnchor.constraint(equalTo: closeButton.centerXAnchor),
-            closeCircle.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
-            closeCircle.widthAnchor.constraint(equalToConstant: 24),
-            closeCircle.heightAnchor.constraint(equalToConstant: 24),
-
-            closeIcon.centerXAnchor.constraint(equalTo: closeCircle.centerXAnchor),
-            closeIcon.centerYAnchor.constraint(equalTo: closeCircle.centerYAnchor),
 
             tableView.topAnchor.constraint(equalTo: headerView.bottomAnchor),
             tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -278,7 +249,7 @@ final class CommentMentionTrayView: UIView, UITableViewDataSource, UITableViewDe
             bottomDivider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: AppSpacing.l),
             bottomDivider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -AppSpacing.l),
             bottomDivider.bottomAnchor.constraint(equalTo: bottomAnchor),
-            bottomDivider.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth),
+            AppDivider.constraint(for: bottomDivider),
         ])
     }
 

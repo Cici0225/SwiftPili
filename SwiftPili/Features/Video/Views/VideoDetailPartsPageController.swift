@@ -23,8 +23,8 @@ final class VideoDetailPartsPageController: UIViewController, UISearchResultsUpd
         toggle.accessibilityIdentifier = "video.episodes.displayMode"
         toggle.target = self
         toggle.action = #selector(toggleMode)
-        navigationItem.leftBarButtonItem = toggle
-        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+        navigationItem.rightBarButtonItem = toggle
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.finish(nil)
         })
         search.obscuresBackgroundDuringPresentation = false

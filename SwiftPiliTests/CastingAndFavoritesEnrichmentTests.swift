@@ -130,7 +130,7 @@ struct CastDevicePickerTests {
         #expect(parent.presentedViewController === nav)
         #expect(source.stops == 0)
         #expect(source.starts == 1)
-        let done = try #require(picker.navigationItem.rightBarButtonItem)
+        let done = try #require(picker.navigationItem.leftBarButtonItem)
         let action = try #require(done.action)
         UIApplication.shared.sendAction(action, to: picker, from: done, for: nil)
         while parent.presentedViewController != nil && ContinuousClock.now < deadline {
@@ -727,12 +727,16 @@ struct CastingAndFavoritesEnrichmentTests {
         #expect(DLNASOAPClient.formatRelTime(-12) == "00:00:00")
         #expect(DLNASOAPClient.formatRelTime(65.9) == "00:01:05")
         #expect(DLNASOAPClient.formatRelTime(3661) == "01:01:01")
+        #expect(DLNASOAPClient.formatRelTime(.greatestFiniteMagnitude) == "00:00:00")
+        #expect(DLNASOAPClient.formatRelTime(.infinity) == "00:00:00")
 
         #expect(DLNASOAPClient.parseRelTime("01:23:45") == 5025)
         #expect(DLNASOAPClient.parseRelTime("00:02:15.5") == 135.5)
         #expect(DLNASOAPClient.parseRelTime("05:30") == 330)
         #expect(DLNASOAPClient.parseRelTime("NOT_IMPLEMENTED") == nil)
         #expect(DLNASOAPClient.parseRelTime("-00:01:00") == nil)
+        #expect(DLNASOAPClient.parseRelTime("1e308:00:00") == nil)
+        #expect(DLNASOAPClient.parseRelTime("01::02") == nil)
         #expect(DLNASOAPClient.parseRelTime("") == nil)
 
         let positionXML = """

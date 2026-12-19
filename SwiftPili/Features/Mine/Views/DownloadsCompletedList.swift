@@ -18,6 +18,8 @@ struct DownloadsCompletedRow: Equatable {
     var avatar: String?
     var mid: Int?
     var duration = 0
+    var resumeSeconds = 0
+    var resumeEpisodeHint: String?
     var quality: String?
     var progress: Double?
     var bytes: Int64
@@ -86,6 +88,7 @@ struct DownloadsCompletedList {
                 title: episode.map { DownloadsView.episodeShortTitle(for: item, in: $0) } ?? item.title,
                 subtitle: parent == nil && !item.ownerName.isEmpty ? item.ownerName : nil,
                 cover: episode == nil ? item.coverURL : nil, duration: item.durationSeconds,
+                resumeSeconds: item.resumePositionSeconds,
                 quality: item.qualityLabel, progress: item.watchedFraction, bytes: item.fileSizeBytes,
                 missing: missing ? 1 : 0, selection: selection?.contains(item.id), canExport: !missing && !exporting
             )
@@ -133,10 +136,11 @@ struct DownloadsCompletedList {
                 let expanded = series.contains(group.id)
                 let count = String(format: String(localized: "%d episodes"), ids.count)
                 let subtitle = group.subtitle ?? (group.isBangumiSeason ? String(localized: "Bangumi") : nil)
+                let resumeHint = Self.resumeEpisodeHint(for: group, broken: broken)
                 rows.append(.init(
                     kind: .group(key, members: group.episodes.map(\.fileSnapshot)), title: group.title,
-                    subtitle: [subtitle, count].compactMap { $0 }.joined(separator: " / "),
-                    cover: group.coverURL, bytes: group.totalBytes, missing: group.brokenCount,
+                    subtitle: [subtitle, count, resumeHint].compactMap { $0 }.joined(separator: "  "),
+                    cover: group.coverURL, resumeEpisodeHint: resumeHint, bytes: group.totalBytes, missing: group.brokenCount,
                     expanded: expanded, selection: selection?.allSelected(in: ids), isBangumiSeason: group.isBangumiSeason
                 ))
                 if expanded {
@@ -145,6 +149,24 @@ struct DownloadsCompletedList {
                 }
             }
         }
+    }
+
+    private static func resumeEpisodeHint(for group: DownloadSeriesGroup, broken: Set<String>) -> String? {
+        let valid = group.episodes.filter { !broken.contains($0.id) }
+        guard !valid.isEmpty else { return nil }
+        if let inProgress = valid.last(where: { $0.resumePositionSeconds > 0 && ($0.watchedFraction ?? 0) < 0.95 }) {
+            let index = (group.episodes.firstIndex(where: { $0.id == inProgress.id }) ?? 0) + 1
+            let part = inProgress.partIndex ?? index
+            return String(format: String(localized: "Resume P%d"), part)
+        }
+        if let lastFinishedIndex = valid.lastIndex(where: { ($0.watchedFraction ?? 0) >= 0.95 }),
+           lastFinishedIndex + 1 < valid.count {
+            let nextEpisode = valid[lastFinishedIndex + 1]
+            let index = (group.episodes.firstIndex(where: { $0.id == nextEpisode.id }) ?? 0) + 1
+            let part = nextEpisode.partIndex ?? index
+            return String(format: String(localized: "Next P%d"), part)
+        }
+        return nil
     }
 
     /// An expanded group and its children get full rows, so even long queues remain virtualized.
@@ -162,7 +184,7 @@ struct DownloadsCompletedList {
 }
 
 struct DownloadsDeletion {
-    enum Scope: Equatable { case missing, selected, group(DownloadsGroupKey) }
+    enum Scope: Equatable { case missing, selected, watched, group(DownloadsGroupKey) }
     let scope: Scope
     let files: [DownloadFileSnapshot]
     let title: String

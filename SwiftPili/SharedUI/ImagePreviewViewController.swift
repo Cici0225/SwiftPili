@@ -50,6 +50,19 @@ import UIKit
         chromeView.frame = bounds
         if lastLayoutSize != bounds.size {
             lastLayoutSize = bounds.size
+            // A fold or rotation can interrupt a drag. A transformed scroll view's
+            // frame is not a valid basis for laying out the new paging viewport.
+            if phase == .dragging {
+                stopActiveAnimator()
+                phase = .presented
+                isCancelingDrag = false
+                dragBaseTranslation = .zero
+                pagerView.isScrollEnabled = true
+                pagerView.transform = .identity
+                backdropView.alpha = 1
+                chromeView.alpha = 1
+            }
+            chromeView.setTopInset(max(view.safeAreaInsets.top, sourceWindow?.safeAreaInsets.top ?? 0))
             layoutPager(preservingIndex: currentIndex)
         }
     }
@@ -114,6 +127,7 @@ import UIKit
 
     func cancelActiveTransition() {
         stopActiveAnimator()
+        cancelPageLoads()
         isCancelingDrag = false
         dragBaseTranslation = .zero
         restoreHiddenSourceView()
@@ -150,6 +164,7 @@ import UIKit
             }
             // The handoff can synchronously present another item on this controller.
             guard self.phase == .dismissing, self.item?.id == itemID else { return }
+            self.cancelPageLoads()
             self.transitionClipView.isHidden = true
             self.item = nil
             self.sourceWindow = nil
@@ -159,6 +174,13 @@ import UIKit
             self.pagerView.reloadData()
             self.transitionImageView.image = nil
             self.chromeView.reset()
+        }
+    }
+
+    private func cancelPageLoads() {
+        for case let cell as ImagePreviewPageCell in pagerView.visibleCells {
+            cell.cancelActiveLoads()
+            cell.imageView.stopAnimating()
         }
     }
 
@@ -291,6 +313,7 @@ import UIKit
             phase = .dragging
             pagerView.isScrollEnabled = false
         case .changed:
+            guard phase == .dragging else { return }
             let translation = recognizer.translation(in: view)
             let tx = dragBaseTranslation.x + translation.x
             let ty = dragBaseTranslation.y + translation.y
@@ -301,6 +324,7 @@ import UIKit
             backdropView.alpha = max(0, 1.0 - progress * 1.15)
             chromeView.alpha = max(0, 1.0 - min(1, max(0, ty) / 48))
         case .ended, .cancelled, .failed:
+            guard phase == .dragging else { return }
             pagerView.isScrollEnabled = true
             let translation = recognizer.translation(in: view)
             let totalY = dragBaseTranslation.y + translation.y
@@ -320,10 +344,12 @@ import UIKit
 private extension ImagePreviewViewController {
     func presentShareSheet(url: URL, fallbackImage: UIImage?, anchorView: UIView) {
         let activeID = item?.id
-        Task { [weak self] in
-            guard let self else { return }
-            let items = await self.actions.shareItems(for: url, fallbackImage: fallbackImage)
-            guard self.item?.id == activeID, self.phase == .presented else { return }
+        let page = currentIndex
+        Task { [weak self, weak anchorView, actions] in
+            let items = await actions.shareItems(for: url, fallbackImage: fallbackImage)
+            guard let self, self.item?.id == activeID, self.currentIndex == page,
+                  self.phase == .presented, self.presentedViewController == nil,
+                  let anchorView, anchorView.window != nil, self.activePageCell()?.imageView === anchorView else { return }
             let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
             if let popover = sheet.popoverPresentationController {
                 popover.sourceView = anchorView
@@ -342,11 +368,12 @@ extension ImagePreviewViewController: UICollectionViewDataSource, UICollectionVi
     func collectionView(
         _ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath
     ) -> UICollectionViewCell {
-        guard let cell = collectionView.dequeueReusableCell(
+        let dequeued = collectionView.dequeueReusableCell(
             withReuseIdentifier: ImagePreviewPageCell.reuseID, for: indexPath
-        ) as? ImagePreviewPageCell,
+        )
+        guard let cell = dequeued as? ImagePreviewPageCell,
               let item, item.urls.indices.contains(indexPath.item) else {
-            return UICollectionViewCell()
+            return dequeued
         }
         let isInitialPage = indexPath.item == initialSourceIndex
         let snapshot = isInitialPage ? initialSourceSnapshot : nil
@@ -369,7 +396,7 @@ extension ImagePreviewViewController: UICollectionViewDataSource, UICollectionVi
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === pagerView, let count = item?.urls.count, count > 0,
               pagerView.bounds.width > 0 else { return }
-        let page = Int((pagerView.contentOffset.x / pagerView.bounds.width).rounded())
+        guard let page = Int(exactly: (pagerView.contentOffset.x / pagerView.bounds.width).rounded()) else { return }
         let clamped = min(max(page, 0), count - 1)
         if clamped != currentIndex {
             currentIndex = clamped

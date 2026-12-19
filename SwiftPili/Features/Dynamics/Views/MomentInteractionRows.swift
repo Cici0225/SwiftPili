@@ -77,7 +77,8 @@ struct MomentForwardRow: Identifiable, Hashable, Sendable {
         let avatarView = profile.map { MomentRowViews.button(avatar, label: user.displayName, action: $0) } ?? avatar
         let name = MomentRowViews.name(user, weight: .semibold)
         let header = UIStackView(arrangedSubviews: [name])
-        header.alignment = .firstBaseline
+        // The disclosure image and flexible spacer have no shared text baseline.
+        header.alignment = .center
         header.spacing = 6
         if !pubTime.isEmpty {
             let time = MomentRowViews.caption(pubTime, color: .tertiaryLabel)

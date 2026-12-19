@@ -27,8 +27,8 @@ final class UIKitDynamicMediaCardView: UIView {
     private let mainUnitView = UIView()
     private let mainCoverBox = UIKitCoverBoxView()
     private let mainCoverDivider = UIView()
-    private let mainTopBadge = UIKitMediaBadgeView(horizontalPadding: 6, verticalPadding: 2.5)
-    private let mainBottomBadge = UIKitDurationBadge(isCapsule: false, horizontalPadding: 6, verticalPadding: 2.5)
+    private let mainTopBadge = UIKitMediaBadgeView()
+    private let mainBottomBadge = UIKitDurationBadge()
     private let mainTitleLabel = UILabel()
     private let mainMetaLabel = UILabel()
     private var mainWidthConstraint: NSLayoutConstraint?
@@ -39,8 +39,8 @@ final class UIKitDynamicMediaCardView: UIView {
     private let quotedStack = UIStackView()
     private let quotedCoverContainer = UIView()
     private let quotedCoverBox = UIKitCoverBoxView()
-    private let quotedTopBadge = UIKitMediaBadgeView(horizontalPadding: 5, verticalPadding: 2)
-    private let quotedBottomBadge = UIKitDurationBadge(isCapsule: false, horizontalPadding: 5, verticalPadding: 2)
+    private let quotedTopBadge = UIKitMediaBadgeView()
+    private let quotedBottomBadge = UIKitDurationBadge()
     private let quotedTitleLabel = UILabel()
     private let quotedMetaLabel = UILabel()
     private var quotedThumbWidthConstraint: NSLayoutConstraint?
@@ -50,7 +50,7 @@ final class UIKitDynamicMediaCardView: UIView {
     private let fallbackCard = UIView()
     private let fallbackTitleLabel = UILabel()
     private let fallbackMetaLabel = UILabel()
-    private let fallbackPill = UIKitMediaBadgeView(horizontalPadding: 6, verticalPadding: 2)
+    private let fallbackPill = UIKitMediaBadgeView()
     private var fallbackConstraints: [NSLayoutConstraint] = []
 
     private var model: Model?
@@ -78,6 +78,7 @@ final class UIKitDynamicMediaCardView: UIView {
             UITraitPreferredContentSizeCategory.self,
             UITraitDisplayScale.self,
             UITraitUserInterfaceStyle.self,
+            UITraitAccessibilityContrast.self,
         ]) { (self: UIKitDynamicMediaCardView, _) in
             self.applyMainBorderStyling()
             if let model = self.model { self.configure(model) }
@@ -211,7 +212,7 @@ private extension UIKitDynamicMediaCardView {
             mainStack.trailingAnchor.constraint(equalTo: mainUnitView.trailingAnchor),
             mainStack.bottomAnchor.constraint(equalTo: mainUnitView.bottomAnchor),
             coverHeight,
-            mainCoverDivider.heightAnchor.constraint(equalToConstant: UIKitFeedLayoutMetrics.hairlineWidth),
+            AppDivider.constraint(for: mainCoverDivider),
             mainCoverBox.topAnchor.constraint(equalTo: coverContainer.topAnchor),
             mainCoverBox.leadingAnchor.constraint(equalTo: coverContainer.leadingAnchor),
             mainCoverBox.trailingAnchor.constraint(equalTo: coverContainer.trailingAnchor),
@@ -220,22 +221,17 @@ private extension UIKitDynamicMediaCardView {
             mainTopBadge.leadingAnchor.constraint(equalTo: coverContainer.leadingAnchor, constant: 8),
             mainBottomBadge.bottomAnchor.constraint(equalTo: coverContainer.bottomAnchor, constant: -8),
             mainBottomBadge.trailingAnchor.constraint(equalTo: coverContainer.trailingAnchor, constant: -8),
-            footerStack.topAnchor.constraint(equalTo: footer.topAnchor, constant: 10),
+            footerStack.topAnchor.constraint(equalTo: footer.topAnchor, constant: AppSpacing.block),
             footerStack.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 12),
             footerStack.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -12),
-            footerStack.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -10),
+            footerStack.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -AppSpacing.block),
         ])
     }
 
     func applyMainBorderStyling() {
         let traits = traitCollection
-        mainUnitView.layer.borderColor = UIColor.label
-            .withAlphaComponent(0.10)
-            .resolvedColor(with: traits)
-            .cgColor
-        mainCoverDivider.backgroundColor = UIColor.separator
-            .withAlphaComponent(0.35)
-            .resolvedColor(with: traits)
+        mainUnitView.layer.borderColor = AppStroke.cardBorder(for: traits).cgColor
+        mainCoverDivider.backgroundColor = AppDivider.subtle.color
     }
 
     func setupQuotedRow() {
@@ -249,7 +245,7 @@ private extension UIKitDynamicMediaCardView {
         quotedStack.translatesAutoresizingMaskIntoConstraints = false
         quotedStack.axis = .horizontal
         quotedStack.alignment = .center
-        quotedStack.spacing = 10
+        quotedStack.spacing = AppSpacing.block
         quotedRowView.addSubview(quotedStack)
 
         quotedCoverContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -429,19 +425,16 @@ private extension UIKitDynamicMediaCardView {
 
     func configureBadges(kind: Kind, topBadge: UIKitMediaBadgeView, bottomBadge: UIKitDurationBadge) {
         let traits = traitCollection
-        let badgeFont = UIKitFeedFont.font(
-            for: .overlayBadge, weight: .medium, monospacedDigit: true, traitCollection: traits
-        )
         switch kind {
         case let .video(duration):
             topBadge.isHidden = true
-            bottomBadge.configure(text: duration, font: badgeFont)
+            bottomBadge.configure(text: duration, traits: traits)
         case .live:
-            topBadge.configureLiveState(.live, traitCollection: traits)
+            topBadge.configurePill(text: String(localized: "Live"), backgroundColor: MediaBadgeStyle.fill, traitCollection: traits)
             bottomBadge.isHidden = true
         case let .labeled(badge):
             topBadge.configurePill(
-                text: badge, backgroundColor: UIColor.black.withAlphaComponent(0.68), traitCollection: traits
+                text: badge, backgroundColor: MediaBadgeStyle.fill, traitCollection: traits
             )
             bottomBadge.isHidden = true
         }

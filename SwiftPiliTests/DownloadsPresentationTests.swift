@@ -70,6 +70,14 @@ struct DownloadsPresentationTests {
         #expect(page.selection != nil)
         #expect(page.resolveDownload?(item.id) === item)
 
+        // Render in the same main-actor turn as a delete, before observation has refreshed the page.
+        container.mainContext.delete(item)
+        try container.mainContext.save()
+        page.select(.finish)
+        page.updateSearch("")
+        #expect(page.resolveDownload?("mounted") == nil)
+        #expect(page.mode.isHidden)
+
         mount.detach()
         #expect(page.retired)
         #expect(page.selection == nil)

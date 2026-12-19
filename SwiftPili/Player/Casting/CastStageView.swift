@@ -42,8 +42,8 @@ final class CastStageView: UIView {
         glyphBadge.layer.borderWidth = 0.75
         glyphBadge.addSubview(glyph)
         glyph.contentMode = .center
-        live.text = "●  " + String(localized: "LIVE")
-        live.textColor = .systemPink
+        live.text = LiveRoomPlaybackState.live.listBadgeText.map { "●  " + $0 }
+        live.textColor = .systemRed
         live.font = .systemFont(ofSize: 10, weight: .bold)
         live.backgroundColor = .white.withAlphaComponent(0.1)
         live.clipsToBounds = true
@@ -98,7 +98,7 @@ final class CastStageView: UIView {
         glow.colors = [UIColor.biliAccent.withAlphaComponent(0.14).cgColor, UIColor.clear.cgColor]
         let exit = next.fullscreen && hasToggle
         back.isHidden = !exit && (!hasBack || next.reservedLeading > 0)
-        back.setImage(UIImage(systemName: exit ? "chevron.left" : "chevron.backward"), for: .normal)
+        back.setImage(UIImage(systemName: exit ? "chevron.left" : NavigationButtonStyle.back), for: .normal)
         back.accessibilityLabel = exit ? String(localized: "Exit fullscreen") : String(localized: "Back")
         fullscreen.isHidden = !hasToggle
         fullscreen.setImage(UIImage(systemName: exit ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"), for: .normal)

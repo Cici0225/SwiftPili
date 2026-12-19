@@ -3,6 +3,52 @@ import UIKit
 @MainActor
 final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     typealias Action = MusicDetailPageController.Action
+
+    /// Everything the header renders from, so equal content can keep its built views.
+    struct Content: Equatable {
+        enum Feedback: Equatable { case loading, failed(String?) }
+
+        struct Song: Equatable {
+            let title: String
+            let cover, album, source, rank, artistText: String?
+            let artists: [MusicDetail.Artist]
+            let mv: VideoID?
+            let uses: Int?
+
+            init(_ detail: MusicDetail) {
+                title = detail.cleanTitle
+                cover = detail.mvCover
+                album = detail.album
+                source = detail.musicSource
+                rank = detail.cleanRank
+                artistText = detail.artistText
+                artists = detail.displayArtists
+                mv = detail.mvVideoID
+                uses = detail.listenPv
+            }
+        }
+
+        let destination: MusicDestination
+        let song: Song?
+        let feedback: Feedback?
+        let heroGap: CGFloat?
+        var showsVideos: Bool
+
+        @MainActor
+        init(destination: MusicDestination, model: MusicDetailViewModel, heroGap: CGFloat?) {
+            let song = model.detail.map { Song($0) }
+            self.destination = destination
+            self.song = song
+            if song != nil {
+                feedback = nil
+            } else {
+                feedback = !model.hasAttemptedLoad || model.loadTask != nil ? .loading : .failed(model.failure)
+            }
+            self.heroGap = heroGap
+            showsVideos = song != nil && !model.recommendedVideos.isEmpty
+        }
+    }
+
     private let content = UIStackView()
     private let artwork = UIKitCoverBoxView()
     private let actions = UIStackView()
@@ -11,6 +57,9 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
     private var contextMenus: [ObjectIdentifier: UIMenu] = [:]
     private var send: ((Action) -> Void)?
     private var revision = 0
+    private var rendered: Content?
+    private var renderedTraits: UITraitCollection?
+    private var videosHeading: UIView?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -39,6 +88,7 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
     override func prepareForReuse() {
         super.prepareForReuse()
         revision &+= 1
+        rendered = nil
         contextMenus.removeAll()
         copyButton.menu = nil
         artwork.resetCover()
@@ -47,16 +97,31 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
 
     func configure(destination: MusicDestination, model: MusicDetailViewModel, copied: Bool, heroGap: CGFloat? = nil,
                    send: @escaping (Action) -> Void) {
-        revision &+= 1
         self.send = send
-        contextMenus.removeAll()
-        content.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        actions.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let next = Content(destination: destination, model: model, heroGap: heroGap)
         let detail = model.detail
         let seed = nonblank(destination.cleanedTitleSeed)
         let title = nonblank(detail?.cleanTitle) ?? seed ?? String(localized: "Music")
         let keyword = detail?.inAppSearchKeyword ?? seed ?? destination.reference.musicID
         let search = Action.route(.search(.all, keyword: keyword))
+        // Rebuilding drops loaded artwork and avatars, so equal content keeps its views and
+        // arriving recommendations only toggle the trailing heading.
+        if var shown = rendered, renderedTraits == traitCollection {
+            shown.showsVideos = next.showsVideos
+            if shown == next {
+                setVideosHeading(next.showsVideos, search: search)
+                rendered = next
+                setCopied(copied)
+                return
+            }
+        }
+        revision &+= 1
+        rendered = next
+        renderedTraits = traitCollection
+        contextMenus.removeAll()
+        content.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        actions.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        videosHeading = nil
         let cover = nonblank(detail?.mvCover)?.httpsURL
         configureHero(title: title, cover: cover, detail: detail, search: search)
         configureActions(title: title, cover: cover, detail: detail, search: search, url: destination.officialURL)
@@ -79,7 +144,7 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
         }
 
         guard let detail else {
-            content.addArrangedSubview(feedback(model))
+            content.addArrangedSubview(feedback(next.feedback ?? .loading))
             return
         }
         let artists = detail.displayArtists
@@ -97,16 +162,25 @@ final class MusicDetailHeaderCell: UICollectionViewCell, UIContextMenuInteractio
             metadata.append(metadataRow(String(localized: "Music Source"), value: source, icon: "waveform"))
         }
         if !metadata.isEmpty { content.addArrangedSubview(card(metadata, dividerInset: 44)) }
-        if !model.recommendedVideos.isEmpty {
-            let heading = sectionTitle(String(localized: "Videos Using This Music"))
-            let more = link(String(localized: "Search More Videos"), style: .footnote, action: search)
-            more.setContentHuggingPriority(.required, for: .horizontal)
-            let row = UIStackView(arrangedSubviews: [heading, more])
-            row.alignment = .center
-            row.spacing = 8
-            if traitCollection.preferredContentSizeCategory.isAccessibilityCategory { row.axis = .vertical }
-            content.addArrangedSubview(row)
+        setVideosHeading(next.showsVideos, search: search)
+    }
+
+    private func setVideosHeading(_ shows: Bool, search: Action) {
+        guard shows != (videosHeading != nil) else { return }
+        guard shows else {
+            videosHeading?.removeFromSuperview()
+            videosHeading = nil
+            return
         }
+        let heading = sectionTitle(String(localized: "Videos Using This Music"))
+        let more = link(String(localized: "Search More Videos"), style: .footnote, action: search)
+        more.setContentHuggingPriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [heading, more])
+        row.alignment = .center
+        row.spacing = 8
+        if traitCollection.preferredContentSizeCategory.isAccessibilityCategory { row.axis = .vertical }
+        content.addArrangedSubview(row)
+        videosHeading = row
     }
 
     private func configureHero(title: String, cover: String?, detail: MusicDetail?, search: Action) {
@@ -378,8 +452,8 @@ private extension MusicDetailHeaderCell {
         for (index, row) in rows.enumerated() {
             if index > 0 {
                 let divider = UIView()
-                divider.backgroundColor = .separator
-                divider.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth).isActive = true
+                divider.backgroundColor = AppDivider.standard.color
+                AppDivider.constraint(for: divider).isActive = true
                 let wrapper = UIStackView(arrangedSubviews: [divider])
                 wrapper.isLayoutMarginsRelativeArrangement = true
                 wrapper.directionalLayoutMargins = .init(top: 0, leading: dividerInset, bottom: 0, trailing: 0)
@@ -409,8 +483,8 @@ private extension MusicDetailHeaderCell {
         return label
     }
 
-    func feedback(_ model: MusicDetailViewModel) -> UIView {
-        if !model.hasAttemptedLoad || model.loadTask != nil {
+    func feedback(_ state: Content.Feedback) -> UIView {
+        guard case .failed(let failure) = state else {
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.isAccessibilityElement = true
             spinner.accessibilityLabel = String(localized: "Loading music information")
@@ -421,7 +495,7 @@ private extension MusicDetailHeaderCell {
         var config = UIContentUnavailableConfiguration.empty()
         config.image = UIImage(systemName: "exclamationmark.triangle")
         config.text = String(localized: "Load Failed")
-        config.secondaryText = model.failure
+        config.secondaryText = failure
         config.button = .filled()
         config.button.title = String(localized: "Retry")
         config.buttonProperties.primaryAction = UIAction(handler: handler(.retry))

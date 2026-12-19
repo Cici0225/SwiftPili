@@ -165,6 +165,8 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
     private var hostActive = true
     private var hidesStatus = false
     private var previous: Geometry?
+    private var resolved: VideoDetailView?
+    private var refreshing = false
 
     convenience init(target: VideoRouteTarget, position: PlayerRoutePosition) {
         self.init(target: target, position: position, lifecycle: VideoDetailView.makeLifecycle(target: target))
@@ -224,9 +226,18 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
         layout.view.frame = pane ?? view.bounds
         layout.view.clipsToBounds = pane != nil
         let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: pane == nil ? view.safeAreaInsets : layout.view.safeAreaInsets,
-                                                       rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
-        if lifecycle.canvas != canvas { lifecycle.canvas = canvas }
+                                                       rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft,
+                                                       folding: view.usesFoldingDetailLayout)
         let divided = VideoDetailLayoutMetrics.DividedViewport(view: view, division: region)
+        // Commit the measured pane with the same fold and inset sample. The
+        // deferred measurement still reports keyboard changes.
+        if canvas.folding, !layout.view.bounds.isEmpty {
+            var metrics = lifecycle.containerMetrics
+            metrics.update(size: layout.view.bounds.size, isRegularWidth: view.traitCollection.horizontalSizeClass == .regular,
+                           divided: divided != nil)
+            if lifecycle.containerMetrics != metrics { lifecycle.containerMetrics = metrics }
+        }
+        if lifecycle.canvas != canvas { lifecycle.canvas = canvas }
         if lifecycle.dividedStage != divided { lifecycle.dividedStage = divided }
         let hover = VideoDetailLayoutMetrics.HoverSplit(bounds: view.bounds, safeArea: view.safeAreaInsets, division: region)
         if lifecycle.hoverSplit != hover {
@@ -258,6 +269,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 
     fileprivate func bind(_ detail: VideoDetailView) {
         binding = detail
+        lifecycle.onInlineScroll = { [weak self] in self?.trackInlineScroll() }
         if lifecycle.hostActive != hostActive { lifecycle.hostActive = hostActive }
         loadViewIfNeeded()
         if layout == nil {
@@ -330,10 +342,16 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
         }
         if traits.displayScale > 0 { detail.environment.displayScale = traits.displayScale }
         detail.environment.dynamicTypeSize = DynamicTypeSize(traits.preferredContentSizeCategory) ?? .large
+        resolved = detail
+        let nested = refreshing
+        refreshing = true
+        defer { refreshing = nested }
         let request = withObservationTracking {
             lifecycle.prepareCommentTransfer(toWide: detail.isWideLayout, stageVisible: detail.stagePresentation == .stage)
             let player = detail.player
-            let covered = player.isFullscreenPresentationActive
+            let ownsScene = player.matchesScene(detail.playbackSceneID)
+            let covered = ownsScene && player.isFullscreenPresentationActive
+            let isSceneFullscreen = ownsScene && player.isFullscreen
             let radius = detail.showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
             let state = VideoDetailStageState(detail, cornerRadius: radius)
             let context = stageUpdate(state, covered: covered)
@@ -342,7 +360,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
             layout.view.accessibilityElementsHidden = covered
             isModalInPresentation = state.stage.configuration?.ownsTouch == true
             dismissal.setHeld(state.comments.active, policy: .videoDetailBrowsing)
-            let hidden = player.isFullscreen || state.immersive
+            let hidden = isSceneFullscreen || state.immersive
             if hidesStatus != hidden {
                 hidesStatus = hidden
                 setNeedsStatusBarAppearanceUpdate()
@@ -351,7 +369,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
             if let presentation = detail.presentationContext {
                 chrome.attach(to: self)
                 chrome.update(.init(presentation: presentation, navigation: detail.coordinator,
-                                    sceneID: detail.playbackSceneID, fullscreen: player.isFullscreen,
+                                    sceneID: detail.playbackSceneID, fullscreen: isSceneFullscreen,
                                     presentationActive: covered, actions: detail.playerPageNavigation))
             } else { chrome.detach() }
             handoff.update(appeared ? detail.handoffTarget : nil, on: self)
@@ -369,10 +387,39 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
         if let request { batch?.bind(detail: detail, request: request) }
     }
 
+    // Follows a compact scroll without the page refresh: only the stage height and the
+    // insets derived from it change, and they track the finger without animation.
+    private func trackInlineScroll() {
+        guard let detail = resolved, let layout else { return }
+        // A write made by the refresh itself is applied once the refresh has finished.
+        guard !refreshing else {
+            Task { @MainActor [weak self] in self?.trackInlineScroll() }
+            return
+        }
+        guard detail.isActiveVideoRoute, !detail.isWideLayout else { return refresh() }
+        let radius = detail.showsWideChrome ? DetailStageLayout.playerCornerRadius : 0
+        let stage = detail.stageConfiguration(immersive: detail.rendersFullBleedImmersiveStage, cornerRadius: radius)
+        if let old = previous {
+            previous = Geometry(size: old.size, presentation: old.presentation, immersive: old.immersive,
+                                height: stage.slotHeight, active: old.active)
+        }
+        let player = detail.player
+        let covered = player.matchesScene(detail.playbackSceneID) && player.isFullscreenPresentationActive
+        let enabled = appeared && !covered && !detail.motion.reducesGeometry && transitionCoordinator == nil
+        let context = VideoStageUpdate(environment: detail.environment, disablesAnimations: !enabled,
+                                       animated: false) { changes in changes() }
+        layout.track(stage, column: detail.columnLayout,
+                     drawerTop: detail.compactCommentsOverlayConfiguration.topInset + detail.lifecycle.canvas.top,
+                     context: context)
+        detail.cacheCompactHeight()
+    }
+
     func tearDown() {
         guard let layout else { return }
         self.layout = nil
         binding = nil
+        resolved = nil
+        lifecycle.onInlineScroll = nil
         revision &+= 1
         appeared = false
         lifecycle.hostActive = false
@@ -468,6 +515,7 @@ private final class VideoDetailLayoutController: UIViewController {
     }
 
     private func layoutStage() {
+        wideComments?.updatePanelPosition()
         let top = wide ? view.safeAreaInsets.top : 0
         column.view.frame = view.bounds.inset(by: UIEdgeInsets(top: top, left: 0, bottom: 0, right: 0))
         composerScrim.frame = view.bounds
@@ -491,6 +539,7 @@ private final class VideoDetailLayoutController: UIViewController {
         measurement.bind(PlayerDetailMeasurement(
             fullscreen: detail.player.isFullscreenPresentationActive, active: page.comments.active,
             publish: { [lifecycle = detail.lifecycle] size in
+                guard !lifecycle.canvas.folding else { return }
                 var metrics = lifecycle.containerMetrics
                 metrics.update(size: size, isRegularWidth: regular, divided: lifecycle.dividedStage != nil)
                 if lifecycle.containerMetrics != metrics { lifecycle.containerMetrics = metrics }
@@ -523,6 +572,18 @@ private final class VideoDetailLayoutController: UIViewController {
         stage.update(page.stage, context: context)
         updateTranslation(page)
         pageController.bind(page.comments, context: context)
+    }
+
+    // The scroll-dependent subset of `update`; nothing here diffs the page.
+    func track(_ configuration: VideoDetailStageConfiguration, column layout: VideoDetailColumnController.Layout,
+               drawerTop top: CGFloat, context: VideoStageUpdate) {
+        guard isViewLoaded else { return }
+        width = configuration.slotWidth
+        height = configuration.slotHeight
+        drawerTop = top
+        UIView.performWithoutAnimation { self.layoutStage() }
+        stage.update(configuration, context: context)
+        column.applyGeometry(layout)
     }
 
     private func updateBackdrop(_ page: VideoDetailStageState, context: VideoStageUpdate) {
@@ -934,34 +995,7 @@ private struct VideoDetailStageState {
         drawer = compact?.drawer(reducesMotion: detail.motion.reducesGeometry, interfaceStyle: .dark)
         drawerTop = (compact?.topInset ?? 0) + detail.lifecycle.canvas.top
         drawerContent = compact?.presentation.isPresented == true ? compact?.destination() : nil
-        let stageSize = detail.immersiveStageSize
-        stage = VideoDetailStageConfiguration.make(
-            lifecycle: detail.lifecycle,
-            player: player,
-            isImmersiveStage: isImmersiveStage,
-            stageSize: stageSize,
-            isWideLayout: detail.isWideLayout,
-            wideVideoSize: detail.wideVideoSize,
-            containerWidth: detail.containerWidth,
-            playerVideoHeight: detail.playerVideoHeight,
-            cornerRadius: cornerRadius,
-            isActiveVideoRoute: detail.isActiveVideoRoute,
-            hostOwnsInlineSurface: detail.hostOwnsInlineSurface,
-            placeholderCoverURL: detail.placeholderCoverURL,
-            hasInlineExitChrome: { detail.hasUsableInlinePlayerChrome },
-            playerPageNavigation: detail.playerPageNavigation,
-            immersivePagingSink: detail.immersivePagingSink,
-            immersivePagingNeighboursReachable: detail.immersivePagingNeighboursReachable,
-            avatarURL: detail.immersiveAvatarURL(for:),
-            handleSelectEndedRecommendation: detail.handleSelectEndedRecommendation,
-            playbackSceneID: detail.playbackSceneID,
-            playbackColorScheme: detail.playbackColorScheme,
-            playbackContrast: detail.playbackContrast,
-            playbackVerticalSizeClass: detail.playbackVerticalSizeClass,
-            playbackReduceMotion: detail.playbackReduceMotion,
-            commentReduceTransparency: detail.commentReduceTransparency,
-            motion: detail.motion
-        )
+        stage = detail.stageConfiguration(immersive: isImmersiveStage, cornerRadius: cornerRadius)
         let suspended = detail.isWideLayout || detail.isKeyboardDocked || player.fullscreenDanmakuComposerPresented ||
             (DeviceCapability.supportsOrientationLock && player.isFullscreenPresentationActive)
         origin = CGPoint(
@@ -1008,7 +1042,7 @@ private struct VideoDetailPageState {
         active = detail.isActiveVideoRoute
         routeIsActive = { detail.isActiveVideoRoute }
         activate = { await detail.activateIfNeeded(settlesNavigationAdmission: true) }
-        sceneActive = detail.scenePhase == .active
+        sceneActive = detail.isSceneActive
         videoID = detail.videoID
     }
 }
@@ -1405,13 +1439,13 @@ final class VideoDetailErrorController: UIViewController {
         detail.lifecycle.partsPage.dismissPlaylist()
         detail.lifecycle.partsPage.dismissVideoActions()
         let liveScene = view.window?.windowScene ?? owningScene
-        let sceneActive = liveScene.map { $0.activationState == .foregroundActive } ?? (detail.scenePhase == .active)
+        let sceneActive = liveScene.map { $0.activationState == .foregroundActive } ?? detail.isSceneActive
         if sceneActive, !detail.isActiveVideoRoute {
             detail.coordinator.cancelVideoNavigation(detail.routeVideoID)
         }
         guard sceneActive else {
             deferredRelease = true
-            PlayerLog.log("[Detail] playback release deferred scenePhase=\(detail.scenePhase)")
+            PlayerLog.log("[Detail] playback release deferred sceneActive=\(sceneActive)")
             return
         }
         releasePagePlayback(detail)
@@ -1756,7 +1790,22 @@ final class VideoRouteLifecycle {
     var downloadRequestSerial: UInt64 = 0
     let pageOffsetStore = VideoDetailView.PageOffsetStore()
     var lastCondenseFlipAt: CFTimeInterval = 0
-    var inlineScrollOffset: CGFloat = 0
+    // Scroll writes arrive every frame, so the offset stays out of page observation.
+    // Tracking applies the dependent geometry directly; other writers request a page refresh.
+    @ObservationIgnored private(set) var inlineScrollOffset: CGFloat = 0
+    @ObservationIgnored var onInlineScroll: (@MainActor () -> Void)?
+    private(set) var inlineScrollRevision = 0
+
+    func trackInlineScrollOffset(_ offset: CGFloat) {
+        inlineScrollOffset = offset
+        onInlineScroll?()
+    }
+
+    func setInlineScrollOffset(_ offset: CGFloat) {
+        inlineScrollOffset = offset
+        inlineScrollRevision &+= 1
+    }
+
     var isPortraitImmersiveStageActive: Bool
     var userCollapsedImmersiveVideoID: VideoID?
     let immersiveFeedSession = PortraitImmersiveFeedSession()
@@ -1908,7 +1957,7 @@ struct VideoDetailView {
     var commentSurface: AppSurface { environment.appSurface }
     var commentReduceTransparency: Bool { environment.effectiveReduceTransparency }
     var sizeClass: UserInterfaceSizeClass? { environment.horizontalSizeClass }
-    var scenePhase: ScenePhase { environment.scenePhase }
+    var isSceneActive: Bool { environment.isSceneActive }
     private var openURL: OpenURLAction { environment.openURL }
     private var contentLinkContext: ContentLinkContext? { environment.contentLinkContext }
 
@@ -2064,7 +2113,9 @@ struct VideoDetailView {
     }
 
     var currentDetailScrollOffset: CGFloat {
-        lifecycle.inlineScrollOffset
+        // Only non-scroll writers are observed.
+        _ = lifecycle.inlineScrollRevision
+        return lifecycle.inlineScrollOffset
     }
 
     private struct CompactHeightSnapshot: Equatable {
@@ -2493,7 +2544,7 @@ struct VideoDetailView {
 
 
 
-    private var columnLayout: VideoDetailColumnController.Layout {
+    fileprivate var columnLayout: VideoDetailColumnController.Layout {
         let hasPlaylist = activeFloatingPlaylistQueue != nil
         if isWideLayout {
             return .init(presentation: stagePresentation, geometry: stageGeometry,
@@ -2660,6 +2711,36 @@ struct VideoDetailView {
         return (rows, payload)
     }
 
+    fileprivate func stageConfiguration(immersive: Bool, cornerRadius: CGFloat) -> VideoDetailStageConfiguration {
+        VideoDetailStageConfiguration.make(
+            lifecycle: lifecycle,
+            player: player,
+            isImmersiveStage: immersive,
+            stageSize: immersiveStageSize,
+            isWideLayout: isWideLayout,
+            wideVideoSize: wideVideoSize,
+            containerWidth: containerWidth,
+            playerVideoHeight: playerVideoHeight,
+            cornerRadius: cornerRadius,
+            isActiveVideoRoute: isActiveVideoRoute,
+            hostOwnsInlineSurface: hostOwnsInlineSurface,
+            placeholderCoverURL: placeholderCoverURL,
+            hasInlineExitChrome: { hasUsableInlinePlayerChrome },
+            playerPageNavigation: playerPageNavigation,
+            immersivePagingSink: immersivePagingSink,
+            immersivePagingNeighboursReachable: immersivePagingNeighboursReachable,
+            avatarURL: immersiveAvatarURL(for:),
+            handleSelectEndedRecommendation: handleSelectEndedRecommendation,
+            playbackSceneID: playbackSceneID,
+            playbackColorScheme: playbackColorScheme,
+            playbackContrast: playbackContrast,
+            playbackVerticalSizeClass: playbackVerticalSizeClass,
+            playbackReduceMotion: playbackReduceMotion,
+            commentReduceTransparency: commentReduceTransparency,
+            motion: motion
+        )
+    }
+
     func columnUpdate(immersive: Bool) -> @MainActor (VideoDetailColumnController) -> Void {
         let layout = columnLayout
         let snapshot = buildHeaderSnapshot(horizontalInset: layout.horizontalInset, presentation: layout.presentation)
@@ -2714,6 +2795,10 @@ struct VideoDetailView {
             onPresentFavorite: {
                 guard let info = snapshot.payload.info else { return }
                 presentFavorites(info)
+            },
+            onLongPressFavorite: {
+                guard let info = snapshot.payload.info else { return }
+                presentFavorites(info, forcePicker: true)
             },
             onShare: { info in
                 prepareShareCard(info)

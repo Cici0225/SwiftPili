@@ -115,7 +115,7 @@ final class DynamicsFollowingPickerController: UITableViewController, UISearchRe
         title = String(localized: "Choose Following Person")
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: String(localized: "Done"), style: .plain, target: self, action: #selector(close)
+            barButtonSystemItem: .close, target: self, action: #selector(close)
         )
         let search = UISearchController(searchResultsController: nil)
         search.obscuresBackgroundDuringPresentation = false
@@ -201,9 +201,10 @@ final class DynamicsFollowingPickerController: UITableViewController, UISearchRe
         if indexPath.section == followingSection, indexPath.row == following.people.count, let followingStatus {
             return DynamicsFollowingPickerCells.status(followingStatus, recent: false, traits: traitCollection)
         }
+        let dequeued = tableView.dequeueReusableCell(withIdentifier: "person", for: indexPath)
+        guard let cell = dequeued as? DynamicsFollowingPickerPersonCell,
+              indexPath.section == 0 || following.people.indices.contains(indexPath.row) else { return dequeued }
         let person = indexPath.section == 0 ? nil : following.people[indexPath.row]
-        let cell = tableView.dequeueReusableCell(withIdentifier: "person", for: indexPath)
-            as! DynamicsFollowingPickerPersonCell
         cell.configure(person: person, selected: person?.mid == state.selectedMID, traits: traitCollection)
         return cell
     }

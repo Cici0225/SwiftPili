@@ -47,7 +47,7 @@ enum KeyboardAnimation {
         let curveRaw = notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int
         record(duration: duration, curveRawValue: curveRaw)
         return resolveAnimation(
-            duration: (duration != nil && duration! > 0) ? duration! : (observedDuration ?? fallbackDuration),
+            duration: currentDuration,
             curveRawValue: curveRaw ?? observedCurveRawValue
         )
     }

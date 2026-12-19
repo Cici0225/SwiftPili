@@ -633,7 +633,7 @@ final class PlayerMoreUIKitButton: UIButton {
         currentStyle = style
         let fontSize: CGFloat = style == .portraitFeather ? 15 : 14
         let symbolConfig = UIImage.SymbolConfiguration(pointSize: fontSize, weight: .semibold)
-        iconView.image = UIImage(systemName: "ellipsis", withConfiguration: symbolConfig)
+        iconView.image = UIImage(systemName: NavigationButtonStyle.more, withConfiguration: symbolConfig)
         setNeedsLayout()
     }
 

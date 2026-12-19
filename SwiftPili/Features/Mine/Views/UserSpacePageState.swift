@@ -63,9 +63,10 @@ struct UserSpaceDynamicFingerprint: Equatable {
     let interaction: DynamicsItemFingerprint
     let summary: DynamicsWaterfallSummary
 
-    init(_ item: DynamicFeedResult.DynamicItem) {
+    @MainActor init(_ item: DynamicFeedResult.DynamicItem) {
         interaction = DynamicsItemFingerprint(item)
-        summary = DynamicsWaterfallSummary.extract(from: item)
+        summary = DynamicsWaterfallPrewarmCache.summary(for: item.payloadRevision)
+            ?? DynamicsWaterfallSummary.extract(from: item)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -426,12 +427,13 @@ extension UserSpacePage {
         guard let info = viewModel.userInfo else { return nil }
         var metaParts = ["UID \(mid)"]
         if let level = info.level {
-            metaParts.append("Lv.\(level)")
+            metaParts.append("LV\(level)")
         }
+        var membership: String?
         if let vip = info.vip, vip.status == 1,
            let label = vip.label?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
            !label.isEmpty {
-            metaParts.append(label)
+            membership = label
         }
         if let ipLocation = info.ipLocation?.trimmingCharacters(in: .whitespacesAndNewlines),
            !ipLocation.isEmpty {
@@ -444,7 +446,7 @@ extension UserSpacePage {
         return UIKitUserSpaceMetadataModel(
             mid: mid,
             summary: metaParts.joined(separator: "  "),
-            horizontalInset: horizontalInset
+            horizontalInset: horizontalInset, membership: membership
         )
     }
 

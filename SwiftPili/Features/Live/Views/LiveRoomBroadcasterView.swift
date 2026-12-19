@@ -74,8 +74,8 @@ final class LiveRoomBroadcasterView: UIControl {
         viewers.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         eye.adjustsImageSizeForAccessibilityContentSizeCategory = true
         eye.setContentHuggingPriority(.required, for: .horizontal)
-        divider.backgroundColor = .separator
-        let hairline = divider.widthAnchor.constraint(equalToConstant: 0.5)
+        divider.backgroundColor = AppDivider.standard.color
+        let hairline = AppDivider.constraint(for: divider, vertical: true)
         hairline.priority = .defaultHigh
         hairline.isActive = true
         divider.heightAnchor.constraint(equalToConstant: 10).isActive = true
@@ -143,21 +143,20 @@ final class LiveRoomBroadcasterView: UIControl {
 }
 
 @MainActor
-final class LiveRoomFollowButton: UIButton {
+final class LiveRoomFollowButton: ContentActionButton {
     private let content = UIStackView()
-    private let check = UIImageView()
+    private let symbolView = UIImageView()
     private let label = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         content.isUserInteractionEnabled = false
-        content.spacing = 4
         content.alignment = .center
-        check.image = UIImage(systemName: "checkmark", withConfiguration:
-            UIImage.SymbolConfiguration(font: LiveRoomTypography.font(.caption2, weight: .bold)))
+        content.isLayoutMarginsRelativeArrangement = true
+        content.insetsLayoutMarginsFromSafeArea = false
         label.adjustsFontForContentSizeCategory = true
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        content.addArrangedSubview(check)
+        content.addArrangedSubview(symbolView)
         content.addArrangedSubview(label)
         addSubview(content)
     }
@@ -165,25 +164,23 @@ final class LiveRoomFollowButton: UIButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.6 : 1 } }
-
     func configure(following: Bool?, busy: Bool, immersive: Bool, accent: UIColor) {
         isHidden = following == nil
         isEnabled = following != nil && !busy
         guard let following else { return }
-        check.isHidden = immersive || !following
-        label.text = following ? String(localized: "Following") : String(localized: "+ Follow")
-        accessibilityLabel = label.text
-        label.font = immersive ? LiveRoomTypography.font(.caption1, weight: .semibold)
-            : UIKitFeedFont.font(for: .controlLabel, weight: .semibold, traitCollection: traitCollection)
-        label.textColor = following ? (immersive ? UIColor.white : .label).withAlphaComponent(0.85) : .white
-        check.tintColor = label.textColor
-        content.backgroundColor = following ? (immersive ? .white.withAlphaComponent(0.16) : .tertiarySystemFill) : accent
-        content.isLayoutMarginsRelativeArrangement = true
-        let x: CGFloat = immersive ? 10 : 14
-        let y: CGFloat = immersive ? 5 : 7
-        content.insetsLayoutMarginsFromSafeArea = false
-        content.layoutMargins = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+        let style = FollowButtonStyle(
+            following: following, traits: traitCollection, accent: accent,
+            presentation: immersive ? .immersive : .capsule
+        )
+        symbolView.image = style.icon
+        symbolView.tintColor = style.foreground
+        label.text = style.title
+        accessibilityLabel = style.title
+        label.font = style.font
+        label.textColor = style.foreground
+        content.backgroundColor = style.background
+        content.spacing = style.spacing
+        content.directionalLayoutMargins = style.insets
         invalidateIntrinsicContentSize()
         setNeedsLayout()
     }

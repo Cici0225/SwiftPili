@@ -50,12 +50,12 @@ enum LiveRoomStatusPolicy {
 }
 
 extension LiveRoomPlaybackState {
-    var listBadgeText: String {
+    var listBadgeText: String? {
         switch self {
         case .live: return String(localized: "LIVE")
         case .roundPlay: return String(localized: "ROUND")
         case .offline: return String(localized: "OFFLINE")
-        case .unknown: return String(localized: "LIVE")
+        case .unknown: return nil
         }
     }
 }

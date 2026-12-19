@@ -1,6 +1,32 @@
 import os
 import UIKit
 
+extension UICollectionView {
+    private static let unavailableID = "SwiftPili.UnavailableItem"
+
+    // A lazy CellRegistration first accessed inside cellForItemAt is too late.
+    func registerUnavailableCell() {
+        register(UICollectionViewCell.self, forCellWithReuseIdentifier: Self.unavailableID)
+    }
+
+    func dequeueUnavailableCell(at indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = dequeueReusableCell(withReuseIdentifier: Self.unavailableID, for: indexPath)
+        cell.isUserInteractionEnabled = false
+        cell.accessibilityElementsHidden = true
+        return cell
+    }
+}
+
+extension UIStackView {
+    func setFeedMargins(_ inset: CGFloat) {
+        var margins = directionalLayoutMargins
+        guard margins.leading != inset || margins.trailing != inset else { return }
+        margins.leading = inset
+        margins.trailing = inset
+        directionalLayoutMargins = margins
+    }
+}
+
 enum UIKitFeedLayoutMetrics {
     static let horizontalInset: CGFloat = AppSpacing.inset
     static let topInset: CGFloat = AppSpacing.m
@@ -10,8 +36,7 @@ enum UIKitFeedLayoutMetrics {
     static let gridRowSpacing: CGFloat = AppSpacing.row
     static let listRowSpacing: CGFloat = AppSpacing.l
     static let sectionSpacing: CGFloat = AppSpacing.section
-    static let hairlineAlpha: CGFloat = 0.065
-    static let hairlineWidth: CGFloat = 0.5
+    static let hairlineWidth = AppStroke.hairlineWidth
 }
 
 enum UIKitFeedFont {
@@ -326,12 +351,15 @@ final class UIKitMetaLineView: UIView {
 @MainActor
 final class UIKitDurationBadge: UIView {
     private let label = UILabel()
-    private let isCapsule: Bool
+    private let style: MediaBadgeStyle
 
-    init(isCapsule: Bool = false, horizontalPadding: CGFloat = 5, verticalPadding: CGFloat = 2) {
-        self.isCapsule = isCapsule
+    init(style: MediaBadgeStyle = .standard) {
+        self.style = style
         super.init(frame: .zero)
-        setup(horizontalPadding: horizontalPadding, verticalPadding: verticalPadding)
+        setup(horizontalPadding: style.horizontal, verticalPadding: style.vertical)
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: Self, _) in
+            view.label.font = view.style.font(traits: view.traitCollection)
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -339,9 +367,9 @@ final class UIKitDurationBadge: UIView {
     }
 
     private func setup(horizontalPadding: CGFloat, verticalPadding: CGFloat) {
-        backgroundColor = UIColor.black.withAlphaComponent(0.68)
+        backgroundColor = MediaBadgeStyle.fill
         layer.cornerCurve = .continuous
-        if !isCapsule {
+        if style != .hero {
             layer.cornerRadius = AppRadius.badge
         }
         isUserInteractionEnabled = false
@@ -361,27 +389,27 @@ final class UIKitDurationBadge: UIView {
         ])
     }
 
-    func configure(duration: Int, font: UIFont) {
+    func configure(duration: Int, traits: UITraitCollection) {
         guard duration > 0 else {
             isHidden = true
             return
         }
-        configure(text: FormatUtils.duration(duration), font: font)
+        configure(text: FormatUtils.duration(duration), traits: traits)
     }
 
-    func configure(text: String?, font: UIFont) {
+    func configure(text: String?, traits: UITraitCollection) {
         guard let text, !text.isEmpty else {
             isHidden = true
             return
         }
         isHidden = false
         label.text = text
-        label.font = font
+        label.font = style.font(traits: traits)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if isCapsule {
+        if style == .hero {
             layer.cornerRadius = bounds.height / 2
         }
     }

@@ -13,25 +13,25 @@ enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var englishTitle: String {
         switch self {
-        case .appearanceLayout: "Appearance, Layout & Sharing"
-        case .playbackBehavior: "Playback & Interface"
-        case .overlaysHub: "Danmaku, Subtitles & SponsorBlock"
-        case .avHaptics: "Audio, Video Enhancement & Haptics"
-        case .communityPrivacy: "Content Filter, Community & Privacy"
-        case .networkStorage: "Network, Decoding & Storage"
-        case .diagnosticsAbout: "Diagnostics, Experiments & About"
+        case .appearanceLayout: "Appearance & Layout"
+        case .playbackBehavior: "Playback"
+        case .overlaysHub: "Danmaku & Subtitles"
+        case .avHaptics: "Media & Haptics"
+        case .communityPrivacy: "Filters & Privacy"
+        case .networkStorage: "Network & Storage"
+        case .diagnosticsAbout: "Advanced & About"
         }
     }
 
     var chineseTitle: String {
         switch self {
-        case .appearanceLayout: "外观、布局与分享"
-        case .playbackBehavior: "播放与界面"
-        case .overlaysHub: "弹幕、字幕与空降助手"
-        case .avHaptics: "音效、画质增强与震感"
-        case .communityPrivacy: "内容过滤、社区与隐私"
-        case .networkStorage: "网络、解码与存储"
-        case .diagnosticsAbout: "诊断、实验功能与关于"
+        case .appearanceLayout: "外观与布局"
+        case .playbackBehavior: "播放"
+        case .overlaysHub: "弹幕与字幕"
+        case .avHaptics: "音画与触感"
+        case .communityPrivacy: "过滤与隐私"
+        case .networkStorage: "网络与存储"
+        case .diagnosticsAbout: "高级与关于"
         }
     }
 
@@ -249,6 +249,16 @@ private extension SettingsSearchCatalog {
             sectionChineseTitle: "首页与封面布局",
             symbol: "square.grid.2x2",
             keywords: ["home", "layout", "grid", "list", "feed", "column", "首页", "排布", "布局", "网格", "列表", "双列", "单列"]
+        ),
+        SettingsSearchEntry(
+            id: "appearance.gridColumns",
+            category: .appearanceLayout,
+            titleKey: "Grid Columns",
+            chineseTitle: "网格列数",
+            sectionTitleKey: "Feed & Layout",
+            sectionChineseTitle: "首页与封面布局",
+            symbol: "rectangle.split.3x1",
+            keywords: ["columns", "pinch", "live", "grid", "网格", "列数", "捏合", "直播", "布局"]
         ),
         SettingsSearchEntry(
             id: "appearance.homeHero",

@@ -61,6 +61,34 @@ struct Track1LifecycleAndQueueTests {
         return try JSONDecoder().decode(VideoInfo.self, from: Data(json.utf8))
     }
 
+    @Test func delayedInteractionOnlyUpdatesTheOriginalLoad() throws {
+        let model = VideoDetailViewModel()
+        let first = try Self.makeVideoInfo(aid: 1, pages: [])
+        model.videoInfo = first
+        let current = model.actionStillCurrent(aid: first.aid)
+        #expect(current())
+        model.videoInfo = try Self.makeVideoInfo(aid: 2, pages: [])
+        #expect(!current())
+        model.isLoading = true
+        model.revokeLoadForRouteDeparture()
+        model.videoInfo = first
+        #expect(!current())
+        let replacement = model.actionStillCurrent(aid: first.aid)
+        #expect(replacement())
+    }
+
+    @Test func outOfRangeVideoStatisticsStayRepresentable() throws {
+        var stats = try Self.makeVideoInfo(pages: []).stat
+        stats.like = .max
+        stats.adjust(\.like, by: 1)
+        #expect(stats.like == .max)
+        stats.favorite = .min
+        stats.adjust(\.favorite, by: -1)
+        #expect(stats.favorite == 0)
+        stats.adjust(\.coin, by: 2)
+        #expect(stats.coin == 4)
+    }
+
     private static func makeBangumiSeason(
         seasonId: Int = 9900,
         type: Int = 1,

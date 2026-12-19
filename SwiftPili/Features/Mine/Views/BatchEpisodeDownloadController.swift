@@ -253,8 +253,8 @@ final class BatchEpisodeDownloadController: UIViewController, UITableViewDataSou
 
     private func divider() -> UIView {
         let line = UIView()
-        line.backgroundColor = .separator
-        line.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)).isActive = true
+        line.backgroundColor = AppDivider.subtle.color
+        AppDivider.constraint(for: line).isActive = true
         return line
     }
 
@@ -348,7 +348,8 @@ final class BatchEpisodeDownloadController: UIViewController, UITableViewDataSou
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "episode", for: indexPath) as! BatchEpisodeCell
+        let dequeued = tableView.dequeueReusableCell(withIdentifier: "episode", for: indexPath)
+        guard let cell = dequeued as? BatchEpisodeCell else { return dequeued }
         configure(cell, at: indexPath)
         return cell
     }

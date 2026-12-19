@@ -52,8 +52,8 @@ final class SMSLoginView: CaptchaLoginController<SMSLoginViewModel> {
         prefix.setContentCompressionResistancePriority(.required, for: .horizontal)
         prefix.widthAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
         let divider = UIView()
-        divider.backgroundColor = .separator
-        divider.widthAnchor.constraint(equalToConstant: AppStroke.hairlineWidth).isActive = true
+        divider.backgroundColor = AppDivider.standard.color
+        AppDivider.constraint(for: divider, vertical: true).isActive = true
         let row = UIStackView(arrangedSubviews: [prefix, divider, phone])
         divider.heightAnchor.constraint(equalTo: prefix.heightAnchor).isActive = true
         row.spacing = 12

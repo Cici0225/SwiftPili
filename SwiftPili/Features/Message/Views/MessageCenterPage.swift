@@ -62,8 +62,15 @@ final class MessageCenterPage {
         if let division {
             return DetailSplitPolicy.panes(in: safe, division: division, rtl: false) != nil
         }
+        if controller.traitCollection.userInterfaceIdiom == .pad {
+            return supportsPadSplit && PadColumnLayout.allowsColumns(
+                in: safe.size, traits: controller.traitCollection,
+                minimumWidth: DetailSplitPolicy.companionMinimumWidth + DetailSplitPolicy.primaryMinimumWidth
+            )
+        }
         return DetailSplitPolicy.usesSplit(
-            isRegularWidth: controller.traitCollection.horizontalSizeClass == .regular,
+            isRegularWidth: controller.traitCollection.horizontalSizeClass == .regular
+                && controller.traitCollection.verticalSizeClass != .compact,
             supportsPadSplit: supportsPadSplit,
             containerSize: safe.size
         )
@@ -250,7 +257,7 @@ struct MessageSidebarSnapshot {
                 face: session.accountInfo?.face ?? resolved?.face ?? session.groupCover,
                 timeText: timestamp.map { FormatUtils.timeAgo(from: $0 > 4_000_000_000 ? $0 / 1_000_000 : $0) },
                 previewText: session.lastMsg?.displayContent ?? "",
-                unreadCount: MessageUnreadCenter.shared.unreadCount(for: session),
+                unreadCount: model.unreadCenter.unreadCount(for: session),
                 isSelected: selection?.talkerId == session.talkerId,
                 isClickable: (session.sessionType ?? 1) == 1
             )
@@ -258,7 +265,7 @@ struct MessageSidebarSnapshot {
         if let error = model.sessionLoadError {
             state = .error(error)
         } else if sessions.isEmpty {
-            state = model.sessionsLoaded && !model.isLoadingSessions ? .empty : .loading
+            state = model.sessionsLoaded ? .empty : .loading
         } else {
             state = .loaded
         }
@@ -277,7 +284,7 @@ enum MessageTab: String, CaseIterable {
         switch self {
         case .reply: "arrowshape.turn.up.left.fill"
         case .at: "at"
-        case .like: "heart.fill"
+        case .like: ContentActionKind.like.symbol(active: true)
         case .system: "bell.fill"
         }
     }
@@ -295,7 +302,7 @@ enum MessageTab: String, CaseIterable {
         switch self {
         case .reply: (String(localized: "No Replies"), "arrowshape.turn.up.left")
         case .at: (String(localized: "No Mentions"), "at")
-        case .like: (String(localized: "No Likes"), "heart")
+        case .like: (String(localized: "No Likes"), ContentActionKind.like.symbol())
         case .system: (String(localized: "No Notifications"), "bell.slash")
         }
     }

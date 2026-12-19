@@ -13,6 +13,7 @@ struct UIKitUserSpaceMetadataModel: Equatable {
     let mid: Int
     let summary: String
     let horizontalInset: CGFloat
+    var membership: String? = nil
 }
 
 @MainActor
@@ -260,7 +261,13 @@ final class UIKitUserSpaceMetadataCell: UICollectionViewCell, UIContextMenuInter
         leadingConstraint.constant = model.horizontalInset
         trailingConstraint.constant = -model.horizontalInset
         label.font = UIKitFeedFont.font(for: .cardMeta, monospacedDigit: true, traitCollection: traitCollection)
-        label.text = model.summary
+        let text = NSMutableAttributedString(string: model.summary)
+        if let membership = model.membership {
+            text.append(NSAttributedString(string: "  "))
+            text.append(ProfileBadge.membership(membership, traits: traitCollection))
+        }
+        label.attributedText = text
+        label.accessibilityLabel = [model.summary, model.membership].compactMap { $0 }.joined(separator: ", ")
     }
 
     func contextMenuInteraction(

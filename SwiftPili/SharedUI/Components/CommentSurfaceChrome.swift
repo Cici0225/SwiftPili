@@ -42,8 +42,7 @@ final class NativeCommentSheetHeader: UIView {
         sortControl.setContentHuggingPriority(.required, for: .horizontal)
         sortControl.setContentCompressionResistancePriority(.init(999), for: .horizontal)
         let separator = UIView()
-        separator.backgroundColor = .separator
-        separator.alpha = 0.35
+        separator.backgroundColor = AppDivider.standard.color
         let stack = UIStackView(arrangedSubviews: [row, separator])
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -51,7 +50,7 @@ final class NativeCommentSheetHeader: UIView {
         NSLayoutConstraint.activate([
             handle.widthAnchor.constraint(equalToConstant: 36), handle.heightAnchor.constraint(equalToConstant: 5),
             handle.topAnchor.constraint(equalTo: topAnchor, constant: 11), handle.centerXAnchor.constraint(equalTo: centerXAnchor),
-            separator.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth),
+            AppDivider.constraint(for: separator),
             stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
@@ -82,7 +81,7 @@ final class NativeCommentSheetHeader: UIView {
         CommentSectionHeading.update(heading, total: total)
         sortControl.isHidden = sort == nil || onSelect == nil
         sortControl.update(sort ?? .top, cinematic: cinematic, onSelect: sort == nil ? { _ in } : onSelect ?? { _ in })
-        close.update(symbol: "xmark", label: String(localized: "Close comments"),
+        close.update(symbol: NavigationButtonStyle.close, label: String(localized: "Close comments"),
                      reduceTransparency: reduceTransparency, action: onClose)
         anchors.closeControl = close
         if style == .drawer {
@@ -92,9 +91,9 @@ final class NativeCommentSheetHeader: UIView {
     }
 }
 
-final class NativeCommentHeaderButton: UIButton {
-    private static let hitSize: CGFloat = 44
-    private static let discSize: CGFloat = 40
+final class NativeCommentHeaderButton: ContentActionButton {
+    private static let hitSize = NavigationButtonStyle.hitSize
+    private static let discSize = NavigationButtonStyle.discSize
     private let disc = UIVisualEffectView()
     let glyphView = UIImageView()
     private var handler: (() -> Void)?
@@ -121,10 +120,6 @@ final class NativeCommentHeaderButton: UIButton {
 
     override var intrinsicContentSize: CGSize { CGSize(width: Self.hitSize, height: Self.hitSize) }
 
-    override var isHighlighted: Bool {
-        didSet { glyphView.alpha = isHighlighted ? 0.55 : 1 }
-    }
-
     override func layoutSubviews() {
         super.layoutSubviews()
         let radius = Self.discSize / 2
@@ -135,7 +130,7 @@ final class NativeCommentHeaderButton: UIButton {
     func update(symbol: String, label: String, reduceTransparency: Bool, action: @escaping () -> Void) {
         handler = action
         accessibilityLabel = label
-        let pointSize: CGFloat = symbol == "xmark" ? 13 : 16
+        let pointSize: CGFloat = symbol == NavigationButtonStyle.close ? 13 : 17
         glyphView.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold))
         if #available(iOS 26.0, *), !reduceTransparency {
             guard usesGlass != true else { return }
@@ -194,8 +189,8 @@ final class NativeCommentThreadHeader: UIView {
         row.spacing = 8
         row.isLayoutMarginsRelativeArrangement = true
         let separator = UIView()
-        separator.backgroundColor = .separator
-        separator.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        separator.backgroundColor = AppDivider.standard.color
+        AppDivider.constraint(for: separator).isActive = true
         let stack = UIStackView(arrangedSubviews: [handleArea, row, separator])
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -216,8 +211,8 @@ final class NativeCommentThreadHeader: UIView {
         handleArea.isHidden = isWide
         close.isHidden = isWide
         row.directionalLayoutMargins = .init(top: isWide ? 10 : 0, leading: isWide ? 18 : 16, bottom: isWide ? 8 : 6, trailing: isWide ? 18 : 16)
-        back.update(symbol: "chevron.left", label: String(localized: "Back"), reduceTransparency: reduceTransparency, action: onBack)
-        close.update(symbol: "xmark", label: String(localized: "Close comments"), reduceTransparency: reduceTransparency, action: onClose)
+        back.update(symbol: NavigationButtonStyle.back, label: String(localized: "Back"), reduceTransparency: reduceTransparency, action: onBack)
+        close.update(symbol: NavigationButtonStyle.close, label: String(localized: "Close comments"), reduceTransparency: reduceTransparency, action: onClose)
         anchors.header = self
         anchors.backControl = back
         anchors.closeControl = isWide ? nil : close
@@ -282,9 +277,8 @@ extension CommentThreadHeader {
         row.spacing = 6
         row.alignment = .firstBaseline
         let divider = UIView()
-        divider.backgroundColor = .separator
-        divider.alpha = 0.24
-        divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        divider.backgroundColor = AppDivider.standard.color
+        AppDivider.constraint(for: divider).isActive = true
         let stack = UIStackView(arrangedSubviews: [divider, row])
         stack.axis = .vertical
         stack.spacing = 12

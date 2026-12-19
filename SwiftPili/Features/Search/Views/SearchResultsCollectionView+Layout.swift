@@ -10,7 +10,7 @@ extension SearchResultsCollectionViewController {
         let skRow: UICollectionView.CellRegistration<UIKitRowSkeletonCell, Int>
         let skLive: UICollectionView.CellRegistration<UIKitGridSkeletonCell, Int>
         let skUser: UICollectionView.CellRegistration<UIKitUserRowSkeletonCell, Int>
-        let spinner: UICollectionView.CellRegistration<SearchPaginationSpinnerCell, Void>
+        let spinner: UICollectionView.CellRegistration<SearchPaginationSpinnerCell, SearchCellKey>
     }
 
     func configureDataSource() {
@@ -48,8 +48,12 @@ extension SearchResultsCollectionViewController {
         let skUser = UICollectionView.CellRegistration<UIKitUserRowSkeletonCell, Int> { cell, _, index in
             cell.configure(avatarSize: 48, horizontalPadding: 0, accessibilityLabel: index == 0 ? loadingLabel : nil)
         }
-        let spinner = UICollectionView.CellRegistration<SearchPaginationSpinnerCell, Void> { cell, _, _ in
-            cell.configure()
+        let spinner = UICollectionView.CellRegistration<SearchPaginationSpinnerCell, SearchCellKey> { [weak self] cell, _, key in
+            guard case .retryFooter(let id) = key, let failure = self?.failure, failure.id == id else {
+                cell.configure()
+                return
+            }
+            cell.configure { [weak self] in self?.actions?.onRetry(failure) }
         }
         return CellRegistrations(
             video: video, bangumi: bangumi, user: user, live: live, article: article,
@@ -151,8 +155,8 @@ extension SearchResultsCollectionViewController {
             return collectionView.dequeueConfiguredReusableCell(using: regs.skLive, for: indexPath, item: index)
         case .skeletonUser(let index):
             return collectionView.dequeueConfiguredReusableCell(using: regs.skUser, for: indexPath, item: index)
-        case .loadingFooter:
-            return collectionView.dequeueConfiguredReusableCell(using: regs.spinner, for: indexPath, item: ())
+        case .loadingFooter, .retryFooter:
+            return collectionView.dequeueConfiguredReusableCell(using: regs.spinner, for: indexPath, item: cellKey)
         }
     }
 
@@ -235,7 +239,7 @@ extension SearchResultsCollectionViewController {
         isFirst: Bool,
         isLast: Bool
     ) -> NSCollectionLayoutSection {
-        let hInset = UIKitFeedLayoutMetrics.horizontalInset
+        let hInset = layoutHorizontalInset
         let top = isFirst ? AppSpacing.m : AppSpacing.s
         let bottom = isLast ? AppSpacing.l : AppSpacing.s
 
@@ -288,7 +292,7 @@ extension SearchResultsCollectionViewController {
         top: CGFloat,
         bottom: CGFloat
     ) -> NSCollectionLayoutSection {
-        let hInset = UIKitFeedLayoutMetrics.horizontalInset
+        let hInset = layoutHorizontalInset
         switch entityType {
         case .user:
             let readableWidth = ReadableWidth.capped(contentWidth, to: ReadableWidth.feed)
@@ -417,6 +421,9 @@ extension SearchResultsCollectionViewController {
         if isSearching {
             snapshot.appendSections([.loadingFooter])
             snapshot.appendItems([.loadingFooter], toSection: .loadingFooter)
+        } else if let failure {
+            snapshot.appendSections([.loadingFooter])
+            snapshot.appendItems([.retryFooter(failure.id)], toSection: .loadingFooter)
         }
 
         if reconfigureAll {
@@ -451,7 +458,7 @@ extension SearchResultsCollectionViewController {
         guard let cellKey = dataSource?.itemIdentifier(for: indexPath) else { return nil }
         switch cellKey {
         case .bucketItem(_, _, let id), .resultItem(_, _, let id): return itemByID[id]
-        case .skeletonRow, .skeletonLive, .skeletonUser, .loadingFooter: return nil
+        case .skeletonRow, .skeletonLive, .skeletonUser, .loadingFooter, .retryFooter: return nil
         }
     }
 

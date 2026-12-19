@@ -1,7 +1,7 @@
 import Kingfisher
 import UIKit
 
-private extension ArticlePicture {
+extension ArticlePicture {
     func readerAspect(fallback: CGFloat) -> CGFloat {
         max(1 / 6, aspectRatio.map { CGFloat($0) } ?? fallback)
     }

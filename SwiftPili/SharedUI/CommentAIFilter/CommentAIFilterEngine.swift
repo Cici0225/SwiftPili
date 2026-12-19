@@ -57,16 +57,18 @@ final class CommentAIFilterEngine {
         lastAppliedRules = settings.commentAIFilter.rules
         settings.addObserver(owner: self) { engine, changes in
             guard changes.contains(.aiCommentFilter) else { return }
-            if !engine.isEnabled {
-                engine.cancelAllRefinements()
-                return
-            }
-            if !engine.config.foundationModelsRefinerEnabled {
-                engine.cancelAllRefinements()
-            }
-            if engine.config.rules != engine.lastAppliedRules {
+            if !engine.isEnabled || engine.config.rules != engine.lastAppliedRules {
                 engine.lastAppliedRules = engine.config.rules
                 engine.invalidateScoreCaches()
+            } else if !engine.config.foundationModelsRefinerEnabled {
+                // The avatar pass is independent of the optional language model.
+                engine.cancelModelRefinements()
+                if !engine.refinedCache.isEmpty {
+                    engine.refinedCache.removeAll()
+                    engine.refinedOrder.removeAll()
+                    engine.scoreCacheRevision &+= 1
+                    engine.refinementVersion &+= 1
+                }
             }
         }
     }
@@ -95,7 +97,12 @@ final class CommentAIFilterEngine {
         } else {
             _ = refinementVersion
         }
-        if let refined = refinedCache[comment.rpid] {
+        // Author exemptions depend on the current account and detail page.
+        // Never reuse a previous account's exemption as the cached score.
+        if comment.mid == upMid || (AuthManager.shared.isLoggedIn && AuthManager.shared.dedeUserID == String(comment.mid)) {
+            return CommentAIAssessment(score: 0, reasons: [], stage: .heuristic)
+        }
+        if config.foundationModelsRefinerEnabled, let refined = refinedCache[comment.rpid] {
             return refined
         }
         if let cached = heuristicCache[comment.rpid] {
@@ -109,7 +116,7 @@ final class CommentAIFilterEngine {
         let scored = CommentAIHeuristicScorer.score(
             comment: comment,
             upMid: upMid,
-            currentUserMid: AuthManager.shared.dedeUserID,
+            currentUserMid: nil,
             rules: config.rules,
             avatarBlue: avatarBlue
         )
@@ -147,11 +154,15 @@ final class CommentAIFilterEngine {
         inFlightTasks.removeValue(forKey: rpid)?.cancel()
     }
 
-    func cancelAllRefinements() {
+    private func cancelModelRefinements() {
         for task in inFlightTasks.values {
             task.cancel()
         }
         inFlightTasks.removeAll()
+    }
+
+    func cancelAllRefinements() {
+        cancelModelRefinements()
         for task in inFlightAvatarTasks.values {
             task.cancel()
         }
@@ -182,15 +193,20 @@ final class CommentAIFilterEngine {
 
         let task = Task { @MainActor [weak self] in
             let analysis = await CommentAIAvatarAnalyzer.analyze(urlString: avatarURL)
-            guard let self else { return }
+            // Cancellation already removed this task. A replacement can now
+            // own the same key and its list of waiting comments.
+            guard let self, !Task.isCancelled else { return }
             self.inFlightAvatarTasks.removeValue(forKey: key)
             let pending = self.pendingAvatarComments.removeValue(forKey: key) ?? [:]
-            guard !Task.isCancelled, self.isEnabled, self.config.rules.avatarBlueEnabled,
+            guard self.isEnabled, self.config.rules.avatarBlueEnabled,
                   let analysis else { return }
             self.storeAvatar(analysis, for: key)
             if analysis.tier != .none {
                 let affectedRpids = self.rpidsByAvatarKey[key, default: []].union(pending.keys)
+                self.heuristicOrder.removeAll { affectedRpids.contains($0) }
+                self.refinedOrder.removeAll { affectedRpids.contains($0) }
                 for affectedRpid in affectedRpids {
+                    self.cancelRefinement(for: affectedRpid)
                     self.heuristicCache.removeValue(forKey: affectedRpid)
                     self.refinedCache.removeValue(forKey: affectedRpid)
                     self.publishRefinement(for: affectedRpid)
@@ -227,10 +243,9 @@ final class CommentAIFilterEngine {
 
         let task = Task { @MainActor [weak self] in
             let refined = await CommentAIFoundationRefiner.refine(input)
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.inFlightTasks.removeValue(forKey: rpid)
-            guard !Task.isCancelled,
-                  self.isEnabled,
+            guard self.isEnabled,
                   self.config.foundationModelsRefinerEnabled,
                   !self.isAllowedAuthor(mid: authorMid),
                   let refined else { return }

@@ -2,7 +2,7 @@ import UIKit
 
 @MainActor
 struct PortraitDetailsPageState {
-    typealias Bar = UIKitVideoDockedEpisodeBarCell.Model
+    typealias Bar = VideoEpisodeCardCell.Model
     typealias Source = VideoDetailViewModel.TagSource
 
     enum Row: Equatable {
@@ -121,7 +121,7 @@ struct PortraitDetailsPageState {
         guard pages.count > 1 else { return nil }
         let page = pages.first { $0.cid == cid } ?? pages[0]
         let title = page.part.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Bar(actionTitle: String(localized: "Episodes"), sectionTitle: String(localized: "Parts"),
+        return Bar(iconName: "list.number", sectionTitle: String(localized: "Parts"),
                    progressBadge: "P\(page.page)/\(pages.count)",
                    durationText: page.duration > 0 ? FormatUtils.duration(page.duration) : nil,
                    currentItemTitle: title.isEmpty ? "P\(page.page)" : title, horizontalInset: 16)
@@ -134,7 +134,7 @@ struct PortraitDetailsPageState {
             ?? episodes.firstIndex { $0.aid == aid } ?? 0
         let episode = episodes[index]
         let title = season.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Bar(actionTitle: String(localized: "Collection"), sectionTitle: title.isEmpty ? String(localized: "Collection") : title,
+        return Bar(iconName: "rectangle.stack.fill", sectionTitle: title.isEmpty ? String(localized: "Collection") : title,
                    progressBadge: "\(index + 1)/\(episodes.count)",
                    durationText: episode.durationSeconds.flatMap { $0 > 0 ? FormatUtils.duration($0) : nil },
                    currentItemTitle: episode.displayTitle, horizontalInset: 16)

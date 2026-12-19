@@ -126,6 +126,7 @@ struct SearchResultsActions {
     let onSelectBangumi: (Int) -> Void
     let onSelectArticle: (Int) -> Void
     let onSwitchToType: (SearchType) -> Void
+    var onRetry: (SearchViewModel.LoadFailure) -> Void = { _ in }
 }
 
 @MainActor
@@ -138,6 +139,7 @@ struct SearchResultsConfiguration {
     let isSearching: Bool
     let coverPresentation: CoverPresentation
     let actions: SearchResultsActions
+    var failure: SearchViewModel.LoadFailure? = nil
 }
 
 enum SearchSectionKey: Hashable, Sendable {
@@ -154,6 +156,7 @@ enum SearchCellKey: Hashable, Sendable {
     case skeletonLive(Int)
     case skeletonUser(Int)
     case loadingFooter
+    case retryFooter(UUID)
 }
 
 @MainActor
@@ -177,6 +180,7 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
     var cachedUserSectionHasRepresentativeVideos = false
     private var lastSnapshotRevision: UInt64?
     var isSearching = false
+    var failure: SearchViewModel.LoadFailure?
     var coverPresentation = CoverPresentationStore.shared.presentation
     var actions: SearchResultsActions?
     var geometryTask: Task<Void, Never>?
@@ -184,9 +188,11 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
     private(set) var resultMargins = HomeFeedMargins(width: 0, division: nil)
     private var resultWidth: CGFloat { resultMargins.homeWidth(currentContentWidth) }
 
+    override var layoutHorizontalInset: CGFloat { adaptiveFeedInset }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let next = HomeFeedMargins(in: collectionView, width: currentContentWidth, inset: UIKitFeedLayoutMetrics.horizontalInset)
+        let next = HomeFeedMargins(in: collectionView, width: currentContentWidth, inset: layoutHorizontalInset)
         guard next != resultMargins else { return }
         resultMargins = next
         prefetchCoordinator.cancelAll()
@@ -226,7 +232,7 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
             let sections = currentSections
             guard sectionIndex < sections.count else { return nil }
             let effectiveWidth = environment.container.effectiveContentSize.width
-            let contentWidth = max(1, effectiveWidth - UIKitFeedLayoutMetrics.horizontalInset * 2)
+            let contentWidth = max(1, effectiveWidth - layoutHorizontalInset * 2)
             return layoutSection(
                 for: sections[sectionIndex],
                 contentWidth: resultMargins.homeWidth(contentWidth),
@@ -286,16 +292,18 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
             dataChanged = bucketsChanged || config.items != items
         }
         guard generationChanged || typeChanged || presentationChanged || dataChanged
-            || config.isSearching != isSearching else { return }
+            || config.isSearching != isSearching || config.failure != failure else { return }
 
         let previousCount = items.count
         let previousLastID = items.last?.id
         let previousByID = isPrefixPreservingAppend ? [:] : itemByID
         let previousHasRepVideos = cachedUserSectionHasRepresentativeVideos
+        let keepsUserSectionLayout = !generationChanged && !typeChanged && !userSectionItems.isEmpty
         applyIncomingConfig(
             config,
             dataChanged: dataChanged,
             isPrefixPreservingAppend: isPrefixPreservingAppend,
+            keepsUserSectionLayout: keepsUserSectionLayout,
             previousCount: previousCount
         )
         let repVideosPresenceChanged = cachedUserSectionHasRepresentativeVideos != previousHasRepVideos
@@ -385,7 +393,7 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
     }
 
     override func willDisplayItem(at indexPath: IndexPath) {
-        guard !isSearching, let actions, actions.isCurrentResult(generation),
+        guard !isSearching, failure == nil, let actions, actions.isCurrentResult(generation),
               let cellKey = dataSource?.itemIdentifier(for: indexPath),
               case .resultItem(_, _, let id) = cellKey,
               let index = itemIndexByID[id] else { return }
@@ -473,12 +481,14 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
         _ config: SearchResultsConfiguration,
         dataChanged: Bool,
         isPrefixPreservingAppend: Bool,
+        keepsUserSectionLayout: Bool,
         previousCount: Int
     ) {
         searchType = config.searchType
         generation = config.generation
         lastSnapshotRevision = config.snapshotRevision
         isSearching = config.isSearching
+        failure = config.failure
         coverPresentation = config.coverPresentation
 
         guard dataChanged else { return }
@@ -489,11 +499,6 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
                 let item = items[offset]
                 itemByID[item.id] = item
                 itemIndexByID[item.id] = offset
-                if searchType == .user, !cachedUserSectionHasRepresentativeVideos,
-                   case .user(let payload) = item.kind,
-                   !payload.representativeVideos.isEmpty {
-                    cachedUserSectionHasRepresentativeVideos = true
-                }
             }
             return
         }
@@ -511,8 +516,14 @@ final class SearchResultsCollectionViewController: UIKitBaseCollectionViewContro
         itemByID = combined
         itemIndexByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
 
-        let userItems = searchType == .all ? (bucketByType[.user]?.items ?? []) : items
-        cachedUserSectionHasRepresentativeVideos = Self.containsRepresentativeVideos(in: userItems)
+        // The user section keeps the spacing chosen for its first page of a query. Switching it when a
+        // later page brings the first card with videos would re-lay out every row mid-scroll.
+        guard !keepsUserSectionLayout else { return }
+        cachedUserSectionHasRepresentativeVideos = Self.containsRepresentativeVideos(in: userSectionItems)
+    }
+
+    private var userSectionItems: [SearchResultItemData] {
+        searchType == .all ? (bucketByType[.user]?.items ?? []) : items
     }
 
     private func changedCellKeys(
@@ -595,15 +606,24 @@ final class SearchBucketDisclosureFooterView: UICollectionReusableView {
 @MainActor
 final class SearchPaginationSpinnerCell: UICollectionViewCell {
     private let indicator = UIActivityIndicatorView(style: .medium)
+    private let retry = UIButton(type: .system)
+    private var onRetry: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         contentView.backgroundColor = .clear
-        isUserInteractionEnabled = false
+        retry.setTitle(String(localized: "Retry"), for: .normal)
+        retry.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
+        retry.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(retry)
         indicator.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(indicator)
         NSLayoutConstraint.activate([
+            retry.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            retry.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            retry.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
+            retry.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             indicator.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
             indicator.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
             indicator.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -12),
@@ -611,6 +631,11 @@ final class SearchPaginationSpinnerCell: UICollectionViewCell {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    func configure() { if !indicator.isAnimating { indicator.startAnimating() } }
-    override func prepareForReuse() { super.prepareForReuse(); indicator.stopAnimating() }
+    func configure(onRetry: (() -> Void)? = nil) {
+        self.onRetry = onRetry
+        retry.isHidden = onRetry == nil
+        if onRetry == nil { indicator.startAnimating() } else { indicator.stopAnimating() }
+    }
+    @objc private func retryTapped() { onRetry?() }
+    override func prepareForReuse() { super.prepareForReuse(); indicator.stopAnimating(); onRetry = nil }
 }

@@ -61,6 +61,35 @@ struct SearchPageTests {
         #expect(Idle.trendingColumns(width: 300, divided: false, accessibility: false) == 1)
     }
 
+    @Test func narrowSearchControlsLeaveLargeTextAvailableToResults() throws {
+        let page = SearchPageController(model: SearchViewModel(), coordinator: AppCoordinator())
+        defer { page.tearDown() }
+        page.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        let bar = try #require(page.view.subviews.compactMap { $0 as? UISearchBar }.first)
+        page.view.frame = CGRect(x: 0, y: 0, width: 375, height: 667)
+        page.view.layoutIfNeeded()
+        #expect(bar.maximumContentSizeCategory == .accessibilityLarge)
+        #expect(page.view.maximumContentSizeCategory == nil)
+        page.view.frame = CGRect(x: 0, y: 0, width: 834, height: 1210)
+        page.view.layoutIfNeeded()
+        #expect(bar.maximumContentSizeCategory == nil)
+    }
+
+    @Test func dismissingSuggestionsImmediatelyRemovesStaleText() throws {
+        let controller = SearchSuggestionsTableViewController()
+        let rows = try JSONDecoder().decode([SearchSuggestion].self, from: Data(#"[{"value":"Swift"}]"#.utf8))
+        func render(_ rows: [SearchSuggestion]) {
+            controller.update(suggestions: rows, isVisible: !rows.isEmpty, bottomSafeAreaInset: 0,
+                              onSelectSuggestion: { _ in }, onFillSuggestion: { _ in })
+        }
+        render(rows)
+        let table = try #require(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        #expect(table.numberOfRows(inSection: 0) == 1)
+        render([])
+        #expect(table.numberOfRows(inSection: 0) == 0)
+        #expect(!table.scrollsToTop)
+    }
+
     @Test func changingNavigationPlacementKeepsOneFieldAndDraft() throws {
         let page = SearchPageController(model: SearchViewModel(), coordinator: AppCoordinator())
         defer { page.tearDown() }
@@ -206,6 +235,55 @@ struct SearchPageTests {
         }
     }
 
+    @Test func failedSearchRetainsQueryAndRetriesOnlyTheFailedPage() async throws {
+        let model = SearchViewModel(initialType: .user)
+        model.keyword = "Ada"
+        let initial = try #require(model.prepareSearch(modelContext: nil))
+        await model.perform(initial) { _, _ in throw URLError(.notConnectedToInternet) }
+        let failure = try #require(model.loadFailure)
+        #expect(!model.isSearching && !model.hasResults && failure.firstPage)
+        model.keyword = "unsent"
+        let retry = try #require(model.prepareRetry(failure))
+        #expect(model.prepareRetry(failure) == nil)
+        await model.perform(retry) { query, page in
+            #expect(query.term == "Ada" && query.type == .user && page == 1)
+            return .typed(try JSONDecoder().decode(SearchResult.self, from: Data(
+                #"{"result":[{"mid":3,"uname":"Ada"}]}"#.utf8
+            )))
+        }
+        #expect(model.loadFailure == nil && model.results.count == 1)
+        let next = try #require(model.prepareLoadMore(generation: model.resultGeneration))
+        await model.perform(next) { _, _ in throw URLError(.timedOut) }
+        let tailFailure = try #require(model.loadFailure)
+        #expect(!tailFailure.firstPage && model.results.count == 1)
+        #expect(model.prepareLoadMore(generation: model.resultGeneration) == nil)
+        let tailRetry = try #require(model.prepareRetry(tailFailure))
+        await model.perform(tailRetry) { query, page in
+            #expect(query.term == "Ada" && query.type == .user && page == 2)
+            return .typed(try JSONDecoder().decode(SearchResult.self, from: Data(
+                #"{"result":[{"mid":3,"uname":"Ada"},{"mid":5,"uname":"Ada 2"}]}"#.utf8
+            )))
+        }
+        #expect(model.results.compactMap(\.item.mid) == [3, 5])
+        #expect(model.loadFailure == nil && !model.isSearching)
+        #expect(model.prepareRetry(tailFailure) == nil)
+    }
+
+    @Test func lateFailuresAndCancelledSearchesDoNotOfferRetry() async throws {
+        let model = SearchViewModel()
+        model.keyword = "old"
+        let initial = try #require(model.prepareSearch(modelContext: nil))
+        await model.perform(initial) { _, _ in
+            model.clearSearch()
+            throw URLError(.timedOut)
+        }
+        #expect(!model.hasSearched && model.loadFailure == nil)
+        model.keyword = "new"
+        let next = try #require(model.prepareSearch(modelContext: nil))
+        await model.perform(next) { _, _ in throw CancellationError() }
+        #expect(!model.isSearching && model.loadFailure == nil)
+    }
+
     @Test("Filter edits remain local until Done, and Reset preserves the video order")
     func filterSheet() throws {
         let model = SearchViewModel()
@@ -314,5 +392,51 @@ struct SearchPageTests {
         let query = FetchDescriptor<SearchHistoryItem>(sortBy: [SortDescriptor(\.searchedAt, order: .reverse)])
         let keywords = try store.mainContext.fetch(query).map(\.keyword)
         #expect(keywords == ["swift", "video"])
+    }
+
+    @Test("A later page with the first video-carrying user card keeps the rows already laid out; a new query re-decides")
+    func userSectionLayoutIsFixedPerQuery() throws {
+        func user(_ index: Int, videos: Bool = false) -> SearchResultItemData {
+            let video = SearchRepresentativeVideoData(
+                id: "v\(index)", title: "Video", sources: .absent, durationSeconds: 60, playCount: 1, routeTarget: nil
+            )
+            return .init(id: "u\(index)", kind: .user(.init(
+                mid: index, uname: "User \(index)", avatarURL: "", officialVerifyType: nil, officialVerifyDesc: nil,
+                fans: 1, videos: 1, usign: "", isLive: false, representativeVideos: videos ? [video] : []
+            )))
+        }
+        let actions = SearchResultsActions(
+            isCurrentResult: { _ in true }, onLoadMore: { _ in }, onSelectVideo: { _ in }, onSelectLiveRoom: { _ in },
+            onSelectUser: { _ in }, onSelectBangumi: { _ in }, onSelectArticle: { _ in }, onSwitchToType: { _ in }
+        )
+        func config(_ items: [SearchResultItemData], generation: UInt64) -> SearchResultsConfiguration {
+            .init(searchType: .user, generation: generation, buckets: [], items: items, snapshotRevision: nil,
+                  isSearching: false, coverPresentation: CoverPresentationStore.shared.presentation, actions: actions)
+        }
+        let results = SearchResultsCollectionViewController()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+        window.rootViewController = results
+        window.isHidden = false
+        defer { results.tearDown(); window.isHidden = true }
+        let firstPage = (0..<20).map { user($0) }
+        results.update(config(firstPage, generation: 1))
+        window.layoutIfNeeded()
+        let collection = results.collectionView
+        collection.layoutIfNeeded()
+        let paths = collection.indexPathsForVisibleItems.sorted()
+        #expect(!paths.isEmpty)
+        let frames = paths.map { collection.layoutAttributesForItem(at: $0)?.frame }
+        #expect(!results.sectionHasRepresentativeVideos(for: .user))
+
+        results.update(config(firstPage + (20..<40).map { user($0, videos: $0 == 25) }, generation: 1))
+        window.layoutIfNeeded()
+        collection.layoutIfNeeded()
+        #expect(!results.sectionHasRepresentativeVideos(for: .user))
+        #expect(paths.map { collection.layoutAttributesForItem(at: $0)?.frame } == frames)
+
+        results.update(config([user(0, videos: true), user(1)], generation: 2))
+        #expect(results.sectionHasRepresentativeVideos(for: .user))
     }
 }

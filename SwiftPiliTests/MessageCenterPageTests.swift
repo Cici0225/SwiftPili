@@ -200,7 +200,9 @@ struct MessageCenterPageTests {
         resize(host, width: 1150, height: 720)
         #expect(host.children.last === chat)
         resize(host, width: 820, height: 1024)
-        #expect(chat.parent === host && sidebar.view.isHidden)
+        #expect(chat.parent === host && sidebar.view.isHidden == (host.traitCollection.userInterfaceIdiom != .pad))
+        resize(host, width: 720, height: 1024)
+        #expect(host.children.last === chat && sidebar.view.isHidden)
         #expect(!sidebar.tableView.scrollsToTop)
         host.traitOverrides.horizontalSizeClass = .compact
         resize(host, width: 1024, height: 720)
@@ -215,9 +217,10 @@ struct MessageCenterPageTests {
     @Test func fixedSizeFoldKeepsNotificationDetailAndCompactBack() async throws {
         let state = MessageCenterPage(selection: .category(.reply))
         let coordinator = AppCoordinator(playbackHookProvider: { nil })
-        var division: CGRect?
+        @MainActor final class FoldState { var division: CGRect? }
+        let fold = FoldState()
         let host = MessageCenterController(page: state, coordinator: coordinator,
-                                           displayDivision: { _ in division }) { ChatViewModel(talkerId: $0) }
+                                           displayDivision: { _ in fold.division }) { ChatViewModel(talkerId: $0) }
         host.traitOverrides.horizontalSizeClass = .compact
         host.applyHostEnvironment(.init(isActive: false))
         let window = try await mount(host, width: 960, height: 720)
@@ -227,8 +230,8 @@ struct MessageCenterPageTests {
         let size = host.view.bounds.size
         #expect(sidebar.view.isHidden && !replies.backButton.isHidden)
         for folded in [true, false] {
-            division = folded ? CGRect(x: 470, y: 0, width: 20, height: 720) : nil
-            window.publishDivisionChange(division)
+            fold.division = folded ? CGRect(x: 470, y: 0, width: 20, height: 720) : nil
+            window.publishDivisionChange(fold.division)
             window.updateTraitsIfNeeded()
             host.view.updateTraitsIfNeeded()
             window.layoutIfNeeded()
@@ -446,10 +449,10 @@ struct MessageCenterPageTests {
         page.applyHostEnvironment(.init(isActive: false))
         var expansions = 0
         page.onExpand = { expansions += 1 }
-        let window = try await mount(page, width: 820, height: 1024)
+        let window = try await mount(page, width: 720, height: 1024)
         defer { unmount(page, from: window) }
         resize(page, width: 1024, height: 720)
-        resize(page, width: 820, height: 1024)
+        resize(page, width: 720, height: 1024)
         await Task.yield()
         #expect(expansions == 0)
         resize(page, width: 1024, height: 720)
@@ -489,10 +492,63 @@ struct MessageCenterPageTests {
         #expect(center.badgeText == "5")
     }
 
+    @Test func duplicatedSessionPayloadKeepsInboxAndUnreadCountsInSync() throws {
+        let model = MessageCenterViewModel(unreadCenter: MessageUnreadCenter())
+        model.sessions = try decode([SessionListResult.SessionItem].self, """
+        [{"talker_id":11,"system_msg_type":1,"unread_count":7},
+         {"talker_id":11,"unread_count":3},{"talker_id":11,"session_type":1,"unread_count":6},
+         {"talker_id":11,"session_type":2,"unread_count":2},{"talker_id":0,"unread_count":9}]
+        """)
+        model.unreadCenter.apply(feedUnread: nil, sessions: model.sessions)
+        #expect(model.chatSessions.compactMap(\.unreadCount) == [3, 2])
+        #expect(model.unreadCenter.totalUnread == 5)
+        let users = try decode([IMUserInfo].self, """
+        [{"mid":11,"name":"First"},{"uid":11,"name":"Duplicate"},{"name":"No user"},{}]
+        """)
+        let indexed = MessageCenterViewModel.sessionUsersByMID(users)
+        #expect(indexed.count == 1)
+        #expect(indexed[11]?.name == "First")
+    }
+
+    @Test func unreadBadgeHandlesOversizedCounts() throws {
+        let center = MessageUnreadCenter()
+        let sessions = try decode([SessionListResult.SessionItem].self, """
+        [{"talker_id":11,"unread_count":\(Int.max)},{"talker_id":12,"unread_count":4}]
+        """)
+        center.apply(feedUnread: .init(at: 1, reply: nil, like: nil, sysMsg: nil, up: nil), sessions: sessions)
+        #expect(center.dmUnread == Int.max)
+        #expect(center.badgeText == "99+")
+    }
+
+    @Test func changingAccountDiscardsPendingUnreadAndReadReceipts() async throws {
+        var account = ChatAccountSource(session: UUID(), revision: 1, mid: "1", isLoggedIn: true)
+        let center = MessageUnreadCenter(account: { account })
+        let sessions = try decode([SessionListResult.SessionItem].self,
+            #"[{"talker_id":11,"unread_count":3,"last_msg":{"msg_seqno":42}}]"#)
+        let first = MessageUnreadCount(at: 4, reply: 3, like: 2, sysMsg: 1, up: nil)
+        let second = MessageUnreadCount(at: 0, reply: 1, like: 0, sysMsg: 0, up: nil)
+        center.apply(feedUnread: first, sessions: sessions)
+        center.acknowledge(talkerID: 11, through: 42)
+        #expect(center.totalUnread == 10)
+        await center.refreshCategories {
+            account = ChatAccountSource(session: UUID(), revision: 2, mid: "2", isLoggedIn: true)
+            #expect(center.badgeText == nil)
+            #expect(center.unreadCount(for: sessions[0]) == 3)
+            await center.refreshCategories { second }
+            return first
+        }
+        #expect(center.totalUnread == 1)
+        await center.refreshCategories { nil }
+        #expect(center.totalUnread == 1)
+        let model = MessageCenterViewModel(unreadCenter: center)
+        let snapshot = MessageSidebarSnapshot(model: model, selection: nil, signedIn: true)
+        #expect(snapshot.categories.map(\.unreadCount) == [1, 0, 0, 0])
+    }
+
     @Test("Session filtering, identity fallbacks, unread badges and sign-out")
     func sidebarSnapshot() throws {
-        let model = MessageCenterViewModel()
-        model.unread = MessageUnreadCount(at: 2, reply: 1, like: 3, sysMsg: 4, up: 5)
+        let model = MessageCenterViewModel(unreadCenter: MessageUnreadCenter())
+        model.unreadCenter.apply(feedUnread: .init(at: 2, reply: 1, like: 3, sysMsg: 4, up: 5), sessions: nil)
         model.sessions = try decode([SessionListResult.SessionItem].self, """
         [{"talker_id":11,"account_info":{"name":"Ada"},"unread_count":7,"session_ts":1700000000000000},
          {"talker_id":12,"session_type":2,"group_name":"Group","group_cover":"cover"},

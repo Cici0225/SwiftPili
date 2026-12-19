@@ -17,7 +17,7 @@ final class SearchBangumiCell: UICollectionViewCell {
 
     private let cardView = UIView()
     private let coverBox = UIKitCoverBoxView()
-    private let badgeView = UIKitMediaBadgeView(horizontalPadding: 5, verticalPadding: 2)
+    private let badgeView = UIKitMediaBadgeView()
     private let textStack = UIStackView()
     private let titleLabel = UILabel()
     private let scoreRow = UIStackView()
@@ -89,7 +89,7 @@ final class SearchBangumiCell: UICollectionViewCell {
         let scoreGroup = UIStackView()
         scoreGroup.axis = .horizontal
         scoreGroup.alignment = .center
-        scoreGroup.spacing = 3
+        scoreGroup.spacing = MediaBadgeStyle.spacing
 
         starIcon.tintColor = .systemOrange
         starIcon.contentMode = .scaleAspectFit
@@ -181,7 +181,7 @@ final class SearchBangumiCell: UICollectionViewCell {
 
         badgeView.configurePill(
             text: model.seasonTypeName,
-            backgroundColor: UIColor(AccentStore.shared.badgeFill),
+            backgroundColor: MediaBadgeStyle.fill,
             traitCollection: traits
         )
 
@@ -216,12 +216,8 @@ final class SearchBangumiCell: UICollectionViewCell {
             return
         }
         scoreRow.isHidden = false
-        let scoreFont = UIKitFeedFont.font(
-            for: .rowMeta, weight: .semibold, monospacedDigit: true, traitCollection: traits
-        )
-        starIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: scoreFont, scale: .small)
-        scoreLabel.text = String(format: "%.1f", score)
-        scoreLabel.font = scoreFont
+        RatingBadge.configure(star: starIcon, label: scoreLabel, traits: traits)
+        scoreLabel.text = RatingBadge.text(score)
 
         if let userCount, userCount > 0 {
             userCountLabel.isHidden = false
@@ -278,13 +274,13 @@ final class SearchArticleCell: UICollectionViewCell {
     private let titleLabel = UILabel()
     private let descLabel = UILabel()
     private let metaStack = UIStackView()
-    private let categoryBadge = UIKitMediaBadgeView(horizontalPadding: 6, verticalPadding: 2)
+    private let categoryBadge = UIKitMediaBadgeView()
     private let authorLabel = UILabel()
     private let viewsGroup = UIStackView()
     private let viewIcon = UIImageView(image: UIImage(systemName: "eye"))
     private let viewCountLabel = UILabel()
     private let likesGroup = UIStackView()
-    private let likeIcon = UIImageView(image: UIImage(systemName: "hand.thumbsup"))
+    private let likeIcon = UIImageView(image: UIImage(systemName: ContentActionKind.like.symbol()))
     private let likeCountLabel = UILabel()
 
     private static let thumbWidth: CGFloat = 108
@@ -356,7 +352,7 @@ final class SearchArticleCell: UICollectionViewCell {
     private func setupTextStack() {
         textStack.axis = .vertical
         textStack.alignment = .fill
-        textStack.spacing = 5
+        textStack.spacing = AppSpacing.tight
 
         titleLabel.numberOfLines = 2
         titleLabel.lineBreakMode = .byTruncatingTail

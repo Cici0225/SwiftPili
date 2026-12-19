@@ -133,7 +133,7 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
     private var comments: DynamicsCommentPresentation?
     private(set) var interactions: MomentInteractionStore?
     private let trailing = PageTrailingButton()
-    private let menuButton = UserSpacePageMenuButton(type: .system)
+    private let menuButton = UserSpacePageMenuButton(type: .custom)
     private lazy var menuItem: UIBarButtonItem = {
         menuButton.frame.size = CGSize(width: 44, height: 44)
         return UIBarButtonItem(customView: menuButton)
@@ -199,7 +199,7 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
     }
 
     func applyHostEnvironment(_ environment: UIKitHostEnvironment) {

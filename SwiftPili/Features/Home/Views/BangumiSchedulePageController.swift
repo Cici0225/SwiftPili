@@ -32,6 +32,7 @@ final class BangumiSchedulePageController: UIViewController, UIKitCollectionCont
     private let categories = PillBarView<BangumiTimelineCategory>()
     private lazy var categoryHeight = categories.heightAnchor.constraint(equalToConstant: 34)
     private let dates = BangumiScheduleDayStrip()
+    private lazy var header = UIStackView(arrangedSubviews: [categories, dates])
     private let list = BangumiScheduleCollectionController()
     private let feedback = UIContentUnavailableView(configuration: UIContentUnavailableConfiguration.loading())
     private var category: BangumiTimelineCategory = .anime
@@ -60,8 +61,10 @@ final class BangumiSchedulePageController: UIViewController, UIKitCollectionCont
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
-        let header = UIStackView(arrangedSubviews: [categories, dates])
+        view.backgroundColor = .systemBackground
+        view.trackDivisionLayout()
+        header.directionalLayoutMargins = .zero
+        header.isLayoutMarginsRelativeArrangement = true
         header.axis = .vertical
         header.spacing = AppSpacing.s
         addChild(list)
@@ -72,8 +75,8 @@ final class BangumiSchedulePageController: UIViewController, UIKitCollectionCont
         }
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            header.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: AppSpacing.m),
-            header.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -AppSpacing.m),
+            header.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
             header.topAnchor.constraint(equalTo: safe.topAnchor, constant: AppSpacing.s),
             categoryHeight,
             listView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: AppSpacing.s),
@@ -89,6 +92,13 @@ final class BangumiSchedulePageController: UIViewController, UIKitCollectionCont
             (page: BangumiSchedulePageController, _) in page.render()
         }
         load(force: false)
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let inset = FeedColumnPolicy.scheduleMargin(for: view.safeAreaLayoutGuide.layoutFrame.width,
+                                                    divided: view.activeVerticalDivision != nil)
+        header.setFeedMargins(inset)
     }
 
     func applyHostEnvironment(_ environment: UIKitHostEnvironment) {

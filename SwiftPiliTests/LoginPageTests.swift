@@ -6,6 +6,32 @@ import UIKit
 @MainActor
 @Suite(.serialized)
 struct LoginPageTests {
+    @Test func userIDCacheRetriesTransientErrorsAndRemembersConfirmedMisses() {
+        var cache = AuthManager.UserIDCache.unread
+        var reads = 0
+        let transient = cache.resolve { reads += 1; return .unavailable }
+        #expect(transient == nil)
+        let absent = cache.resolve { reads += 1; return .notFound }
+        #expect(absent == nil)
+        for _ in 0..<100 {
+            let missing = cache.resolve { reads += 1; return .unavailable }
+            #expect(missing == nil)
+        }
+        #expect(reads == 2)
+        cache = .resolved("42")
+        let loggedIn = cache.resolve { reads += 1; return .notFound }
+        #expect(loggedIn == "42")
+        cache = .resolved(nil)
+        let loggedOut = cache.resolve { reads += 1; return .value("42") }
+        #expect(loggedOut == nil)
+        #expect(reads == 2)
+
+        cache = .unread
+        let restored = cache.resolve { reads += 1; return .value("100") }
+        let repeated = cache.resolve { reads += 1; return .unavailable }
+        #expect(restored == "100" && restored == repeated && reads == 3)
+    }
+
     @Test func loginAndAccountColumnsTrackTheAvailableWidth() throws {
         let account = AccountSwitcherController(store: LoginTestAccounts())
         defer { account.tearDown() }

@@ -8,7 +8,8 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
     private let content = UIView()
     private let feedback = LibraryPageFeedbackView()
     private let toast = NativeToastView()
-    private let search = UISearchController(searchResultsController: nil)
+    private let navigationSearch = LibraryNavigationSearch()
+    private var search: UISearchController { navigationSearch.controller }
     private let addItem = UIBarButtonItem(
         image: UIImage(systemName: "plus"),
         style: .plain,
@@ -53,7 +54,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         content.translatesAutoresizingMaskIntoConstraints = false
         tabs.translatesAutoresizingMaskIntoConstraints = false
         feedback.translatesAutoresizingMaskIntoConstraints = false
@@ -276,22 +277,20 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
     }
 
     private func installNavigationChrome() {
-        let candidate = libraryNavigationOwner
-        if candidate !== navigationOwner { removeNavigationChrome() }
-        guard let owner = candidate else { return }
+        guard !closed, let owner = libraryNavigationOwner else { return }
+        if owner !== navigationOwner { removeNavigationChrome() }
         navigationOwner = owner
         owner.navigationItem.title = String(localized: "Favorites")
         owner.navigationItem.largeTitleDisplayMode = .never
-        owner.navigationItem.searchController = search
-        owner.navigationItem.hidesSearchBarWhenScrolling = false
-        owner.navigationItem.rightBarButtonItems = [manageItem, addItem]
+        navigationSearch.install(on: owner)
+        if owner.navigationItem.rightBarButtonItems != [manageItem, addItem] {
+            owner.navigationItem.rightBarButtonItems = [manageItem, addItem]
+        }
     }
 
     private func removeNavigationChrome() {
+        navigationSearch.remove()
         guard let owner = navigationOwner else { return }
-        if owner.navigationItem.searchController === search {
-            owner.navigationItem.searchController = nil
-        }
         owner.navigationItem.rightBarButtonItems?.removeAll { $0 === addItem || $0 === manageItem }
         navigationOwner = nil
     }
@@ -356,7 +355,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
             self?.model.deleteFolder(folder)
         })
         alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
-        presentPopover(alert)
+        presentPopover(alert, folderID: folder.id)
     }
 
     private func confirmUnsubscribe(_ folder: FavoriteFolderResult.FavoriteFolder) {
@@ -369,14 +368,15 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
             self?.model.unsubscribe(folder)
         })
         alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
-        presentPopover(alert)
+        presentPopover(alert, folderID: folder.id)
     }
 
-    private func presentPopover(_ alert: UIAlertController) {
+    private func presentPopover(_ alert: UIAlertController, folderID: Int) {
         if let popover = alert.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = view.bounds
-            popover.permittedArrowDirections = []
+            let anchor = folderController?.actionAnchor(for: folderID)
+            popover.sourceView = anchor ?? view
+            popover.sourceRect = anchor?.bounds ?? view.bounds
+            if anchor == nil { popover.permittedArrowDirections = [] }
         }
         present(alert, animated: true)
     }

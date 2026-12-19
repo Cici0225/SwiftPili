@@ -23,6 +23,13 @@ struct PlayerTopControlContainerTests {
         #expect(!updated.enabled && updated.localeIdentifier == env.locale.identifier)
     }
 
+    @Test func controlsDisplayActivityFollowsSceneActivity() {
+        var env = AppServiceEnvironment()
+        #expect(env.isSceneActive && PlayerControlsDisplay(env).active)
+        env.isSceneActive = false
+        #expect(!PlayerControlsDisplay(env).active)
+    }
+
     @Test func resetCannotReleaseReplacementHoldOnSameLease() async {
         let window = UIWindow(frame: .zero)
         let old = PlayerTopControlContainer(frame: .zero)

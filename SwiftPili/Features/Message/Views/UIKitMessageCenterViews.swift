@@ -220,8 +220,9 @@ class MessageTablePageController: UIViewController, UIKitCollectionControllable 
         }
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
+    // Avoid rebuilding the sidebar under an in-flight or cancelled back transition.
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
         visible = true
         if canRequest && !isRequesting { load(refresh: false) }
     }
@@ -588,7 +589,7 @@ final class MessageNotificationTableViewController: MessageTablePageController,
         headerTitle.text = title
         headerTitle.accessibilityTraits = .header
         headerTitle.font = UIKitFeedFont.font(for: .sectionTitle, traitCollection: traitCollection)
-        backButton.setImage(UIImage(systemName: "chevron.backward"), for: .normal)
+        backButton.setImage(NavigationButtonStyle.backImage, for: .normal)
         backButton.accessibilityLabel = String(localized: "Messages")
         let backWidth = backButton.widthAnchor.constraint(equalToConstant: 44)
         backWidth.priority = .defaultHigh

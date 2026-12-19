@@ -68,7 +68,7 @@ final class LiveRoomBadgeView: UIView {
         title.textColor = .white
         dot.backgroundColor = .systemRed
         dotSize.constant = 7
-        display(text: availability == .live ? String(localized: "LIVE") : nil,
+        display(text: availability == .live ? availability.statusText : nil,
                 speedText: (stats?.networkSpeed ?? 0) > 0 ? stats?.networkSpeedText : nil)
     }
 

@@ -4,9 +4,9 @@ import UIKit
 final class UIKitDynamicActionBarView: UIView {
     private let topSeparator = UIView()
     private let stack = UIStackView()
-    private let repostButton = UIButton(type: .custom)
-    private let commentButton = UIButton(type: .custom)
-    private let likeButton = UIButton(type: .custom)
+    private let repostButton = ContentActionButton(type: .custom)
+    private let commentButton = ContentActionButton(type: .custom)
+    private let likeButton = ContentActionButton(type: .custom)
 
     private var item: DynamicFeedResult.DynamicItem?
     private weak var interactionStore: MomentInteractionStore?
@@ -29,7 +29,7 @@ final class UIKitDynamicActionBarView: UIView {
         backgroundColor = .clear
 
         topSeparator.translatesAutoresizingMaskIntoConstraints = false
-        topSeparator.backgroundColor = UIColor.separator.withAlphaComponent(0.20)
+        topSeparator.backgroundColor = AppDivider.subtle.color
         addSubview(topSeparator)
 
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -42,7 +42,7 @@ final class UIKitDynamicActionBarView: UIView {
             topSeparator.topAnchor.constraint(equalTo: topAnchor, constant: 2),
             topSeparator.leadingAnchor.constraint(equalTo: leadingAnchor),
             topSeparator.trailingAnchor.constraint(equalTo: trailingAnchor),
-            topSeparator.heightAnchor.constraint(equalToConstant: UIKitFeedLayoutMetrics.hairlineWidth),
+            AppDivider.constraint(for: topSeparator),
             stack.topAnchor.constraint(equalTo: topSeparator.bottomAnchor, constant: 2),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -62,7 +62,7 @@ final class UIKitDynamicActionBarView: UIView {
             UITraitPreferredContentSizeCategory.self,
             UITraitUserInterfaceStyle.self,
         ]) { (self: UIKitDynamicActionBarView, _) in
-            self.topSeparator.backgroundColor = UIColor.separator.withAlphaComponent(0.20)
+            self.topSeparator.backgroundColor = AppDivider.subtle.color
             self.refreshAllButtons()
         }
     }
@@ -119,7 +119,7 @@ final class UIKitDynamicActionBarView: UIView {
         guard let item else { return }
         let stat = item.modules?.moduleStat
         configureButton(repostButton, appearance: .init(
-            icon: "arrow.2.squarepath", title: String(localized: "Repost"),
+            icon: ContentActionKind.repost.symbol(), title: ContentActionKind.repost.title,
             count: stat?.forward?.count ?? 0, isActive: false, isEnabled: onRepost != nil
         ))
         configureButton(commentButton, appearance: .init(
@@ -134,8 +134,8 @@ final class UIKitDynamicActionBarView: UIView {
         let state = interactionStore?.likeState(for: item) ?? fallbackLikeState
         lastRenderedLike = state
         configureButton(likeButton, appearance: .init(
-            icon: state.liked ? "heart.fill" : "heart",
-            title: String(localized: "Like"),
+            icon: ContentActionKind.like.symbol(active: state.liked),
+            title: ContentActionKind.like.title,
             count: state.count,
             isActive: state.liked,
             isEnabled: onLike != nil || interactionStore != nil
@@ -186,7 +186,7 @@ final class UIKitDynamicActionBarView: UIView {
             pointSize: 13.5,
             weight: appearance.isActive ? .semibold : .medium
         )
-        config.imagePadding = 5
+        config.imagePadding = ContentActionStyle.iconSpacing
         config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 6, bottom: 8, trailing: 6)
         let text = appearance.count >= 1 ? FormatUtils.viewCount(appearance.count) : appearance.title
         config.attributedTitle = AttributedString(

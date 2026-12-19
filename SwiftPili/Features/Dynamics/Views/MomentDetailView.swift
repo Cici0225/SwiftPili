@@ -38,6 +38,32 @@ enum MomentRoutePage {
     }
 }
 
+// Rendering runs on every model mutation; these fingerprints only depend on the item and the comment list.
+@MainActor
+final class MomentDetailSnapshotCache {
+    typealias Card = (content: MomentDetailSnapshotInput.CardContent, polls: [UIKitVoteCardView.Configuration])
+    private var cachedCard: (revision: UInt64, value: Card)?
+    private var cachedComments: (revision: UInt64, fingerprints: [UIKitCommentItemFingerprint])?
+
+    func card(_ item: DynamicFeedResult.DynamicItem, revision: UInt64) -> Card {
+        if let cachedCard, cachedCard.revision == revision { return cachedCard.value }
+        let value: Card = (content: MomentDetailSnapshotInput.CardContent(item), polls: item.pollConfigurations)
+        cachedCard = (revision: revision, value: value)
+        return value
+    }
+
+    func commentFingerprints(
+        _ visible: [CommentResult.CommentItem], unfilteredCount: Int, revision: UInt64
+    ) -> [UIKitCommentItemFingerprint] {
+        // A filtered list also depends on filter state, which the revision does not cover.
+        guard visible.count == unfilteredCount else { return visible.map { UIKitCommentItemFingerprint($0) } }
+        if let cachedComments, cachedComments.revision == revision { return cachedComments.fingerprints }
+        let fingerprints = visible.map { UIKitCommentItemFingerprint($0) }
+        cachedComments = (revision: revision, fingerprints: fingerprints)
+        return fingerprints
+    }
+}
+
 @MainActor
 struct MomentDetailContent {
     weak var page: MomentDetailPageController?
@@ -49,9 +75,14 @@ struct MomentDetailContent {
     let usesSplit: Bool
     let traits: CommentFeedEnvironmentSnapshot
     let reduceMotion: Bool
+    let snapshotCache: MomentDetailSnapshotCache
 
     private var resolvedFollowState: UIKitDynamicAuthorRowView.FollowState? {
-        guard viewModel.canFollowAuthor, usesSplit || viewModel.isFollowingAuthor != nil else { return nil }
+        guard viewModel.canFollowAuthor else { return nil }
+        guard usesSplit || viewModel.isFollowingAuthor != nil else {
+            // The relation is only looked up when signed in; hold the button's place until it answers.
+            return AuthManager.shared.isLoggedIn ? .init(isFollowing: false, isPending: true) : nil
+        }
         return .init(
             isFollowing: viewModel.isFollowingAuthor ?? false,
             isBusy: viewModel.isTogglingFollow
@@ -120,18 +151,21 @@ struct MomentDetailContent {
         visibleComments: [CommentResult.CommentItem],
         showsBottomBar: Bool
     ) -> MomentDetailSnapshotInput {
+        let followState = resolvedFollowState
         let cardFP = viewModel.item.map { item in
             let stat = item.modules?.moduleStat
+            let card = snapshotCache.card(item, revision: viewModel.itemRevision)
             return MomentDetailSnapshotInput.CardFingerprint(
                 id: item.id,
-                content: .init(item),
+                content: card.content,
                 liked: viewModel.liked,
                 likeCount: viewModel.likeCount,
                 commentCount: stat?.comment?.count,
                 forwardCount: viewModel.forwardCount,
-                isFollowingAuthor: resolvedFollowState?.isFollowing,
+                isFollowingAuthor: followState?.isFollowing,
+                isFollowPending: followState?.isPending ?? false,
                 isTogglingFollow: viewModel.isTogglingFollow,
-                polls: item.pollConfigurations
+                polls: card.polls
             )
         }
         let headerFP = MomentDetailSnapshotInput.HeaderFingerprint(
@@ -155,7 +189,9 @@ struct MomentDetailContent {
             cardFingerprint: cardFP,
             headerFingerprint: headerFP,
             commentFingerprints: section == .comments
-                ? visibleComments.map { UIKitCommentItemFingerprint($0) }
+                ? snapshotCache.commentFingerprints(
+                    visibleComments, unfilteredCount: viewModel.comments.count, revision: viewModel.commentsRevision
+                )
                 : [],
             forwardRows: section == .forwards ? viewModel.forwards.map { MomentForwardRow($0) } : [],
             reactionRows: section == .likes ? viewModel.reactions.map { MomentReactionRow($0) } : [],
@@ -790,12 +826,12 @@ private extension MomentDetailContent {
             return MomentInteractionFeedback.unavailable(
                 title: "Reposts Unavailable",
                 message: String(localized: "No visible repost participants were returned."),
-                systemImage: "arrowshape.turn.up.right",
+                systemImage: ContentActionKind.repost.symbol(),
                 padding: 20,
                 action: { Task { await viewModel.refreshForwards() } }
             )
         }
-        return MomentInteractionFeedback.unavailable(title: "No reposts yet", systemImage: "arrowshape.turn.up.right")
+        return MomentInteractionFeedback.unavailable(title: "No reposts yet", systemImage: ContentActionKind.repost.symbol())
     }
 
     func likesFooter(_ state: MomentDetailSnapshotInput.LikesFooterState) -> UIView {
@@ -843,6 +879,6 @@ private extension MomentDetailContent {
                 action: { Task { await viewModel.refreshReactions() } }
             )
         }
-        return MomentInteractionFeedback.unavailable(title: "No likes yet", systemImage: "hand.thumbsup")
+        return MomentInteractionFeedback.unavailable(title: "No likes yet", systemImage: ContentActionKind.like.symbol())
     }
 }

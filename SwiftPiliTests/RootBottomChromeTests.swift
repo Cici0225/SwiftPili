@@ -10,11 +10,48 @@ struct RootBottomChromeTests {
         var active: [DownloadManager.ActiveDownload] = []
     }
 
+    @Test func legacyOverlayTracksTabBarInsteadOfAssumingPortraitHeight() {
+        let safe = CGRect(x: 0, y: 44, width: 390, height: 766)
+        func inset(_ bar: CGRect) -> CGFloat {
+            NativeTabAccessoryDriver.overlayInset(safe: safe, bar: bar, fallback: 58)
+        }
+        #expect(inset(CGRect(x: 0, y: 761, width: 390, height: 83)) == 58)
+        #expect(inset(CGRect(x: 0, y: 778, width: 390, height: 66)) == 41)
+        #expect(inset(CGRect(x: 0, y: 0, width: 390, height: 50)) == 16)
+        #expect(inset(.null) == 16)
+        #expect(inset(CGRect(x: 0, y: 850, width: 390, height: 50)) == 16)
+    }
+
     private func content(_ tabs: UITabBarController) -> RootBottomContainer? {
         if #available(iOS 26.0, *) {
             return tabs.bottomAccessory?.contentView as? RootBottomContainer
         }
         return tabs.view.subviews.compactMap { $0 as? RootBottomContainer }.first
+    }
+
+    @Test func legacyOverlayMountsOnceAcrossTraitChangesAndDetaches() throws {
+        let downloads = Downloads()
+        downloads.active = [task("a", .downloadingVideo)]
+        let driver = NativeTabAccessoryDriver(allowsNativeAccessory: false, active: { downloads.active })
+        defer { driver.detach() }
+        let tabs = UITabBarController()
+        tabs.loadViewIfNeeded()
+        let session = AppSceneSession()
+        for size in [UIUserInterfaceSizeClass.compact, .regular, .compact] {
+            tabs.traitOverrides.horizontalSizeClass = size
+            tabs.view.updateTraitsIfNeeded()
+            driver.update(on: tabs, session: session, account: 1, motion: .current)
+            let overlays = tabs.view.subviews.compactMap { $0 as? RootBottomContainer }
+            #expect(overlays.count == 1)
+            let overlay = try #require(overlays.first)
+            let anchors = tabs.view.constraints.filter {
+                ($0.firstItem as? UIView) === overlay && $0.firstAttribute == .bottom && $0.isActive
+            }
+            #expect(anchors.count == 1)
+            #expect(descendants(UIProgressView.self, in: overlay).first?.progress == 0.25)
+        }
+        driver.detach()
+        #expect(tabs.view.subviews.allSatisfy { !($0 is RootBottomContainer) })
     }
 
     @Test func driverObservesProgressAndRemovesFinishedContent() async throws {

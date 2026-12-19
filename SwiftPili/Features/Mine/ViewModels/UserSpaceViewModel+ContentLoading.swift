@@ -106,7 +106,9 @@ extension UserSpaceViewModel {
 
     func reloadVideosWithCurrentQuery(mid: Int) async {
         let generation = loadGeneration
-        isLoadingVideos = false
+        userVideos = []
+        totalVideoCount = nil
+        bumpVideoRevision()
         videoPage = 1
         videosHaveMore = true
         videosLoadFailed = false
@@ -132,43 +134,43 @@ extension UserSpaceViewModel {
         }
     }
 
-    func fetchVideos(mid: Int, generation: UInt64, replaceExisting: Bool) async {
-        guard !isLoadingVideos, replaceExisting || videosHaveMore else { return }
+    func fetchVideos(
+        mid: Int, generation: UInt64, replaceExisting: Bool,
+        fetch: (Int, Int, String, String) async throws -> UserVideoResult = {
+            try await MessageAPI.getUserVideos(mid: $0, pn: $1, order: $2, keyword: $3)
+        }
+    ) async {
+        guard !Task.isCancelled, generation == loadGeneration,
+              replaceExisting || (!isLoadingVideos && videosHaveMore) else { return }
+        // Query and sort changes can supersede a request within one profile generation.
+        videoRequestID &+= 1
+        let requestID = videoRequestID
         let requestedPage = replaceExisting ? 1 : videoPage
         isLoadingVideos = true
         defer {
-            if loadGeneration == generation {
+            if loadGeneration == generation, requestID == videoRequestID {
                 isLoadingVideos = false
                 if !Task.isCancelled { attemptedVideos = true }
             }
         }
 
         do {
-            let result = try await MessageAPI.getUserVideos(
-                mid: mid,
-                pn: requestedPage,
-                order: videoOrder.rawValue,
-                keyword: submittedVideoQuery
-            )
-            guard !Task.isCancelled, loadGeneration == generation else { return }
+            let result = try await fetch(mid, requestedPage, videoOrder.rawValue, submittedVideoQuery)
+            guard !Task.isCancelled, loadGeneration == generation, requestID == videoRequestID else { return }
             let fresh = result.list?.vlist ?? []
+            let previousCount = replaceExisting ? 0 : userVideos.count
             if replaceExisting {
-                userVideos = fresh
-                videoPage = 2
+                userVideos = FeedCollectionPolicy.replaceDeduplicated(fresh, id: \.aid)
             } else {
-                userVideos.append(contentsOf: fresh)
-                videoPage = requestedPage + 1
+                FeedCollectionPolicy.appendDeduplicated(to: &userVideos, incoming: fresh, id: \.aid)
             }
+            videoPage = requestedPage + 1
             bumpVideoRevision()
-            if let total = result.page?.count {
-                totalVideoCount = total
-                videosHaveMore = !fresh.isEmpty && userVideos.count < total
-            } else {
-                videosHaveMore = !fresh.isEmpty
-            }
+            if let total = result.page?.count { totalVideoCount = total }
+            videosHaveMore = userVideos.count > previousCount && userVideos.count < (result.page?.count ?? .max)
             videosLoadFailed = false
         } catch {
-            guard loadGeneration == generation else { return }
+            guard !Task.isCancelled, loadGeneration == generation, requestID == videoRequestID else { return }
             PlayerLog.log("[UserSpace] videos failed: \(error)")
             if userVideos.isEmpty, !BiliAPIRetryPolicy.isCancellation(error) {
                 videosLoadFailed = true
@@ -194,17 +196,19 @@ extension UserSpaceViewModel {
 
         do {
             let result = try await MessageAPI.getUserDynamics(mid: mid, offset: requestedOffset)
+            guard !Task.isCancelled, loadGeneration == generation else { return }
             let fresh = result.items ?? []
             await DynamicsWaterfallPrewarmCache.prewarm(fresh)
             guard !Task.isCancelled, loadGeneration == generation else { return }
+            let previousCount = replaceExisting ? 0 : userDynamics.count
             if replaceExisting {
-                userDynamics = fresh
+                userDynamics = FeedCollectionPolicy.replaceDeduplicated(fresh, id: DynamicsViewModel.stableItemID)
             } else {
-                userDynamics.append(contentsOf: fresh)
+                FeedCollectionPolicy.appendDeduplicated(to: &userDynamics, incoming: fresh, id: DynamicsViewModel.stableItemID)
             }
             bumpDynamicRevision()
             dynamicOffset = result.offset ?? ""
-            dynamicsHasMore = !fresh.isEmpty && !dynamicOffset.isEmpty
+            dynamicsHasMore = userDynamics.count > previousCount && !dynamicOffset.isEmpty && dynamicOffset != requestedOffset
             dynamicsLoadFailed = false
         } catch {
             guard loadGeneration == generation else { return }
@@ -232,7 +236,7 @@ extension UserSpaceViewModel {
         do {
             let result = try await UserAPI.getFavorites(mid: mid)
             guard !Task.isCancelled, loadGeneration == generation else { return }
-            userFavorites = result.list ?? []
+            userFavorites = FeedCollectionPolicy.replaceDeduplicated(result.list ?? [], id: \.id)
             bumpFavoriteRevision()
             favoritesLoadFailed = false
         } catch {
@@ -258,15 +262,15 @@ extension UserSpaceViewModel {
             let result = try await UserAPI.getUserArticles(mid: mid, pn: requestedPage)
             guard !Task.isCancelled, loadGeneration == generation else { return }
             let fresh = result.articles ?? []
+            let previousCount = replaceExisting ? 0 : userArticles.count
             if replaceExisting {
-                userArticles = fresh
-                articlePage = 2
+                userArticles = FeedCollectionPolicy.replaceDeduplicated(fresh, id: \.id)
             } else {
-                userArticles.append(contentsOf: fresh)
-                articlePage = requestedPage + 1
+                FeedCollectionPolicy.appendDeduplicated(to: &userArticles, incoming: fresh, id: \.id)
             }
+            articlePage = requestedPage + 1
             bumpArticleRevision()
-            articlesHaveMore = !fresh.isEmpty && userArticles.count < (result.count ?? .max)
+            articlesHaveMore = userArticles.count > previousCount && userArticles.count < (result.count ?? .max)
             articlesLoadFailed = false
         } catch {
             guard loadGeneration == generation else { return }

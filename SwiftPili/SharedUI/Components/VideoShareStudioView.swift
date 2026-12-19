@@ -13,7 +13,7 @@ private final class VideoShareStyleBar: UIStackView {
 
 final class VideoShareStudioView: UIView {
     let preview = VideoShareStudioPreview()
-    let close = UIButton(type: .system)
+    let close = ContentActionButton(type: .custom)
     let videoID = UIButton(type: .system)
     let styles = ShareCardStyle.allCases.map { _ in UIButton(type: .system) }
     let intro = UIButton(type: .system)
@@ -84,16 +84,7 @@ final class VideoShareStudioView: UIView {
         title.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
         let spacer = UIView()
         spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 8).isActive = true
-        var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
-        config.contentInsets = .zero
-        config.baseForegroundColor = .secondaryLabel
-        config.background.backgroundColor = .tertiarySystemFill
-        config.cornerStyle = .capsule
-        close.configuration = config
-        close.accessibilityLabel = String(localized: "Close")
-        close.widthAnchor.constraint(equalToConstant: 30).isActive = true
-        close.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        NavigationButtonStyle.configureClose(close)
         let row = UIStackView(arrangedSubviews: [title, videoID, spacer, close])
         row.alignment = .center
         row.spacing = 10
@@ -187,7 +178,7 @@ final class VideoShareStudioView: UIView {
         config.baseForegroundColor = .white
         config.baseBackgroundColor = .biliAccent
         config.cornerStyle = .capsule
-        config.image = UIImage(systemName: "square.and.arrow.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        config.image = UIImage(systemName: ContentActionKind.share.symbol(), withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
         config.imagePadding = 7
         config.title = String(localized: "Share Poster")
         config.titleTextAttributesTransformer = .init { incoming in

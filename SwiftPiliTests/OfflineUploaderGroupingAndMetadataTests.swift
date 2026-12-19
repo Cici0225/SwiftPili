@@ -405,6 +405,53 @@ struct OfflineUploaderGroupingAndMetadataTests {
 
     // MARK: - 7. Silent OfflineMetadataBackfill deduplication, offline skip & creator merge
 
+    @Test("Metadata arriving after a deletion never writes to a detached model")
+    func deletedDownloadIsIgnoredDuringBackfill() async throws {
+        let container = try Self.makeInMemoryContainer()
+        let context = container.mainContext
+        let video = Self.makeVideo(aid: 301, bvid: "BV1oldMulti", cid: 3001)
+        context.insert(video)
+        try context.save()
+        let delete: @MainActor @Sendable () throws -> Void = {
+            context.delete(video)
+            try context.save()
+        }
+        var attempted: Set<String> = []
+        let count = await OfflineMetadataBackfill.run(
+            items: [video], context: context, attemptedKeys: &attempted, throttleNanoseconds: 0
+        ) { _ in
+            try await delete()
+            return try Self.makeSampleVideoInfo(
+                aid: 301, bvid: "BV1oldMulti", ownerMid: 1, ownerName: "Updated", ownerFace: "avatar",
+                pages: [(cid: 3001, page: 1, part: "One", duration: 100)]
+            )
+        }
+        #expect(try context.fetchCount(FetchDescriptor<DownloadedVideo>()) == 0)
+        #expect(count == 0 && attempted.isEmpty)
+    }
+
+    @Test("Offline session drops deleted models and indexes replacements with the same ID")
+    func offlineSessionReloadsReplacementItem() throws {
+        let container = try Self.makeInMemoryContainer()
+        let context = container.mainContext
+        let first = Self.makeVideo()
+        context.insert(first)
+        try context.save()
+        let session = OfflinePlayerSession(
+            pagingContext: .single(first.id), routePosition: nil, coordinator: AppCoordinator(playbackHookProvider: { nil }),
+            downloads: [first], regularWidth: false
+        )
+        #expect(session.item === first)
+        context.delete(first)
+        try context.save()
+        #expect(session.item == nil)
+        let replacement = Self.makeVideo(title: "Replaced")
+        context.insert(replacement)
+        try context.save()
+        session.update(downloads: [replacement], regularWidth: false)
+        #expect(session.item === replacement)
+    }
+
     @Test("OfflineMetadataBackfill backfills owner and part metadata, skips Bangumi/offline, and merges creators")
     func silentMetadataBackfillAndAutoMerge() async throws {
         let container = try Self.makeInMemoryContainer()
@@ -537,6 +584,204 @@ struct OfflineUploaderGroupingAndMetadataTests {
 
         let halfStorage = OfflineStorageOverviewMetrics(offlineBytes: 500, completedCount: 2, availableBytes: 500)
         #expect(halfStorage.offlineFraction == 0.5)
+    }
+}
+
+@Suite("App Storage Container Recovery")
+struct AppStorageContainerRecoveryTests {
+    @Test func interruptedDownloadScanIsReadOnlyAndIgnoresStaleRows() async throws {
+        let root = try Self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let partialBytes = Data("partial".utf8)
+        for name in ["keep", "cancel", "restart", "deleted", "paused", "future", "mismatch", "invalid"] {
+            let folder = root.appendingPathComponent("\(name)_1", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try partialBytes.write(to: DownloadStore.stagedFile(.video, in: folder))
+            guard name != "invalid" else {
+                try Data("{".utf8).write(to: DownloadStore.manifestURL(folder: folder))
+                continue
+            }
+            var manifest = DownloadManifest(
+                version: name == "future" ? DownloadManifest.currentVersion + 1 : DownloadManifest.currentVersion,
+                contentID: "\(name)_1", aid: 1, bvid: name == "mismatch" ? "another" : name, cid: 1,
+                title: "Video", coverURL: "", ownerName: "", durationSeconds: 5, requestedQuality: 80
+            )
+            manifest.userPaused = name == "paused"
+            if name == "keep" { DownloadStore.writePGCEpisodeID(321, folder: folder) }
+            try JSONEncoder().encode(manifest).write(to: DownloadStore.manifestURL(folder: folder))
+        }
+        let scanned = await DownloadStore.scanInterruptedDownloads(in: root)
+        #expect(scanned.map(\.manifest.contentID) == ["cancel_1", "deleted_1", "keep_1", "paused_1", "restart_1"])
+        #expect(scanned.allSatisfy { $0.stagedBytes == Int64(partialBytes.count) })
+        let admitted = DownloadStore.restorableDownloads(
+            scanned + scanned, excluding: ["cancel_1", "deleted_1", "restart_1"]
+        )
+        #expect(admitted.map(\.manifest.contentID) == ["keep_1", "paused_1"])
+        #expect(admitted.first?.manifest.epId == 321)
+        #expect(admitted.first?.manifest.allowsAutomaticResume == true)
+        #expect(admitted.last?.manifest.allowsAutomaticResume == false)
+        for name in ["future", "invalid", "mismatch"] {
+            let folder = root.appendingPathComponent("\(name)_1", isDirectory: true)
+            #expect(try Data(contentsOf: DownloadStore.stagedFile(.video, in: folder)) == partialBytes)
+        }
+    }
+
+    @Test func downloadFoldersStayWithinTheLibrary() {
+        for malformed in ["", ".", "..", ".staging", "../clip", "clip/other", "clip\\other", "clip\0other"] {
+            #expect(!DownloadStagingIdentity.matches(folderName: malformed, contentID: malformed))
+        }
+        #expect(DownloadStagingIdentity.matches(folderName: "BV123_456", contentID: "BV123_456"))
+    }
+
+    @Test @MainActor func failedStorageStartupBlocksDownloadsWithAnError() {
+        let notices = AppNoticeCenter()
+        #expect(!DownloadManager.shared.requireStorage(notices: notices))
+        #expect(notices.alert?.text == DownloadManager.DownloadError.storeUnavailable.localizedDescription)
+    }
+
+    private static func makeTemporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AppStorageContainerRecoveryTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    @Test("Moving the store aside relocates the store, wal and shm files without deleting them")
+    func moveStoreAsideRelocatesStoreAndSidecars() throws {
+        let directory = try Self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("default.store")
+        let names = ["default.store", "default.store-wal", "default.store-shm"]
+        for name in names {
+            try Data(name.utf8).write(to: directory.appendingPathComponent(name))
+        }
+        let unrelated = directory.appendingPathComponent("other.dat")
+        try Data("other".utf8).write(to: unrelated)
+
+        let backup = try #require(
+            try AppStorageContainer.moveStoreAside(at: storeURL, now: Date(timeIntervalSince1970: 0))
+        )
+
+        #expect(backup.lastPathComponent == "default.store.corrupt-19700101-000000")
+        #expect(backup.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL)
+        for name in names {
+            #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path))
+            let moved = try Data(contentsOf: backup.appendingPathComponent(name))
+            #expect(moved == Data(name.utf8))
+        }
+        #expect(FileManager.default.fileExists(atPath: unrelated.path))
+    }
+
+    @Test("Moving the store aside is a no-op when no store file exists")
+    func moveStoreAsideWithoutStoreReturnsNil() throws {
+        let directory = try Self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("default.store")
+
+        let backup = try AppStorageContainer.moveStoreAside(at: storeURL)
+
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(backup == nil)
+        #expect(remaining.isEmpty)
+    }
+
+    @Test("Moving the store aside twice in the same second keeps both backups")
+    func moveStoreAsideKeepsEarlierBackup() throws {
+        let directory = try Self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("default.store")
+        let now = Date(timeIntervalSince1970: 0)
+
+        try Data("first".utf8).write(to: storeURL)
+        let first = try #require(try AppStorageContainer.moveStoreAside(at: storeURL, now: now))
+        try Data("second".utf8).write(to: storeURL)
+        let second = try #require(try AppStorageContainer.moveStoreAside(at: storeURL, now: now))
+
+        let firstData = try Data(contentsOf: first.appendingPathComponent("default.store"))
+        let secondData = try Data(contentsOf: second.appendingPathComponent("default.store"))
+        #expect(first != second)
+        #expect(firstData == Data("first".utf8))
+        #expect(secondData == Data("second".utf8))
+    }
+
+    @Test("The in-memory fallback container accepts the current schema")
+    func inMemoryFallbackContainerStoresCurrentModels() throws {
+        let container = try AppStorageContainer.makeInMemoryModelContainer()
+        #expect(AppStorageContainer.isInMemory(container))
+        let context = ModelContext(container)
+        context.insert(SearchHistoryItem(keyword: "fallback"))
+        try context.save()
+
+        let items = try context.fetch(FetchDescriptor<SearchHistoryItem>())
+        #expect(items.map(\.keyword) == ["fallback"])
+    }
+
+    @Test("Transient failures leave a usable store and its data in place")
+    func validStoreSurvivesAnOpenFailure() throws {
+        let directory = try Self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("default.store")
+        try autoreleasepool {
+            let container = try AppStorageContainer.makeModelContainer(at: url)
+            let context = ModelContext(container)
+            context.insert(SearchHistoryItem(keyword: "preserved"))
+            try context.save()
+        }
+        var attempts = 0
+        let fallback = try AppStorageContainer.recoverPersistentStore(at: url, allowsStoreReset: true) {
+            attempts += 1
+            throw CocoaError(.fileReadNoPermission)
+        }
+        #expect(attempts == 1)
+        #expect(AppStorageContainer.isInMemory(fallback))
+        let container = try AppStorageContainer.makeModelContainer(at: url)
+        #expect(!AppStorageContainer.isInMemory(container))
+        let context = ModelContext(container)
+        let items = try context.fetch(FetchDescriptor<SearchHistoryItem>())
+        #expect(items.map(\.keyword) == ["preserved"])
+    }
+
+    @Test("Only a confirmed malformed store with permission to reset gets backed up and replaced",
+          arguments: [false, true])
+    func malformedStoreRecovery(allowsReset: Bool) throws {
+        let directory = try Self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("default.store")
+        let malformed = Data("Malformed SQLite data".utf8)
+        try malformed.write(to: url)
+        var attempts = 0
+        let container = try AppStorageContainer.recoverPersistentStore(at: url, allowsStoreReset: allowsReset) {
+            attempts += 1
+            if attempts == 1 { throw CocoaError(.fileReadCorruptFile) }
+            return try AppStorageContainer.makeModelContainer(at: url)
+        }
+        #expect(attempts == (allowsReset ? 2 : 1))
+        #expect(AppStorageContainer.isInMemory(container) == !allowsReset)
+        let contents = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let backups = contents.filter { $0.lastPathComponent.hasPrefix("default.store.corrupt-") }
+        #expect(backups.count == (allowsReset ? 1 : 0))
+        let original = backups.first?.appendingPathComponent("default.store") ?? url
+        #expect(try Data(contentsOf: original) == malformed)
+    }
+
+    @Test("Upgrading V1 retains search history in the persistent V2 store")
+    func olderPersistentStoreMigration() throws {
+        let directory = try Self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("default.store")
+        try autoreleasepool {
+            let schema = Schema(versionedSchema: StorageSchemaV1.self)
+            let configuration = ModelConfiguration(schema: schema, url: url)
+            let v1 = try ModelContainer(for: schema, configurations: [configuration])
+            let context = ModelContext(v1)
+            context.insert(SearchHistoryItem(keyword: "V1"))
+            try context.save()
+        }
+        let container = try AppStorageContainer.makeModelContainer(at: url)
+        #expect(!AppStorageContainer.isInMemory(container))
+        let context = ModelContext(container)
+        let items = try context.fetch(FetchDescriptor<SearchHistoryItem>())
+        #expect(items.map(\.keyword) == ["V1"])
     }
 }
 

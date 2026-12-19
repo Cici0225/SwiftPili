@@ -25,11 +25,11 @@ struct VideoChapter: Identifiable, Equatable, Hashable, Sendable {
         let valid: [RawChapter] = viewPoints.compactMap { point in
             guard let rawTitle = point.content?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawTitle.isEmpty,
-                  let from = point.from, from.isFinite, from >= 0 else {
+                  let from = point.from, from >= 0, Int(exactly: from.rounded()) != nil else {
                 return nil
             }
             let resolvedEnd: TimeInterval
-            if let rawTo = point.to, rawTo.isFinite, rawTo > from {
+            if let rawTo = point.to, rawTo > from, Int(exactly: rawTo.rounded()) != nil {
                 resolvedEnd = rawTo
             } else {
                 resolvedEnd = from

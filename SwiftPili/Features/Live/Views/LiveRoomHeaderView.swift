@@ -77,8 +77,7 @@ final class LiveRoomHeaderView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         pill.isUserInteractionEnabled = false
-        divider.backgroundColor = .separator
-        divider.alpha = 0.22
+        divider.backgroundColor = AppDivider.subtle.color
         divider.isUserInteractionEnabled = false
         fallback.font = LiveRoomTypography.font(.caption1, weight: .medium)
         fallback.adjustsFontForContentSizeCategory = true
@@ -125,7 +124,7 @@ final class LiveRoomHeaderView: UIView {
         title.layer.shadowRadius = 2
         title.layer.shadowOffset = CGSize(width: 0, height: 1)
         fallback.text = availability.statusText
-        fallback.isHidden = immersive || !qualities.isEmpty
+        fallback.isHidden = immersive || !qualities.isEmpty || availability.statusText == nil
 
         let showsPopularity: Bool
         switch mode {
@@ -133,8 +132,7 @@ final class LiveRoomHeaderView: UIView {
             let layout = LivePortraitHostLayout.resolve(width: width, isAccessibilitySize: accessibilitySize)
             showsPopularity = layout.showsPopularity
             let label = qualities.first { $0.qn == current }?.label ?? String(localized: "Auto")
-            let followWidth = follow.isHidden ? 0 : LiveChromeLabelWidth.estimate(
-                follow.accessibilityLabel ?? "", textScale: textScale) + 20
+            let followWidth = follow.intrinsicContentSize.width
             let allocation = LivePortraitHeaderBudget.resolve(
                 containerWidth: width, leadingSafeAreaInset: safeArea.left, trailingSafeAreaInset: safeArea.right,
                 preferredQualityLabelWidth: LiveChromeLabelWidth.estimate(label, textScale: textScale),
@@ -142,7 +140,7 @@ final class LiveRoomHeaderView: UIView {
                 showsQualityControl: !qualities.isEmpty)
             budget = allocation
             pill.configure(glass: true, interactive: true, reduceTransparency: reduceTransparency)
-            back.configure(icon: "chevron.left", weight: .bold, accessibility: String(localized: "Back"),
+            back.configure(icon: NavigationButtonStyle.back, weight: .bold, accessibility: String(localized: "Back"),
                            reduceTransparency: reduceTransparency)
             quality.configure(icon: allocation.showsQualityLabel ? "chevron.down" : "slider.horizontal.3",
                               weight: allocation.showsQualityLabel ? .bold : .regular,
@@ -200,7 +198,7 @@ final class LiveRoomHeaderView: UIView {
     private var inset: CGFloat { mode.wide ? 20 : AppSpacing.l }
     private var vertical: CGFloat { mode.wide ? AppSpacing.l : AppSpacing.m }
     private var titleGap: CGFloat { mode.wide ? AppSpacing.m : 10 }
-    private var dividerHeight: CGFloat { divider.isHidden ? 0 : 1 / max(1, traitCollection.displayScale) }
+    private var dividerHeight: CGFloat { divider.isHidden ? 0 : AppDivider.thickness(traitCollection) }
 
     private var pillHeight: CGFloat {
         max(40, max(host.intrinsicContentSize.height, follow.capsuleHeight) + 10)

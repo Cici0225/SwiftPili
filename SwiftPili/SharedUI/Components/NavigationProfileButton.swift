@@ -92,6 +92,7 @@ final class NavigationProfileButton: UIButton {
     private let name = UILabel()
     private var source: String?
     private var request: UIKitCoverPipeline.CoverRequest?
+    private var loadGeneration: UInt64 = 0
     private var onTap: (() -> Void)?
     private var diameter: CGFloat { placement == .sidebar ? 56 : 30 }
 
@@ -156,6 +157,7 @@ final class NavigationProfileButton: UIButton {
         avatar.backgroundColor = remote ? .secondarySystemBackground : .clear
         guard request != next || window == nil else { return }
         if request != nil {
+            loadGeneration &+= 1
             avatar.kf.cancelDownloadTask()
             avatar.kf.setImage(with: nil as URL?)
             request = nil
@@ -167,13 +169,13 @@ final class NavigationProfileButton: UIButton {
             avatar.image = fallback
             return
         }
+        loadGeneration &+= 1
+        let generation = loadGeneration
         UIKitCoverPipeline.apply(to: avatar, request: next, activeRequest: &request, setsDefaultBackground: false) {
             [weak self] state in
-            guard let self, self.request == next else { return }
-            if case .failed = state {
-                self.avatar.image = fallback
-                self.avatar.contentMode = .scaleAspectFit
-            }
+            guard case .failed = state, let self, self.loadGeneration == generation else { return }
+            self.avatar.image = fallback
+            self.avatar.contentMode = .scaleAspectFit
         }
     }
 

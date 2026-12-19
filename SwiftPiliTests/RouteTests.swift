@@ -33,25 +33,26 @@ struct RouteTests {
 
     @MainActor
     @Test
-    func nativeSidebarGroupRowsRoundTrip() throws {
-        let tabs = NativeTabCatalog.make(sidebar: true) { _ in UIViewController() }
+    func nativeSidebarRowsPresentTheirOwnControllers() throws {
+        var pages: [SidebarSelection: UIViewController] = [:]
+        let tabs = NativeTabCatalog.make(sidebar: true) { selection in
+            let page = UINavigationController(rootViewController: UIViewController())
+            pages[selection] = page
+            return page
+        }
         let controller = UITabBarController()
         controller.mode = .tabSidebar
         controller.setTabs(tabs, animated: false)
         controller.loadViewIfNeeded()
-        let mine = try #require(NativeTabCatalog.tab(for: .tab(.mine), in: tabs))
-        if #available(iOS 26.0, *) {
-            let group = try #require(mine as? UITabGroup)
-            #expect(group.isSidebarDestination && group.children.count == SidebarDestination.myContent.count)
-        }
-        for row in SidebarDestination.myContent {
-            let tab = try #require(NativeTabCatalog.tab(for: .row(row), in: tabs))
-            #expect(NativeTabCatalog.selection(for: tab) == .row(row))
+        let rows = SidebarDestination.myContent.map(SidebarSelection.row)
+        for selection in rows + [.tab(.mine)] + rows.reversed() {
+            let tab = try #require(NativeTabCatalog.tab(for: selection, in: tabs))
+            #expect(tab.preferredPlacement == .sidebarOnly)
             controller.selectedTab = tab
+            let page = try #require(pages[selection])
             #expect(controller.selectedTab === tab)
+            #expect(controller.selectedViewController === page)
         }
-        NativeTabCatalog.select(mine, on: controller)
-        #expect(controller.selectedTab === mine)
     }
 
     @MainActor
@@ -262,6 +263,8 @@ struct RouteTests {
             selectedID: "next"
         ))
         let zoom = RouteZoomSource(id: UUID())
+        #expect(NativeRouteDestination.stackPage(.offlinePlayer(""), parent: nil, position: position) == nil)
+        #expect(NativeRouteDestination.stackPage(.offlinePager(.single("")), parent: nil, position: position) == nil)
         let routes: [(Route, OfflinePortraitPagingContext)] = [
             (.offlinePlayer("local"), .single("local")),
             (.offlinePlayer("local", zoom: zoom), .single("local")),
@@ -331,14 +334,14 @@ struct RouteTests {
         }
     }
 
-    @Test("Offline zoom does not leak into wide detail routing")
+    @Test("Even restored offline routes with a source use standard navigation")
     func zoomedOfflineRouteRemainsCompact() {
         let zoom = RouteZoomSource(id: UUID())
         for route in [Route.offlinePlayer("local", zoom: zoom), .offlinePager(.single("next"), zoom: zoom)] {
-
+            #expect(route.zoomSourceID == nil)
             #expect(NavigationProjection.compactOccurrences(from: [.downloads, route], tab: .mine).map(\.route) == [.downloads, route])
-
         }
+        #expect(Route.liveRoom(777, zoom: zoom).zoomSourceID == zoom.id)
     }
 
     @MainActor
@@ -1075,12 +1078,12 @@ struct BiliLinkParsingTests {
     }
 
     @MainActor
-    @Test("DynamicsWaterfallCollectionLayout and DynamicsWaterfallSummary compute 2/3/4 columns and staggered card summaries")
+    @Test("Dynamics feed keeps readable columns and extracts media summaries")
     func dynamicsWaterfallLayoutAndSummaryExtraction() throws {
-        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 393, isAccessibilityCategory: false) == 2)
-        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 440, isAccessibilityCategory: false) == 2)
-        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 768, isAccessibilityCategory: false) == 3)
-        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 1024, isAccessibilityCategory: false) == 4)
+        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 393, isAccessibilityCategory: false) == 1)
+        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 440, isAccessibilityCategory: false) == 1)
+        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 768, isAccessibilityCategory: false) == 2)
+        #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 1024, isAccessibilityCategory: false) == 3)
         #expect(DynamicsWaterfallCollectionLayout.columnCount(for: 393, isAccessibilityCategory: true) == 1)
 
         #expect(abs(DynamicsWaterfallSummary.clampAspectRatio(width: 900, height: 1200) - 1.3333) < 0.01)

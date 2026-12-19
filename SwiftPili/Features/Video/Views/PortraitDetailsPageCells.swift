@@ -173,15 +173,12 @@ class PortraitDetailsPageCell: UICollectionViewCell {
         if state.following != nil || state.showFollowPlaceholder {
             let following = state.following == true
             let placeholder = state.following == nil
-            var config = UIButton.Configuration.plain()
-            config.cornerStyle = .capsule
-            config.contentInsets = .init(top: 6, leading: 14, bottom: 6, trailing: 14)
-            config.background.backgroundColor = following || placeholder ? .tertiarySystemFill : accent
-            let font = UIKitFeedFont.font(for: .controlLabel, weight: .semibold, traitCollection: traitCollection)
-            let text = following ? String(localized: "Following") : String(localized: "+ Follow")
-            config.attributedTitle = AttributedString(text, attributes: AttributeContainer([.font: font]))
-            config.baseForegroundColor = placeholder ? .clear : (following ? .secondaryLabel : .white)
-            let follow = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in self?.send?(.follow) })
+            var config = FollowButtonStyle(following: following, traits: traitCollection, accent: accent).configuration
+            if placeholder {
+                config.background.backgroundColor = .tertiarySystemFill
+                config.baseForegroundColor = .clear
+            }
+            let follow = ContentActionButton(configuration: config, primaryAction: UIAction { [weak self] _ in self?.send?(.follow) })
             follow.isEnabled = !placeholder && !state.followPending
             follow.accessibilityElementsHidden = placeholder
             follow.setContentCompressionResistancePriority(.required, for: .horizontal)

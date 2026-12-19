@@ -209,7 +209,12 @@ final class PlayerStageHUDView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         registerForTraitChanges([UITraitVerticalSizeClass.self]) { (view: PlayerStageHUDView, old: UITraitCollection) in
-            guard old.verticalSizeClass != .unspecified, view.window != nil else { return }
+            guard old.verticalSizeClass != .unspecified, let window = view.window,
+                  DeviceCapability.supportsOrientationLock(for: window),
+                  !DeviceCapability.isExpandedRegularCanvas(
+                    horizontalSizeClass: view.traitCollection.horizontalSizeClass,
+                    verticalSizeClass: view.traitCollection.verticalSizeClass
+                  ) else { return }
             view.playbackObserver.verticalSizeChanged(view.traitCollection.verticalSizeClass)
         }
     }

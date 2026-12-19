@@ -376,4 +376,29 @@ struct MyBangumiPageTests {
         #expect(notices.message == nil)
         #expect(notices.alert == nil)
     }
+
+    @Test("A status edit reconfigures only its own row")
+    func statusEditReconfiguresOneRow() async throws {
+        let list = (1...3).map { Item(seasonId: $0, title: "T\($0)", followStatus: 2) }
+        let model = MyBangumiViewModel(mid: 42, isCurrent: { true }, syncCenter: .init(), notices: .init(),
+                                       fetch: { _, _, _, _, _ in .init(list: list, total: 3) },
+                                       changeFollow: { _, _ in })
+        let page = MyBangumiPageController(model: model) { _ in }
+        page.loadViewIfNeeded()
+        defer { page.tearDown() }
+        page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let table = try #require(page.view.subviews.compactMap { $0 as? UITableView }.first)
+        await model.loadInitial()
+        page.view.layoutIfNeeded()
+        func menu(_ row: Int) -> UIMenu? {
+            (table.cellForRow(at: IndexPath(row: row, section: 0)) as? MyBangumiCell)?.menuButton.menu
+        }
+        let before = (0..<3).map(menu)
+        #expect(before.allSatisfy { $0 != nil })
+        await model.updateStatus(for: list[1], to: .watched)
+        #expect(model.items[1].followStatus == 3)
+        let after = (0..<3).map(menu)
+        #expect(after[0] === before[0] && after[2] === before[2])
+        #expect(after[1] !== before[1])
+    }
 }

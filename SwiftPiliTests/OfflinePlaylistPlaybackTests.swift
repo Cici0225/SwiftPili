@@ -75,6 +75,48 @@ struct OfflinePlaylistPlaybackTests {
 
     // MARK: - 1. OfflinePortraitPagingContext Extensions
 
+    @Test func malformedResumePositionsCannotOverflowUnknownDuration() {
+        for position in [Double.nan, .infinity, .greatestFiniteMagnitude, Double(Int.max)] {
+            #expect(OfflineResumePolicy.storedPosition(position: position, durationSeconds: 0) == 0)
+        }
+        #expect(OfflineResumePolicy.storedPosition(position: 17.8, durationSeconds: 0) == 17)
+        #expect(OfflineResumePolicy.storedPosition(position: 17.8, durationSeconds: 20) == 0)
+    }
+
+    @Test func queueKeepsOriginalPagingIndicesAcrossMissingAndDuplicateDownloads() throws {
+        let original = (0..<40).map { id in
+            Self.makeDownloadedVideo(aid: id + 1, bvid: "BV\(id)", cid: id + 10, title: "Item \(id)",
+                                     ownerName: "UP", folderName: "folder-\(id)")
+        }
+        let items = original.map { OfflinePortraitPagingItem(downloadID: $0.id, preview: .init(title: $0.title)) }
+        let context = try #require(OfflinePortraitPagingContext(
+            items: items + [items[5]], selectedID: items[27].id, queueTitle: "  Library  "
+        ))
+        #expect(context.items.count == 40)
+        #expect(context.updatingSelectedIndex(-1) == context)
+        #expect(context.updatingSelectedIndex(40) == context)
+        let videos = original.enumerated().compactMap { $0.offset.isMultiple(of: 2) ? nil : $0.element }
+        let queue = try #require(OfflinePlaybackQueuePolicy.makeQueueContext(
+            pagingContext: context, validVideos: videos + [original[5]], selectedDownloadID: original[27].id,
+            orderMode: .sequential
+        ))
+        #expect(queue.items.count == 20)
+        #expect(queue.currentIndex == 13)
+        #expect(PlayerScreenRoute(route: .offlinePlayer("")) == nil)
+        for (index, item) in queue.items.enumerated() {
+            guard case let .offline(page) = item.originScreenRoute else {
+                Issue.record("Missing the offline origin route")
+                return
+            }
+            #expect(page.initialIndex == index * 2 + 1)
+            #expect(page.items[page.initialIndex].downloadID == item.id)
+            #expect(page.queueTitle == "Library")
+            #expect(page.items.withUnsafeBufferPointer { buffer in
+                context.items.withUnsafeBufferPointer { $0.baseAddress == buffer.baseAddress }
+            })
+        }
+    }
+
     @Test("OfflinePortraitPagingContext supports queueTitle normalization and updatingSelectedID")
     func offlinePortraitPagingContextQueueTitleAndUpdatingSelectedID() throws {
         let itemA = OfflinePortraitPagingItem(downloadID: "BV1A_1", preview: .init(title: "Video A"))
@@ -279,12 +321,13 @@ struct OfflinePlaylistPlaybackTests {
         let upQueue = try #require(
             OfflinePlaybackQueuePolicy.makeQueueContext(
                 pagingContext: upPaging,
-                validVideos: [v1, v2],
+                validVideos: [v1, v2, v1],
                 selectedDownloadID: v2.id,
                 orderMode: .loopList
             )
         )
         #expect(upQueue.isOfflineQueue)
+        #expect(upQueue.items.map(\.id) == [v1.id, v2.id])
         #expect(upQueue.isMutableQueue)
         #expect(upQueue.offlineQueueName == "TechUP")
         #expect(upQueue.currentIndex == 1)

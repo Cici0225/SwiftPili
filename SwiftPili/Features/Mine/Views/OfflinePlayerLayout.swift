@@ -9,14 +9,14 @@ struct OfflinePlayerLayout: Equatable {
         let top: CGFloat
         let bottom: CGFloat
 
-        init?(bounds: CGRect, safeArea: UIEdgeInsets, division: CGRect?, regular: Bool, rtl: Bool) {
+        init?(bounds: CGRect, safeArea: UIEdgeInsets, division: CGRect?, regular: Bool, rtl: Bool, folding: Bool = false) {
             guard let geometry = VideoDetailLayoutMetrics.dividedStage(
-                bounds: bounds, safeArea: safeArea, division: division, regularWidth: regular, rtl: rtl
+                bounds: bounds, safeArea: safeArea, division: division, regularWidth: regular, rtl: rtl, folding: folding
             ) else { return nil }
             column = geometry.columnWidth
             panel = geometry.panelWidth
             leading = geometry.columnOriginX
-            trailing = (rtl ? safeArea.left : safeArea.right) + DetailStageLayout.outerMargin
+            trailing = folding ? 12 : (rtl ? safeArea.left : safeArea.right) + DetailStageLayout.outerMargin
             top = safeArea.top + DetailStageLayout.outerMargin
             bottom = safeArea.bottom + DetailStageLayout.outerMargin
         }
@@ -75,10 +75,11 @@ struct OfflinePlayerLayout: Equatable {
         if self.isSplit {
             isImmersive = false
             let usableWidth = max(0, safeWidth - canvas.leading - canvas.trailing)
-            let available = max(0, usableWidth - 2 * DetailStageLayout.outerMargin - DetailStageLayout.columnGap)
+            let margin = canvas.folding ? 12 : DetailStageLayout.outerMargin
+            let gap = canvas.folding ? 12 : DetailStageLayout.columnGap
+            let available = max(0, usableWidth - 2 * margin - gap)
             let panelWidth = division?.panel ?? floor(min(available, DetailStageLayout.panelWidth(containerWidth: usableWidth)))
             let columnWidth = division?.column ?? floor(available - panelWidth)
-            let margin = DetailStageLayout.outerMargin
             let top = division?.top ?? (canvas.top + margin)
             bottomInset = division?.bottom ?? (canvas.bottom + margin)
             let columnHeight = max(0, safeHeight - top - bottomInset)
@@ -91,7 +92,7 @@ struct OfflinePlayerLayout: Equatable {
             let leading = (division?.leading ?? (canvas.leading + margin)) + (columnWidth - playerSize.width) / 2
             playerFrame = CGRect(origin: CGPoint(x: leading, y: top), size: playerSize)
             let panelX = safeWidth - (division?.trailing ?? (canvas.trailing + margin)) - panelWidth
-            metadataOrigin = CGPoint(x: panelX, y: top)
+            metadataOrigin = CGPoint(x: panelX, y: max(top, canvas.panelClearance))
         } else {
             let top = topSafeArea.isFinite ? max(0, topSafeArea) : 0
             let inlineWidth = canvas.singlePane?.width ?? safeWidth

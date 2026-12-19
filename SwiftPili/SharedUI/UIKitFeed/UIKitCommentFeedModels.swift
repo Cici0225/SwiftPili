@@ -63,6 +63,8 @@ struct UIKitCommentFeedItem: Identifiable {
         case view(@MainActor () -> UIView, update: (@MainActor (UIView) -> Bool)?)
     }
     let content: Content
+    // Variable-height long-form blocks opt in. Ordinary feeds retain a single header section.
+    var estimatedHeight: (@MainActor (CGFloat) -> CGFloat)?
 
     func needsUpdate(from previous: Self?) -> Bool {
         guard let previous, previous.fingerprint == fingerprint else { return true }
@@ -73,10 +75,12 @@ struct UIKitCommentFeedItem: Identifiable {
     }
 
     init<ID: Hashable & Sendable, F: Hashable & Sendable>(
-        id: ID, fingerprint: F, updateNativeView: (@MainActor (UIView) -> Bool)? = nil,
+        id: ID, fingerprint: F, estimatedHeight: (@MainActor (CGFloat) -> CGFloat)? = nil,
+        updateNativeView: (@MainActor (UIView) -> Bool)? = nil,
         nativeView: @escaping @MainActor () -> UIView
     ) {
         self.id = AnyHashableSendable(id)
+        self.estimatedHeight = estimatedHeight
         self.fingerprint = AnyHashableSendable(fingerprint)
         self.comment = nil
         self.prefetchAvatarPointSize = 36

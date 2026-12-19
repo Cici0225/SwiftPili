@@ -8,25 +8,18 @@ struct ComposeMomentPhoto: Identifiable, Sendable {
     let height: Double
 
     nonisolated init?(_ data: Data) {
-        guard let source = UIImage(data: data) else { return nil }
-        let w = source.size.width * source.scale
-        let h = source.size.height * source.scale
-        let longest = max(w, h)
-        if longest > 2048 {
-            let scale = 2048 / longest
-            let size = CGSize(width: max(1, (w * scale).rounded()), height: max(1, (h * scale).rounded()))
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-                source.draw(in: CGRect(origin: .zero, size: size))
-            }
+        // Decode at upload resolution, then retain only the small grid preview alongside the JPEG.
+        guard let upload = try? CommentUploadImage.thumbnail(data, maximumPixelDimension: 2048),
+              let jpeg = UIImage(cgImage: upload).jpegData(compressionQuality: 0.85) else { return nil }
+        if max(upload.width, upload.height) > 512 {
+            guard let preview = try? CommentUploadImage.thumbnail(jpeg, maximumPixelDimension: 512) else { return nil }
+            image = UIImage(cgImage: preview)
         } else {
-            image = source
+            image = UIImage(cgImage: upload)
         }
-        guard let jpeg = image.jpegData(compressionQuality: 0.85) else { return nil }
         jpegData = jpeg
-        width = max(1, Double(image.size.width * image.scale))
-        height = max(1, Double(image.size.height * image.scale))
+        width = Double(upload.width)
+        height = Double(upload.height)
     }
 }
 
@@ -107,9 +100,12 @@ final class ComposeMomentSession {
             guard loadID == id, remaining > 0, !Task.isCancelled else { return }
             guard let data = await read(index) else { continue }
             guard loadID == id, !Task.isCancelled else { return }
-            let photo = await Task.detached(priority: .userInitiated) {
+            let work = Task.detached(priority: .userInitiated) {
                 autoreleasepool { ComposeMomentPhoto(data) }
-            }.value
+            }
+            let photo = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: { work.cancel() }
             guard loadID == id, !Task.isCancelled else { return }
             if let photo {
                 photos.append(photo)

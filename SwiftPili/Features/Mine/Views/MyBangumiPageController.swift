@@ -17,6 +17,9 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
     private(set) var loadTask: Task<Void, Never>?
     private var closed = false
     private var bottomInset: CGFloat = 0
+    private lazy var tableLeading = table.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor)
+    private lazy var tableTrailing = table.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor)
+    private var pageMargin = AppSpacing.inset
 
     init(model: MyBangumiViewModel, jump: BangumiEpisodeJumpRequest = .shared, navigate: @escaping (Route) -> Void) {
         self.model = model
@@ -29,8 +32,9 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         categories.accessibilityLabel = String(localized: "Category")
+        view.trackDivisionLayout()
         table.backgroundColor = .clear
         table.separatorStyle = .none
         table.allowsSelection = false
@@ -58,8 +62,7 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
             filters.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
             filterHeight,
             table.topAnchor.constraint(equalTo: filters.bottomAnchor, constant: 4),
-            table.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
-            table.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            tableLeading, tableTrailing,
             table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             feedback.topAnchor.constraint(equalTo: table.topAnchor),
             feedback.leadingAnchor.constraint(equalTo: table.leadingAnchor),
@@ -77,6 +80,18 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         if loadTask == nil { reload(force: false) }
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let margin = FeedColumnPolicy.feedMargin(for: view.safeAreaLayoutGuide.layoutFrame.width,
+                                                 divided: view.activeVerticalDivision != nil)
+        guard !closed, pageMargin != margin else { return }
+        pageMargin = margin
+        // The row owns the base inset even when measured outside this table.
+        tableLeading.constant = margin - AppSpacing.inset
+        tableTrailing.constant = -tableLeading.constant
+        configureFilters()
     }
 
     override func viewDidLayoutSubviews() {
@@ -108,15 +123,15 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
     private func configureFilters() {
         categories.configure(
             entries: BangumiFollowCategory.allCases.map { .init(id: $0, title: $0.label) },
-            selection: model.category, style: .sectionTabs, horizontalInset: AppSpacing.l, verticalInset: 0
+            selection: model.category, style: .sectionTabs, horizontalInset: pageMargin, verticalInset: 0
         ) { [weak self] category in
             guard let self else { return }
             select(category: category, filter: model.statusFilter)
         }
-        categoryHeight.constant = categories.intrinsicBarHeight(for: .sectionTabs, verticalInset: 0)
+        categoryHeight.constant = categories.intrinsicBarHeight(for: .sectionTabs, verticalInset: 0, compatibleWith: traitCollection)
         filters.configure(
             entries: MyBangumiStatusFilter.allCases.map { .init(id: $0, title: $0.label) },
-            selection: model.statusFilter, style: .filterChip, horizontalInset: UnifiedFilterBarMetrics.horizontalInset
+            selection: model.statusFilter, style: .filterChip, horizontalInset: pageMargin
         ) { [weak self] filter in
             guard let self, filter != model.statusFilter else { return }
             UISelectionFeedbackGenerator().selectionChanged()
@@ -164,12 +179,29 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
     private func render() {
         guard !closed, model.isCurrent() else { return }
         if rows != model.items {
-            let count = rows.count
-            let appending = count > 0 && model.items.count > count && model.items.starts(with: rows)
-            rows = model.items
-            if appending {
-                table.insertRows(at: (count..<rows.count).map { IndexPath(row: $0, section: 0) }, with: .none)
+            let old = rows
+            let count = old.count
+            let appending = count > 0 && model.items.count > count && model.items.starts(with: old)
+            // Read before `rows` changes, so the table holds the old rows the batch update starts from.
+            let tableHoldsOld = table.numberOfSections == 1 && table.numberOfRows(inSection: 0) == count
+            let next = model.items
+            if !tableHoldsOld {
+                rows = next
+                table.reloadData()
+            } else if appending {
+                UIView.performWithoutAnimation {
+                    table.performBatchUpdates {
+                        self.rows = next
+                        self.table.insertRows(at: (count..<next.count).map { IndexPath(row: $0, section: 0) }, with: .none)
+                    }
+                }
+            } else if count == next.count, zip(old, next).allSatisfy({ $0.seasonId == $1.seasonId }) {
+                rows = next
+                // Same titles in the same order: a status edit only touches its own row.
+                let edited = rows.indices.filter { old[$0] != rows[$0] }.map { IndexPath(row: $0, section: 0) }
+                UIView.performWithoutAnimation { table.reconfigureRows(at: edited) }
             } else {
+                rows = next
                 table.reloadData()
             }
         }

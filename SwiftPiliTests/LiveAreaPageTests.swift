@@ -5,6 +5,22 @@ import UIKit
 @MainActor
 @Suite("Live area UIKit sheet")
 struct LiveAreaPageTests {
+    @Test func failedIconPreservesTileHeight() async throws {
+        let grid = LiveAreaGridViewController()
+        grid.view.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+        let list = try #require(grid.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        let item = UIKitLiveAreaGridItem(parentID: 1, areaID: 7, name: "Live", pic: "https://[", isSelected: false)
+        grid.update(parentID: 1, parentName: "Area", isAllSelected: false, items: [item], isRegularWidth: false,
+                    isAccessibilitySize: false, onSelectAll: {}, onSelectArea: { _ in })
+        grid.view.layoutIfNeeded()
+        let path = IndexPath(item: 0, section: 0)
+        let initial = try #require(list.layoutAttributesForItem(at: path)?.frame.height)
+        #expect(initial >= 86)
+        for _ in 0..<5 { await Task.yield() }
+        list.layoutIfNeeded()
+        #expect(list.layoutAttributesForItem(at: path)?.frame.height == initial)
+    }
+
     private let areas = [
         LiveParentArea(id: 1, name: "Music", list: [
             .init(id: 7, parentId: 1, name: "Live Jazz"),
@@ -62,7 +78,7 @@ struct LiveAreaPageTests {
         grid.collectionView(collection, didSelectItemAt: path)
         #expect(choices == [.area(parentID: 2, areaID: 7, name: "Live Chess")])
         #expect(done == 0)
-        let action = try #require(page.navigationItem.rightBarButtonItem?.primaryAction)
+        let action = try #require(page.navigationItem.leftBarButtonItem?.primaryAction)
         UIButton().sendAction(action)
         #expect(done == 1 && choices.count == 1)
     }

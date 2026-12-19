@@ -4,8 +4,84 @@ import UIKit
 @testable import SwiftPili
 
 @MainActor
+func waitForFolderTransition(_ form: UINavigationController) async {
+    guard let transition = form.transitionCoordinator else { return }
+    await withCheckedContinuation { continuation in
+        if !transition.animate(alongsideTransition: nil, completion: { _ in continuation.resume() }) {
+            continuation.resume()
+        }
+    }
+}
+
+@MainActor
+func presentTestFolderForm(_ root: UIViewController) async throws -> UIWindow? {
+    let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    guard scene.traitCollection.userInterfaceIdiom == .pad else { return nil }
+    let window = UIWindow(windowScene: scene)
+    let host = UIViewController()
+    host.traitOverrides.horizontalSizeClass = .regular
+    window.rootViewController = host
+    window.isHidden = false
+    host.presentFolderSheet(root)
+    let form = try #require(host.presentedViewController as? UINavigationController)
+    await waitForFolderTransition(form)
+    return window
+}
+
+@MainActor
 @Suite("Library page UIKit state")
 struct LibraryPageTests {
+    @Test func duplicateFoldersAndDelayedSubscriptionPages() async throws {
+        let model = FavoritesViewModel(resolveOwner: { 42 })
+        let folders: [FavoriteFolderResult.FavoriteFolder] = [
+            .init(id: 1, title: "Original"), .init(id: 2, title: "Second"), .init(id: 1, title: "Repeated")
+        ]
+        await model.reloadFolders { _ in folders }
+        #expect(model.folderRows.map(\.folder.title) == ["Original", "Second"])
+        let manager = ManageFavoriteFoldersController(model: model)
+        manager.loadViewIfNeeded()
+        #expect(manager.collectionView.numberOfItems(inSection: 0) == 2)
+
+        model.selectedTab = .collected
+        await model.loadCollectedPage(replacing: true) { _, _ in .init(list: folders, count: 4, hasMore: true) }
+        #expect(model.collectedFolders.map(\.id) == [1, 2])
+        await model.loadCollectedPage(replacing: false) { _, page in
+            #expect(page == 2)
+            await model.loadCollectedPage(replacing: true) { _, refreshedPage in
+                #expect(refreshedPage == 1)
+                return .init(list: [.init(id: 3, title: "Fresh")], count: 1, hasMore: false)
+            }
+            return .init(list: [.init(id: 4, title: "Old")], count: 4, hasMore: true)
+        }
+        #expect(model.collectedFolders.map(\.id) == [3])
+        #expect(model.hasLoadedCollected && !model.isLoadingCollected && !model.collectedHasMore)
+    }
+
+    @Test func searchStaysStackedThroughWidthChangesAndRestoresTheHost() {
+        let owner = UIViewController()
+        let item = owner.navigationItem
+        let original = item.preferredSearchBarPlacement
+        let originalHides = item.hidesSearchBarWhenScrolling
+        let originalContext = owner.definesPresentationContext
+        let search = LibraryNavigationSearch()
+        search.controller.searchBar.text = "草稿"
+        for width in [UIUserInterfaceSizeClass.regular, .compact, .regular] {
+            owner.traitOverrides.horizontalSizeClass = width
+            owner.updateTraitsIfNeeded()
+            search.install(on: owner)
+            #expect(owner.definesPresentationContext)
+            #expect(item.preferredSearchBarPlacement == .stacked)
+            #expect(!item.hidesSearchBarWhenScrolling)
+            #expect(item.searchController === search.controller)
+            #expect(item.searchController?.searchBar.text == "草稿")
+        }
+        search.remove()
+        #expect(item.searchController == nil)
+        #expect(item.preferredSearchBarPlacement == original)
+        #expect(item.hidesSearchBarWhenScrolling == originalHides)
+        #expect(owner.definesPresentationContext == originalContext)
+    }
+
     @Test func historyMetadataKeepsTimestampAndProgressWithoutDuplicateLines() throws {
         let json = """
         [
@@ -190,6 +266,8 @@ struct LibraryPageTests {
             navigation.loadViewIfNeeded()
             controller.applyHostEnvironment(.init())
             let search = try #require(controller.navigationItem.searchController?.searchBar)
+            #expect(controller.navigationItem.preferredSearchBarPlacement == .stacked)
+            #expect(!controller.navigationItem.hidesSearchBarWhenScrolling)
             let feed = try #require(controller.children.first as? MineLibraryRowFeedController)
             #expect(feed.collectionView.refreshControl != nil)
             #expect(source.page.query.isEmpty)
@@ -254,6 +332,7 @@ struct LibraryPageTests {
         let search = try #require(item.searchController)
         let buttons = try #require(item.rightBarButtonItems)
         #expect(item.title == "Folder")
+        #expect(item.preferredSearchBarPlacement == .stacked)
         #expect(buttons.count == 3)
         #expect(buttons[1].accessibilityIdentifier == "favoriteDetail.playAll")
         #expect(!buttons[1].isEnabled)
@@ -579,6 +658,66 @@ struct LibraryPageTests {
         #expect(editor.navigationItem.rightBarButtonItem?.isEnabled == true)
     }
 
+    @Test("Wide iPad folder forms keep the manager and editor in one window and unlock after saving")
+    func folderManagerForm() async throws {
+        let manager = ManageFavoriteFoldersController(model: FavoritesViewModel())
+        guard let window = try await presentTestFolderForm(manager) else { return }
+        defer { window.rootViewController?.dismiss(animated: false); window.isHidden = true }
+        let form = try #require(manager.navigationController)
+        #expect(form.modalPresentationStyle == .formSheet)
+        #expect(form.sheetPresentationController?.prefersGrabberVisible != true)
+        #expect(form.sheetPresentationController?.detents.contains { $0.identifier == .medium } != true)
+        let originalSize = form.preferredContentSize
+        let editor = FavoriteFolderEditorController(
+            mode: .edit(.init(id: 42, title: "Videos", attr: 3, intro: "")),
+            isCurrent: { true }, save: { _, _, _ in nil }
+        )
+        manager.presentFolderSheet(editor)
+        await waitForFolderTransition(form)
+        try #require(form.topViewController === editor)
+        #expect(form.presentedViewController == nil)
+        #expect(form.preferredContentSize.width == originalSize.width)
+        #expect(form.preferredContentSize.height < originalSize.height)
+        let save = try #require(editor.navigationItem.rightBarButtonItem?.primaryAction)
+        UIButton().sendAction(save)
+        await editor.saveTask?.value
+        await waitForFolderTransition(form)
+        #expect(!form.isModalInPresentation)
+        #expect(form.topViewController === manager)
+        #expect(form.preferredContentSize == originalSize)
+    }
+
+    @Test("Creating a destination returns to the picker before submitting once")
+    func destinationEditorForm() async throws {
+        var submitted: [Int] = []
+        let picker = FavoriteFolderPickerController(
+            destination: .init(sourceID: 1, create: { title, _, _ in .init(id: 42, title: title) }),
+            isCurrent: { true }, load: { [] },
+            save: { submitted.append($0); throw CancellationError() }
+        )
+        guard let window = try await presentTestFolderForm(picker) else { return }
+        defer { window.rootViewController?.dismiss(animated: false); window.isHidden = true }
+        let form = try #require(picker.navigationController)
+        await picker.work?.value
+        let path = IndexPath(row: 0, section: 0)
+        picker.tableView(picker.tableView, didSelectRowAt: path)
+        await waitForFolderTransition(form)
+        let editor = try #require(form.topViewController as? FavoriteFolderEditorController)
+        let cell = try #require(editor.tableView.cellForRow(at: path))
+        let field = try #require(cell.contentView.subviews.compactMap { $0 as? UITextField }.first)
+        field.text = "Destination"
+        field.sendActions(for: .editingChanged)
+        let save = try #require(editor.navigationItem.rightBarButtonItem?.primaryAction)
+        UIButton().sendAction(save)
+        await editor.saveTask?.value
+        await waitForFolderTransition(form)
+        await picker.work?.value
+        #expect(form.topViewController === picker)
+        #expect(submitted == [42])
+        #expect(!form.isModalInPresentation)
+        #expect(picker.tableView.allowsSelection)
+    }
+
     @Test("Favorites installs chrome on the navigation stack entry, not its embedded child")
     func favoritesNavigationOwner() throws {
         let owner = UIViewController()
@@ -601,6 +740,8 @@ struct LibraryPageTests {
         page.endAppearanceTransition()
         #expect(page.navigationItem.searchController == nil)
         #expect(owner.navigationItem.searchController != nil)
+        #expect(owner.navigationItem.preferredSearchBarPlacement == .stacked)
+        #expect(owner.definesPresentationContext)
         #expect(owner.navigationItem.rightBarButtonItems?.count == 2)
         let other = UIBarButtonItem()
         owner.navigationItem.rightBarButtonItems?.append(other)
@@ -925,5 +1066,90 @@ struct LibraryPageTests {
             LibraryPageState.content(.none)
                 .configuration(traits: UITraitCollection(), onAction: {}) == nil
         )
+    }
+
+    private func shelfPreviews() throws -> [FavoriteContentResult.FavoriteMedia] {
+        let data = Data(#"[{"id":1,"type":2,"title":"A","upper":{"name":"U"}},{"id":2,"type":2,"title":"B","upper":{"name":"U"}},{"id":3,"type":2,"title":"C","upper":{"name":"U"}}]"#.utf8)
+        return try JSONDecoder().decode([FavoriteContentResult.FavoriteMedia].self, from: data)
+    }
+
+    @Test("Favorites shelves keep one height through loading, failure and arrival; profile shelves stay compact")
+    func favoriteShelfHeightIgnoresPreviewOutcome() throws {
+        let items = try shelfPreviews()
+        let cover = CoverPresentation(aspect: .sixteenByNine, display: .fill)
+        func height(_ row: FavoriteFolderRowData, reserves: Bool) -> CGFloat {
+            let cell = FavoriteFolderShelfCell(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
+            cell.configure(row: row, containerWidth: 390, coverPresentation: cover, onOpenFolder: {},
+                           onSelectVideo: { _ in }, onRetryPreview: {}, reservesShelfHeight: reserves)
+            return cell.contentView.systemLayoutSizeFitting(CGSize(width: 390, height: 0),
+                withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+        }
+        let folder = FavoriteFolderResult.FavoriteFolder(id: 1, title: "Folder", mediaCount: 3)
+        let loading = FavoriteFolderRowData(folder: folder, previews: [], isPreviewLoaded: false)
+        let failed = FavoriteFolderRowData(folder: folder, previews: [], isPreviewLoaded: false, isPreviewFailed: true)
+        let loaded = FavoriteFolderRowData(folder: folder, previews: items, isPreviewLoaded: true)
+        let reserved = height(loading, reserves: true)
+        #expect(abs(height(failed, reserves: true) - reserved) < 0.5)
+        #expect(abs(height(loaded, reserves: true) - reserved) < 0.5)
+        let empty = FavoriteFolderResult.FavoriteFolder(id: 2, title: "Empty", mediaCount: 0)
+        let emptyLoading = height(.init(folder: empty, previews: [], isPreviewLoaded: false), reserves: true)
+        #expect(abs(emptyLoading - height(.init(folder: empty, previews: [], isPreviewLoaded: true), reserves: true)) < 0.5)
+        #expect(emptyLoading < reserved)
+        #expect(height(failed, reserves: false) < height(loading, reserves: false))
+    }
+
+    @Test("A preview arrival reconfigures only its own folder and leaves every row in place")
+    func favoritePreviewArrivalTouchesOneFolder() throws {
+        let items = try shelfPreviews()
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 1200)
+        let controller = FavoritesCollectionViewController()
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { controller.tearDown(); window.isHidden = true }
+        func update(_ rows: [FavoriteFolderRowData]) {
+            controller.update(FavoritesCollectionConfig(
+                rows: rows, placeholderCount: 0, placeholderLabel: "", isMutating: false, previewGeneration: 0,
+                coverPresentation: .init(aspect: .sixteenByNine, display: .fill), onNeedPreview: { _ in },
+                onRetryPreview: { _ in }, onNearEnd: nil, onOpenFolder: { _ in }, onSelectVideo: { _ in },
+                onRequestEdit: nil, onRequestUnsubscribe: nil, onRequestDelete: { _ in }
+            ))
+        }
+        // Exercise real list layout with both visible and hidden lock symbols.
+        let folders = (1...3).map {
+            FavoriteFolderResult.FavoriteFolder(id: $0, title: "Folder \($0)", mediaCount: 3, attr: $0 % 2)
+        }
+        var rows = folders.map { FavoriteFolderRowData(folder: $0, previews: [], isPreviewLoaded: false) }
+        update(rows)
+        window.layoutIfNeeded()
+        let collection = controller.collectionView
+        let paths = (0..<3).map { IndexPath(item: $0, section: 0) }
+        func header(_ path: IndexPath) throws -> UIButton {
+            let cell = try #require(collection.cellForItem(at: path))
+            return try #require(cell.contentView.subviews.compactMap { $0 as? UIButton }.first)
+        }
+        let frames = paths.map { collection.cellForItem(at: $0)?.frame }
+        #expect(frames.allSatisfy { $0 != nil })
+        for path in paths {
+            let button = try header(path)
+            #expect(controller.actionAnchor(for: folders[path.item].id) === button)
+        }
+        #expect(controller.actionAnchor(for: -1) == nil)
+        for (index, row) in [
+            (1, FavoriteFolderRowData(folder: folders[1], previews: items, isPreviewLoaded: true)),
+            (2, FavoriteFolderRowData(folder: folders[2], previews: [], isPreviewLoaded: false, isPreviewFailed: true)),
+        ] {
+            for path in paths { try header(path).accessibilityLabel = "untouched" }
+            rows[index] = row
+            update(rows)
+            collection.layoutIfNeeded()
+            for path in paths {
+                let label = try header(path).accessibilityLabel
+                #expect((label == "untouched") == (path.item != index))
+            }
+            window.layoutIfNeeded()
+            #expect(paths.map { collection.cellForItem(at: $0)?.frame } == frames)
+        }
     }
 }

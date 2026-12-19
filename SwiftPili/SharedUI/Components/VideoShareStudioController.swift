@@ -143,7 +143,7 @@ final class VideoShareStudioController: UIViewController {
     private func posterMenu() -> UIMenu? {
         guard studio.preview.poster.image != nil else { return nil }
         return UIMenu(children: [
-            UIAction(title: String(localized: "Share Poster"), image: UIImage(systemName: "square.and.arrow.up")) {
+            UIAction(title: String(localized: "Share Poster"), image: UIImage(systemName: ContentActionKind.share.symbol())) {
                 [weak self] _ in self?.sharePoster()
             },
             UIAction(title: String(localized: "Save Poster"), image: UIImage(systemName: "arrow.down.to.line")) {

@@ -68,15 +68,20 @@ extension PlayerViewModel {
               let cid = currentCid, let bvid = currentBvid else {
             return String(localized: "Couldn't send danmaku")
         }
-        let progressTime = danmakuTransportTime
+        guard let progress = Int(exactly: (danmakuTransportTime * 1000).rounded()), progress >= 0 else {
+            return String(localized: "Couldn't send danmaku")
+        }
+        let generation = loadGeneration
+        let account = AuthManager.shared.sessionGeneration
         do {
             let result = try await DanmakuAPI.postDanmaku(
                 oid: cid,
                 bvid: bvid,
                 message: trimmed,
-                progress: Int((progressTime * 1000).rounded())
+                progress: progress
             )
-            guard mode == .vod, currentCid == cid else { return nil }
+            guard !Task.isCancelled, generation == loadGeneration, account == AuthManager.shared.sessionGeneration,
+                  mode == .vod, currentCid == cid else { return nil }
             echoDanmaku(DanmakuElem(
                 id: danmakuEchoID(result),
                 progress: danmakuTransportTime,
@@ -89,6 +94,9 @@ extension PlayerViewModel {
             ))
             return nil
         } catch {
+            guard !Task.isCancelled, generation == loadGeneration, account == AuthManager.shared.sessionGeneration else {
+                return nil
+            }
             return DanmakuSendFailure.message(for: error)
         }
     }

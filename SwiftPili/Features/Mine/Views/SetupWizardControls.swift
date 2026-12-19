@@ -74,8 +74,8 @@ extension SetupWizardPageController {
         for row in rows {
             if !result.isEmpty {
                 let divider = UIView()
-                divider.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth).isActive = true
-                divider.backgroundColor = .separator
+                AppDivider.constraint(for: divider).isActive = true
+                divider.backgroundColor = AppDivider.standard.color
                 result.append(divider)
             }
             result.append(row)

@@ -18,7 +18,8 @@ struct LiveRoomStageBinding {
 }
 
 extension LiveRoomStageController {
-    func updateRoom(_ content: LiveRoomStageBinding, environment env: AppServiceEnvironment,
+    func updateRoom(_ content: LiveRoomStageBinding, controls: LiveRoomPortraitController.Playback,
+                    environment env: AppServiceEnvironment,
                     coordinator: AppCoordinator, dismiss: @escaping @MainActor () -> Void) {
         let roomID = content.roomID
         let routePosition = content.routePosition
@@ -58,7 +59,7 @@ extension LiveRoomStageController {
         let canEdit = { [auth, viewModel] in
             LiveRoomStageState.canEdit(
                 active: current(), loggedIn: auth.isLoggedIn,
-                offline: LiveRoomAvailability.resolve(liveStatus: viewModel.roomInfo?.liveStatus).isOffline,
+                offline: viewModel.roomAvailability.isOffline,
                 immersive: immersive, hasInfo: viewModel.roomInfo != nil)
         }
         let allowed = canEdit()
@@ -95,13 +96,13 @@ extension LiveRoomStageController {
                 roomID: roomID, availability: roomAvailability, layout: outer.safeArea, boxHeight: outer.boxHeight,
                 width: outer.viewportSize.width, safeArea: outer.windowInsets,
                 hasInput: content.hasInput, hasTransport: content.hasTransport, focused: focused,
-                playing: player.isPlaying, showControls: player.showControls,
+                playing: controls.playing, showControls: controls.visible,
                 showNetworkSpeed: PlayerStagePreferences.shared.controls.resolvedShowNetworkSpeed,
                 isPlayerOwner: ownsPlayback(),
                 accent: accent, scale: env.displayScale,
                 reduceTransparency: reduced, reduceMotion: env.effectiveReduceMotion
             )
-            showPortrait(state: state).bind(config, model: viewModel, draft: draft, stats: player.stats, actions: .init(
+            showPortrait(state: state).bind(config, model: viewModel, draft: draft, stats: controls.stats, actions: .init(
                 back: { [dismiss] in if current() { dismiss() } },
                 profile: profile,
                 toggle: { [player] in if ownsPlayback() { player.togglePlayPause() } },

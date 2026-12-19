@@ -91,16 +91,25 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
     }
 
     private var headerTop: NSLayoutConstraint?
+    private lazy var headerLeading = header.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor)
+    private lazy var headerTrailing = header.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor)
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
+        let margin = FeedColumnPolicy.feedMargin(for: view.safeAreaLayoutGuide.layoutFrame.width,
+                                                 divided: view.activeVerticalDivision != nil)
+        if headerLeading.constant != margin {
+            headerLeading.constant = margin
+            headerTrailing.constant = -margin
+        }
         let offset = max(4, view.phoneHeaderClearance)
         if headerTop?.constant != offset { headerTop?.constant = offset }
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
+        view.trackDivisionLayout()
         for child in [header, content] {
             child.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(child)
@@ -110,8 +119,7 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
         headerTop = top
         NSLayoutConstraint.activate([
             top,
-            header.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: AppSpacing.l),
-            header.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -AppSpacing.l),
+            headerLeading, headerTrailing,
             content.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
             content.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: safe.trailingAnchor),

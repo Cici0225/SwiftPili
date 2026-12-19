@@ -41,8 +41,8 @@ struct ArticleReaderHeader {
             stack.addArrangedSubview(reads)
         }
         let divider = UIView()
-        divider.backgroundColor = .separator
-        divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        divider.backgroundColor = AppDivider.standard.color
+        AppDivider.constraint(for: divider).isActive = true
         stack.addArrangedSubview(divider)
         return stack
     }
@@ -92,15 +92,12 @@ struct ArticleReaderHeader {
         case .failed:
             config.image = UIImage(systemName: "arrow.clockwise")
             config.imagePadding = 6
-            config.title = String(localized: "Retry")
+            let font = UIKitFeedFont.font(for: .controlLabel, weight: .semibold, traitCollection: profile.traitCollection)
+            config.attributedTitle = AttributedString(String(localized: "Retry"), attributes: AttributeContainer([.font: font]))
             action = onRetry
             enabled = true
         case .ready(let following, let isMutating):
-            config.title = following ? String(localized: "Following") : String(localized: "+ Follow")
-            config.baseForegroundColor = following ? .secondaryLabel : .white
-            config.background.backgroundColor = following ? .tertiarySystemFill : .biliAccent
-            config.cornerStyle = .capsule
-            config.contentInsets = .init(top: 6, leading: 14, bottom: 6, trailing: 14)
+            config = FollowButtonStyle(following: following, traits: profile.traitCollection).configuration
             action = onFollow
             enabled = !isMutating
         }
@@ -109,13 +106,7 @@ struct ArticleReaderHeader {
         row.alignment = vertical ? .leading : .center
         row.spacing = vertical ? AppSpacing.xs : 10
         if vertical { profile.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true }
-        let font = UIKitFeedFont.font(for: .controlLabel, weight: .semibold, traitCollection: row.traitCollection)
-        config.titleTextAttributesTransformer = .init { incoming in
-            var result = incoming
-            result.font = font
-            return result
-        }
-        let button = UIButton(configuration: config)
+        let button = ContentActionButton(configuration: config)
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         button.isEnabled = enabled
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true

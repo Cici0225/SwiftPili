@@ -5,8 +5,8 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
     static let titleGap: CGFloat = 8
     static let metaGap: CGFloat = 4
     private let coverBox = UIKitCoverBoxView()
-    private let unavailableBadge = UIKitMediaBadgeView(horizontalPadding: 5, verticalPadding: 2)
-    private let durationBadge = UIKitDurationBadge(horizontalPadding: 5, verticalPadding: 2)
+    private let unavailableBadge = UIKitMediaBadgeView()
+    private let durationBadge = UIKitDurationBadge()
     private let titleSlotView = UIView()
     private let titleLabel = UILabel()
     private let authorLabel = UILabel()
@@ -99,13 +99,7 @@ final class FavoriteShelfPreviewCell: UICollectionViewCell {
             scale: traits.displayScale
         )
         coverBox.setCover(request: request)
-        let badgeFont = UIKitFeedFont.font(
-            for: .overlayBadge,
-            weight: .medium,
-            monospacedDigit: true,
-            traitCollection: traits
-        )
-        durationBadge.configure(duration: item.duration ?? 0, font: badgeFont)
+        durationBadge.configure(duration: item.duration ?? 0, traits: traits)
 
         let titleFont = UIKitFeedFont.font(for: .shelfCardTitle, weight: .medium, traitCollection: traits)
         titleLabel.text = item.title

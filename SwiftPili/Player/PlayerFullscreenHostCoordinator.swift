@@ -186,6 +186,9 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
         controller.transitioningDelegate = self
         reservedHost = controller
         host = controller
+        // A host can resize before any orientation request. Zero is reserved
+        // for transitions that must not take over the entry animation.
+        rotationGeneration &+= 1
         phase = .entering
         activeAnimationPhase = nil
         PlayerFullscreenTransitionState.shared.update(hostID: controller.identity, phase: .entering)
@@ -345,7 +348,7 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
             AppOrientation.shared.set(.portrait)
             let window = outgoingHost?.viewIfLoaded?.window ?? AppWindowMetrics.current
             window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-            window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: [])) { _ in }
         }
         if PlayerViewModel.shared.isCurrentOwner(context.ownerLease),
            PlayerViewModel.shared.activeSurfaceLease?.role == .fullscreen {
@@ -874,13 +877,18 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
         pendingMaskLabel = nil
         rotationFallbackTask?.cancel()
         rotationFallbackTask = nil
+        // The cover can disappear between enqueue and presentation completion.
+        let window = host?.viewIfLoaded?.window ?? AppWindowMetrics.current
+        guard DeviceCapability.supportsOrientationLock(for: window) else {
+            rotationInFlight = false
+            return
+        }
         rotationGeneration &+= 1
         let expectedGeneration = rotationGeneration
         let willRotate = sceneWillRotate(to: mask)
         rotationInFlight = willRotate
         AppOrientation.shared.set(mask)
         host?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        let window = host?.viewIfLoaded?.window ?? AppWindowMetrics.current
         window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         logEvent("sceneRotationRequested", detail: "mask:\(label),why:\(reason)")
         let rotatingHost = host
@@ -888,7 +896,9 @@ final class PlayerFullscreenHostCoordinator: UIViewController, PlayerFullscreenP
             scheduleRotationFallback(for: rotatingHost, expectedGeneration: expectedGeneration)
         }
         window?.windowScene?.requestGeometryUpdate(
-            .iOS(interfaceOrientations: mask)
+            // The supported mask already constrains the cover. Leave the scene
+            // preference unset so it cannot outlive the fullscreen session.
+            .iOS(interfaceOrientations: [])
         ) { [weak self, weak rotatingHost] error in
             guard let self, self.receipt == receipt, self.isCurrent,
                   let rotatingHost, self.accepts(rotatingHost),

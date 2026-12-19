@@ -33,7 +33,7 @@ final class BangumiEpisodePageController: UIViewController, UISearchResultsUpdat
         toggle.action = #selector(toggleMode)
         download.accessibilityLabel = String(localized: "Download")
         download.accessibilityIdentifier = "bangumi.episodes.batchDownload"
-        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.finish(.close)
         })
         search.obscuresBackgroundDuringPresentation = false
@@ -120,7 +120,7 @@ final class BangumiEpisodePageController: UIViewController, UISearchResultsUpdat
         title = state.section.title
         toggle.image = UIImage(systemName: mode.toggleIconName)
         toggle.accessibilityLabel = mode == .list ? String(localized: "Grid View") : String(localized: "List View")
-        navigationItem.leftBarButtonItems = canDownload ? [toggle, download] : [toggle]
+        navigationItem.rightBarButtonItems = canDownload ? [toggle, download] : [toggle]
         if state.canSearch {
             if search.searchBar.text != state.query, search.searchBar.searchTextField.markedTextRange == nil {
                 search.searchBar.text = state.query

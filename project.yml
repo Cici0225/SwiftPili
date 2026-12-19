@@ -102,6 +102,18 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: "YES"
 
+  SwiftPiliUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - SwiftPiliUITests
+    dependencies:
+      - target: SwiftPili
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: SwiftPili
+
 schemes:
   SwiftPili:
     build:
@@ -112,3 +124,12 @@ schemes:
     test:
       targets:
         - SwiftPiliTests
+
+  SwiftPiliUITests:
+    build:
+      targets:
+        SwiftPili: all
+        SwiftPiliUITests: [test]
+    test:
+      targets:
+        - SwiftPiliUITests

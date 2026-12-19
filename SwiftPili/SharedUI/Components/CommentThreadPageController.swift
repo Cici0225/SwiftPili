@@ -18,6 +18,11 @@ struct CommentThreadTarget: Identifiable {
 
 @MainActor
 final class CommentThreadPageController: CommentFeedPageController, UIKitCollectionControllable {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = (content?.isStandalonePage ?? true) ? .systemBackground : .clear
+    }
+
     func applyHostEnvironment(_ environment: UIKitHostEnvironment) {}
 
     private let linkLifetime = ContentLinkLifetime()
@@ -58,6 +63,9 @@ final class CommentThreadPageController: CommentFeedPageController, UIKitCollect
             presentsUndo: input.presentsUndo
         )
         update(content, environment: scopedEnvironment)
+        if isViewLoaded {
+            view.backgroundColor = input.isStandalonePage ? .systemBackground : .clear
+        }
     }
 
     private func updateLinkScope(nativeStack: Bool, parent: ContentLinkContext?,

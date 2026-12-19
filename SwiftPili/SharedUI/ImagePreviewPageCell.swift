@@ -165,7 +165,6 @@ import UIKit
 
     func configure(url: URL, index: Int, seed: Seed, callbacks: Callbacks) {
         cancelActiveLoads()
-        loadGeneration &+= 1
         let generation = loadGeneration
         let canonicalURL = ImagePreviewRasterPolicy.originalURL(for: url)
         currentURL = canonicalURL
@@ -344,7 +343,7 @@ private extension ImagePreviewPageCell {
 
     @objc func handleRetryTap() {
         guard let currentURL else { return }
-        loadGeneration &+= 1
+        cancelActiveLoads()
         hasFullImage = false
         hasUpgradedForZoom = false
         lastDecodedPixelEdge = 0
@@ -375,24 +374,27 @@ extension ImagePreviewPageCell: UIContextMenuInteractionDelegate {
     ) -> UIContextMenuConfiguration? {
         guard let url = currentURL else { return nil }
         let index = pageIndex
+        let generation = loadGeneration
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             let save = UIAction(
                 title: String(localized: "Save"),
                 image: UIImage(systemName: "square.and.arrow.down")
             ) { [weak self] _ in
-                self?.callbacks?.onSave(index, url)
+                guard let self, self.loadGeneration == generation else { return }
+                self.callbacks?.onSave(index, url)
             }
             let copy = UIAction(
                 title: String(localized: "Copy"),
                 image: UIImage(systemName: "doc.on.doc")
             ) { [weak self] _ in
-                self?.callbacks?.onCopy(index, url, self?.imageView.image)
+                guard let self, self.loadGeneration == generation else { return }
+                self.callbacks?.onCopy(index, url, self.imageView.image)
             }
             let share = UIAction(
-                title: String(localized: "Share"),
-                image: UIImage(systemName: "square.and.arrow.up")
+                title: ContentActionKind.share.title,
+                image: UIImage(systemName: ContentActionKind.share.symbol())
             ) { [weak self] _ in
-                guard let self else { return }
+                guard let self, self.loadGeneration == generation else { return }
                 self.callbacks?.onShare(index, url, self.imageView.image, self.imageView)
             }
             return UIMenu(children: [save, copy, share])

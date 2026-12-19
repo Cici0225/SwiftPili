@@ -14,7 +14,8 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
     private let stack = UIStackView()
     private var historyBar: LibraryPageHistoryBar?
     private weak var owner: UIViewController?
-    private lazy var search = UISearchController(searchResultsController: nil)
+    private lazy var navigationSearch = LibraryNavigationSearch()
+    private var search: UISearchController { navigationSearch.controller }
     private let primary = UIBarButtonItem()
     private let secondary = UIBarButtonItem()
     private var onSearch: ((String) -> Void)?
@@ -35,7 +36,7 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
@@ -146,8 +147,8 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
             primary.accessibilityIdentifier = "watchLater.playAll"
             primary.accessibilityLabel = String(localized: "Play All")
             primary.isEnabled = canPlay
-            secondary.image = UIImage(systemName: "ellipsis")
-            secondary.accessibilityLabel = String(localized: "More")
+            secondary.image = UIImage(systemName: NavigationButtonStyle.more)
+            secondary.accessibilityLabel = NavigationButtonStyle.moreLabel
             secondary.isEnabled = canManage
             secondary.menu = UIMenu(children: [
                 UIAction(title: String(localized: "Remove Watched"), image: UIImage(systemName: "checkmark.circle"),
@@ -175,22 +176,19 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
     }
 
     private func installNavigation() {
-        guard onSearch != nil else { return }
-        let candidate = libraryNavigationOwner
+        guard onSearch != nil, let candidate = libraryNavigationOwner else { return }
         if candidate !== owner { removeNavigation() }
-        guard let candidate else { return }
         owner = candidate
         let item = candidate.navigationItem
         item.title = title
         item.largeTitleDisplayMode = .never
-        if item.searchController !== search { item.searchController = search }
-        item.hidesSearchBarWhenScrolling = false
+        navigationSearch.install(on: candidate)
         if item.rightBarButtonItems != [secondary, primary] { item.rightBarButtonItems = [secondary, primary] }
     }
 
     private func removeNavigation() {
+        navigationSearch.remove()
         guard let item = owner?.navigationItem else { return }
-        if item.searchController === search { item.searchController = nil }
         item.rightBarButtonItems?.removeAll { $0 === primary || $0 === secondary }
         owner = nil
     }

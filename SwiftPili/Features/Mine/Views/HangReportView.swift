@@ -65,7 +65,8 @@ final class HangReportPageController: UITableViewController {
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { entries.count }
 
     override func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "report", for: path) as! HangReportCell
+        let dequeued = tableView.dequeueReusableCell(withIdentifier: "report", for: path)
+        guard let cell = dequeued as? HangReportCell, entries.indices.contains(path.row) else { return dequeued }
         cell.configure(entries[path.row], last: path.row == entries.count - 1)
         return cell
     }
@@ -90,7 +91,7 @@ private final class HangReportCell: UITableViewCell {
         report.backgroundColor = .clear
         report.textContainerInset = .zero
         report.textContainer.lineFragmentPadding = 0
-        divider.backgroundColor = .separator
+        divider.backgroundColor = AppDivider.standard.color
         for item in [timestamp, report, divider] {
             contentView.addSubview(item)
             item.translatesAutoresizingMaskIntoConstraints = false
@@ -105,7 +106,7 @@ private final class HangReportCell: UITableViewCell {
             divider.topAnchor.constraint(equalTo: report.bottomAnchor, constant: 12),
             divider.leadingAnchor.constraint(equalTo: timestamp.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: timestamp.trailingAnchor),
-            divider.heightAnchor.constraint(equalToConstant: 0.5),
+            AppDivider.constraint(for: divider),
             divider.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
         ])
     }

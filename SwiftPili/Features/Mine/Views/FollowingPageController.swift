@@ -9,9 +9,11 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
     private let feedback = LibraryPageFeedbackView()
     private let groups = PillBarView<Int>()
     private var groupHeight: NSLayoutConstraint!
+    private var groupWidth: NSLayoutConstraint!
     private let tasks = LibraryPageTasks()
     private let sheet = PageNavigationSheet()
-    private let search = UISearchController(searchResultsController: nil)
+    private let navigationSearch = LibraryNavigationSearch()
+    private var search: UISearchController { navigationSearch.controller }
     private let sort = UIBarButtonItem()
     private let manage = UIBarButtonItem()
     private weak var owner: UIViewController?
@@ -27,7 +29,7 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
     override func viewDidLoad() {
         super.viewDidLoad()
         title = model.mode.title
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         search.obscuresBackgroundDuringPresentation = false
         search.hidesNavigationBarDuringPresentation = false
         search.searchBar.delegate = self
@@ -61,10 +63,11 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
         let width = groups.widthAnchor.constraint(equalTo: view.safeAreaLayoutGuide.widthAnchor)
         width.priority = .defaultHigh
         groupHeight = groups.heightAnchor.constraint(equalToConstant: 0)
+        groupWidth = groups.widthAnchor.constraint(lessThanOrEqualToConstant: ReadableWidth.feed)
         NSLayoutConstraint.activate([
             groups.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             groups.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
-            groups.widthAnchor.constraint(lessThanOrEqualToConstant: ReadableWidth.feed), width, groupHeight,
+            groupWidth, width, groupHeight,
             feed.view.topAnchor.constraint(equalTo: groups.bottomAnchor),
             feed.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             feed.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -78,6 +81,14 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
             self.configureGroups()
         }
         observe()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let size = feed.view.safeAreaLayoutGuide.layoutFrame.size
+        let wide = PadColumnLayout.allowsColumns(in: size, traits: traitCollection, minimumWidth: 820)
+        let limit = wide ? LibraryRowMetrics.maximumContentWidth : ReadableWidth.feed
+        if groupWidth.constant != limit { groupWidth.constant = limit }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -133,9 +144,13 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
     }
 
     private func configureGroups() {
-        let tags = model.supportsGroups ? model.tags : []
-        groups.isHidden = tags.isEmpty
-        guard !tags.isEmpty else { groupHeight.constant = 0; return }
+        configureGroups(supported: model.supportsGroups, tags: model.tags)
+    }
+
+    func configureGroups(supported: Bool, tags: [RelationTag]) {
+        // Groups load after the first page. "All" alone holds the bar's place so the list does not move down later.
+        groups.isHidden = !supported
+        guard supported else { groupHeight.constant = 0; return }
         let all = Int.min
         let entries = tags.map { tag in
             let label = FollowingListViewModel.tagDisplayName(tag)
@@ -157,8 +172,7 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
         let item = candidate.navigationItem
         item.title = title
         item.largeTitleDisplayMode = .never
-        if item.searchController !== search { item.searchController = search }
-        item.hidesSearchBarWhenScrolling = false
+        navigationSearch.install(on: candidate)
         guard model.supportsGroups else {
             item.rightBarButtonItems?.removeAll { $0 === manage || $0 === sort }
             return
@@ -176,8 +190,8 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
     }
 
     private func removeNavigation() {
+        navigationSearch.remove()
         guard let item = owner?.navigationItem else { return }
-        if item.searchController === search { item.searchController = nil }
         item.rightBarButtonItems?.removeAll { $0 === manage || $0 === sort }
         owner = nil
     }

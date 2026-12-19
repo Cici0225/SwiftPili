@@ -88,8 +88,11 @@ struct PlayerBottomChromeTests {
         #expect(view.buttons.frame.minY == expectedButtonY)
         #expect(bubble.frame.maxY == view.buttons.frame.minY - 40)
         view.bounds.size.width = 160
+        bubble.configure(style: .strip, target: 60, duration: 900, title: String(repeating: "Chapter", count: 8),
+                         image: UIImage(), aspect: 2, fullscreen: true, speed: 1, accent: .orange)
         view.layoutIfNeeded()
         #expect(bubble.frame.midX == 80)
+        #expect(bubble.frame.minX >= 0 && bubble.frame.maxX <= view.bounds.width)
         strip.preview = nil
         view.updateStrip(strip)
         #expect(bubble.superview == nil && view.seekBar != nil)

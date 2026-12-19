@@ -180,8 +180,8 @@ final class DownloadProgressCapsule: RootBottomSurface {
             .applying(UIImage.SymbolConfiguration(weight: .bold))
         chevron.tintColor = .tertiaryLabel
         chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
-        divider.backgroundColor = .separator
-        divider.widthAnchor.constraint(equalToConstant: AppStroke.hairlineWidth).withBottomSpacingPriority()
+        divider.backgroundColor = AppDivider.standard.color
+        AppDivider.constraint(for: divider, vertical: true).withBottomSpacingPriority()
         divider.heightAnchor.constraint(equalToConstant: 10).isActive = true
         for view in [title, leadingSpace, headline, divider, speed, trailingSpace, count, chevron] {
             row.addArrangedSubview(view)

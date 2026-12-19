@@ -254,9 +254,12 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
                 translation.clear()
                 isModalInPresentation = false
             }
+            let ownsScene = player.matchesScene(env.appSceneID)
+            let covered = ownsScene && player.isFullscreenPresentationActive
+            let isSceneFullscreen = ownsScene && player.isFullscreen
             if let flags = input.bangumiFlags {
                 let notice = active && page.isActive(coordinator)
-                    && !player.isFullscreenPresentationActive && config.showsNotice
+                    && !covered && config.showsNotice
                 let ownsTouch = isModalInPresentation
                 Task { @MainActor [weak self] in
                     guard self?.revision == token else { return }
@@ -267,13 +270,12 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
             lifecycle.bind(config.bangumiRouteLifecycle(layout)) { overlay, host in
                 overlay.applyNative(host, environment: env)
             }
-            let covered = player.isFullscreenPresentationActive
             column.view.isUserInteractionEnabled = !covered
             column.view.accessibilityElementsHidden = covered
             lifecycle.view.isUserInteractionEnabled = !covered
             lifecycle.view.accessibilityElementsHidden = covered
-            if fullscreen != player.isFullscreen {
-                fullscreen = player.isFullscreen
+            if fullscreen != isSceneFullscreen {
+                fullscreen = isSceneFullscreen
                 setNeedsStatusBarAppearanceUpdate()
                 view.setNeedsLayout()
             }
@@ -991,7 +993,8 @@ struct BangumiRouteLifecycle {
                 var metrics = state.containerMetrics
                 let region = stage.activeDivision
                 let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: stage.safeAreaInsets,
-                                                               rtl: stage.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+                                                               rtl: stage.effectiveUserInterfaceLayoutDirection == .rightToLeft,
+                                                               folding: stage.usesFoldingDetailLayout)
                 if state.canvas != canvas { state.canvas = canvas }
                 let divided = client.regularWidth ? VideoDetailLayoutMetrics.DividedViewport(view: stage, division: region) : nil
                 metrics.update(size: size, isRegularWidth: client.regularWidth, divided: divided != nil)

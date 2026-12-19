@@ -131,6 +131,7 @@ final class UIKitLiveGridCell: UICollectionViewCell {
         metaLabel.font = UIKitFeedFont.font(for: .narrowCardMeta, traitCollection: traits)
 
         var parts = [model.title, metaText]
+        if let status = model.liveStatus, let text = LiveRoomStatusPolicy.state(liveStatus: status).listBadgeText { parts.append(text) }
         if !model.displayOnline.isEmpty { parts.append(model.displayOnline) }
         accessibilityLabel = parts.joined(separator: ", ")
     }
@@ -175,7 +176,7 @@ final class UIKitPosterCardCell: UICollectionViewCell {
     }
 
     private let coverBox = UIKitCoverBoxView()
-    private let badgeView = UIKitMediaBadgeView(horizontalPadding: 4, verticalPadding: 2)
+    private let badgeView = UIKitMediaBadgeView()
     private let titleLabel = UILabel()
     private let metaLabel = UILabel()
 
@@ -198,7 +199,7 @@ final class UIKitPosterCardCell: UICollectionViewCell {
         accessibilityTraits = .button
 
         coverBox.translatesAutoresizingMaskIntoConstraints = false
-        coverBox.configureStyle(cornerRadius: AppRadius.control, scrim: .none, showsBorder: true)
+        coverBox.configureStyle(cornerRadius: VideoCardMetrics.posterRadius, scrim: .none, showsBorder: true)
         contentView.addSubview(coverBox)
 
         badgeView.translatesAutoresizingMaskIntoConstraints = false
@@ -261,7 +262,7 @@ final class UIKitPosterCardCell: UICollectionViewCell {
         let traits = traitCollection
         badgeView.configurePill(
             text: model.badge,
-            backgroundColor: UIColor.black.withAlphaComponent(0.68),
+            backgroundColor: MediaBadgeStyle.fill,
             textColor: UIColor.white.withAlphaComponent(0.95),
             traitCollection: traits
         )

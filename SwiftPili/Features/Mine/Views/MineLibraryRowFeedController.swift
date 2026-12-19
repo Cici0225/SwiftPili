@@ -209,8 +209,7 @@ final class MineLibraryRowFeedController: UIKitBaseCollectionViewController,
     ) -> (contentWidth: CGFloat, horizontalInset: CGFloat) {
         let safeWidth = totalWidth > 1 ? totalWidth : FeedWidth.fullContainerSeed
         let baseMargin = FeedColumnPolicy.horizontalMargin(for: safeWidth)
-        let natural = max(1, safeWidth - baseMargin * 2)
-        let contentWidth = min(natural, LibraryRowMetrics.maximumContentWidth)
+        let contentWidth = LibraryRowMetrics.contentWidth(for: safeWidth)
         let horizontalInset = max(baseMargin, ((safeWidth - contentWidth) / 2).rounded(.down))
         return (contentWidth, horizontalInset)
     }

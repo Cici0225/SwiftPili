@@ -3,6 +3,17 @@ import UIKit
 
 @MainActor
 final class HomeChartsPageController: UIViewController, UIKitCollectionControllable {
+    private struct HeaderState: Equatable {
+        let selected: HomeVideoFeed
+        let rankingPartition: HomeRankingPartition?
+        let weeklyIssues: [PopularSeriesIssue]
+        let weeklyConfigNumber: Int?
+        let selectedWeeklyIssueNumber: Int?
+        let hasWeeklyItems: Bool
+        let hasClassicsItems: Bool
+        let contentSize: UIContentSizeCategory
+    }
+
     private let model: HomeViewModel
     private let openVideo: (VideoRouteTarget) -> Void
     private let playAll: (String, [PlaylistQueueEntry]) -> Void
@@ -17,6 +28,7 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
     private var showsHero = true
     private var lists: [HomeVideoFeed: HomeVideoFeedController] = [:]
     private var selectionTask: Task<Void, Never>?
+    private var renderedHeader: HeaderState?
     private var closed = false
     private(set) var selected: HomeVideoFeed
     private static let popularTabs: [HomeVideoFeed] = [.popular, .weekly, .classics]
@@ -34,9 +46,10 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let header = UIStackView()
+        view.backgroundColor = .systemBackground
+        view.trackDivisionLayout()
+        header.spacing = AppSpacing.element
         header.alignment = .center
-        header.spacing = 8
         header.isLayoutMarginsRelativeArrangement = true
         let inset = UIKitFeedLayoutMetrics.horizontalInset
         header.directionalLayoutMargins = .init(top: 2, leading: inset, bottom: 2, trailing: inset)
@@ -88,12 +101,20 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
         observeHeader()
     }
 
+    private let header = UIStackView()
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        header.setFeedMargins(FeedColumnPolicy.feedMargin(for: view.safeAreaLayoutGuide.layoutFrame.width,
+                                                         divided: view.activeVerticalDivision != nil))
+    }
+
     private func updateTabs() {
         tabs.configure(
             entries: Self.popularTabs.map { .init(id: $0, title: $0 == .popular ? String(localized: "All Popular") : $0.title) },
             selection: selected, style: .sectionTabs, horizontalInset: 0, verticalInset: 0
         ) { [weak self] feed in self?.select(feed) }
-        tabHeight.constant = tabs.intrinsicBarHeight(for: .sectionTabs, verticalInset: 0)
+        tabHeight.constant = tabs.intrinsicBarHeight(for: .sectionTabs, verticalInset: 0, compatibleWith: traitCollection)
         tabWidth.constant = tabs.idealContentWidth
     }
 
@@ -126,8 +147,26 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
         (issue?.number ?? model.weeklyConfig?.number).map(PopularSeriesIssue.localizedIssueNumber) ?? HomeVideoFeed.weekly.title
     }
 
+    // Feed pages change the observed item arrays; the header only depends on whether they are empty.
+    private var headerState: HeaderState {
+        let ranking = selected == .ranking
+        return HeaderState(
+            selected: selected,
+            rankingPartition: ranking ? model.selectedRankingPartition : nil,
+            weeklyIssues: ranking ? [] : model.weeklyIssues,
+            weeklyConfigNumber: ranking ? nil : model.weeklyConfig?.number,
+            selectedWeeklyIssueNumber: ranking ? nil : model.selectedWeeklyIssueNumber,
+            hasWeeklyItems: !ranking && !model.weeklyItems.isEmpty,
+            hasClassicsItems: !ranking && !model.classicsItems.isEmpty,
+            contentSize: traitCollection.preferredContentSizeCategory
+        )
+    }
+
     private func renderHeader() {
         guard !closed else { return }
+        let state = headerState
+        guard state != renderedHeader else { return }
+        renderedHeader = state
         var config = UIButton.Configuration.plain()
         config.image = UIImage(systemName: "chevron.down")
         config.preferredSymbolConfigurationForImage = .init(textStyle: .caption2)

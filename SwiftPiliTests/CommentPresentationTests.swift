@@ -4,6 +4,34 @@ import UIKit
 
 @MainActor
 struct CommentPresentationTests {
+    @Test func simultaneousHeightChangesOnlyReflowOncePerList() async throws {
+        final class Spy: UICollectionView, UICollectionViewDataSource {
+            var updates = 0
+            override func performBatchUpdates(_ updates: (() -> Void)?, completion: ((Bool) -> Void)? = nil) {
+                self.updates += 1
+                completion?(true)
+            }
+            func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { 0 }
+            func collectionView(_ collectionView: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {
+                fatalError()
+            }
+        }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let lists = (0..<2).map { _ in Spy(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout()) }
+        for list in lists {
+            list.dataSource = list
+            root.view.addSubview(list)
+            for _ in 0..<10 { CommentRowRelayout.schedule(list) }
+        }
+        await withCheckedContinuation { continuation in scheduleMainRunloopTurn { continuation.resume() } }
+        #expect(lists.allSatisfy { $0.updates == 1 })
+    }
+
     @Test func leadingEdgeDistinguishesZoomAndPanInBothDirections() {
         for rtl in [false, true] {
             func accepts(_ gesture: CommentPresentationPop, inset: CGFloat, speed: CGFloat = 100) -> Bool {

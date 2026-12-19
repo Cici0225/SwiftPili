@@ -14,7 +14,7 @@ extension UIKitCoverPipeline {
     ) -> CoverRequest {
         let drawn = CGSize(width: drawnBox.width.rounded(), height: drawnBox.height.rounded())
         let budget = requestSize.flatMap { usable($0) ? $0 : nil } ?? drawn
-        let safeScale = scale.isFinite && scale > 0 ? scale : 1
+        let safeScale = validScale(scale)
         let crop = requestsServerCrop && usable(drawn)
         let expand = displayMode == .fill && headroom != .none && !crop
         let whole = CGSize(width: budget.width.rounded(), height: budget.height.rounded())

@@ -29,36 +29,37 @@ enum CommentInlineRepliesSection {
 
 @MainActor
 enum UPBadge {
-    private static var cachedInlineImage: (key: String, image: UIImage)?
+    static let title = "UP"
+    private static var cachedInlineImage: (font: UIFont, fill: UIColor, image: UIImage)?
 
-    static var inlineImage: UIImage {
-        let store = AccentStore.shared
-        let cacheKey = "\(store.theme?.rawValue ?? "default"):\(store.scope.rawValue)"
-        let image: UIImage
-        if let cached = cachedInlineImage, cached.key == cacheKey {
-            image = cached.image
-        } else {
-            let rendered = renderInlinePill(fill: .biliAccent)
-            cachedInlineImage = (cacheKey, rendered)
-            image = rendered
+    static func font(traits: UITraitCollection, compact: Bool) -> UIFont {
+        let style: MediaBadgeStyle = compact ? .compact : .standard
+        let base = style.font(traits: traits, weight: .heavy)
+        guard let rounded = base.fontDescriptor.withDesign(.rounded) else { return base }
+        return UIFont(descriptor: rounded, size: base.pointSize)
+    }
+
+    static func inlineImage(traits: UITraitCollection) -> UIImage {
+        let font = font(traits: traits, compact: true)
+        let fill = UIColor.biliAccent.resolvedColor(with: traits)
+        if let cachedInlineImage, cachedInlineImage.font == font, cachedInlineImage.fill == fill {
+            return cachedInlineImage.image
         }
+        let image = renderInlinePill(font: font, fill: fill)
+        cachedInlineImage = (font, fill, image)
         return image
     }
 
-    private static func renderInlinePill(fill: UIColor) -> UIImage {
-        let baseFont = UIFont.systemFont(ofSize: 8.5, weight: .heavy)
-        let font: UIFont = if let desc = baseFont.fontDescriptor.withDesign(.rounded) {
-            UIFont(descriptor: desc, size: 8.5)
-        } else {
-            baseFont
-        }
+    private static func renderInlinePill(font: UIFont, fill: UIColor) -> UIImage {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: UIColor.white
         ]
-        let label = "UP" as NSString
+        let label = title as NSString
         let textSize = label.size(withAttributes: attrs)
-        let size = CGSize(width: ceil(textSize.width) + 7, height: ceil(textSize.height) + 2)
+        let style = MediaBadgeStyle.compact
+        let size = CGSize(width: ceil(textSize.width) + 2 * style.horizontal,
+                          height: ceil(textSize.height) + 2 * style.vertical)
         let format = UIGraphicsImageRendererFormat.default()
         format.opaque = false
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in

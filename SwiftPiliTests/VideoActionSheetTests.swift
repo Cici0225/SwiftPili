@@ -10,6 +10,16 @@ struct VideoActionSheetTests {
     private typealias Folder = FavFolderListResult.FavFolder
     private typealias Metadata = VideoActionSheetFolders.Metadata
 
+    @Test func duplicateFavoriteFolderMetadataKeepsTheLatestEntry() {
+        let folders = VideoActionSheetFolders.metadataByID([
+            .init(id: 17, title: "Original"), .init(id: 18, title: "Other"),
+            .init(id: 17, title: "Renamed", mediaCount: 3)
+        ])
+        #expect(folders.count == 2)
+        #expect(folders[17]?.title == "Renamed")
+        #expect(folders[17]?.mediaCount == 3)
+    }
+
     private func folder(_ id: Int, _ title: String, count: Int? = nil) -> Folder {
         Folder(id: id, title: title, mediaCount: count, favState: 0)
     }
@@ -223,7 +233,7 @@ struct VideoActionSheetTests {
         #expect(state.metadata.isEmpty && !state.isCreating)
     }
 
-    @Test("Report uses the official aid-specific page and an ephemeral web view; Done stops a pending load")
+    @Test("Report uses the official aid-specific page and an ephemeral web view; Close stops a pending load")
     func report() throws {
         let page = VideoActionSheetReportController(aid: 482)
         var completions = 0
@@ -233,9 +243,71 @@ struct VideoActionSheetTests {
         #expect(page.url.absoluteString == "https://www.bilibili.com/appeal/?avid=482")
         #expect(!web.configuration.websiteDataStore.isPersistent)
         #expect(page.title == String(localized: "Report Video"))
-        let done = try #require(page.navigationItem.rightBarButtonItem?.primaryAction)
+        let done = try #require(page.navigationItem.leftBarButtonItem?.primaryAction)
         UIButton().sendAction(done)
         UIButton().sendAction(done)
         #expect(completions == 1 && !web.isLoading)
+    }
+
+    @Test("Default favorite folder store isolates accounts and clears cleanly")
+    func defaultFavoriteFolderStore() throws {
+        let suiteName = "SwiftPili.DefaultFavTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(DefaultFavoriteFolderStore.current(for: "1001", defaults: defaults) == nil)
+        let folderA = DefaultFavoriteFolder(id: 42, title: "Watch Later Picks")
+        DefaultFavoriteFolderStore.set(folderA, for: "1001", defaults: defaults)
+        #expect(DefaultFavoriteFolderStore.current(for: "1001", defaults: defaults) == folderA)
+        #expect(DefaultFavoriteFolderStore.isDefault(folderID: 42, for: "1001", defaults: defaults))
+        #expect(DefaultFavoriteFolderStore.current(for: "2002", defaults: defaults) == nil)
+        #expect(!DefaultFavoriteFolderStore.isDefault(folderID: 42, for: "2002", defaults: defaults))
+
+        DefaultFavoriteFolderStore.set(nil, for: "1001", defaults: defaults)
+        #expect(DefaultFavoriteFolderStore.current(for: "1001", defaults: defaults) == nil)
+    }
+
+    @Test("Favorites sheet toggles quick-save default folder, updates footer, and scopes Quick Save badge")
+    func defaultFavoriteSheetControls() throws {
+        var persisted: [DefaultFavoriteFolder?] = []
+        let state = VideoActionSheetFolders(
+            folders: [folder(10, "Tech"), folder(20, "Music")],
+            selection: [],
+            aid: 99,
+            metadata: [:],
+            defaultFolder: nil,
+            saveDefaultFolder: { persisted.append($0) },
+            current: { true },
+            fetchMetadata: { nil },
+            cache: { _ in },
+            create: { _, _ in },
+            fetchFolders: { _ in [] }
+        )
+        let page = VideoActionSheetFavoritesController(model: state)
+        page.loadViewIfNeeded()
+        let table = try #require(page.tableView)
+
+        let unsetFooter = page.tableView(table, titleForFooterInSection: 1)
+        #expect(unsetFooter == String(localized: "Swipe or touch and hold a folder to set it as your default quick-save folder."))
+
+        let saved = state.toggleDefaultSaveFolder(folder(20, "Music"))
+        #expect(saved == DefaultFavoriteFolder(id: 20, title: "Music"))
+        #expect(state.isDefaultSaveFolder(20) && !state.isDefaultSaveFolder(10))
+
+        let setFooter = try #require(page.tableView(table, titleForFooterInSection: 1))
+        #expect(setFooter.contains("Music"))
+
+        let swipe = try #require(page.tableView(table, trailingSwipeActionsConfigurationForRowAt: IndexPath(row: 1, section: 1)))
+        #expect(swipe.actions.first?.title == String(localized: "Clear Default"))
+
+        let cell = VideoActionSheetFolderCell(style: .default, reuseIdentifier: nil)
+        cell.configure(folder(20, "Music"), meta: nil, selected: false, isDefaultSave: true)
+        #expect(cell.accessibilityLabel?.contains(String(localized: "Quick Save")) == true)
+        cell.configure(folder(10, "Tech"), meta: nil, selected: false, isDefaultSave: false)
+        #expect(cell.accessibilityLabel?.contains(String(localized: "Quick Save")) == false)
+
+        let cleared = state.toggleDefaultSaveFolder(folder(20, "Music"))
+        #expect(cleared == nil)
+        #expect(persisted == [DefaultFavoriteFolder(id: 20, title: "Music"), nil])
     }
 }

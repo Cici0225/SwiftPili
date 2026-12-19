@@ -6,6 +6,14 @@ import UIKit
 @MainActor
 @Suite("Settings backup UIKit pages")
 struct SettingsBackupPageTests {
+    @Test func corruptedCachePreferenceFallsBackAtLaunch() {
+        #expect(CacheManager.normalizedSizeLimitMB(nil) == 500)
+        #expect(CacheManager.normalizedSizeLimitMB(-1) == 500)
+        #expect(CacheManager.normalizedSizeLimitMB(Int.max) == 500)
+        #expect(CacheManager.normalizedSizeLimitMB(0) == 0)
+        #expect(CacheManager.normalizedSizeLimitMB(1024) == 1024)
+    }
+
     private enum Failure: LocalizedError {
         case denied
         var errorDescription: String? { "Fixture access denied" }

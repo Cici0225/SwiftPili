@@ -55,8 +55,8 @@ enum LoginForm {
         for (index, row) in rows.enumerated() {
             if index > 0 {
                 let separator = UIView()
-                separator.backgroundColor = .separator
-                separator.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth).isActive = true
+                separator.backgroundColor = AppDivider.standard.color
+                AppDivider.constraint(for: separator).isActive = true
                 group.addArrangedSubview(separator)
             }
             group.addArrangedSubview(row)

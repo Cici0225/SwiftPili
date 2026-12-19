@@ -47,7 +47,7 @@ final class VideoSummaryPageController: UIViewController {
         super.viewDidLoad()
         title = String(localized: "AI Summary")
         navigationItem.largeTitleDisplayMode = .never
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: String(localized: "Done"), style: .done,
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close,
                                                             target: self, action: #selector(done))
         view.backgroundColor = .systemBackground
         scroll.translatesAutoresizingMaskIntoConstraints = false

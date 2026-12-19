@@ -72,10 +72,11 @@ struct DownloadActivityContentState: Codable, Hashable, Sendable {
     }
 
     var formattedSpeed: String? {
-        guard status == .downloading, let speed = speedBytesPerSecond, speed >= 1 else {
+        guard status == .downloading, let speed = speedBytesPerSecond, speed >= 1,
+              let rate = Int64(exactly: speed.rounded()) else {
             return nil
         }
-        return "\(Self.formatByteCount(Int64(speed.rounded())))/s"
+        return "\(Self.formatByteCount(rate))/s"
     }
 
     var formattedBytesSummary: String {

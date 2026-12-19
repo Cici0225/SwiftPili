@@ -44,7 +44,7 @@ struct FavoriteFolderRowData: Identifiable, Equatable {
         self.isOwned = isOwned
     }
 
-    func hasVisualDifference(from other: Self) -> Bool {
+    func folderChanged(from other: Self) -> Bool {
         folder.id != other.folder.id
             || folder.title != other.folder.title
             || folder.mediaCount != other.folder.mediaCount
@@ -52,9 +52,13 @@ struct FavoriteFolderRowData: Identifiable, Equatable {
             || folder.type != other.folder.type
             || folder.intro != other.folder.intro
             || folder.upper?.name != other.folder.upper?.name
+            || isOwned != other.isOwned
+    }
+
+    func hasVisualDifference(from other: Self) -> Bool {
+        folderChanged(from: other)
             || isPreviewLoaded != other.isPreviewLoaded
             || isPreviewFailed != other.isPreviewFailed
-            || isOwned != other.isOwned
             || !previews.elementsEqual(other.previews, by: { FavoritePreviewIdentity($0) == FavoritePreviewIdentity($1) })
     }
 
@@ -290,6 +294,21 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
         guard rowsChanged || placeholderChanged || presentationChanged || generationChanged else { return }
 
         let previousCount = rows.count
+        // Preview rows reserve their height. A completed request only needs to
+        // update the visible shelf, without applying another whole-list snapshot.
+        if isViewLoaded, !rows.isEmpty, !generationChanged, !presentationChanged, !placeholderChanged,
+           rows.count == config.rows.count, rows.elementsEqual(config.rows, by: { !$0.folderChanged(from: $1) }) {
+            for (index, next) in config.rows.enumerated() where rows[index] != next {
+                rowByID[next.id] = next
+                let path = IndexPath(item: index, section: 0)
+                guard rows[index].hasVisualDifference(from: next),
+                      let cell = collectionView.cellForItem(at: path) as? FavoriteFolderShelfCell else { continue }
+                configureFolder(cell, at: path, row: next)
+            }
+            rows = config.rows
+            scheduleVisiblePreviewRequests()
+            return
+        }
         let previousByID = rowByID
         let wasSkeleton = rows.isEmpty && placeholderCount > 0
         rows = config.rows
@@ -378,10 +397,30 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
         return config
     }
 
+    func actionAnchor(for folderID: Int) -> UIView? {
+        guard let path = dataSource?.indexPath(for: .folder(folderID)),
+              let cell = collectionView.cellForItem(at: path) as? FavoriteFolderShelfCell else { return nil }
+        return cell.actionAnchor
+    }
+
     private func makeContextActions(for row: FavoriteFolderRowData) -> [UIAction] {
         if row.isOwned {
-            guard !row.folder.isDefault else { return [] }
             var actions: [UIAction] = []
+            let isDefaultSave = DefaultFavoriteFolderStore.isDefault(folderID: row.folder.id)
+            actions.append(UIAction(
+                title: isDefaultSave
+                    ? String(localized: "Clear Default Save Folder")
+                    : String(localized: "Set as Default Save Folder"),
+                image: UIImage(systemName: isDefaultSave ? "star.slash" : "star.circle.fill")
+            ) { _ in
+                if isDefaultSave {
+                    DefaultFavoriteFolderStore.set(nil)
+                } else {
+                    DefaultFavoriteFolderStore.set(DefaultFavoriteFolder(id: row.folder.id, title: row.folder.title))
+                }
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            })
+            guard !row.folder.isDefault else { return actions }
             if onRequestEdit != nil {
                 actions.append(UIAction(
                     title: String(localized: "Edit Folder"),
@@ -424,25 +463,19 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
         )
     }
 
+    private func configureFolder(_ cell: FavoriteFolderShelfCell, at path: IndexPath, row: FavoriteFolderRowData) {
+        cell.configure(
+            row: row, containerWidth: cellContainerWidth(for: path), coverPresentation: coverPresentation,
+            onOpenFolder: { [weak self] in self?.onOpenFolder(row.folder) },
+            onSelectVideo: { [weak self] target in self?.onSelectVideo(target) },
+            onRetryPreview: { [weak self] in self?.onRetryPreview?(row.folder.id) },
+            reservesShelfHeight: true
+        )
+    }
+
     private func configureDataSource() {
         let folderReg = UICollectionView.CellRegistration<FavoriteFolderShelfCell, FavoriteFolderRowData>(
-            handler: { [weak self] cell, path, row in
-                guard let self else { return }
-                cell.configure(
-                    row: row,
-                    containerWidth: cellContainerWidth(for: path),
-                    coverPresentation: coverPresentation,
-                    onOpenFolder: { [weak self] in
-                        self?.onOpenFolder(row.folder)
-                    },
-                    onSelectVideo: { [weak self] target in
-                        self?.onSelectVideo(target)
-                    },
-                    onRetryPreview: { [weak self] in
-                        self?.onRetryPreview?(row.folder.id)
-                    }
-                )
-            }
+            handler: { [weak self] cell, path, row in self?.configureFolder(cell, at: path, row: row) }
         )
         let skeletonReg = UICollectionView.CellRegistration<FavoriteFolderSkeletonCell, Int>(
             handler: { [weak self] cell, path, index in
@@ -487,7 +520,7 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
             snapshot.reconfigureItems(snapshot.itemIdentifiers)
         } else if !reconfigureKeys.isEmpty {
             let valid = Set(snapshot.itemIdentifiers)
-            let targets = reconfigureKeys.filter { valid.contains($0) }
+            let targets = Array(Set(reconfigureKeys).intersection(valid))
             if !targets.isEmpty { snapshot.reconfigureItems(targets) }
         }
 

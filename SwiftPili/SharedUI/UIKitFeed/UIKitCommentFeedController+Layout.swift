@@ -8,14 +8,15 @@ extension UIKitCommentFeedViewController {
             // Diffable owns the authoritative section order while an update is in
             // flight. The cached list is only a fallback for the short window before
             // the data source has received its first snapshot.
-            let snapshotSections = dataSource?.snapshot().sectionIdentifiers ?? []
-            let sections = snapshotSections.isEmpty ? currentSections : snapshotSections
-            guard sectionIndex < sections.count else { return Self.makeEmptyFallbackSection() }
+            // Avoid copying all section identifiers once per paragraph in long articles.
+            let sections = usesBlockSections ? currentSections : (dataSource?.snapshot().sectionIdentifiers ?? [])
+            let order = sections.isEmpty ? currentSections : sections
+            guard sectionIndex < order.count else { return Self.makeEmptyFallbackSection() }
             return makeSectionLayout(
-                sections[sectionIndex],
+                order[sectionIndex],
                 effectiveWidth: environment.container.effectiveContentSize.width,
                 isFirst: sectionIndex == 0,
-                isLast: sectionIndex == sections.count - 1
+                isLast: sectionIndex == order.count - 1
             )
         }
     }
@@ -141,7 +142,11 @@ extension UIKitCommentFeedViewController {
     ) -> Bool {
         var expectedSections: [CommentFeedSectionKey] = []
         expectedSections.reserveCapacity(4)
-        if !orderedHeaderIDs.isEmpty { expectedSections.append(.header) }
+        if usesBlockSections {
+            expectedSections.append(contentsOf: orderedHeaderIDs.map(CommentFeedSectionKey.block))
+        } else if !orderedHeaderIDs.isEmpty {
+            expectedSections.append(.header)
+        }
         if !orderedItemIDs.isEmpty {
             expectedSections.append(.items)
         } else if config.skeletonCount > 0 {
@@ -150,7 +155,7 @@ extension UIKitCommentFeedViewController {
         if config.hasFooter { expectedSections.append(.footer) }
         guard currentSnapshot.sectionIdentifiers == expectedSections else { return false }
 
-        if !orderedHeaderIDs.isEmpty {
+        if !usesBlockSections && !orderedHeaderIDs.isEmpty {
             let existingHeaders = currentSnapshot.itemIdentifiers(inSection: .header)
             guard existingHeaders.count == orderedHeaderIDs.count else { return false }
             for (existing, id) in zip(existingHeaders, orderedHeaderIDs) where existing != .header(id) {
@@ -181,7 +186,12 @@ extension UIKitCommentFeedViewController {
             return nil
         }
         var snapshot = NSDiffableDataSourceSnapshot<CommentFeedSectionKey, CommentFeedCellKey>()
-        if !orderedHeaderIDs.isEmpty {
+        if usesBlockSections {
+            for id in orderedHeaderIDs {
+                snapshot.appendSections([.block(id)])
+                snapshot.appendItems([.header(id)], toSection: .block(id))
+            }
+        } else if !orderedHeaderIDs.isEmpty {
             snapshot.appendSections([.header])
             snapshot.appendItems(orderedHeaderIDs.map { .header($0) }, toSection: .header)
         }
@@ -301,6 +311,15 @@ extension UIKitCommentFeedViewController {
 }
 
 private extension UIKitCommentFeedViewController {
+    func blockHeight(_ id: AnyHashableSendable, width: CGFloat) -> CGFloat {
+        guard let estimate = headerByID[id]?.estimatedHeight else { return 64 }
+        let size = traitCollection.preferredContentSizeCategory
+        if let cached = blockHeights[id], cached.width == width, cached.size == size { return cached.height }
+        let height = max(1, ceil(estimate(width)))
+        blockHeights[id] = (width, size, height)
+        return height
+    }
+
     func makeSectionLayout(
         _ sectionKey: CommentFeedSectionKey,
         effectiveWidth: CGFloat,
@@ -310,6 +329,7 @@ private extension UIKitCommentFeedViewController {
         let sideInset = resolvedSideInset(for: effectiveWidth)
         let estimatedHeight: CGFloat = switch sectionKey {
         case .header: 64
+        case .block(let id): blockHeight(id, width: max(1, effectiveWidth - 2 * sideInset))
         case .items: 132
         case .skeletons: 112
         case .footer: 80
@@ -334,7 +354,7 @@ private extension UIKitCommentFeedViewController {
 
     func sectionSpacing(for sectionKey: CommentFeedSectionKey) -> CGFloat {
         switch sectionKey {
-        case .header: config.headerSpacing
+        case .header, .block: config.headerSpacing
         case .items: config.showsItemDividers ? 0 : config.itemSpacing
         case .skeletons: config.itemSpacing
         case .footer: 0
@@ -345,7 +365,7 @@ private extension UIKitCommentFeedViewController {
         let clearance = isLast ? max(0, config.bottomClearance) : 0
         guard !isLast else { return clearance }
         return switch sectionKey {
-        case .header: config.headerSpacing
+        case .header, .block: config.headerSpacing
         case .items, .skeletons: config.itemSpacing
         case .footer: 0
         }

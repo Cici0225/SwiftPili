@@ -134,8 +134,8 @@ struct FullHistoryPage: LibraryPageSource {
 
         if let url = videoURL(for: item) {
             children.append(UIAction(
-                title: String(localized: "Share"),
-                image: UIImage(systemName: "square.and.arrow.up")
+                title: ContentActionKind.share.title,
+                image: UIImage(systemName: ContentActionKind.share.symbol())
             ) { [weak sourceView] _ in
                 let source = SwiftPiliLinkActivityItemSource(
                     url: url,

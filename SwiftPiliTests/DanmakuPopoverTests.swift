@@ -76,6 +76,7 @@ struct DanmakuPopoverTests {
         #expect(view.card === card)
         #expect(card.likeButton.isEnabled)
         #expect(card.likeButton.accessibilityLabel == String(localized: "Liked"))
+        #expect(card.likeButton.accessibilityTraits.contains(.selected))
         #expect(card.blockButton.isEnabled)
         let report = try #require(card.moreButton.menu?.children.last as? UIMenu)
         #expect(report.title == String(localized: "Report"))
@@ -84,6 +85,7 @@ struct DanmakuPopoverTests {
         #expect(DanmakuReportReason.allCases.map(\.rawValue) == [8, 6, 4, 10])
         render(view, .init(selection: selection(liked: false, likeEnabled: false)))
         #expect(card.likeButton.accessibilityLabel == String(localized: "+1"))
+        #expect(!card.likeButton.accessibilityTraits.contains(.selected))
         #expect(!card.likeButton.isEnabled)
         #expect(card.moreButton.menu?.children.count == 2)
     }

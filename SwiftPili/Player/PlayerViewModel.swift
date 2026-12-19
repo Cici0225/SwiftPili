@@ -554,6 +554,11 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
         set { routeOwnership.activeSceneID = newValue }
     }
 
+    func matchesScene(_ sceneID: UUID?) -> Bool {
+        guard let sceneID, let activeSceneID else { return true }
+        return activeSceneID == sceneID
+    }
+
     var presentationResetPendingForOwnerChange: Bool {
         get { routeOwnership.presentationResetPendingForOwnerChange }
         set { routeOwnership.presentationResetPendingForOwnerChange = newValue }

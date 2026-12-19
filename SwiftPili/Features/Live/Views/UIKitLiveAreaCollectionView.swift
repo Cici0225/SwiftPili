@@ -54,7 +54,7 @@ private final class UIKitLiveAreaIconView: UIView {
     }
 
     @discardableResult
-    func configure(pic: String?, onFailure: (() -> Void)? = nil) -> Bool {
+    func configure(pic: String?, keepsPlaceholder: Bool = false, onFailure: (() -> Void)? = nil) -> Bool {
         guard let pic, !pic.isEmpty else {
             reset()
             isHidden = true
@@ -63,8 +63,8 @@ private final class UIKitLiveAreaIconView: UIView {
 
         if currentPic == pic {
             if hasFailed {
-                isHidden = true
-                return false
+                isHidden = !keepsPlaceholder
+                return keepsPlaceholder
             }
             isHidden = false
             return true
@@ -79,10 +79,9 @@ private final class UIKitLiveAreaIconView: UIView {
         let pixels = inner * scale
         let resized = pic.httpsURL.biliResized(toPixel: CGSize(width: pixels, height: pixels))
         guard let url = URL(string: resized) else {
-            hasFailed = true
-            isHidden = true
+            showFailure(keepsPlaceholder)
             onFailure?()
-            return false
+            return keepsPlaceholder
         }
 
         let processor = DownsamplingImageProcessor(size: CGSize(width: inner, height: inner))
@@ -98,12 +97,20 @@ private final class UIKitLiveAreaIconView: UIView {
         imageView.kf.setImage(with: url, options: options) { [weak self] result in
             guard let self, self.currentPic == pic else { return }
             if case .failure(let error) = result, !error.isTaskCancelled {
-                self.hasFailed = true
-                self.isHidden = true
+                self.showFailure(keepsPlaceholder)
                 onFailure?()
             }
         }
         return true
+    }
+
+    private func showFailure(_ keepsPlaceholder: Bool) {
+        hasFailed = true
+        isHidden = !keepsPlaceholder
+        if keepsPlaceholder {
+            imageView.tintColor = .secondaryLabel
+            imageView.image = UIImage(systemName: "rectangle.grid.2x2")
+        }
     }
 
     func reset() {
@@ -140,14 +147,8 @@ final class LiveAreaGridViewController: UIViewController,
     private var onSelectArea: ((UIKitLiveAreaGridItem) -> Void)?
     private var lastLayoutWidth: CGFloat = 0
     private var division: CGRect?
-    private var failedIconKeys: Set<String> = []
-
-    private var sectionUsesPillMode: Bool {
-        !items.contains { item in
-            let key = "\(item.parentID)-\(item.areaID)"
-            return !failedIconKeys.contains(key) && (item.pic?.isEmpty == false)
-        }
-    }
+    // Network failures must not change the section geometry.
+    private var sectionUsesPillMode: Bool { !items.contains { $0.pic?.isEmpty == false } }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -159,6 +160,7 @@ final class LiveAreaGridViewController: UIViewController,
         collectionView.alwaysBounceVertical = true
         collectionView.keyboardDismissMode = .onDrag
         collectionView.clipsToBounds = true
+        collectionView.registerUnavailableCell()
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.translatesAutoresizingMaskIntoConstraints = false
@@ -344,8 +346,7 @@ final class LiveAreaGridViewController: UIViewController,
                 let maxTwoLineHeight = ceil(titleFont.lineHeight * 2)
                 var maxTitleHeight = singleLineHeight
                 for item in self.items {
-                    let key = "\(item.parentID)-\(item.areaID)"
-                    guard !self.failedIconKeys.contains(key), item.pic?.isEmpty == false else { continue }
+                    guard item.pic?.isEmpty == false else { continue }
                     let measured = (item.name as NSString).boundingRect(
                         with: CGSize(width: textWidth, height: maxTwoLineHeight),
                         options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -399,13 +400,17 @@ final class LiveAreaGridViewController: UIViewController,
         _ collectionView: UICollectionView,
         cellForItemAt indexPath: IndexPath
     ) -> UICollectionViewCell {
+        guard items.indices.contains(indexPath.item) else {
+            return collectionView.dequeueUnavailableCell(at: indexPath)
+        }
         let item = items[indexPath.item]
 
         if isAccessibilitySize {
-            let cell = collectionView.dequeueReusableCell(
+            let dequeued = collectionView.dequeueReusableCell(
                 withReuseIdentifier: LiveAreaAccessibilityRowCell.reuseIdentifier,
                 for: indexPath
-            ) as! LiveAreaAccessibilityRowCell
+            )
+            guard let cell = dequeued as? LiveAreaAccessibilityRowCell else { return dequeued }
             cell.configure(
                 item: item,
                 isFirst: indexPath.item == 0,
@@ -414,33 +419,12 @@ final class LiveAreaGridViewController: UIViewController,
             return cell
         }
 
-        let cell = collectionView.dequeueReusableCell(
+        let dequeued = collectionView.dequeueReusableCell(
             withReuseIdentifier: LiveAreaGridTileCell.reuseIdentifier,
             for: indexPath
-        ) as! LiveAreaGridTileCell
-        let iconKey = "\(item.parentID)-\(item.areaID)"
-        let iconPreviouslyFailed = failedIconKeys.contains(iconKey)
-        cell.configure(
-            item: item,
-            isRegularWidth: isRegularWidth,
-            iconFailed: iconPreviouslyFailed,
-            sectionUsesPillMode: sectionUsesPillMode
-        ) { [weak self] in
-            DispatchQueue.main.async { [weak self] in
-                guard let self,
-                      self.isViewLoaded,
-                      self.failedIconKeys.insert(iconKey).inserted,
-                      let idx = self.items.firstIndex(where: { $0.parentID == item.parentID && $0.areaID == item.areaID }),
-                      idx < self.collectionView.numberOfItems(inSection: 0)
-                else { return }
-                if self.sectionUsesPillMode {
-                    self.collectionView.reloadData()
-                } else {
-                    self.collectionView.reloadItems(at: [IndexPath(item: idx, section: 0)])
-                }
-                self.collectionView.collectionViewLayout.invalidateLayout()
-            }
-        }
+        )
+        guard let cell = dequeued as? LiveAreaGridTileCell else { return dequeued }
+        cell.configure(item: item, isRegularWidth: isRegularWidth, sectionUsesPillMode: sectionUsesPillMode)
         return cell
     }
 
@@ -449,11 +433,12 @@ final class LiveAreaGridViewController: UIViewController,
         viewForSupplementaryElementOfKind kind: String,
         at indexPath: IndexPath
     ) -> UICollectionReusableView {
-        let header = collectionView.dequeueReusableSupplementaryView(
+        let dequeued = collectionView.dequeueReusableSupplementaryView(
             ofKind: kind,
             withReuseIdentifier: LiveAreaGridSectionHeaderView.reuseIdentifier,
             for: indexPath
-        ) as! LiveAreaGridSectionHeaderView
+        )
+        guard let header = dequeued as? LiveAreaGridSectionHeaderView else { return dequeued }
         header.configure(
             parentName: parentName,
             isRegularWidth: isRegularWidth,
@@ -777,12 +762,10 @@ private final class LiveAreaGridTileCell: UICollectionViewCell {
     func configure(
         item: UIKitLiveAreaGridItem,
         isRegularWidth: Bool,
-        iconFailed: Bool,
-        sectionUsesPillMode: Bool,
-        onIconFailure: @escaping () -> Void
+        sectionUsesPillMode: Bool
     ) {
         let accent = UIColor.biliAccent
-        let hasIcon = !iconFailed && (item.pic?.isEmpty == false)
+        let hasIcon = item.pic?.isEmpty == false
         usesCapsuleRadius = !hasIcon && sectionUsesPillMode
 
         cardBackground.backgroundColor = item.isSelected
@@ -805,7 +788,7 @@ private final class LiveAreaGridTileCell: UICollectionViewCell {
         }
 
         if hasIcon {
-            iconView.configure(pic: item.pic, onFailure: onIconFailure)
+            iconView.configure(pic: item.pic, keepsPlaceholder: true)
             iconModeTitleLabel.text = item.name
             iconModeTitleLabel.textColor = textColor
             iconModeTitleLabel.font = liveAreaFont(
@@ -1067,10 +1050,12 @@ final class LiveAreaSidebarViewController: UIViewController,
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(
+        let dequeued = tableView.dequeueReusableCell(
             withIdentifier: LiveAreaSidebarCell.reuseIdentifier,
             for: indexPath
-        ) as! LiveAreaSidebarCell
+        )
+        guard let cell = dequeued as? LiveAreaSidebarCell,
+              parents.indices.contains(indexPath.row) else { return dequeued }
         let parent = parents[indexPath.row]
         cell.configure(name: parent.name, isActive: parent.id == activeParentID)
         return cell
@@ -1232,10 +1217,12 @@ final class LiveAreaSearchTableViewController: UIViewController,
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(
+        let dequeued = tableView.dequeueReusableCell(
             withIdentifier: LiveAreaSearchRowCell.reuseIdentifier,
             for: indexPath
-        ) as! LiveAreaSearchRowCell
+        )
+        guard let cell = dequeued as? LiveAreaSearchRowCell,
+              matches.indices.contains(indexPath.row) else { return dequeued }
         cell.configure(match: matches[indexPath.row], isAccessibilitySize: isAccessibilitySize)
         return cell
     }

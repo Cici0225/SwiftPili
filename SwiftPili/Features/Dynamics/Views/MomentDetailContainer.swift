@@ -93,7 +93,8 @@ final class MomentDetailSplitController: UIViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        let layout = MomentDetailSplitLayout(bounds: view.bounds, showsPanel: !panel.isHidden,
+        // The split is decided by geometry alone, so the primary column keeps its final width while loading.
+        let layout = MomentDetailSplitLayout(bounds: view.bounds, showsPanel: true,
                                              rightToLeft: rightToLeft, division: view.activeVerticalDivision)
         primary.view.frame = layout.primary
         guard !panel.isHidden, layout.panel.width > 0 else { return }

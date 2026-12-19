@@ -23,6 +23,9 @@ struct MineProfileTests {
     }
 
     private typealias Editor = MineProfileEditorController
+    @MainActor private final class Session {
+        var isCurrent = true
+    }
 
     private func user(name: String = "Alice", sign: String = "Hello", mid: Int = 42) throws -> UserInfo {
         let data = try JSONSerialization.data(withJSONObject: ["mid": mid, "name": name, "sign": sign, "face": ""])
@@ -72,16 +75,16 @@ struct MineProfileTests {
 
     @Test("An account change before the save task starts invalidates a confirmed rename")
     func staleRename() async throws {
-        var current = true
+        let session = Session()
         let notices = AppNoticeCenter()
-        let editor = Editor(user: try user(), notices: notices, isCurrent: { current }) { _ in
+        let editor = Editor(user: try user(), notices: notices, isCurrent: { session.isCurrent }) { _ in
             Issue.record("A stale confirmation must not spend coins")
         }
         let field = try control(UITextField.self, in: editor, section: 1, row: 0)
         field.text = "Bob"
         field.sendActions(for: .editingChanged)
         let task = try #require(editor.submitConfirmedName("Bob"))
-        current = false
+        session.isCurrent = false
         await task.value
         #expect(notices.message == nil && notices.alert == nil)
         #expect(editor.submitConfirmedName("Bob") == nil)
@@ -116,12 +119,12 @@ struct MineProfileTests {
     @Test("Failed saves restore controls; stale sessions suppress results and further mutations")
     func session() async throws {
         let notices = AppNoticeCenter()
-        var current = true
+        let session = Session()
         var attempts = 0
-        let editor = Editor(user: try user(), notices: notices, isCurrent: { current }) { _ in
+        let editor = Editor(user: try user(), notices: notices, isCurrent: { session.isCurrent }) { _ in
             attempts += 1
             if attempts == 1 { throw URLError(.notConnectedToInternet) }
-            current = false
+            session.isCurrent = false
         }
         let field = try control(UITextView.self, in: editor, section: 2, row: 0)
         let button = try control(UIButton.self, in: editor, section: 2, row: 1)

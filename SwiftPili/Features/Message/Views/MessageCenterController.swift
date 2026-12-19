@@ -111,11 +111,11 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
     override func viewDidLoad() {
         super.viewDidLoad()
         view.trackDivisionLayout()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         right.axis = .vertical
         right.isHidden = true
         separator.isHidden = true
-        separator.backgroundColor = UIColor.separator.withAlphaComponent(0.45)
+        separator.backgroundColor = AppDivider.standard.color
         addChild(sidebar)
         let stack = UIStackView(arrangedSubviews: [sidebar.view, separator, right])
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -129,7 +129,8 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
             stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
         ])
         sidebar.didMove(toParent: self)
-        registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (self: MessageCenterController, _) in
+        registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self,
+                                 UITraitPreferredContentSizeCategory.self]) { (self: MessageCenterController, _) in
             self.view.setNeedsLayout()
         }
         observeSelection()
@@ -164,9 +165,9 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
             let panes = DetailSplitPolicy.panes(in: view.safeAreaLayoutGuide.layoutFrame, division: division, rtl: rtl)
             let width = panes?.primary.width
                 ?? MessageCenterPage.sidebarWidth(for: view.safeAreaLayoutGuide.layoutFrame.width)
-            let gap = panes == nil ? AppStroke.hairlineWidth : max(AppStroke.hairlineWidth, division?.width ?? 0)
+            let gap = panes == nil ? AppDivider.thickness(traitCollection) : max(AppStroke.hairlineWidth, division?.width ?? 0)
             if separatorWidth.constant != gap { separatorWidth.constant = gap }
-            separator.backgroundColor = panes == nil ? UIColor.separator.withAlphaComponent(0.45) : .clear
+            separator.backgroundColor = panes == nil ? AppDivider.standard.color : .clear
             if sidebarWidth.constant != width { sidebarWidth.constant = width }
         }
         guard split != wide else { return }
@@ -234,8 +235,8 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
             if pushedRoute == nil {
                 right.addArrangedSubview(chatHeader(id: id, name: name, face: face))
                 let divider = UIView()
-                divider.backgroundColor = UIColor.separator.withAlphaComponent(0.45)
-                divider.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth).isActive = true
+                divider.backgroundColor = AppDivider.standard.color
+                AppDivider.constraint(for: divider).isActive = true
                 right.addArrangedSubview(divider)
             }
             next = ChatPageController(model: makeChat(id), coordinator: coordinator)
@@ -314,7 +315,7 @@ final class MessageCenterController: UIViewController, UIKitCollectionControllab
             row.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -10),
         ])
         let back = UIButton(type: .system)
-        back.setImage(UIImage(systemName: "chevron.backward"), for: .normal)
+        back.setImage(NavigationButtonStyle.backImage, for: .normal)
         back.accessibilityLabel = String(localized: "Messages")
         back.isHidden = split
         back.addAction(UIAction { [weak self] _ in

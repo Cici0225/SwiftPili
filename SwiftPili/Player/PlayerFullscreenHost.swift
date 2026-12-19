@@ -207,6 +207,12 @@ final class PlayerFullscreenStageDriver {
                 aspect = PlayerFullscreenViewportPolicy.aspect(for: panes.primary.size)
                 let controls = panes.companion
                 if controls.minY > panes.primary.maxY { insets.top = 0 }
+                // The companion frame already excludes the physical side insets.
+                // Applying them again would pad both ends of the transport row.
+                if viewport.view.usesFoldingDetailLayout {
+                    insets.leading = 0
+                    insets.trailing = 0
+                }
                 if controls.minX > panes.primary.maxX { insets.leading = 0 }
                 if controls.maxX < panes.primary.minX { insets.trailing = 0 }
             }
@@ -274,6 +280,7 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
     private weak var presenter: PlayerFullscreenHostCoordinator?
     private var fullscreenObservationGeneration = 0
     private var lastFullscreen: Bool?
+    private var sceneActive = true
     private weak var lastPresentingController: UIViewController?
     private weak var presentationWindow: UIWindow?
     weak var keyboardController: PlayerKeyboardCommandsViewController?
@@ -301,6 +308,7 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
     // UIKit size transitions can overlap independently of the stage animator.
     private var sizeTransitionGeneration: UInt64 = 0
     private var isTransitioningSize = false
+    private var lastOrientationLockSupport: Bool?
 
     private var prefersReducedMotion: Bool {
         UIAccessibility.isReduceMotionEnabled || UIAccessibility.prefersCrossFadeTransitions
@@ -381,18 +389,63 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
         // Publish size and safe areas together once rotation settles.
         guard !isTransitioningSize, currentAnimator == nil, let window = stageContainerView.window else { return }
         presentationWindow = window
+        updateDisplayOrientation(in: window)
         // The transition stage stays window-sized even when playback occupies only the upper pane.
-        viewport.fullscreenPanes = panesForStage()
+        // An inline exit target can itself intersect the crease. It already
+        // belongs to the detail layout and must never be subdivided again.
+        viewport.fullscreenPanes = stageIsPinnedToFullBounds ? panesForStage() : nil
+        syncTransitionCoverFrame()
         geometry.update(from: stageContainerView)
         resolveViewport()
+    }
+
+    static func displayOrientationRequest(previous: Bool?, locked: Bool, portrait: Bool) -> UIInterfaceOrientationMask? {
+        guard let previous, previous != locked else { return nil }
+        // During display handoff the sensor may still describe the cover.
+        guard locked else { return [] }
+        return portrait ? .portrait : .landscape
+    }
+
+    private func updateDisplayOrientation(in window: UIWindow) {
+        guard window.traitCollection.userInterfaceIdiom == .phone, let scene = window.windowScene else { return }
+        let locked = DeviceCapability.supportsOrientationLock(for: window)
+        let previous = lastOrientationLockSupport
+        lastOrientationLockSupport = locked
+        let player = PlayerViewModel.shared
+        guard player.isFullscreen, !isBeingDismissed,
+              let preference = Self.displayOrientationRequest(previous: previous, locked: locked,
+                                                               portrait: player.isPortraitContent) else { return }
+        // Keep the cover mask dormant while the expanded scene supports all orientations.
+        if locked { AppOrientation.shared.set(preference) }
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        Task { @MainActor [weak self, weak scene] in
+            guard let self, let scene, self.viewIfLoaded?.window?.windowScene === scene,
+                  self.lastOrientationLockSupport == locked, player.isFullscreen, !self.isBeingDismissed,
+                  DeviceCapability.supportsOrientationLock(for: self.viewIfLoaded?.window) == locked else { return }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: [])) { error in
+                PlayerLog.log("[Fullscreen] display orientation update rejected: \(error.localizedDescription)")
+            }
+        }
     }
 
     private func panesForStage() -> DetailSplitPolicy.Panes? {
         let division = displayDivision(stageContainerView)
         let bounds = stageContainerView.bounds
-        return DetailSplitPolicy.horizontalPanes(in: bounds, division: division)
-            ?? DetailSplitPolicy.panes(in: bounds, division: division,
-                                       rtl: stageContainerView.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+        let folding = stageContainerView.usesFoldingDetailLayout
+        let rtl = stageContainerView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        guard folding else {
+            return DetailSplitPolicy.horizontalPanes(in: bounds, division: division)
+                ?? DetailSplitPolicy.panes(in: bounds, division: division, rtl: rtl)
+        }
+        let safe = bounds.inset(by: stageContainerView.safeAreaInsets)
+        guard let panes = DetailSplitPolicy.horizontalPanes(in: bounds, division: division, minimumHeight: 180)
+                ?? DetailSplitPolicy.panes(in: bounds, division: division, rtl: rtl, minimumWidth: 332)
+        else { return nil }
+        let controls = panes.companion.intersection(CGRect(x: safe.minX, y: bounds.minY,
+                                                          width: safe.width, height: bounds.height))
+        guard !controls.isEmpty else { return nil }
+        return .init(primary: panes.primary, companion: controls)
     }
 
     private func resolveViewport() {
@@ -411,7 +464,7 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
     }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        DeviceCapability.supportsOrientationLock ? AppOrientation.shared.mask : .all
+        DeviceCapability.supportsOrientationLock(for: viewIfLoaded?.window) ? AppOrientation.shared.mask : .all
     }
 
     override var prefersStatusBarHidden: Bool { true }
@@ -454,8 +507,13 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
             UIAccessibility.reduceMotionStatusDidChangeNotification,
             UIAccessibility.reduceTransparencyStatusDidChangeNotification,
             UIAccessibility.darkerSystemColorsStatusDidChangeNotification,
+            UIAccessibility.voiceOverStatusDidChangeNotification,
         ] {
             NotificationCenter.default.addObserver(self, selector: #selector(accessibilityEnvironmentChanged),
+                                                   name: name, object: nil)
+        }
+        for name in Self.sceneActivityNotifications {
+            NotificationCenter.default.addObserver(self, selector: #selector(sceneActivityChanged(_:)),
                                                    name: name, object: nil)
         }
 
@@ -564,10 +622,23 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
         syncStageEnvironment()
     }
 
+    private static let sceneActivityNotifications = [
+        UIScene.didActivateNotification, UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification,
+    ]
+
+    @objc private func sceneActivityChanged(_ notification: Notification) {
+        guard let scene = notification.object as? UIScene, scene === viewIfLoaded?.window?.windowScene else { return }
+        let active = notification.name == UIScene.didActivateNotification
+        guard active != sceneActive else { return }
+        sceneActive = active
+        syncStageEnvironment()
+    }
+
     private func syncStageEnvironment() {
         var values = AppServiceEnvironment()
         values.appSceneID = sceneID
         values.applyUIKitTraits(traitCollection)
+        values.isSceneActive = sceneActive
         stageDriver.updateEnvironment(values, motion: .current)
     }
 
@@ -627,8 +698,8 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
         layoutStageChildren()
     }
 
-    private func pinStageToFullBounds(size: CGSize? = nil) {
-        let bounds = size.map { CGRect(origin: .zero, size: $0) } ?? view.bounds
+    private func pinStageToFullBounds() {
+        let bounds = view.bounds
         guard PlayerFullscreenViewportPolicy.valid(bounds.size) else { return }
         stageIsPinnedToFullBounds = true
         clearTransitionCover()
@@ -735,6 +806,16 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
         layoutStageChildren()
     }
 
+    // A new enter animator may have already finished while UIKit was rotating.
+    // Its publication was deferred by isTransitioningSize. Always reconcile
+    // the current pinned stage, never the superseded animation's target.
+    private func settleRotation() {
+        guard currentAnimator == nil, stageIsPinnedToFullBounds else { return }
+        syncPinnedStageBounds()
+        publishStageGeometry()
+        layoutStageChildren()
+    }
+
     override func viewWillTransition(
         to size: CGSize,
         with coordinator: any UIViewControllerTransitionCoordinator
@@ -772,9 +853,9 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
                     if self.transitionGeneration == gen, !ctx.isCancelled,
                        PlayerViewModel.shared.isFullscreen,
                        self.presenter?.acceptsRotationPinning(self, generation: rotationGen) == true {
-                        self.pinStageToFullBounds(size: size)
+                        self.pinStageToFullBounds()
                     }
-                    if self.transitionGeneration == gen { self.publishStageGeometry() }
+                    self.settleRotation()
                     self.presenter?.hostDidCompleteRotation(
                         self,
                         completedMode: completedKind,
@@ -798,9 +879,7 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
                 MainActor.assumeIsolated {
                     guard let self, self.sizeTransitionGeneration == sizeGeneration else { return }
                     self.isTransitioningSize = false
-                    if self.transitionGeneration == gen {
-                        self.publishStageGeometry()
-                    }
+                    self.settleRotation()
                     self.presenter?.hostDidCompleteRotation(
                         self,
                         completedMode: completedKind,
@@ -826,12 +905,7 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
                 MainActor.assumeIsolated {
                     guard let self, self.sizeTransitionGeneration == sizeGeneration else { return }
                     self.isTransitioningSize = false
-                    if self.transitionGeneration == gen {
-                        // A cancelled rotation can finish with the original host bounds.
-                        self.syncPinnedStageBounds()
-                        self.syncTransitionCoverFrame()
-                        self.publishStageGeometry()
-                    }
+                    self.settleRotation()
                     self.presenter?.hostDidCompleteRotation(
                         self,
                         completedMode: completedKind,
@@ -978,7 +1052,8 @@ final class PlayerFullscreenHostController: UIViewController, PlayerPresentation
             UIAccessibility.reduceMotionStatusDidChangeNotification,
             UIAccessibility.reduceTransparencyStatusDidChangeNotification,
             UIAccessibility.darkerSystemColorsStatusDidChangeNotification,
-        ] {
+            UIAccessibility.voiceOverStatusDidChangeNotification,
+        ] + Self.sceneActivityNotifications {
             NotificationCenter.default.removeObserver(self, name: name, object: nil)
         }
         sizeTransitionGeneration &+= 1

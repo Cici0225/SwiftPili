@@ -12,7 +12,7 @@ final class MyBangumiCell: UITableViewCell {
     private let play = UIImageView(image: UIImage(systemName: "play.fill"))
     private let progress = UILabel()
     let openButton = UIButton(type: .custom)
-    let menuButton = UIButton(type: .system)
+    let menuButton = ContentActionButton(type: .custom)
     private var onOpen: (() -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -20,7 +20,7 @@ final class MyBangumiCell: UITableViewCell {
         selectionStyle = .none
         backgroundColor = .clear
         isAccessibilityElement = false
-        cover.configureStyle(cornerRadius: 10, scrim: .none, showsBorder: false)
+        cover.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: false)
         cover.imageView.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.18)
         name.font = .preferredFont(forTextStyle: .headline)
         name.numberOfLines = 2
@@ -45,36 +45,36 @@ final class MyBangumiCell: UITableViewCell {
         playback.spacing = 4
         let details = UIStackView(arrangedSubviews: [heading, episode, UIView(), playback])
         details.axis = .vertical
-        details.spacing = 5
+        details.spacing = AppSpacing.tight
 
         let body = UIStackView(arrangedSubviews: [cover, details])
         body.alignment = .top
-        body.spacing = 12
+        body.spacing = AppSpacing.block
         body.isUserInteractionEnabled = false
         body.translatesAutoresizingMaskIntoConstraints = false
         openButton.addSubview(body)
         openButton.addAction(UIAction { [weak self] _ in self?.onOpen?() }, for: .primaryActionTriggered)
         openButton.configurationUpdateHandler = { button in button.alpha = button.isHighlighted ? 0.6 : 1 }
-        menuButton.setImage(UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(textStyle: .title3)), for: .normal)
+        menuButton.setImage(NavigationButtonStyle.moreImage, for: .normal)
         menuButton.tintColor = .secondaryLabel
         menuButton.showsMenuAsPrimaryAction = true
         menuButton.accessibilityLabel = String(localized: "Follow Status")
 
         let card = UIStackView(arrangedSubviews: [openButton, menuButton])
         card.backgroundColor = .secondarySystemBackground
-        card.layer.cornerRadius = 14
+        card.layer.cornerRadius = AppRadius.card
         card.layer.cornerCurve = .continuous
         card.alignment = .top
-        card.spacing = 4
+        card.spacing = AppSpacing.micro
         card.isLayoutMarginsRelativeArrangement = true
         card.directionalLayoutMargins = .init(top: 12, leading: 12, bottom: 12, trailing: 4)
         card.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(card)
         NSLayoutConstraint.activate([
-            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
-            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: AppSpacing.inset),
+            card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -AppSpacing.inset),
+            card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: AppSpacing.compactRow / 2),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -AppSpacing.compactRow / 2),
             menuButton.widthAnchor.constraint(equalToConstant: 44),
             menuButton.heightAnchor.constraint(equalToConstant: 44),
             body.leadingAnchor.constraint(equalTo: openButton.leadingAnchor),

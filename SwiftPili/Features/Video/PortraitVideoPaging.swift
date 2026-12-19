@@ -312,24 +312,32 @@ struct OfflinePortraitPagingContext: Hashable, Sendable {
         var seen: Set<String> = []
         let stable = items.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
         guard let initialIndex = stable.firstIndex(where: { $0.id == selectedID }) else { return nil }
-        self.items = stable
-        self.initialIndex = initialIndex
         let trimmedTitle = queueTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.queueTitle = trimmedTitle.flatMap { $0.isEmpty ? nil : $0 }
+        self.init(items: stable, index: initialIndex, queueTitle: trimmedTitle.flatMap { $0.isEmpty ? nil : $0 })
     }
 
-    func updatingSelectedID(_ id: String) -> OfflinePortraitPagingContext {
-        guard let updated = Self(items: items, selectedID: id, queueTitle: queueTitle) else {
-            return self
-        }
-        return updated
+    private init(items: [OfflinePortraitPagingItem], index: Int, queueTitle: String?) {
+        self.items = items
+        self.initialIndex = index
+        self.queueTitle = queueTitle
+    }
+
+    /// Queue entries share the validated paging list. Only the initial selection differs.
+    func updatingSelectedIndex(_ index: Int) -> Self {
+        guard items.indices.contains(index), initialIndex != index else { return self }
+        return Self(items: items, index: index, queueTitle: queueTitle)
+    }
+
+    func updatingSelectedID(_ id: String) -> Self {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return self }
+        return updatingSelectedIndex(index)
     }
 
     static func single(_ id: String) -> Self {
         Self(
             items: [.init(downloadID: id, preview: .init(title: ""))],
-            selectedID: id
-        )!
+            index: 0, queueTitle: nil
+        )
     }
 }
 

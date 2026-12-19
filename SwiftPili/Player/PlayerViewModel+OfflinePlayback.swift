@@ -844,11 +844,10 @@ enum OfflineResumePolicy {
     static let completionMarginSeconds: TimeInterval = 5
 
     static func storedPosition(position: TimeInterval, durationSeconds: Int) -> Int {
-        guard position.isFinite, position > minimumSeconds else { return 0 }
+        guard position > minimumSeconds, let second = Int(exactly: position.rounded(.down)) else { return 0 }
         let duration = TimeInterval(max(0, durationSeconds))
-        guard duration > 0 else { return Int(position) }
-        guard position < duration - completionMarginSeconds else { return 0 }
-        return Int(position)
+        guard duration == 0 || position < duration - completionMarginSeconds else { return 0 }
+        return second
     }
 }
 
@@ -873,6 +872,7 @@ enum OfflinePlaybackAssetValidator {
 
 enum OfflinePlaylistOrderOption: String, CaseIterable, Equatable, Hashable, Sendable, Identifiable {
     case sequential
+    case pauseAtEnd
     case loopList
     case loopOne
     case shuffle
@@ -882,6 +882,7 @@ enum OfflinePlaylistOrderOption: String, CaseIterable, Equatable, Hashable, Send
     var label: String {
         switch self {
         case .sequential: String(localized: "Sequential")
+        case .pauseAtEnd: String(localized: "Pause at End")
         case .loopList: String(localized: "Loop List")
         case .loopOne: String(localized: "Loop Current")
         case .shuffle: String(localized: "Shuffle")
@@ -891,6 +892,7 @@ enum OfflinePlaylistOrderOption: String, CaseIterable, Equatable, Hashable, Send
     var systemImage: String {
         switch self {
         case .sequential: "arrow.right"
+        case .pauseAtEnd: "stop.circle"
         case .loopList: "repeat"
         case .loopOne: "repeat.1"
         case .shuffle: "shuffle"
@@ -900,6 +902,7 @@ enum OfflinePlaylistOrderOption: String, CaseIterable, Equatable, Hashable, Send
     var playlistOrderMode: PlaylistOrderMode? {
         switch self {
         case .sequential: .sequential
+        case .pauseAtEnd: nil
         case .loopList: .loopList
         case .loopOne: nil
         case .shuffle: .shuffle
@@ -912,6 +915,9 @@ enum OfflinePlaylistOrderOption: String, CaseIterable, Equatable, Hashable, Send
     ) -> Self {
         if playbackOrder == .loopOne {
             return .loopOne
+        }
+        if playbackOrder == .pauseAtEnd {
+            return .pauseAtEnd
         }
         switch playlistOrderMode {
         case .sequential: return .sequential
@@ -1030,17 +1036,14 @@ enum OfflinePlaybackQueuePolicy {
         return String(localized: "Offline Playlist")
     }
 
-    static func makeQueueItem(
+    private static func makeQueueItem(
         from video: DownloadedVideo,
-        pagingContext: OfflinePortraitPagingContext,
+        itemContext: OfflinePortraitPagingContext,
         partCount: Int? = nil
     ) -> PlaybackQueueItem {
-        let itemContext = pagingContext.updatingSelectedID(video.id)
-        let preview = itemContext.items.indices.contains(itemContext.initialIndex)
-            ? itemContext.items[itemContext.initialIndex].preview
-            : nil
-        let aspect = video.aspectRatioHint ?? preview?.aspectRatioHint
-        let portraitHint = aspect.map { $0 < 0.95 } ?? preview?.isPortraitHint
+        let preview = itemContext.items[itemContext.initialIndex].preview
+        let aspect = video.aspectRatioHint ?? preview.aspectRatioHint
+        let portraitHint = aspect.map { $0 < 0.95 } ?? preview.isPortraitHint
         let artist: String = if video.resolvedIsBangumi {
             if let seasonTitle = video.seasonTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
                !seasonTitle.isEmpty {
@@ -1103,7 +1106,7 @@ enum OfflinePlaybackQueuePolicy {
         selectedDownloadID: String,
         orderMode: PlaylistOrderMode = PlaylistOrderMode.loadPreferred()
     ) -> PlaybackQueueContext? {
-        let byID = Dictionary(uniqueKeysWithValues: validVideos.map { ($0.id, $0) })
+        let byID = Dictionary(validVideos.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let orderedVideos = pagingContext.items.compactMap { byID[$0.downloadID] }
         guard !orderedVideos.isEmpty else { return nil }
 
@@ -1112,10 +1115,11 @@ enum OfflinePlaybackQueuePolicy {
             partCountByAid[video.aid, default: 0] += 1
         }
 
-        let queueItems = orderedVideos.map { video in
-            makeQueueItem(
+        let queueItems = pagingContext.items.enumerated().compactMap { index, item -> PlaybackQueueItem? in
+            guard let video = byID[item.downloadID] else { return nil }
+            return makeQueueItem(
                 from: video,
-                pagingContext: pagingContext,
+                itemContext: pagingContext.updatingSelectedIndex(index),
                 partCount: !video.resolvedIsBangumi && video.aid > 0 ? partCountByAid[video.aid] : nil
             )
         }

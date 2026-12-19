@@ -24,7 +24,7 @@ final class VideoActionSheetReportController: UIViewController {
         super.viewDidLoad()
         title = String(localized: "Report Video")
         navigationItem.largeTitleDisplayMode = .never
-        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             guard let self else { return }
             let done = onDone
             tearDown()

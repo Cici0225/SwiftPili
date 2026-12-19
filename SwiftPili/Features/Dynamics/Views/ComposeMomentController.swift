@@ -105,8 +105,7 @@ final class ComposeMomentController: UIViewController, UITextViewDelegate {
         bar.spacing = 14
         bar.alignment = .center
         let divider = UIView()
-        divider.backgroundColor = .separator
-        divider.alpha = 0.25
+        divider.backgroundColor = AppDivider.strong.color
         let scroll = UIScrollView()
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.keyboardDismissMode = .interactive
@@ -124,7 +123,7 @@ final class ComposeMomentController: UIViewController, UITextViewDelegate {
             bar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
             bar.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -10),
             divider.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -10),
-            divider.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
+            AppDivider.constraint(for: divider),
             divider.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor),

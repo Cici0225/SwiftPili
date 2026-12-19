@@ -23,7 +23,7 @@ enum NativeRouteDestination {
     static func stackPage(_ route: Route, parent: ContentLinkContext?, position: PlayerRoutePosition? = nil) -> NativeRouteDestination? {
         switch route {
         case .offlinePlayer(let id, _):
-            position.map { .offline(.single(id), $0) }
+            id.isEmpty ? nil : position.map { .offline(.single(id), $0) }
         case .videoDetail(let target):
             position.map { .video(target, $0) }
         case .liveRoom(let id, _):
@@ -33,7 +33,7 @@ enum NativeRouteDestination {
         case .bangumiHistory(let id, let episode, _):
             position.map { .bangumi(id, episode, $0) }
         case .offlinePager(let context, _):
-            position.map { .offline(context, $0) }
+            context.items[context.initialIndex].downloadID.isEmpty ? nil : position.map { .offline(context, $0) }
         case .chat(let id, let name, let face): .chat(id, name, face)
         case .musicInfo(let destination): .music(destination)
         case .inAppWeb(let url): .web(url)

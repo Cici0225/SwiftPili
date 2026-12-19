@@ -102,8 +102,8 @@ final class MomentBottomDockView: UIView {
     private let divider = UIView()
     private let scrim = UIControl()
     let input = UIButton(type: .custom)
-    let repost = UIButton(type: .custom)
-    let like = UIButton(type: .custom)
+    let repost = ContentActionButton(type: .custom)
+    let like = ContentActionButton(type: .custom)
     let panel = CommentComposerPanelView()
     private let anchor = CommentKeyboardAccessoryPresenter.AnchorView(dockSlot: CommentComposerDockSlot())
     private var content: Content?
@@ -124,16 +124,15 @@ final class MomentBottomDockView: UIView {
         addSubview(scrim)
         addSubview(bar)
         bar.backgroundColor = .systemBackground
-        divider.backgroundColor = .separator
-        divider.alpha = 0.32
+        divider.backgroundColor = AppDivider.strong.color
         bar.addSubview(divider)
         for button in [input, repost, like] { bar.addSubview(button) }
         input.contentHorizontalAlignment = .leading
         input.addAction(UIAction { [weak self] _ in self?.content?.onInput() }, for: .touchUpInside)
         repost.addAction(UIAction { [weak self] _ in self?.content?.onRepost() }, for: .touchUpInside)
         like.addAction(UIAction { [weak self] _ in self?.content?.onLike() }, for: .touchUpInside)
-        repost.accessibilityLabel = String(localized: "Repost")
-        like.accessibilityLabel = String(localized: "Like")
+        repost.accessibilityLabel = ContentActionKind.repost.title
+        like.accessibilityLabel = ContentActionKind.like.title
         anchor.isUserInteractionEnabled = false
         anchor.accessibilityElementsHidden = true
         addSubview(anchor)
@@ -190,7 +189,7 @@ final class MomentBottomDockView: UIView {
         let height = Self.height(for: traitCollection.preferredContentSizeCategory)
         bar.bounds.size = CGSize(width: bounds.width, height: height + bottomInset)
         bar.center = CGPoint(x: bounds.midX, y: bounds.maxY - bar.bounds.height / 2)
-        divider.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1 / max(1, traitCollection.displayScale))
+        divider.frame = CGRect(x: 0, y: 0, width: bounds.width, height: AppDivider.thickness(traitCollection))
         let width = min(max(0, bounds.width - 32), ReadableWidth.feed)
         let left = (bounds.width - width) / 2
         let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
@@ -198,25 +197,18 @@ final class MomentBottomDockView: UIView {
             CGRect(x: left + (rtl ? width - offset - length : offset), y: 9, width: length, height: height - 17)
         }
         configureInput(content.prompt)
-        let font = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection)
-        let digits = UIFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .medium)
         let repostText = content.forwards > 0 ? FormatUtils.viewCount(content.forwards) : nil
         let likeText = content.likes > 0 ? FormatUtils.viewCount(content.likes) : nil
-        func actionWidth(_ title: String?) -> CGFloat {
-            guard let title else { return 44 }
-            return 45 + ceil((title as NSString).size(withAttributes: [.font: digits]).width)
-        }
-        // Preserve the prompt and both actions on narrow columns. VoiceOver still reads the counts.
-        let compact = actionWidth(repostText) + actionWidth(likeText) + 14 + 108 > width
-        let repostWidth = compact ? 44 : actionWidth(repostText)
-        let likeWidth = compact ? 44 : actionWidth(likeText)
+        let repostWidth: CGFloat = 44
+        let likeWidth: CGFloat = 44
         let inputWidth = max(0, width - repostWidth - likeWidth - 14)
         input.frame = frame(0, inputWidth)
-        repost.frame = frame(inputWidth + 10, repostWidth)
-        like.frame = frame(inputWidth + 14 + repostWidth, likeWidth)
-        configureAction(repost, icon: "arrow.2.squarepath", title: repostText, active: false, compact: compact, font: digits)
-        configureAction(like, icon: content.liked ? "heart.fill" : "heart", title: likeText,
-                        active: content.liked, compact: compact, font: digits)
+        let touchInset = min(0, (input.frame.height - 44) / 2)
+        repost.frame = frame(inputWidth + 10, repostWidth).insetBy(dx: 0, dy: touchInset)
+        like.frame = frame(inputWidth + 14 + repostWidth, likeWidth).insetBy(dx: 0, dy: touchInset)
+        configureAction(repost, icon: ContentActionKind.repost.symbol(), title: repostText, active: false)
+        configureAction(like, icon: ContentActionKind.like.symbol(active: content.liked), title: likeText,
+                        active: content.liked)
     }
 
     private func configureInput(_ prompt: MomentDockPrompt) {
@@ -233,7 +225,7 @@ final class MomentBottomDockView: UIView {
         config.attributedTitle = AttributedString(prompt.text, attributes: AttributeContainer()
             .font(font).foregroundColor(prompt.showsDraft ? UIColor.label : color))
         config.imagePadding = 8
-        let icon = prompt.showsDraft ? "circle.fill" : (prompt.enabled ? "bubble.left" : "exclamationmark.bubble")
+        let icon = prompt.showsDraft ? "circle.fill" : (prompt.enabled ? "pencil" : "exclamationmark.bubble")
         let size = prompt.showsDraft ? 7 : min(font.pointSize, 22)
         config.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: size))?
             .withTintColor(prompt.showsDraft ? .biliAccent : color, renderingMode: .alwaysOriginal)
@@ -242,16 +234,11 @@ final class MomentBottomDockView: UIView {
         input.accessibilityLabel = prompt.text
     }
 
-    private func configureAction(_ button: UIButton, icon: String, title: String?, active: Bool,
-                                 compact: Bool, font: UIFont) {
+    private func configureAction(_ button: UIButton, icon: String, title: String?, active: Bool) {
         var config = UIButton.Configuration.plain()
         config.contentInsets = .zero
         config.baseForegroundColor = active ? .biliAccent : UIColor.label.withAlphaComponent(0.82)
-        config.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
-        if !compact, let title {
-            config.imagePadding = 5
-            config.attributedTitle = AttributedString(title, attributes: AttributeContainer().font(font))
-        }
+        config.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular))
         button.configuration = config
         button.accessibilityValue = title
         button.accessibilityTraits = active ? [.button, .selected] : .button

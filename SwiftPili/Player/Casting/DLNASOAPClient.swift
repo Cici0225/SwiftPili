@@ -146,12 +146,11 @@ final class DLNASOAPClient: Sendable {
     }
 
     static func formatRelTime(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds > 0 else { return "00:00:00" }
-        let totalSeconds = Int(seconds.rounded(.down))
+        guard seconds > 0, let totalSeconds = Int(exactly: seconds.rounded(.down)) else { return "00:00:00" }
         let hours = totalSeconds / 3600
         let minutes = (totalSeconds % 3600) / 60
         let secs = totalSeconds % 60
-        return String(format: "%02d:%02d:%02d", hours, minutes, secs)
+        return String(format: "%02lld:%02lld:%02lld", hours, minutes, secs)
     }
 
     static func parseRelTime(_ string: String) -> TimeInterval? {
@@ -161,25 +160,15 @@ final class DLNASOAPClient: Sendable {
               !trimmed.hasPrefix("-")
         else { return nil }
 
-        let parts = trimmed.split(separator: ":")
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 3 || parts.count == 2 else { return nil }
-
-        if parts.count == 3 {
-            guard let hours = Double(parts[0]),
-                  let minutes = Double(parts[1]),
-                  let seconds = Double(parts[2]),
-                  hours >= 0, minutes >= 0, seconds >= 0,
-                  hours.isFinite, minutes.isFinite, seconds.isFinite
-            else { return nil }
-            return hours * 3600 + minutes * 60 + seconds
-        } else {
-            guard let minutes = Double(parts[0]),
-                  let seconds = Double(parts[1]),
-                  minutes >= 0, seconds >= 0,
-                  minutes.isFinite, seconds.isFinite
-            else { return nil }
-            return minutes * 60 + seconds
+        var total: TimeInterval = 0
+        for part in parts {
+            guard let component = Double(part), component >= 0 else { return nil }
+            total = total * 60 + component
         }
+        guard Int(exactly: total.rounded(.down)) != nil else { return nil }
+        return total
     }
 
     static func parseSOAPValues(from xmlData: Data) -> [String: String] {

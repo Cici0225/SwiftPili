@@ -13,12 +13,15 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
     private var onNavigateAway: (() -> Void)?
     private var dismissSheet: (() -> Void)?
     private var covers = CoverPresentationStore.shared.presentation
-    private let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: []))
-    private lazy var done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+    private let more = UIBarButtonItem(image: UIImage(systemName: NavigationButtonStyle.more), menu: UIMenu(children: []))
+    private lazy var closeItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
         guard let self, active else { return }
         dismissSheet?()
     })
     private var feedbackTask: Task<Void, Never>?
+    // What the collection view was last given, so a model change only touches what differs.
+    private var shownHeader: MusicDetailHeaderCell.Content?
+    private var shownVideos: [MusicRecommendVideo] = []
     private var closed = false
     private var disappearing = false
     private var active: Bool { !closed && !disappearing && model.isCurrent }
@@ -37,7 +40,7 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
         super.init(nibName: nil, bundle: nil)
         title = String(localized: "Music")
         navigationItem.largeTitleDisplayMode = .never
-        more.accessibilityLabel = String(localized: "More")
+        more.accessibilityLabel = NavigationButtonStyle.moreLabel
         more.menu = moreMenu()
     }
 
@@ -50,7 +53,7 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
         collectionView.register(MusicDetailHeaderCell.self, forCellWithReuseIdentifier: "header")
         collectionView.register(UIKitRowVideoCell.self, forCellWithReuseIdentifier: "video")
         collectionView.dataSource = self
-        model.onChange = { [weak self] in self?.collectionView.reloadData() }
+        model.onChange = { [weak self] in self?.modelDidChange() }
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (page: MusicDetailPageController, _) in
             page.collectionView.reloadData()
         }
@@ -75,22 +78,19 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
     private func installNavigation() {
         guard active else { return }
         if dismissSheet != nil {
-            removeMoreButton()
-            if navigationItem.leftBarButtonItem !== more { navigationItem.leftBarButtonItem = more }
-            if navigationItem.rightBarButtonItem !== done { navigationItem.rightBarButtonItem = done }
+            if navigationItem.leftBarButtonItem !== closeItem { navigationItem.leftBarButtonItem = closeItem }
         } else {
-            removeSheetItems()
-            if navigationItem.rightBarButtonItem !== more { navigationItem.rightBarButtonItem = more }
+            removeCloseButton()
         }
+        if navigationItem.rightBarButtonItem !== more { navigationItem.rightBarButtonItem = more }
     }
 
     private func removeMoreButton() {
         if navigationItem.rightBarButtonItem === more { navigationItem.rightBarButtonItem = nil }
     }
 
-    private func removeSheetItems() {
-        if navigationItem.leftBarButtonItem === more { navigationItem.leftBarButtonItem = nil }
-        if navigationItem.rightBarButtonItem === done { navigationItem.rightBarButtonItem = nil }
+    private func removeCloseButton() {
+        if navigationItem.leftBarButtonItem === closeItem { navigationItem.leftBarButtonItem = nil }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -129,7 +129,7 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
         model.onChange = nil
         stopTasks()
         removeMoreButton()
-        removeSheetItems()
+        removeCloseButton()
         onNavigateAway = nil
         dismissSheet = nil
         collectionView.dataSource = nil
@@ -165,7 +165,7 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
 
     private func moreMenu() -> UIMenu {
         let url = destination.officialURL
-        let share = UIAction(title: String(localized: "Share"), image: UIImage(systemName: "square.and.arrow.up")) {
+        let share = UIAction(title: ContentActionKind.share.title, image: UIImage(systemName: ContentActionKind.share.symbol())) {
             [weak self] _ in
             guard let self, active, destination.officialURL == url, viewIfLoaded?.window != nil else { return }
             let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
@@ -231,6 +231,26 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
         }
     }
 
+    private func modelDidChange() {
+        let content = MusicDetailHeaderCell.Content(destination: destination, model: model, heroGap: heroGap)
+        let old = shownVideos, videos = model.recommendedVideos
+        let headerChanged = content != shownHeader
+        guard headerChanged || videos != old else { return }
+        // A full reload recycles the header and drops its loaded artwork, so keep it for the cases
+        // the collection view cannot update in place.
+        let list = collectionView
+        guard list.window != nil, videos.starts(with: old), list.numberOfItems(inSection: 0) == 1 + old.count else {
+            list.reloadData()
+            return
+        }
+        UIView.performWithoutAnimation {
+            list.performBatchUpdates {
+                if headerChanged { list.reconfigureItems(at: [IndexPath(item: 0, section: 0)]) }
+                list.insertItems(at: (old.count ..< videos.count).map { IndexPath(item: $0 + 1, section: 0) })
+            }
+        }
+    }
+
     override func contentWidthDidChange(from oldWidth: CGFloat, to newWidth: CGFloat) {
         if min(620, oldWidth) != min(620, newWidth) { collectionView.reloadData() }
     }
@@ -238,13 +258,15 @@ final class MusicDetailPageController: UIKitBaseCollectionViewController, UIColl
     override func traitsDidChange() { collectionView.reloadData() }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        1 + model.recommendedVideos.count
+        shownVideos = model.recommendedVideos
+        return 1 + shownVideos.count
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let isHeader = indexPath.item == 0
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: isHeader ? "header" : "video", for: indexPath)
         if let header = cell as? MusicDetailHeaderCell {
+            shownHeader = MusicDetailHeaderCell.Content(destination: destination, model: model, heroGap: heroGap)
             header.configure(destination: destination, model: model, copied: feedbackTask != nil, heroGap: heroGap) { [weak self, destination] in
                 guard self?.destination == destination else { return }
                 self?.perform($0)

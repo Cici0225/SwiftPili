@@ -27,7 +27,7 @@ enum PlayerPageNavigationButtons {
 
     @MainActor
     static func items(_ actions: PlayerPageNavigationActions) -> [PlayerChromeItem] {
-        [PlayerChromeItem(id: "player.pageBack", label: String(localized: "Back"), symbol: "chevron.backward",
+        [PlayerChromeItem(id: "player.pageBack", label: String(localized: "Back"), symbol: NavigationButtonStyle.back,
                           style: .navigation, canCollapse: false, action: .tap(actions.onBack)),
          PlayerChromeItem(id: "player.pageHome", label: String(localized: "Home"), symbol: "house",
                           style: .navigation, action: .tap(actions.onHome))]

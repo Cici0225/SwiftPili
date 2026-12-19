@@ -112,13 +112,13 @@ final class PortraitActionRailView: UIView {
         like.onTripleCombo = next.onTriple
         like.isEnabled = next.onLike != nil || next.onTriple != nil
         like.accessibilityHint = next.onTriple == nil ? nil : String(localized: "Hold for Triple Combo")
-        like.configure(label: caption(next.likes, String(localized: "Like")), count: next.likes, isActive: next.liked, compact: true)
+        like.configure(label: caption(next.likes, ContentActionKind.like.title), count: next.likes, isActive: next.liked, compact: true)
         styleComboCaption()
         like.accessibilityValue = next.likes.formatted()
         renderReactions()
         apply(comments, icon: "text.bubble", label: String(localized: "Comments"), count: next.comments, enabled: next.onComments != nil)
-        comments.alpha = next.commentsClosed ? 0.45 : 1
-        apply(share, icon: "arrowshape.turn.up.right", label: String(localized: "Share"), count: next.shares, enabled: next.onShare != nil)
+        comments.alpha = next.commentsClosed || !comments.isEnabled ? ContentActionStyle.disabledAlpha : 1
+        apply(share, icon: ContentActionKind.share.symbol(), label: ContentActionKind.share.title, count: next.shares, enabled: next.onShare != nil)
         invalidateIntrinsicContentSize()
         setNeedsLayout()
     }
@@ -138,10 +138,11 @@ final class PortraitActionRailView: UIView {
 
     private func renderReactions() {
         guard let content else { return }
-        apply(coin, icon: "b.circle", label: String(localized: "Coin"), count: content.coins,
-              enabled: content.onCoin != nil, active: content.coined || progress > 0.35)
-        apply(favorite, icon: "star", label: String(localized: "Favorite"), count: content.favorites,
-              enabled: content.onFavorite != nil, active: content.favorited || progress > 0.65)
+        let preview = TripleComboPreview(coined: content.coined, favorited: content.favorited, progress: progress)
+        apply(coin, icon: ContentActionKind.coin.symbol(active: preview.coin), label: ContentActionKind.coin.title, count: content.coins,
+              enabled: content.onCoin != nil, active: preview.coin)
+        apply(favorite, icon: ContentActionKind.favorite.symbol(active: preview.favorite), label: ContentActionKind.favorite.title, count: content.favorites,
+              enabled: content.onFavorite != nil, active: preview.favorite)
     }
 
     private func caption(_ count: Int, _ fallback: String) -> String {
@@ -150,6 +151,7 @@ final class PortraitActionRailView: UIView {
 
     private func apply(_ button: PortraitRailButton, icon: String, label: String, count: Int, enabled: Bool, active: Bool = false) {
         button.isEnabled = enabled
+        button.alpha = enabled ? 1 : ContentActionStyle.disabledAlpha
         button.configure(icon: icon, caption: caption(count, label), active: active)
         button.accessibilityLabel = label
         button.accessibilityValue = count.formatted()
@@ -204,13 +206,13 @@ private final class PortraitRailButton: UIButton {
     override var isHighlighted: Bool {
         didSet {
             // Keep the closed-comments opacity on the button, independent of press feedback.
-            symbol.alpha = isHighlighted ? 0.78 : 1
+            symbol.alpha = isHighlighted ? ContentActionStyle.pressedAlpha : 1
             caption.alpha = symbol.alpha
         }
     }
 
     func configure(icon: String, caption text: String, active: Bool) {
-        symbol.image = UIImage(systemName: active ? icon + ".fill" : icon,
+        symbol.image = UIImage(systemName: icon,
                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold))
         symbol.tintColor = active ? .biliAccent : .white
         Self.style(symbol: symbol, caption: caption, traits: traitCollection)

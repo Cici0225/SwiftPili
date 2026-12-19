@@ -1,7 +1,7 @@
 import UIKit
 
 enum DownloadsToolbarAction: Equatable {
-    case play, select, toggleAll, done, pauseAll, resumeAll, sort(DownloadSortOption), clean
+    case play, select, toggleAll, done, pauseAll, resumeAll, sort(DownloadSortOption), clean, manageStorage
 }
 
 @MainActor
@@ -15,10 +15,13 @@ final class DownloadsToolbar: NSObject, UISearchBarDelegate {
         let hasMissing: Bool
         let canPause: Bool
         let canResume: Bool
+        var canManageStorage: Bool = false
+        var storageSubtitle: String? = nil
     }
 
     private weak var owner: UIViewController?
-    private let search = UISearchController(searchResultsController: nil)
+    private let navigationSearch = LibraryNavigationSearch()
+    private var search: UISearchController { navigationSearch.controller }
     private let play = UIBarButtonItem()
     private let select = UIBarButtonItem()
     private let more = UIBarButtonItem()
@@ -39,7 +42,7 @@ final class DownloadsToolbar: NSObject, UISearchBarDelegate {
         play.accessibilityIdentifier = "downloads.playAll"
         select.primaryAction = UIAction(title: String(localized: "Select")) { [weak self] _ in self?.onAction?(.select) }
         select.accessibilityIdentifier = "downloads.select"
-        more.image = UIImage(systemName: "ellipsis")
+        more.image = UIImage(systemName: NavigationButtonStyle.more)
         more.accessibilityLabel = String(localized: "Download actions")
         more.accessibilityIdentifier = "downloads.more"
         done.primaryAction = UIAction(title: String(localized: "Done")) { [weak self] _ in self?.onAction?(.done) }
@@ -75,6 +78,13 @@ final class DownloadsToolbar: NSObject, UISearchBarDelegate {
             }
             items.append(UIMenu(title: String(localized: "Sort"), image: UIImage(systemName: "arrow.up.arrow.down"),
                                 options: .singleSelection, children: options))
+            if next.canManageStorage {
+                let cleanup = UIAction(title: String(localized: "Storage Cleanup"), image: UIImage(systemName: "internaldrive")) { [weak self] _ in
+                    self?.onAction?(.manageStorage)
+                }
+                cleanup.subtitle = next.storageSubtitle
+                items.append(cleanup)
+            }
             if next.hasMissing {
                 items.append(UIAction(title: String(localized: "Clean Missing"), image: UIImage(systemName: "trash"),
                                       attributes: .destructive) { [weak self] _ in self?.onAction?(.clean) })
@@ -85,19 +95,27 @@ final class DownloadsToolbar: NSObject, UISearchBarDelegate {
     }
 
     func install(on candidate: UIViewController?) {
-        if owner !== candidate { remove() }
         guard let candidate, let state else { return }
+        if owner !== candidate { remove() }
         owner = candidate
         let item = candidate.navigationItem
-        if item.searchController !== search { item.searchController = search }
-        item.hidesSearchBarWhenScrolling = false
-        let buttons = state.selecting ? (state.canSelect ? [done, toggle] : [done]) : [more, select, play]
+        navigationSearch.install(on: candidate)
+        let buttons: [UIBarButtonItem]
+        if state.selecting {
+            buttons = state.canSelect ? [done, toggle] : [done]
+        } else if !state.canSelect && !state.canPlay {
+            // Leave the title room on compact phones. Active downloads may
+            // still provide pause and resume actions in the menu.
+            buttons = more.isEnabled ? [more] : []
+        } else {
+            buttons = [more, select, play]
+        }
         if item.rightBarButtonItems != buttons { item.rightBarButtonItems = buttons }
     }
 
     func remove() {
+        navigationSearch.remove()
         guard let item = owner?.navigationItem else { return }
-        if item.searchController === search { item.searchController = nil }
         item.rightBarButtonItems?.removeAll { [play, select, more, toggle, done].contains($0) }
         owner = nil
     }

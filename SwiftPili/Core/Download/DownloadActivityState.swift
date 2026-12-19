@@ -231,14 +231,15 @@ final class DownloadActivityState {
             return
         }
 
-        let allItems = Array(trackedItems.values)
-        let knownExpectedValues = allItems.compactMap { item -> Int64? in
-            guard let expected = item.expectedBytes, expected > 0 else { return nil }
-            return expected
+        let allItems = trackedItems.values
+        var knownTotal = 0.0
+        var knownCount = 0
+        for item in allItems {
+            guard let expected = item.expectedBytes, expected > 0 else { continue }
+            knownTotal += Double(expected)
+            knownCount += 1
         }
-        let meanKnownExpected: Double = knownExpectedValues.isEmpty
-            ? 0
-            : Double(knownExpectedValues.reduce(0, +)) / Double(knownExpectedValues.count)
+        let meanKnownExpected = knownCount == 0 ? 0 : knownTotal / Double(knownCount)
 
         var weightedDone: Double = 0
         var weightedTotal: Double = 0
@@ -251,18 +252,17 @@ final class DownloadActivityState {
             let weight: Double
             if let expected = item.expectedBytes, expected > 0 {
                 weight = Double(expected)
-                sumExpectedBytes += expected
+                let (sum, overflow) = sumExpectedBytes.addingReportingOverflow(expected)
+                if overflow { allHaveKnownExpected = false } else { sumExpectedBytes = sum }
             } else {
                 allHaveKnownExpected = false
                 weight = meanKnownExpected > 0 ? meanKnownExpected : 1.0
             }
             weightedDone += weight * itemFraction
             weightedTotal += weight
-            if item.isCompleted, let expected = item.expectedBytes, expected > 0 {
-                sumBytesTransferred += max(item.bytesTransferred, expected)
-            } else {
-                sumBytesTransferred += item.bytesTransferred
-            }
+            let completedBytes = item.isCompleted ? (item.expectedBytes ?? 0) : 0
+            let (sum, overflow) = sumBytesTransferred.addingReportingOverflow(max(0, item.bytesTransferred, completedBytes))
+            sumBytesTransferred = overflow ? .max : sum
         }
 
         let rawProgress: Double

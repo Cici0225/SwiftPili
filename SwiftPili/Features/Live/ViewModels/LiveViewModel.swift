@@ -376,6 +376,7 @@ final class LiveRoomViewModel {
 
     private var danmakuClient: LiveDanmakuClient?
     private var danmakuConnectionGeneration: UInt64 = 0
+    @ObservationIgnored private var connectingGeneration: UInt64?
     private var superChatPruneTask: Task<Void, Never>?
     private var hasConnectedChatOnce = false
     private(set) var playerOwnerLease: PlayerOwnerLease?
@@ -394,12 +395,23 @@ final class LiveRoomViewModel {
 
     private static let systemSender = String(localized: "System (live)")
 
-    func load(roomID: Int, requestAdmission: (@MainActor () -> Bool)? = nil) async {
+    func load(roomID: Int, requestAdmission: (@MainActor () -> Bool)? = nil,
+              restartingStream: Bool = false) async {
         guard !Task.isCancelled, requestAdmission?() ?? true else { return }
-        if committedRoomID == roomID, roomInfo != nil, error == nil, streamUnavailable == nil,
+        activeRoomIDForStatusReload = roomID
+        activeRequestAdmission = requestAdmission
+        if !restartingStream, committedRoomID == roomID, roomInfo != nil, error == nil, streamUnavailable == nil,
            PlayerViewModel.shared.isAlreadyLivePresentation(
                lease: playerOwnerLease, source: .live(roomID: roomID)
-           ) { return }
+           ) {
+            // Route departure disconnects chat even when the player retains the same stream.
+            if danmakuClient == nil {
+                pruneExpiredSuperChats()
+                scheduleSuperChatPruneIfNeeded()
+                await connectDanmaku(roomID: roomID, generation: danmakuConnectionGeneration)
+            }
+            return
+        }
         if roomInfo?.roomId != roomID, committedRoomID != roomID { isPortraitHint = nil }
         loadRequestSerial &+= 1
         let requestSerial = loadRequestSerial
@@ -408,8 +420,6 @@ final class LiveRoomViewModel {
         defer { if loadRequestSerial == requestSerial { isLoading = false } }
 
         error = nil
-        activeRoomIDForStatusReload = roomID
-        activeRequestAdmission = requestAdmission
         let publication = RoomLoadPublication()
 
         disconnect()
@@ -434,7 +444,7 @@ final class LiveRoomViewModel {
                 liveStatus: playInfo.liveStatus,
                 hasStream: playInfo.hasPlayableStream
             )
-            playbackState = LiveRoomStatusPolicy.state(liveStatus: playInfo.liveStatus)
+            playbackState = playInfo.liveStatus.map { LiveRoomStatusPolicy.state(liveStatus: $0) }
             if case .refuse(let refusal) = decision {
                 PlayerLog.log(
                     "[LiveRoomVM] no playback attempt — status=" +
@@ -442,7 +452,9 @@ final class LiveRoomViewModel {
                 )
                 streamUnavailable = refusal
                 error = nil
+                // Keep the status subscription alive in an offline room to receive LIVE.
                 await roomInfo
+                await danmaku
                 return
             }
             streamUnavailable = nil
@@ -534,6 +546,8 @@ final class LiveRoomViewModel {
 
     func revokeLoadForRouteDeparture() {
         loadRequestSerial &+= 1
+        activeRoomIDForStatusReload = nil
+        activeRequestAdmission = nil
         if isLoading { isLoading = false }
         disconnect()
     }
@@ -623,6 +637,9 @@ final class LiveRoomViewModel {
     // MARK: - WebSocket
 
     private func connectDanmaku(roomID: Int, generation: UInt64) async {
+        guard generation == danmakuConnectionGeneration, connectingGeneration != generation else { return }
+        connectingGeneration = generation
+        defer { if connectingGeneration == generation { connectingGeneration = nil } }
         do {
             let danmuInfo = try await LiveAPI.getDanmuInfo(roomID: roomID)
             guard !Task.isCancelled, generation == danmakuConnectionGeneration else {
@@ -632,40 +649,13 @@ final class LiveRoomViewModel {
             let token = danmuInfo.token
 
             let client = LiveDanmakuClient(
-                onMessage: { [weak self] event in
+                onCommands: { [weak self] commands in
                     Task { @MainActor [weak self] in
                         guard let self,
                               self.danmakuConnectionGeneration == generation else {
                             return
                         }
-                        self.handleIncomingDanmaku(event)
-                    }
-                },
-                onSuperChat: { [weak self] event in
-                    Task { @MainActor [weak self] in
-                        guard let self,
-                              self.danmakuConnectionGeneration == generation else {
-                            return
-                        }
-                        self.handleIncomingSuperChat(event)
-                    }
-                },
-                onSuperChatDelete: { [weak self] ids in
-                    Task { @MainActor [weak self] in
-                        guard let self,
-                              self.danmakuConnectionGeneration == generation else {
-                            return
-                        }
-                        self.removeSuperChats(ids: ids)
-                    }
-                },
-                onRoomStatus: { [weak self] statusEvent in
-                    Task { @MainActor [weak self] in
-                        guard let self,
-                              self.danmakuConnectionGeneration == generation else {
-                            return
-                        }
-                        self.handleRoomStatusPush(statusEvent, roomID: roomID)
+                        self.handleCommands(commands, roomID: roomID)
                     }
                 },
                 onPopularity: { [weak self] pop in
@@ -743,18 +733,33 @@ final class LiveRoomViewModel {
         }
     }
 
-    func handleIncomingDanmaku(_ event: LiveDanmakuEvent) {
-        guard !LiveDanmakuFilterPolicy.shouldHideMessage(uid: event.uid, text: event.text) else {
-            return
+    func handleCommands(_ commands: [LiveDanmakuParsedCommand], roomID: Int) {
+        var pending: [ChatMessage] = []
+        func flush() {
+            guard !pending.isEmpty else { return }
+            chatMessages.append(contentsOf: pending)
+            trimChatHistory()
+            pending.removeAll(keepingCapacity: true)
         }
-        appendChat(ChatMessage(
-            uid: event.uid,
-            uname: event.uname,
-            text: event.text,
-            medalName: event.medalName,
-            medalLevel: event.medalLevel,
-            medalColor: event.medalColor
-        ))
+        for command in commands {
+            switch command {
+            case .danmaku(let event):
+                guard !LiveDanmakuFilterPolicy.shouldHideMessage(uid: event.uid, text: event.text) else { continue }
+                pending.append(ChatMessage(
+                    uid: event.uid, uname: event.uname, text: event.text,
+                    medalName: event.medalName, medalLevel: event.medalLevel, medalColor: event.medalColor
+                ))
+            case .superChat(let event):
+                flush()
+                handleIncomingSuperChat(event)
+            case .deleteSuperChat(let ids):
+                removeSuperChats(ids: ids)
+            case .roomStatus(let status):
+                flush()
+                handleRoomStatusPush(status, roomID: roomID)
+            }
+        }
+        flush()
     }
 
     func handleIncomingSuperChat(_ event: LiveSuperChatEvent, now: Date = .now) {
@@ -812,15 +817,21 @@ final class LiveRoomViewModel {
             superChatPruneTask = nil
             return
         }
-        let delay = max(0.5, soonestExpiry.timeIntervalSince(now) + 0.2)
+        let delay = Self.superChatPruneDelay(until: soonestExpiry, now: now)
         let generation = danmakuConnectionGeneration
         superChatPruneTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            do { try await Task.sleep(for: delay) } catch { return }
             guard !Task.isCancelled, let self,
                   self.danmakuConnectionGeneration == generation else { return }
             self.pruneExpiredSuperChats()
             self.scheduleSuperChatPruneIfNeeded()
         }
+    }
+
+    static func superChatPruneDelay(until expiry: Date, now: Date) -> Duration {
+        // A malformed server timestamp must never overflow the timer. Recheck distant events daily.
+        let seconds = expiry.timeIntervalSince(now) + 0.2
+        return .seconds(seconds.isFinite ? min(86_400, max(0.5, seconds)) : 86_400)
     }
 
     func handleRoomStatusPush(_ event: LiveRoomStatusPushEvent, roomID: Int) {
@@ -841,8 +852,11 @@ final class LiveRoomViewModel {
                 ))
                 if activeRoomIDForStatusReload == roomID {
                     let admission = activeRequestAdmission
+                    let generation = danmakuConnectionGeneration
                     Task { [weak self] in
-                        await self?.load(roomID: roomID, requestAdmission: admission)
+                        guard let self, self.danmakuConnectionGeneration == generation,
+                              self.playbackState == .live else { return }
+                        await self.load(roomID: roomID, requestAdmission: admission, restartingStream: true)
                     }
                 }
             }
@@ -862,6 +876,10 @@ final class LiveRoomViewModel {
 
     private func appendChat(_ msg: ChatMessage) {
         chatMessages.append(msg)
+        trimChatHistory()
+    }
+
+    private func trimChatHistory() {
         if chatMessages.count > 500 {
             chatMessages.removeFirst(chatMessages.count - 500)
         }
@@ -941,24 +959,12 @@ private extension LiveRoomViewModel {
             currentQuality = apiCurrentQn
         }
 
-        if let qnDescs = playInfo.playurlInfo?.playurl?.gQnDesc, !acceptQn.isEmpty {
-            let acceptSet = Set(acceptQn)
-            availableQualities = qnDescs
-                .filter { acceptSet.contains($0.qn) }
-                .map { LiveQuality(qn: $0.qn, desc: $0.desc) }
-        } else if let qnDescs = playInfo.playurlInfo?.playurl?.gQnDesc, !qnDescs.isEmpty {
-            availableQualities = qnDescs.map { LiveQuality(qn: $0.qn, desc: $0.desc) }
-        } else {
-            availableQualities = Self.fallbackQualities
-        }
+        let options = LiveQualityDescription.options(
+            accepted: acceptQn, advertised: playInfo.playurlInfo?.playurl?.gQnDesc ?? []
+        )
+        availableQualities = options.isEmpty ? Self.fallbackQualities
+            : options.map { LiveQuality(qn: $0.qn, label: $0.desc) }
         return apiCurrentQn
-    }
-}
-
-private extension LiveQuality {
-    init(qn: Int, desc: String) {
-        self.qn = qn
-        self.label = desc
     }
 }
 

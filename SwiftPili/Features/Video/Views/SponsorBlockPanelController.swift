@@ -9,7 +9,7 @@ final class SponsorBlockPanelController: UIViewController, UITableViewDataSource
     var onClose: (() -> Void)?
 
     let table = UITableView(frame: .zero, style: .insetGrouped)
-    let done = UIButton(type: .system)
+    let done = ContentActionButton(type: .custom)
     let start = SponsorBlockPanelMarkCell(title: String(localized: "Start"))
     let end = SponsorBlockPanelMarkCell(title: String(localized: "End"))
     let category = UIButton(type: .system)
@@ -45,6 +45,7 @@ final class SponsorBlockPanelController: UIViewController, UITableViewDataSource
         table.rowHeight = UITableView.automaticDimension
         table.estimatedRowHeight = 48
         table.register(SponsorBlockPanelSegmentCell.self, forCellReuseIdentifier: "segment")
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "unavailable")
         let stack = UIStackView()
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -55,8 +56,8 @@ final class SponsorBlockPanelController: UIViewController, UITableViewDataSource
             addHeader(to: stack)
         } else {
             view.backgroundColor = .systemGroupedBackground
-            navigationItem.rightBarButtonItem = UIBarButtonItem(
-                title: String(localized: "Done"), style: .done, target: self, action: #selector(close)
+            navigationItem.leftBarButtonItem = UIBarButtonItem(
+                barButtonSystemItem: .close, target: self, action: #selector(close)
             )
         }
         stack.addArrangedSubview(table)
@@ -78,11 +79,7 @@ final class SponsorBlockPanelController: UIViewController, UITableViewDataSource
         heading.adjustsFontForContentSizeCategory = true
         heading.textColor = .white
         heading.accessibilityTraits.insert(.header)
-        done.setTitle(String(localized: "Done"), for: .normal)
-        done.titleLabel?.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .semibold))
-        done.titleLabel?.adjustsFontForContentSizeCategory = true
-        done.setContentHuggingPriority(.required, for: .horizontal)
-        done.setContentCompressionResistancePriority(.required, for: .horizontal)
+        NavigationButtonStyle.configureClose(done, overlay: true)
         done.addTarget(self, action: #selector(close), for: .touchUpInside)
         let header = UIStackView(arrangedSubviews: [heading, done])
         header.alignment = .center
@@ -91,7 +88,7 @@ final class SponsorBlockPanelController: UIViewController, UITableViewDataSource
         header.heightAnchor.constraint(equalTo: heading.heightAnchor, constant: 24).isActive = true
         let divider = UIView()
         divider.backgroundColor = .white.withAlphaComponent(0.12)
-        divider.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)).isActive = true
+        AppDivider.constraint(for: divider).isActive = true
         stack.addArrangedSubview(header)
         stack.addArrangedSubview(divider)
     }
@@ -193,14 +190,21 @@ final class SponsorBlockPanelController: UIViewController, UITableViewDataSource
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        if indexPath.section == 1 { return form[indexPath.row] }
+        if indexPath.section == 1 {
+            guard form.indices.contains(indexPath.row) else {
+                return tableView.dequeueReusableCell(withIdentifier: "unavailable", for: indexPath)
+            }
+            return form[indexPath.row]
+        }
         guard !segments.isEmpty else {
             let label = SponsorBlockPanelCell.label(loading ? String(localized: "Loading…") : String(localized: "No segments for this video yet."))
             label.textColor = .secondaryLabel
             return SponsorBlockPanelCell(label)
         }
+        let dequeued = tableView.dequeueReusableCell(withIdentifier: "segment", for: indexPath)
+        guard let cell = dequeued as? SponsorBlockPanelSegmentCell,
+              segments.indices.contains(indexPath.row) else { return dequeued }
         let segment = segments[indexPath.row]
-        let cell = tableView.dequeueReusableCell(withIdentifier: "segment", for: indexPath) as! SponsorBlockPanelSegmentCell
         cell.configure(segment, voting: voting)
         cell.onJump = { [weak self] in
             guard let self, !self.detached, segment.source == self.client.source else { return }
@@ -274,7 +278,7 @@ extension SponsorBlockPanelController {
 
     func submit(_ pending: SponsorBlockPanelDraft.PendingSubmission) {
         guard !detached, submitTask == nil, client.source == pending.source else { return }
-        // A confirmed write may finish after Done. Only update a still-attached panel.
+        // A confirmed write may finish after dismissal. Only update a still-attached panel.
         submitTask = Task { [weak self, client] in
             defer {
                 self?.submitTask = nil

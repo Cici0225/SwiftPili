@@ -31,7 +31,7 @@ enum FormatUtils {
         var hasDigits = false
         for byte in trimmed.utf8 {
             if byte == 0x3A { // ':'
-                guard hasDigits else { return 0 }
+                guard hasDigits, total <= (Int.max - part) / 60 else { return 0 }
                 total = total * 60 + part
                 part = 0
                 hasDigits = false
@@ -46,7 +46,7 @@ enum FormatUtils {
                 return 0
             }
         }
-        guard hasDigits else { return 0 }
+        guard hasDigits, total <= (Int.max - part) / 60 else { return 0 }
         return total * 60 + part
     }
 
@@ -179,6 +179,7 @@ enum FormatUtils {
         let currentTZ = TimeZone.autoupdatingCurrent
         let currentTZID = currentTZ.identifier
         let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
+        guard date >= .distantPast else { return "—" }
         let localDayBucket = (timestamp + currentTZ.secondsFromGMT(for: date)) / 86_400
         return timeAgoState.withLockUnchecked { state in
             if state.timeZoneID != currentTZID {

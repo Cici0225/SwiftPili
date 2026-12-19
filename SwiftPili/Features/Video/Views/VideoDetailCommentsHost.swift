@@ -9,34 +9,59 @@ final class VideoCommentReadingPosition {
     private weak var feed: UIKitCommentFeedViewController?
     private var lineage: UUID?
     private var wide = false
-    private var anchor: AnyHashableSendable?
+    private var anchor: UIKitCommentFeedViewController.ReadingAnchor?
+    private var viewingThread = false
 
     func bind(_ next: UIKitCommentFeedViewController, lineage: UUID?, wide: Bool) {
-        if self.lineage != lineage || (self.wide == wide && feed !== next) { anchor = nil }
+        if self.lineage != lineage { clear() }
+        if feed !== next || self.wide != wide {
+            next.readingAnchor = anchor
+        }
         self.lineage = lineage
         self.wide = wide
         feed = next
     }
 
     func capture(lineage: UUID?, wide: Bool) {
-        guard self.wide != wide, lineage != nil, lineage == self.lineage,
-              let feed, feed.isViewLoaded else { return }
+        guard self.wide != wide, !viewingThread else { return }
+        remember(lineage: lineage)
+    }
+
+    func captureBeforeThread(lineage: UUID?) {
+        remember(lineage: lineage)
+        viewingThread = true
+    }
+
+    func returnedFromThread() { viewingThread = false }
+
+    private func remember(lineage: UUID?) {
+        guard lineage != nil, lineage == self.lineage, let feed, feed.isViewLoaded,
+              feed.readingAnchor == nil else { return }
         let list = feed.collectionView
-        guard list.contentOffset.y + list.adjustedContentInset.top > 1 else {
+        guard list.bounds.height > 0, list.bounds.width > 0 else { return }
+        let top = list.contentOffset.y + list.adjustedContentInset.top
+        guard top > 1 else {
             anchor = nil
             return
         }
-        anchor = list.indexPathsForVisibleItems.sorted().compactMap { path -> AnyHashableSendable? in
-            guard case .item(let id) = feed.dataSource?.itemIdentifier(for: path) else { return nil }
-            return id
-        }.first
+        for path in list.indexPathsForVisibleItems.sorted() {
+            guard case .item(let id) = feed.dataSource?.itemIdentifier(for: path),
+                  let frame = list.layoutAttributesForItem(at: path)?.frame,
+                  frame.maxY > top, frame.height > 0 else { continue }
+            anchor = .init(id: id, fraction: max(0, top - frame.minY) / frame.height)
+            return
+        }
     }
 
     func restoredID(lineage: UUID?) -> AnyHashableSendable? {
-        lineage != nil && self.lineage == lineage ? anchor : nil
+        lineage != nil && self.lineage == lineage ? anchor?.id : nil
     }
 
-    func clear() { anchor = nil }
+    func clear() {
+        anchor = nil
+        feed?.readingAnchor = nil
+        viewingThread = false
+    }
 }
 
 /// Keep the reply stack mounted while switching between the wide hero and stage.
@@ -48,6 +73,14 @@ final class VideoWideCommentsController: UIViewController {
     private var bottom: NSLayoutConstraint?
     private var keyboard: NSLayoutConstraint?
 
+    private var panelEdges: (top: NSLayoutConstraint, trailing: NSLayoutConstraint)?
+
+    func updatePanelPosition() {
+        if let host = view.superview, let panelEdges {
+            VideoDetailLayoutMetrics.positionPanel(in: host, top: panelEdges.top, trailing: panelEdges.trailing)
+        }
+    }
+
     func mount(in container: UIView) {
         let margin = DetailStageLayout.outerMargin
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -57,7 +90,10 @@ final class VideoWideCommentsController: UIViewController {
         let resting = view.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -margin)
         bottom = resting
         let topEdge = view.topAnchor.constraint(equalTo: safe.topAnchor, constant: margin)
+        let trailing = view.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -margin)
+        panelEdges = (topEdge, trailing)
         topEdge.priority = UILayoutPriority(999)
+        updatePanelPosition()
         let minimum = view.heightAnchor.constraint(
             greaterThanOrEqualToConstant: VideoDetailLayoutMetrics.Canvas.minimumPanelHeight)
         minimum.priority = UILayoutPriority(999.5)
@@ -66,7 +102,7 @@ final class VideoWideCommentsController: UIViewController {
         NSLayoutConstraint.activate([
             width, resting, topEdge, minimum,
             view.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor),
-            view.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -margin)
+            trailing
         ])
         replies.usesPanelWidth = true
         addChild(replies)
@@ -75,6 +111,7 @@ final class VideoWideCommentsController: UIViewController {
     }
 
     func update(_ detail: VideoDetailView, animate: (@escaping () -> Void) -> Void) {
+        updatePanelPosition()
         let config = detail.wideCommentPanelConfiguration(model: detail.viewModel)
         let env = detail.environment
         let panelWidth = detail.stageGeometry.panelWidth
@@ -119,6 +156,7 @@ final class VideoWideCommentsController: UIViewController {
         replies.retire()
         replies.view.removeFromSuperview()
         replies.removeFromParent()
+        panelEdges = nil
         bottom = nil
         keyboard = nil
     }
@@ -487,13 +525,8 @@ extension VideoDetailView {
         let lifetime = lifecycle.commentLinkLifetime.capture()
         let position = lifecycle.commentReadingPosition
         let lineage = model.commentListReceipt?.lineage
-        var config = list.configuration(cinematic: commentSurface == .cinematic)
+        let config = list.configuration(cinematic: commentSurface == .cinematic)
         if config.scrollToItemID != nil { position.clear() }
-        if config.scrollToItemID == nil, let anchor = position.restoredID(lineage: lineage),
-           config.items.contains(where: { $0.id == anchor }) {
-            config.scrollToItemID = anchor
-            config.scrollToPosition = .top
-        }
         let root = CommentReplyRoot(
             config: config,
             header: isWide ? nil : commentPageHeader(model: model),
@@ -609,6 +642,7 @@ extension VideoDetailView {
     func openCommentThread(_ target: CommentThreadTarget) {
         guard let source = viewModel.currentCommentSource,
               source.aid == target.oid, target.type == 1 else { return }
+        lifecycle.commentReadingPosition.captureBeforeThread(lineage: viewModel.commentListReceipt?.lineage)
         lifecycle.commentPresentation.cancelPendingAction()
         lifecycle.replyPresentation.cancelPendingAction()
         lifecycle.commentLinkLifetime.invalidate()
@@ -629,6 +663,7 @@ extension VideoDetailView {
 
     func finishCommentThreadDismissal(_ threadID: CommentThreadTarget.Identity?) {
         guard !lifecycle.replyPresentation.isPresented, lifecycle.showThread?.id == threadID else { return }
+        lifecycle.commentReadingPosition.returnedFromThread()
         if threadID != nil { lifecycle.commentLinkLifetime.invalidate() }
         lifecycle.showThread = nil
         lifecycle.composer.replyCommentSource = nil

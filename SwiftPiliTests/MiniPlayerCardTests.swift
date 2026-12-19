@@ -203,7 +203,7 @@ struct MiniPlayerCardTests {
         let pause = try #require(view.hitTest(CGPoint(x: 22, y: 174), with: nil) as? UIButton)
         let disc = try #require(pause.subviews.compactMap { $0 as? UIVisualEffectView }.first)
         #expect(!badge.isHidden && badge.frame.maxX == 110 && badge.frame.minY == 6)
-        #expect(badge.isAccessibilityElement && badge.accessibilityLabel == String(localized: "Live"))
+        #expect(badge.isAccessibilityElement && badge.accessibilityLabel == String(localized: "LIVE"))
         #expect(pause.accessibilityLabel == String(localized: "Pause"))
         #expect(disc.bounds.width == 28 && disc.frame.minX == 6 && disc.frame.maxY == 38)
         #expect(bar.isHidden && spinner.center == CGPoint(x: 58, y: 98))

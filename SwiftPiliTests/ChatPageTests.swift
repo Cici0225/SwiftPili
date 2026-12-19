@@ -74,6 +74,36 @@ struct ChatPageTests {
         #expect(bar.editor.text == "new")
     }
 
+    @Test func composerUsesBottomSafeAreaOnceAfterAttachment() async throws {
+        let scene = try await activeMessageTestScene(needsKeyWindow: true)
+        let root = try #require(scene.keyWindow?.rootViewController)
+        let source = ChatAccountSource(session: UUID(), revision: 1, mid: "7", isLoggedIn: true)
+        let page = ChatPageController(model: ChatViewModel(talkerId: 23, source: source), coordinator: AppCoordinator())
+        let natural = root.view.safeAreaInsets.bottom
+        page.applyHostEnvironment(.init(isActive: false, bottomSafeAreaInset: natural))
+        root.addChild(page)
+        page.view.frame = root.view.bounds
+        root.view.addSubview(page.view)
+        page.didMove(toParent: root)
+        defer {
+            page.tearDown()
+            page.willMove(toParent: nil)
+            page.view.removeFromSuperview()
+            page.removeFromParent()
+        }
+        page.view.layoutIfNeeded()
+        #expect(abs(page.view.safeAreaInsets.bottom - natural) < 1)
+        #expect(abs(page.composer.frame.maxY + UnifiedComposerMetrics.restingBottomPadding
+                    - page.view.safeAreaLayoutGuide.layoutFrame.maxY) < 1)
+        for extra: CGFloat in [30, 0] {
+            page.applyHostEnvironment(.init(isActive: false, bottomSafeAreaInset: natural + extra))
+            page.view.layoutIfNeeded()
+            #expect(abs(page.view.safeAreaInsets.bottom - natural - extra) < 1)
+            #expect(abs(page.composer.frame.maxY + UnifiedComposerMetrics.restingBottomPadding
+                        - page.view.safeAreaLayoutGuide.layoutFrame.maxY) < 1)
+        }
+    }
+
     @Test func sceneActivityPreservesDraftAndFocus() async throws {
         let scene = try await activeMessageTestScene(needsKeyWindow: true)
         let window = try #require(scene.keyWindow)
@@ -323,5 +353,89 @@ struct ChatPageTests {
         bar.reset()
         await preparing.value
         #expect(bar.photos.isEmpty && !bar.canSend)
+    }
+}
+
+@MainActor
+struct ChatHistoryEstimateTests {
+    @Test func linksAndPlainMessagesCanReplaceEachOther() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let list = ChatTableViewController()
+        window.rootViewController = list
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { descendants($0) } }
+        let url = "https://www.bilibili.com/video/BV1xx411c7mD"
+        for (revision, body) in ["plain", url, "再次显示普通文字"].enumerated() {
+            let raw = try JSONEncoder().encode(["content": body])
+            let message = SessionMsgsResult.ChatMessage(senderUid: 2, receiverId: 1, msgType: 1,
+                content: String(decoding: raw, as: UTF8.self), msgSeqno: 1, timestamp: 42, msgKey: 1, msgStatus: 0)
+            list.update(rows: [.init(message: message, previousTimestamp: nil)], rowsRevision: UInt64(revision),
+                        talkerID: 2, face: nil, myUID: 1, bubbleMaxWidth: 260, isRegularWidth: false, hasMore: false,
+                        isLoadingOlder: false, isReading: false, loadedOnce: true, historyFailure: nil, scrollTargetID: nil,
+                        animateScroll: false, onLoadOlder: {}, onRetryHistory: {}, onOpenUser: { _ in }, onOpenURL: { _ in },
+                        onPreviewImage: { _ in }, onRecall: { _ in })
+            window.layoutIfNeeded()
+            list.tableView.layoutIfNeeded()
+            let cell = try #require(list.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+            let views = descendants(cell.contentView)
+            if body == url {
+                let text = try #require(views.compactMap { $0 as? UITextView }.first)
+                #expect(text.attributedText.attribute(.link, at: 0, effectiveRange: nil) != nil)
+            } else {
+                #expect(!views.contains { $0 is UITextView })
+                #expect(views.contains { ($0 as? UILabel)?.text == body })
+            }
+        }
+    }
+
+    @Test func undisplayedHistoryKeepsTheContentHeightStableWhileScrollingUp() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let list = ChatTableViewController()
+        window.rootViewController = list
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let seed = "今天看了你发的那个视频感觉剪辑节奏特别好尤其是中间转场的部分想问下用的什么软件呀 thanks for sharing"
+        let rows = (0..<400).map { index -> ChatViewModel.DisplayRow in
+            let text = String(repeating: seed, count: 1 + index % 5).prefix(12 + (index * 37) % 220)
+            let message = SessionMsgsResult.ChatMessage(
+                senderUid: index % 3 == 0 ? 1 : 2, receiverId: 1, msgType: 1, content: "{\"content\":\"\(text)\"}",
+                msgSeqno: index + 1, timestamp: 1_700_000_000 + index * 140, msgKey: index + 1, msgStatus: 0
+            )
+            return .init(message: message, previousTimestamp: index == 0 ? nil : 1_700_000_000 + (index - 1) * 140)
+        }
+        list.update(rows: rows, rowsRevision: 1, talkerID: 2, face: nil, myUID: 1, bubbleMaxWidth: 260,
+                    isRegularWidth: false, hasMore: false, isLoadingOlder: false, isReading: false, loadedOnce: true,
+                    historyFailure: nil, scrollTargetID: nil, animateScroll: false, onLoadOlder: {}, onRetryHistory: {},
+                    onOpenUser: { _ in }, onOpenURL: { _ in }, onPreviewImage: { _ in }, onRecall: { _ in })
+        window.layoutIfNeeded()
+        let table = list.tableView
+        table.layoutIfNeeded()
+        let estimated = table.contentSize.height
+        var offset = table.contentOffset.y
+        var changes = 0
+        var steps = 0
+        var correction: CGFloat = 0
+        let start = CACurrentMediaTime()
+        while offset > -table.adjustedContentInset.top {
+            let before = table.contentSize.height
+            offset -= 200
+            table.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+            table.layoutIfNeeded()
+            let delta = abs(table.contentSize.height - before)
+            if delta > 0.5 { changes += 1 }
+            correction += delta
+            steps += 1
+            offset = min(offset, table.contentOffset.y)
+        }
+        let elapsed = CACurrentMediaTime() - start
+        let measured = table.contentSize.height
+        print("HistoryScroll", steps, changes, correction, measured, estimated, elapsed)
+        #expect(steps > 0)
+        #expect(measured > 400 * 76)
+        #expect(correction < measured * 0.04)
+        #expect(abs(measured - estimated) < measured * 0.02)
     }
 }

@@ -154,9 +154,9 @@ struct HomeFeedMargins: Equatable {
     }
 
     func homeColumn(width: CGFloat, count: Int, item: Int, rtl: Bool) -> CGFloat {
-        guard divided, count == 2 || count == 4 else { return columnWidth(width: width, count: count) }
+        guard divided, count >= 2, count.isMultiple(of: 2) else { return columnWidth(width: width, count: count) }
         let pane = homePane(width: width, leading: item % count < count / 2, rtl: rtl)
-        return count == 2 ? pane : max(1, (pane - AppSpacing.column) / 2)
+        return FeedColumnPolicy.columnWidth(availableWidth: pane, count: count / 2, spacing: AppSpacing.column)
     }
 
     func columnWidth(width: CGFloat, count: Int) -> CGFloat {

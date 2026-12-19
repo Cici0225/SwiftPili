@@ -202,7 +202,7 @@ struct SponsorBlockPanelTests {
         #expect(page.errorMessage == nil)
     }
 
-    @Test func overlayDoneAndSheetJumpCloseOnlyOnce() throws {
+    @Test func overlayCloseAndSheetJumpCloseOnlyOnce() throws {
         let client = Client()
         let overlay = panel(client, overlay: true)
         #expect(overlay.overrideUserInterfaceStyle == .dark && overlay.table.style == .insetGrouped)
@@ -216,7 +216,7 @@ struct SponsorBlockPanelTests {
         client.source = source
         client.segments = [segment(source)]
         let sheet = panel(client)
-        #expect(sheet.navigationItem.rightBarButtonItem?.title == String(localized: "Done"))
+        #expect(sheet.navigationItem.leftBarButtonItem?.action == #selector(SponsorBlockPanelController.close))
         sheet.onClose = { closes += 1 }
         let cell = try row(sheet)
         cell.jump.sendActions(for: .touchUpInside)

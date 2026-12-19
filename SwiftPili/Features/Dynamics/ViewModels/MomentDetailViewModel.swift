@@ -167,10 +167,18 @@ final class MomentDetailViewModel {
     private static let likeAction = "赞了"
     private static let reactionScanPageLimit = 3
 
-    var item: DynamicFeedResult.DynamicItem?
+    var item: DynamicFeedResult.DynamicItem? = nil {
+        didSet { itemRevision &+= 1 }
+    }
     var isLoading = false
     var error: String?
-    var comments: [CommentResult.CommentItem] = []
+    var comments: [CommentResult.CommentItem] = [] {
+        didSet { commentsRevision &+= 1 }
+    }
+    // Let the page reuse fingerprints derived from an unchanged item or comment list.
+    @ObservationIgnored private(set) var itemRevision: UInt64 = 0
+    @ObservationIgnored private(set) var commentsRevision: UInt64 = 0
+    @ObservationIgnored private var commentDeletionRevision: UInt64 = 0
     var commentTotal = 0
     private(set) var commentFeedback = CommentLoadFeedback()
     private(set) var commentListLineage: UUID?
@@ -323,8 +331,10 @@ final class MomentDetailViewModel {
     }
 
     func removeComment(rpid: Int) {
+        guard comments.contains(where: { $0.rpid == rpid }) else { return }
         comments.removeAll { $0.rpid == rpid }
-        commentTotal = max(0, commentTotal - 1)
+        commentDeletionRevision &+= 1
+        commentTotal = commentTotal > 0 ? commentTotal - 1 : 0
         storeCurrentSnapshotIfPossible()
     }
 
@@ -688,7 +698,8 @@ extension MomentDetailViewModel {
             if !commentsClosed,
                let created = result.acceptedTopLevelReply(matching: result.rpid, root: root, parent: parent),
                comments.insertAcceptedTopLevelCommentIfNeeded(created) {
-                commentTotal += 1
+                if commentTotal < Int.max { commentTotal += 1 }
+                storeCurrentSnapshotIfPossible()
             }
             if let rpid = result.rpid, rpid > 0 {
                 CommentVisibilityChecker.verifyAfterPosting(
@@ -1216,20 +1227,31 @@ private extension MomentDetailViewModel {
         guard isCurrentCommentRequest(request.token, source: request.source, generation: request.generation)
         else { return .superseded }
         guard !Task.isCancelled else { return .cancelled }
-        let incoming = request.page == 1 ? result.repliesWithPinned : (result.replies ?? [])
+        var incoming = request.page == 1 ? result.repliesWithPinned : (result.replies ?? [])
         let rows: [CommentResult.CommentItem]
+        let deletions = commentDeletionRevision
         if request.replacing {
             rows = incoming
         } else {
-            let prepared = try? await FeedCollectionPolicy.appendingAgainstRetainedIDs(
-                existing: comments, incoming: incoming, id: { $0.rpid }
-            )
-            guard isCurrentCommentRequest(request.token, source: request.source, generation: request.generation)
-            else { return .superseded }
-            guard !Task.isCancelled, let prepared else { return .cancelled }
-            rows = prepared.rows
+            // The merge runs off the main actor. Only append new rows to the latest local list so
+            // deleting a visible comment while paging cannot resurrect it from a stale snapshot.
+            while true {
+                let revision = commentsRevision
+                let prepared = try? await FeedCollectionPolicy.appendingAgainstRetainedIDs(
+                    existing: comments, incoming: incoming, id: { $0.rpid }
+                )
+                guard isCurrentCommentRequest(request.token, source: request.source, generation: request.generation)
+                else { return .superseded }
+                guard !Task.isCancelled, let prepared else { return .cancelled }
+                if commentsRevision == revision {
+                    rows = prepared.rows
+                    break
+                }
+                incoming = prepared.accepted
+            }
         }
-        publishComments(result, rows: rows, page: request.page, sort: request.sort)
+        publishComments(result, rows: rows, page: request.page, sort: request.sort,
+                        removals: commentDeletionRevision &- deletions)
         isAwaitingInitialComments = false
         commentFeedback.succeeded()
         storeCurrentSnapshotIfPossible()
@@ -1237,14 +1259,17 @@ private extension MomentDetailViewModel {
     }
 
     func publishComments(
-        _ result: CommentResult, rows: [CommentResult.CommentItem], page requestedPage: Int, sort: CommentSort
+        _ result: CommentResult, rows: [CommentResult.CommentItem], page requestedPage: Int,
+        sort: CommentSort, removals: UInt64
     ) {
         comments = rows
         if requestedPage == 1 {
             commentListLineage = UUID()
             commentListSort = sort
         }
-        let resolvedTotal = result.page?.count ?? commentTotal
+        let resolvedTotal = result.page?.count.map {
+            FeedCollectionPolicy.totalAfterLocalRemovals($0, removals: removals)
+        } ?? commentTotal
         commentTotal = resolvedTotal
         let receivedCount = result.replies?.count ?? 0
         hasMore = receivedCount > 0 && (resolvedTotal == 0 || rows.count < resolvedTotal)

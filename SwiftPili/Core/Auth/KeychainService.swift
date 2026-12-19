@@ -36,7 +36,18 @@ enum KeychainService {
         return addStatus
     }
 
+    enum Lookup: Sendable {
+        case value(String)
+        case notFound
+        case unavailable
+    }
+
     static func get(key: String) -> String? {
+        guard case .value(let value) = lookup(key: key) else { return nil }
+        return value
+    }
+
+    static func lookup(key: String) -> Lookup {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -48,16 +59,15 @@ enum KeychainService {
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
 
-        guard status == errSecSuccess, let data = result as? Data else {
-            if status != errSecItemNotFound {
-                #if DEBUG
-                print("[Keychain] get key=\(key) status=\(status)")
-                #endif
-            }
-            return nil
+        if status == errSecItemNotFound { return .notFound }
+        guard status == errSecSuccess, let data = result as? Data,
+              let value = String(data: data, encoding: .utf8) else {
+            #if DEBUG
+            print("[Keychain] get key=\(key) status=\(status)")
+            #endif
+            return .unavailable
         }
-
-        return String(data: data, encoding: .utf8)
+        return .value(value)
     }
 
     @discardableResult

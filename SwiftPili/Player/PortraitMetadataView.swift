@@ -20,7 +20,7 @@ final class PortraitMetadataView: UIView {
     private let owner = UIButton(type: .custom)
     private let avatar = PortraitAvatarImageView(frame: .zero)
     private let name = UILabel()
-    private let follow = UIButton(type: .custom)
+    private let follow = ContentActionButton(type: .custom)
     private let title = UIButton(type: .custom)
     private let titleText = UILabel()
     private let summary = UIButton(type: .custom)
@@ -56,9 +56,6 @@ final class PortraitMetadataView: UIView {
         titleText.textColor = .white.withAlphaComponent(0.95)
         title.accessibilityIdentifier = "player.portrait.title"
         follow.accessibilityIdentifier = "player.portrait.follow"
-        follow.setTitle(String(localized: "+ Follow"), for: .normal)
-        follow.setTitleColor(.white, for: .normal)
-        follow.setTitleColor(.white, for: .disabled)
         follow.titleLabel?.adjustsFontSizeToFitWidth = true
         follow.titleLabel?.minimumScaleFactor = 0.75
         for view in [stackIcon, badge, middle, more, chevron, separator] {
@@ -87,11 +84,12 @@ final class PortraitMetadataView: UIView {
 
     private func updateFonts() {
         let subheadline = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection).pointSize
-        let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection).pointSize
         let small = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traitCollection).pointSize
         name.font = .systemFont(ofSize: min(subheadline, 21), weight: .semibold)
         titleText.font = .systemFont(ofSize: subheadline, weight: .medium)
-        follow.titleLabel?.font = .systemFont(ofSize: min(caption, 16), weight: .semibold)
+        follow.configuration = FollowButtonStyle(
+            following: false, traits: traitCollection, presentation: .immersive
+        ).configuration
         badge.font = .monospacedDigitSystemFont(ofSize: min(small, 16), weight: .semibold)
     }
 
@@ -113,10 +111,8 @@ final class PortraitMetadataView: UIView {
         owner.accessibilityLabel = name.text
         owner.isUserInteractionEnabled = next.onOwner != nil
         owner.accessibilityTraits = next.onOwner == nil ? .staticText : .button
-        follow.backgroundColor = .biliAccent
         follow.isHidden = owner.isHidden || !next.showFollow
         follow.isEnabled = next.onFollow != nil
-        follow.alpha = follow.isEnabled ? 1 : 0.55
         title.isHidden = next.title == nil
         titleText.text = next.title
         titleText.numberOfLines = next.expanded && next.onDetails == nil ? 4 : 2
@@ -177,17 +173,15 @@ final class PortraitMetadataView: UIView {
             let w = max(0, w)
             view.frame = CGRect(x: rtl ? available - x - w : x, y: y, width: w, height: h)
         }
-        let followText = (follow.title(for: .normal) ?? "") as NSString
-        let labelSize = followText.size(withAttributes: [.font: follow.titleLabel?.font ?? UIFont.preferredFont(forTextStyle: .caption1)])
-        let pill = min(max(0, width - 43), ceil(labelSize.width) + 20)
+        let pillSize = follow.intrinsicContentSize
+        let pill = min(max(0, width - 43), ceil(pillSize.width))
         let reserve = content.reserveFollow || !follow.isHidden ? pill + 8 : 0
         let ownerWidth = max(0, min(width - reserve, 35 + ceil(name.intrinsicContentSize.width)))
         place(owner, 0, 0, ownerWidth, 28)
         place(avatar, 0, 0, 28, 28)
         place(name, 35, 0, ownerWidth - 35, 28)
-        let pillHeight = min(28, ceil(labelSize.height) + 8)
+        let pillHeight = min(28, ceil(pillSize.height))
         place(follow, ownerWidth + 8, (28 - pillHeight) / 2, pill, pillHeight)
-        follow.layer.cornerRadius = pillHeight / 2
         let top: CGFloat = owner.isHidden ? 0 : 36
         place(title, 0, top, width, max(0, bounds.height - top - 32))
         titleText.frame = title.bounds

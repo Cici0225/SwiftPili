@@ -7,6 +7,8 @@ final class BlockedUsersPageController: UITableViewController {
     private let model: BlockedUsersListModel
     private var rows: [BlacklistResult.BlockedUser] = []
     private var footer: MineFeedFooterState = .none
+    private var footerFailure: BlockedUsersListModel.LoadFailure?
+    private var rowsBusy = false
     private var identity: BlockedUsersListModel.LoadIdentity?
     private var lastAutoLoadMID: Int?
     private var isActive = false
@@ -75,29 +77,84 @@ final class BlockedUsersPageController: UITableViewController {
             tableView.tintColor = .biliAccent
             updateIdentity(model.loadIdentity)
             let signedIn = model.isSignedIn
-            rows = signedIn ? model.users : []
+            let next = signedIn ? model.users : []
             let busy = model.isBusy
             let failure = model.loadFailure
-            footer = .none
-            if rows.isEmpty {
+            var nextFooter = MineFeedFooterState.none
+            if next.isEmpty {
                 let config = feedback(signedIn: signedIn, busy: busy, failure: failure)
                 tableView.tableHeaderView = UIContentUnavailableView(configuration: config)
-                sizeFeedback()
             } else {
-                tableView.tableHeaderView = nil
+                if tableView.tableHeaderView != nil { tableView.tableHeaderView = nil }
                 if let failure {
-                    footer = .error(message: failure.message, retryTitle: String(localized: "Retry"))
+                    nextFooter = .error(message: failure.message, retryTitle: String(localized: "Retry"))
                 } else if busy {
-                    footer = .loading
+                    nextFooter = .loading
                 } else if model.hasMore {
-                    footer = .more(title: String(localized: "More"))
+                    nextFooter = .more(title: String(localized: "More"))
                 }
             }
-            tableView.reloadData()
+            apply(next, footer: nextFooter, busy: busy, failure: failure)
+            if next.isEmpty { sizeFeedback() }
             presentErrorIfNeeded()
         } onChange: { [weak self] in
             Task { @MainActor in self?.observePage() }
         }
+    }
+
+    /// Appends and in-place edits update only the affected rows; any other change reloads.
+    private func apply(
+        _ next: [BlacklistResult.BlockedUser], footer nextFooter: MineFeedFooterState,
+        busy: Bool, failure: BlockedUsersListModel.LoadFailure?
+    ) {
+        let old = rows
+        let oldFooter = footer
+        let busyChanged = busy != rowsBusy
+        let footerChanged = oldFooter != nextFooter || footerFailure != failure
+        // Read before the state changes, so the table holds the structure the batch update starts from.
+        let synced = !old.isEmpty && !next.isEmpty
+            && tableView.numberOfSections == (oldFooter == .none ? 1 : 2)
+            && tableView.numberOfRows(inSection: 0) == old.count
+        func commit() {
+            rows = next
+            footer = nextFooter
+            rowsBusy = busy
+            footerFailure = failure
+        }
+        guard synced, next.count >= old.count, next.map(\.mid).starts(with: old.map(\.mid)) else {
+            commit()
+            tableView.reloadData()
+            return
+        }
+        let appended = (old.count..<next.count).map { IndexPath(row: $0, section: 0) }
+        var refreshed = old.indices.filter { !Self.sameContent(old[$0], next[$0]) }.map { IndexPath(row: $0, section: 0) }
+        UIView.performWithoutAnimation {
+            if !appended.isEmpty || (oldFooter == .none) != (nextFooter == .none) {
+                tableView.performBatchUpdates {
+                    // UIKit can re-query the old counts at the start of a batch.
+                    commit()
+                    if !appended.isEmpty { tableView.insertRows(at: appended, with: .none) }
+                    if oldFooter == .none, nextFooter != .none {
+                        tableView.insertSections([1], with: .none)
+                    } else if oldFooter != .none, nextFooter == .none {
+                        tableView.deleteSections([1], with: .none)
+                    }
+                }
+            } else {
+                commit()
+            }
+            // Busy disables every unblock button; only rows on screen need the new state now.
+            if busyChanged {
+                let visible = (tableView.indexPathsForVisibleRows ?? []).filter { $0.section == 0 && $0.row < old.count }
+                refreshed += visible.filter { !refreshed.contains($0) }
+            }
+            if footerChanged, oldFooter != .none, nextFooter != .none { refreshed.append(IndexPath(row: 0, section: 1)) }
+            if !refreshed.isEmpty { tableView.reconfigureRows(at: refreshed) }
+        }
+    }
+
+    private static func sameContent(_ lhs: BlacklistResult.BlockedUser, _ rhs: BlacklistResult.BlockedUser) -> Bool {
+        lhs.mid == rhs.mid && lhs.uname == rhs.uname && lhs.face == rhs.face && lhs.sign == rhs.sign && lhs.mtime == rhs.mtime
     }
 
     private func updateIdentity(_ next: BlockedUsersListModel.LoadIdentity) {

@@ -20,6 +20,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
     private let tabs = PillBarView<SearchType>()
     private let filters = SearchFilterBar()
     private var renderedQuery: SearchViewModel.SubmittedQuery?
+    private var renderedFailureID: UUID?
     private let sheet = PageNavigationSheet()
     private let idle = SearchIdleCollectionViewController()
     private let results = SearchResultsCollectionViewController()
@@ -49,7 +50,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
         super.viewDidLoad()
         guard !retired else { return }
         view.trackDivisionLayout()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         search.searchBarStyle = .minimal
         search.autocorrectionType = .no
         search.searchTextField.enablesReturnKeyAutomatically = false
@@ -124,10 +125,14 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        guard search.superview === view else { return }
         let safe = view.safeAreaLayoutGuide.layoutFrame
         let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
         let column = Self.searchColumn(in: safe, division: view.activeVerticalDivision, rtl: rtl)
+        // At the largest sizes the system Cancel and Clear controls can consume
+        // most of a narrow field. Keep the list at the user's chosen text size.
+        let limit: UIContentSizeCategory? = column.width < 480 ? .accessibilityLarge : nil
+        if search.maximumContentSizeCategory != limit { search.maximumContentSizeCategory = limit }
+        guard search.superview === view else { return }
         searchLimit.constant = max(0, column.width - 16)
         searchCenter.constant = column.midX - safe.midX
         searchTop.constant = view.phoneHeaderClearance
@@ -241,12 +246,12 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
             filters.configure(model)
             stack.setCustomSpacing(filters.isHidden ? 8 : 0, after: tabs)
             updateTabHeight()
-            var state = UIContentUnavailableConfigurationState(traitCollection: traitCollection)
-            state.searchText = query.term
-            empty.configuration = UIContentUnavailableConfiguration.search().updated(for: state)
+            updateEmptyState(for: query)
         } else if !model.hasSearched {
             renderedQuery = nil
             updateIdle()
+        } else if let query = model.submittedQuery, renderedFailureID != model.loadFailure?.id {
+            updateEmptyState(for: query)
         }
         updateVisibility()
         if let query = model.submittedQuery {
@@ -254,12 +259,37 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
             let config = SearchResultsConfiguration(
                 searchType: query.type, generation: model.resultGeneration, buckets: model.preparedBuckets,
                 items: model.preparedItems, snapshotRevision: model.snapshotRevision, isSearching: model.isSearching,
-                coverPresentation: CoverPresentationStore.shared.presentation, actions: actions
+                coverPresentation: CoverPresentationStore.shared.presentation, actions: actions,
+                failure: model.loadFailure
             )
             guard resultsActive else { return }
             results.update(config)
             results.didFinishHostUpdate()
         }
+    }
+
+    private func updateEmptyState(for query: SearchViewModel.SubmittedQuery) {
+        renderedFailureID = model.loadFailure?.id
+        guard let failure = model.loadFailure else {
+            var state = UIContentUnavailableConfigurationState(traitCollection: traitCollection)
+            state.searchText = query.term
+            empty.configuration = UIContentUnavailableConfiguration.search().updated(for: state)
+            return
+        }
+        var config = UIContentUnavailableConfiguration.empty()
+        config.image = UIImage(systemName: "exclamationmark.triangle")
+        config.text = String(localized: "Load Failed")
+        config.secondaryText = failure.message
+        config.button = .filled()
+        config.button.title = String(localized: "Retry")
+        config.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.retry(failure) }
+        empty.configuration = config
+    }
+
+    private func retry(_ failure: SearchViewModel.LoadFailure) {
+        guard !retired, visible, environment.isActive, !showingSuggestions,
+              let request = model.prepareRetry(failure) else { return }
+        run(request)
     }
 
     private func updateTabHeight() {
@@ -334,10 +364,10 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 
     private func updateVisibility() {
         let overlay = showingSuggestions
-        idle.view.isHidden = model.hasSearched
+        idle.view.isHidden = model.hasSearched || overlay
         idle.view.accessibilityElementsHidden = overlay
         idle.setScrollsToTop(visible && !model.hasSearched && !overlay)
-        stack.isHidden = !model.hasSearched
+        stack.isHidden = !model.hasSearched || overlay
         stack.accessibilityElementsHidden = overlay
         empty.isHidden = !model.hasSearched || model.isSearching || model.hasResults || overlay
         results.view.alpha = empty.isHidden ? 1 : 0
@@ -348,7 +378,6 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
             let controller = SearchSuggestionsTableViewController()
             mount(controller, in: body)
             controller.view.backgroundColor = .systemBackground
-            controller.view.alpha = 0
             suggestions = controller
         }
         guard let suggestions else { return }
@@ -361,13 +390,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
             })
         suggestions.view.isUserInteractionEnabled = overlay
         suggestions.view.accessibilityElementsHidden = !overlay
-        let alpha: CGFloat = overlay ? 1 : 0
-        if suggestions.view.alpha != alpha {
-            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.16,
-                           delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
-                suggestions.view.alpha = alpha
-            }
-        }
+        suggestions.view.isHidden = !overlay
     }
 
     private var actions: SearchResultsActions {
@@ -385,7 +408,8 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
             onSelectUser: { [weak self] in self?.coordinator.navigate(to: .userSpace($0)) },
             onSelectBangumi: { [weak self] in self?.coordinator.navigate(to: .bangumiDetail($0, zoom: .none)) },
             onSelectArticle: { [weak self] in self?.coordinator.navigate(to: .articleReader($0)) },
-            onSwitchToType: { [weak self] in self?.selectType($0) }
+            onSwitchToType: { [weak self] in self?.selectType($0) },
+            onRetry: { [weak self] in self?.retry($0) }
         )
     }
 

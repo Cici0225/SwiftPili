@@ -18,9 +18,11 @@ final class CommentSortControl: UIView {
     private var cinematic = false
     private var onSelect: ((CommentSort) -> Void)?
     private var buttons: [UIButton] = []
-    private var usesMenu: Bool { traitCollection.preferredContentSizeCategory.isAccessibilityCategory }
+    private let compactMenu: Bool
+    private var usesMenu: Bool { compactMenu || traitCollection.preferredContentSizeCategory.isAccessibilityCategory }
 
-    init() {
+    init(compactMenu: Bool = false) {
+        self.compactMenu = compactMenu
         super.init(frame: .zero)
         segments.axis = .horizontal
         segments.alignment = .center
@@ -34,7 +36,7 @@ final class CommentSortControl: UIView {
         divider.isUserInteractionEnabled = false
         divider.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            divider.widthAnchor.constraint(equalToConstant: AppStroke.hairlineWidth),
+            AppDivider.constraint(for: divider, vertical: true),
             divider.heightAnchor.constraint(equalToConstant: 11),
         ])
 
@@ -85,7 +87,7 @@ final class CommentSortControl: UIView {
     private func render() {
         divider.backgroundColor = cinematic
             ? UIColor.white.withAlphaComponent(0.24)
-            : UIColor.separator.withAlphaComponent(0.55)
+            : AppDivider.strong.color
 
         let baseFont = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .semibold, traitCollection: traitCollection)
         let activeColor: UIColor = cinematic ? .white : .label
@@ -109,8 +111,21 @@ final class CommentSortControl: UIView {
             else { button.accessibilityTraits.remove(.selected) }
         }
         if usesMenu {
-            menu.setTitle(selection.label, for: .normal)
-            menu.titleLabel?.font = .preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection)
+            if compactMenu {
+                var config = UIButton.Configuration.plain()
+                config.baseForegroundColor = inactiveColor
+                config.contentInsets = .zero
+                config.imagePlacement = .trailing
+                config.imagePadding = 4
+                config.image = UIImage(systemName: "arrow.up.arrow.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12))
+                if !traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+                    config.attributedTitle = AttributedString(selection.label, attributes: AttributeContainer([.font: baseFont]))
+                }
+                menu.configuration = config
+            } else {
+                menu.setTitle(selection.label, for: .normal)
+                menu.titleLabel?.font = .preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection)
+            }
             menu.accessibilityValue = selection.label
             menu.menu = UIMenu(children: CommentSort.allCases.map { sort in
                 UIAction(title: sort.label, state: sort == selection ? .on : .off) { [weak self] _ in self?.select(sort) }
@@ -124,7 +139,7 @@ final class CommentSortControl: UIView {
 
     override var intrinsicContentSize: CGSize {
         if usesMenu {
-            return CGSize(width: menu.intrinsicContentSize.width, height: max(44, menu.intrinsicContentSize.height))
+            return CGSize(width: max(compactMenu ? 44 : 0, menu.intrinsicContentSize.width), height: max(44, menu.intrinsicContentSize.height))
         }
         let fitted = segments.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         return CGSize(width: ceil(fitted.width), height: max(32, ceil(fitted.height)))

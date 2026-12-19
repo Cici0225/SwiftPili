@@ -46,6 +46,15 @@ extension View {
 
 enum SettingsScaffoldingMetrics {
     static let floatingTabBarClearance: CGFloat = 58
+
+    @MainActor
+    static func bottomClearance(for traitCollection: UITraitCollection) -> CGFloat {
+        let showsSidebar = ShellNavigationPolicy.showsSidebar(
+            isPad: traitCollection.userInterfaceIdiom == .pad,
+            isRegularWidth: traitCollection.horizontalSizeClass == .regular
+        )
+        return showsSidebar ? 0 : floatingTabBarClearance
+    }
 }
 
 enum FeedWidth {

@@ -13,6 +13,7 @@ struct UIKitVideoDetailActions {
     let onTripleCombo: () -> Void
     let onCoin: (Int) -> Void
     let onPresentFavorite: () -> Void
+    var onLongPressFavorite: (() -> Void)? = nil
     let onShare: (VideoInfo) -> Void
     let onToggleWatchLater: () -> Void
     let onOpenURL: (URL) -> Void
@@ -445,20 +446,17 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         var presentation: DetailStagePresentation? = nil
         var singleRow = false
         var heroTitle: UIKitVideoTitleStatsCell.Model? = nil
-        var heroEpisode: UIKitVideoDockedEpisodeBarCell.Model? = nil
         var commentCount: Int? = nil
     }
 
     var coinAnchorView: UIView { coinPill }
     var onComments: (() -> Void)?
     var onToggleTitle: (() -> Void)?
-    var onOpenEpisodes: (() -> Void)?
     var onHeroHeight: ((CGFloat) -> Void)?
 
     private let rootStack = UIStackView()
     private let bodyStack = UIStackView()
     private let heroTitle = UIButton(type: .system)
-    private let heroEpisode = UIButton(type: .system)
     private let titleLine = UIStackView()
     private let comments = UIButton(type: .system)
     private let actionScroll = UIScrollView()
@@ -470,7 +468,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
     private let profileControl = UIButton(type: .custom)
     private let avatarView = UIImageView()
     private let authorNameLabel = UILabel()
-    private let followButton = UIButton(type: .system)
+    private let followButton = ContentActionButton(type: .custom)
 
     // Action bar (Unified Tonal Surface)
     private let actionSurface = UIView()
@@ -490,6 +488,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
     private var onTripleCombo: (() -> Void)?
     private var onTapCoin: (() -> Void)?
     private var onTapFavorite: (() -> Void)?
+    private var onLongPressFavorite: (() -> Void)?
     private var onTapShare: (() -> Void)?
     private var onToggleWatchLater: (() -> Void)?
 
@@ -578,6 +577,9 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         }
         coinPill.addTarget(self, action: #selector(handleCoin), for: .touchUpInside)
         favPill.addTarget(self, action: #selector(handleFavorite), for: .touchUpInside)
+        let favHold = UILongPressGestureRecognizer(target: self, action: #selector(handleFavoriteLongPress(_:)))
+        favHold.minimumPressDuration = 0.45
+        favPill.addGestureRecognizer(favHold)
         sharePill.addTarget(self, action: #selector(handleShare), for: .touchUpInside)
         watchPill.addTarget(self, action: #selector(handleWatchLater), for: .touchUpInside)
 
@@ -617,14 +619,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         titleLine.spacing = AppSpacing.s
         titleLine.alignment = .center
         heroTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        heroEpisode.setContentHuggingPriority(.required, for: .horizontal)
-        heroEpisode.accessibilityIdentifier = "videoDetail.heroEpisode"
-        let targetHeight = heroEpisode.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
-        targetHeight.priority = .defaultHigh
-        targetHeight.isActive = true
-        heroEpisode.addAction(UIAction { [weak self] _ in self?.onOpenEpisodes?() }, for: .touchUpInside)
         titleLine.addArrangedSubview(heroTitle)
-        titleLine.addArrangedSubview(heroEpisode)
         rootStack.addArrangedSubview(titleLine)
         rootStack.addArrangedSubview(bodyStack)
         rootStack.translatesAutoresizingMaskIntoConstraints = false
@@ -670,24 +665,6 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         titleLine.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
         titleLine.alignment = titleLine.axis == .vertical ? .leading : .center
         heroTitle.isHidden = !hero
-        heroEpisode.isHidden = !hero || model.heroEpisode == nil
-        if let episode = model.heroEpisode {
-            var config = UIButton.Configuration.plain()
-            config.title = episode.actionTitle + " " + episode.progressBadge
-            config.image = UIImage(systemName: "chevron.forward")
-            config.imagePlacement = .trailing
-            config.imagePadding = 4
-            config.preferredSymbolConfigurationForImage = .init(textStyle: .caption2)
-            config.baseForegroundColor = .biliAccent
-            config.contentInsets = .init(top: 0, leading: 4, bottom: 0, trailing: 0)
-            config.titleTextAttributesTransformer = .init { attributes in
-                var updated = attributes
-                updated.font = UIFont.preferredFont(forTextStyle: .subheadline)
-                return updated
-            }
-            heroEpisode.configuration = config
-            heroEpisode.accessibilityValue = episode.currentItemTitle
-        }
         if let title = model.heroTitle {
             var config = UIButton.Configuration.plain()
             config.baseForegroundColor = .label
@@ -758,11 +735,11 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         onTripleCombo = nil
         onTapCoin = nil
         onTapFavorite = nil
+        onLongPressFavorite = nil
         onTapShare = nil
         onToggleWatchLater = nil
         onComments = nil
         onToggleTitle = nil
-        onOpenEpisodes = nil
         onHeroHeight = nil
         actionScroll.contentOffset = .zero
     }
@@ -776,6 +753,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         onTripleCombo: @escaping () -> Void,
         onTapCoin: @escaping () -> Void,
         onTapFavorite: @escaping () -> Void,
+        onLongPressFavorite: (() -> Void)? = nil,
         onTapShare: @escaping () -> Void,
         onToggleWatchLater: @escaping () -> Void
     ) {
@@ -791,6 +769,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         self.onTripleCombo = onTripleCombo
         self.onTapCoin = onTapCoin
         self.onTapFavorite = onTapFavorite
+        self.onLongPressFavorite = onLongPressFavorite
         self.onTapShare = onTapShare
         self.onToggleWatchLater = onToggleWatchLater
 
@@ -805,7 +784,6 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
         lastConfiguredAccent = currentAccent
         let forceConfigure = previous == nil || contentSizeChanged || accentChanged || previous?.presentation != model.presentation
         if forceConfigure || previous?.heroTitle != model.heroTitle || previous?.commentCount != model.commentCount
-            || previous?.heroEpisode != model.heroEpisode
             || previous?.singleRow != model.singleRow
             || previous?.compactActions != model.compactActions {
             configureLayout(model)
@@ -853,17 +831,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
                 if forceConfigure || previous?.isFollowing != isFollowing {
                     let followChanged = animated && previous?.isFollowing != nil && previous?.isFollowing != isFollowing
                     let applyFollow = {
-                        var cfg = UIButton.Configuration.plain()
-                        cfg.cornerStyle = .capsule
-                        cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
-                        cfg.baseForegroundColor = isFollowing ? .secondaryLabel : .white
-                        cfg.background.backgroundColor = isFollowing ? .tertiarySystemFill : .biliAccent
-                        let font = UIKitFeedFont.font(for: .controlLabel, weight: .semibold, traitCollection: traits)
-                        cfg.attributedTitle = AttributedString(
-                            isFollowing ? String(localized: "Following") : String(localized: "+ Follow"),
-                            attributes: AttributeContainer([.font: font])
-                        )
-                        self.followButton.configuration = cfg
+                        self.followButton.configuration = FollowButtonStyle(following: isFollowing, traits: traits).configuration
                     }
                     if followChanged && !UIAccessibility.isReduceMotionEnabled {
                         UIView.performWithoutAnimation {
@@ -898,13 +866,13 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
             || previous?.coinCount != model.coinCount
             || previous?.isCoined != model.isCoined {
             coinPill.configure(
-                icon: model.isCoined ? "b.circle.fill" : "b.circle",
+                icon: ContentActionKind.coin.symbol(active: model.isCoined),
                 label: FormatUtils.viewCount(model.coinCount),
                 isActive: model.isCoined,
                 showsCaption: true,
                 compact: model.compactActions,
                 bounce: animated && sameVideo && previous?.isCoined != model.isCoined,
-                accessibilityLabel: String(localized: "Coin"),
+                accessibilityLabel: ContentActionKind.coin.title,
                 accessibilityValue: "\(model.coinCount)"
             )
         }
@@ -912,13 +880,13 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
             || previous?.favoriteCount != model.favoriteCount
             || previous?.isFavorited != model.isFavorited {
             favPill.configure(
-                icon: model.isFavorited ? "star.fill" : "star",
+                icon: ContentActionKind.favorite.symbol(active: model.isFavorited),
                 label: FormatUtils.viewCount(model.favoriteCount),
                 isActive: model.isFavorited,
                 showsCaption: true,
                 compact: model.compactActions,
                 bounce: animated && sameVideo && previous?.isFavorited != model.isFavorited,
-                accessibilityLabel: String(localized: "Favorite"),
+                accessibilityLabel: ContentActionKind.favorite.title,
                 accessibilityValue: "\(model.favoriteCount)"
             )
         }
@@ -926,14 +894,13 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
             || previous?.shareCount != model.shareCount
             || previous?.hasShared != model.hasShared {
             sharePill.configure(
-                icon: model.hasShared ? "arrowshape.turn.up.right.fill" : "arrowshape.turn.up.right",
+                icon: ContentActionKind.share.symbol(),
                 label: FormatUtils.viewCount(model.shareCount),
-                isActive: model.hasShared,
-                tintNeutralWhenActive: true,
+                isActive: false,
                 showsCaption: true,
                 compact: model.compactActions,
                 bounce: animated && sameVideo && previous?.hasShared != model.hasShared,
-                accessibilityLabel: String(localized: "Share"),
+                accessibilityLabel: ContentActionKind.share.title,
                 accessibilityValue: "\(model.shareCount)"
             )
         }
@@ -958,22 +925,23 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
     private func applyTripleChargePreview(progress: CGFloat) {
         guard let model = currentModel else { return }
         isPreviewingTripleCharge = progress > 0
+        let preview = TripleComboPreview(coined: model.isCoined, favorited: model.isFavorited, progress: progress)
         coinPill.configure(
-            icon: (model.isCoined || progress > 0.35) ? "b.circle.fill" : "b.circle",
+            icon: ContentActionKind.coin.symbol(active: preview.coin),
             label: FormatUtils.viewCount(model.coinCount),
-            isActive: model.isCoined || progress > 0.35,
+            isActive: preview.coin,
             showsCaption: true,
             compact: model.compactActions,
-            accessibilityLabel: String(localized: "Coin"),
+            accessibilityLabel: ContentActionKind.coin.title,
             accessibilityValue: "\(model.coinCount)"
         )
         favPill.configure(
-            icon: (model.isFavorited || progress > 0.65) ? "star.fill" : "star",
+            icon: ContentActionKind.favorite.symbol(active: preview.favorite),
             label: FormatUtils.viewCount(model.favoriteCount),
-            isActive: model.isFavorited || progress > 0.65,
+            isActive: preview.favorite,
             showsCaption: true,
             compact: model.compactActions,
-            accessibilityLabel: String(localized: "Favorite"),
+            accessibilityLabel: ContentActionKind.favorite.title,
             accessibilityValue: "\(model.favoriteCount)"
         )
     }
@@ -982,6 +950,11 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
     @objc private func handleToggleFollow() { onToggleFollow?() }
     @objc private func handleCoin() { onTapCoin?() }
     @objc private func handleFavorite() { onTapFavorite?() }
+    @objc private func handleFavoriteLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        (onLongPressFavorite ?? onTapFavorite)?()
+    }
     @objc private func handleShare() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         onTapShare?()
@@ -993,45 +966,44 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 private extension UIButton {
     func styleWideAction(_ stack: UIStackView, active: Bool) {
         let wide = stack.axis == .horizontal
-        let fill: UIColor = active ? .biliAccent.withAlphaComponent(0.14) : .tertiarySystemFill
+        let fill: UIColor = ContentActionStyle.fill(active: active, accent: .biliAccent)
         stack.backgroundColor = wide ? fill : .clear
         stack.layer.borderWidth = wide ? AppStroke.hairlineWidth : 0
-        let stroke: UIColor = active ? .biliAccent.withAlphaComponent(0.28) : .label.withAlphaComponent(0.08)
+        let stroke: UIColor = ContentActionStyle.stroke(active: active, accent: .biliAccent)
         stack.layer.borderColor = stroke.resolvedColor(with: traitCollection).cgColor
-        stack.layer.cornerRadius = wide ? 17 : 0
+        stack.layer.cornerRadius = wide ? ContentActionStyle.capsuleHeight / 2 : 0
         invalidateIntrinsicContentSize()
     }
 }
 
 private extension UIStackView {
-    func setPillLayout(_ horizontal: Bool, verticalSpacing: CGFloat) {
+    func setPillLayout(_ horizontal: Bool) {
         axis = horizontal ? .horizontal : .vertical
-        spacing = horizontal ? 6 : verticalSpacing
+        spacing = horizontal ? ContentActionStyle.iconSpacing : AppSpacing.micro
         isLayoutMarginsRelativeArrangement = horizontal
-        directionalLayoutMargins = horizontal ? .init(top: 0, leading: 14, bottom: 0, trailing: 14) : .zero
+        directionalLayoutMargins = horizontal ? .init(top: 0, leading: ContentActionStyle.horizontalInset, bottom: 0, trailing: ContentActionStyle.horizontalInset) : .zero
     }
 }
 
 @MainActor
-final class DetailActionPillControl: UIButton {
+final class DetailActionPillControl: ContentActionButton {
     private let stack = UIStackView()
-    private lazy var pillHeight = stack.heightAnchor.constraint(equalToConstant: 34)
+    private lazy var pillHeight = stack.heightAnchor.constraint(equalToConstant: ContentActionStyle.capsuleHeight)
 
     func setHorizontalPill(_ horizontal: Bool) {
-        stack.setPillLayout(horizontal, verticalSpacing: 4)
+        stack.setPillLayout(horizontal)
         pillHeight.isActive = horizontal
         invalidateIntrinsicContentSize()
     }
 
     override var intrinsicContentSize: CGSize {
         guard stack.axis == .horizontal else { return super.intrinsicContentSize }
-        return CGSize(width: ceil(stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width) + 4, height: 48)
+        return CGSize(width: ceil(stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width) + 4, height: ContentActionStyle.rowHeight)
     }
     private let iconView = UIImageView()
     private let labelView = UILabel()
 
     private var isActiveState = false
-    private var tintNeutralWhenActiveState = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1054,7 +1026,7 @@ final class DetailActionPillControl: UIButton {
 
         stack.axis = .vertical
         stack.alignment = .center
-        stack.spacing = 4
+        stack.spacing = AppSpacing.micro
         stack.isUserInteractionEnabled = false
         stack.addArrangedSubview(iconView)
         stack.addArrangedSubview(labelView)
@@ -1062,7 +1034,7 @@ final class DetailActionPillControl: UIButton {
         addSubview(stack)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 48),
+            heightAnchor.constraint(equalToConstant: ContentActionStyle.rowHeight),
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 2),
@@ -1080,34 +1052,12 @@ final class DetailActionPillControl: UIButton {
     }
 
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-    }
-
-    override var isHighlighted: Bool {
-        didSet {
-            if UIAccessibility.isReduceMotionEnabled {
-                alpha = isHighlighted ? 0.72 : 1.0
-                return
-            }
-            UIView.animate(
-                withDuration: isHighlighted ? 0.08 : 0.22,
-                delay: 0,
-                usingSpringWithDamping: 0.85,
-                initialSpringVelocity: 0,
-                options: [.beginFromCurrentState, .allowUserInteraction]
-            ) {
-                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.95, y: 0.95) : .identity
-                self.alpha = self.isHighlighted ? 0.78 : 1.0
-            }
-        }
-    }
+    override var scalesOnPress: Bool { true }
 
     func configure(
         icon: String,
         label: String,
         isActive: Bool,
-        tintNeutralWhenActive: Bool = false,
         showsCaption: Bool,
         compact: Bool,
         portrait: Bool = false,
@@ -1116,28 +1066,19 @@ final class DetailActionPillControl: UIButton {
         accessibilityValue: String? = nil
     ) {
         self.isActiveState = isActive
-        self.tintNeutralWhenActiveState = tintNeutralWhenActive
 
         let accent = UIColor.biliAccent
-        let highlightedAccent = isActive && !tintNeutralWhenActive
-        let iconFg: UIColor = highlightedAccent ? accent : .label
-        let labelFg: UIColor = portrait ? .white.withAlphaComponent(0.92) : (highlightedAccent ? accent : .secondaryLabel)
+        let iconFg: UIColor = isActive ? accent : .label
+        let labelFg: UIColor = portrait ? .white.withAlphaComponent(0.92) : (isActive ? accent : .secondaryLabel)
 
         iconView.image = UIImage(
             systemName: icon,
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: portrait ? 22 : (stack.axis == .horizontal ? 17 : 19), weight: highlightedAccent || portrait ? .semibold : .regular)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: portrait ? 22 : (stack.axis == .horizontal ? 17 : 19), weight: isActive || portrait ? .semibold : .regular)
         )
         iconView.tintColor = iconFg
 
         labelView.isHidden = !showsCaption
-        let captionSize = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traitCollection).pointSize
-        labelView.font = UIFont.monospacedDigitSystemFont(
-            ofSize: min(14, max(11.5, captionSize)),
-            weight: highlightedAccent ? .semibold : .regular
-        )
-        if stack.axis == .horizontal {
-            labelView.font = .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
-        }
+        labelView.font = ContentActionStyle.font(horizontal: stack.axis == .horizontal, active: isActive, traits: traitCollection)
         labelView.textColor = stack.axis == .horizontal ? iconFg : labelFg
         labelView.text = label
 
@@ -1145,7 +1086,7 @@ final class DetailActionPillControl: UIButton {
             self.accessibilityLabel = accessibilityLabel
         }
         self.accessibilityValue = accessibilityValue
-        self.accessibilityTraits = (isActive && !tintNeutralWhenActive) ? [.button, .selected] : [.button]
+        self.accessibilityTraits = isActive ? [.button, .selected] : [.button]
 
         let animateBounce = bounce && !UIAccessibility.isReduceMotionEnabled
         applySurfaceColors(animated: animateBounce)
@@ -1161,7 +1102,7 @@ final class DetailActionPillControl: UIButton {
 }
 
 @MainActor
-final class TripleComboPillControl: UIButton {
+final class TripleComboPillControl: ContentActionButton {
     enum Style { case detail, portrait }
     private let style: Style
     private var holdThresholdSeconds: Double { style == .portrait ? 0.15 : 0.24 }
@@ -1174,17 +1115,17 @@ final class TripleComboPillControl: UIButton {
     var onHoldProgressChanged: ((CGFloat) -> Void)?
 
     private let stack = UIStackView()
-    private lazy var pillHeight = stack.heightAnchor.constraint(equalToConstant: 34)
+    private lazy var pillHeight = stack.heightAnchor.constraint(equalToConstant: ContentActionStyle.capsuleHeight)
 
     func setHorizontalPill(_ horizontal: Bool) {
-        stack.setPillLayout(horizontal, verticalSpacing: 3)
+        stack.setPillLayout(horizontal)
         pillHeight.isActive = horizontal
         invalidateIntrinsicContentSize()
     }
 
     override var intrinsicContentSize: CGSize {
         guard stack.axis == .horizontal else { return super.intrinsicContentSize }
-        return CGSize(width: ceil(stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width) + 4, height: 48)
+        return CGSize(width: ceil(stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width) + 4, height: ContentActionStyle.rowHeight)
     }
     private let iconContainer = UIView()
     private let iconView = UIImageView()
@@ -1214,7 +1155,7 @@ final class TripleComboPillControl: UIButton {
         layer.cornerRadius = AppRadius.control
         layer.cornerCurve = .continuous
         isAccessibilityElement = true
-        accessibilityLabel = String(localized: "Like")
+        accessibilityLabel = ContentActionKind.like.title
         accessibilityHint = String(localized: "Hold for Triple Combo")
         accessibilityTraits = .button
 
@@ -1253,7 +1194,7 @@ final class TripleComboPillControl: UIButton {
 
         stack.axis = .vertical
         stack.alignment = .center
-        stack.spacing = 3
+        stack.spacing = AppSpacing.micro
         stack.isUserInteractionEnabled = false
         stack.addArrangedSubview(iconContainer)
         stack.addArrangedSubview(labelView)
@@ -1261,7 +1202,7 @@ final class TripleComboPillControl: UIButton {
         addSubview(stack)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 48),
+            heightAnchor.constraint(equalToConstant: ContentActionStyle.rowHeight),
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 2),
@@ -1301,29 +1242,8 @@ final class TripleComboPillControl: UIButton {
         progressLayer.path = path
     }
 
-    override var isHighlighted: Bool {
-        didSet {
-            guard !isCharging else {
-                transform = .identity
-                alpha = 1.0
-                return
-            }
-            if UIAccessibility.isReduceMotionEnabled {
-                alpha = isHighlighted ? 0.72 : 1.0
-                return
-            }
-            UIView.animate(
-                withDuration: isHighlighted ? 0.08 : 0.22,
-                delay: 0,
-                usingSpringWithDamping: 0.85,
-                initialSpringVelocity: 0,
-                options: [.beginFromCurrentState, .allowUserInteraction]
-            ) {
-                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.95, y: 0.95) : .identity
-                self.alpha = self.isHighlighted ? 0.78 : 1.0
-            }
-        }
-    }
+    override var scalesOnPress: Bool { true }
+    override var suppressesPressFeedback: Bool { isCharging }
 
     func configure(label: String, count: Int, isActive: Bool, compact: Bool, bounce: Bool = false) {
         self.isActiveState = isActive
@@ -1566,8 +1486,8 @@ final class TripleComboPillControl: UIButton {
         backgroundColor = .clear
 
         iconView.image = UIImage(
-            systemName: active ? "hand.thumbsup.fill" : "hand.thumbsup",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: style == .portrait ? (isCharging ? 17 : 22) : 19,
+            systemName: ContentActionKind.like.symbol(active: active),
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: style == .portrait ? (isCharging ? 17 : 22) : (stack.axis == .horizontal ? 17 : 19),
                                                           weight: active || style == .portrait ? .semibold : .regular)
         )
         iconView.tintColor = iconFg
@@ -1575,14 +1495,7 @@ final class TripleComboPillControl: UIButton {
         trackLayer.strokeColor = accent.withAlphaComponent(0.22).cgColor
         progressLayer.strokeColor = accent.cgColor
 
-        let captionSize = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traitCollection).pointSize
-        labelView.font = UIFont.monospacedDigitSystemFont(
-            ofSize: min(14, max(11.5, captionSize)),
-            weight: active ? .semibold : .regular
-        )
-        if stack.axis == .horizontal {
-            labelView.font = .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
-        }
+        labelView.font = ContentActionStyle.font(horizontal: stack.axis == .horizontal, active: active, traits: traitCollection)
         labelView.textColor = stack.axis == .horizontal ? iconFg : labelFg
         if style == .detail { styleWideAction(stack, active: active) }
     }
@@ -2325,12 +2238,255 @@ private final class CapsuleBadgeView: UIView {
 }
 
 @MainActor
+final class VideoEpisodeCardCell: UICollectionViewCell {
+    static let reuseIdentifier = "VideoEpisodeCardCell"
+
+    struct Model: Equatable {
+        let iconName: String
+        let sectionTitle: String
+        let progressBadge: String
+        let durationText: String?
+        let currentItemTitle: String
+        let horizontalInset: CGFloat
+    }
+
+    private let cardButton = UIButton(type: .custom)
+    private let iconBg = UIView()
+    private let iconView = UIImageView()
+    private let sectionLabel = UILabel()
+    private let badgeContainer = CapsuleBadgeView()
+    private let badgeLabel = UILabel()
+    private let durationLabel = UILabel()
+    private let currentTitleLabel = UILabel()
+    private let allLabel = UILabel()
+    private let chevronView = UIImageView()
+
+    private var leadingConstraint: NSLayoutConstraint!
+    private var trailingConstraint: NSLayoutConstraint!
+    private var onTap: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+
+        cardButton.backgroundColor = .clear
+        cardButton.layer.cornerRadius = AppRadius.featuredCard
+        cardButton.layer.cornerCurve = .continuous
+        cardButton.layer.borderWidth = AppStroke.hairlineWidth
+        cardButton.isAccessibilityElement = true
+        cardButton.accessibilityTraits = .button
+        cardButton.translatesAutoresizingMaskIntoConstraints = false
+        cardButton.addTarget(self, action: #selector(handleTap), for: .touchUpInside)
+        cardButton.addTarget(self, action: #selector(handlePressDown), for: [.touchDown, .touchDragEnter])
+        cardButton.addTarget(
+            self,
+            action: #selector(handlePressUp),
+            for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
+        )
+        contentView.addSubview(cardButton)
+
+        iconBg.layer.cornerRadius = 17
+        iconBg.isUserInteractionEnabled = false
+        iconBg.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconBg.addSubview(iconView)
+        NSLayoutConstraint.activate([
+            iconBg.widthAnchor.constraint(equalToConstant: 34),
+            iconBg.heightAnchor.constraint(equalToConstant: 34),
+            iconView.centerXAnchor.constraint(equalTo: iconBg.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconBg.centerYAnchor),
+        ])
+
+        sectionLabel.font = UIFont.systemFont(
+            ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize,
+            weight: .semibold
+        )
+        sectionLabel.textColor = .secondaryLabel
+        sectionLabel.numberOfLines = 1
+
+        badgeLabel.font = UIFont.monospacedDigitSystemFont(
+            ofSize: UIFont.preferredFont(forTextStyle: .caption2).pointSize,
+            weight: .semibold
+        )
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeContainer.addSubview(badgeLabel)
+        NSLayoutConstraint.activate([
+            badgeLabel.topAnchor.constraint(equalTo: badgeContainer.topAnchor),
+            badgeLabel.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor),
+            badgeLabel.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor),
+        ])
+
+        durationLabel.font = UIFont.monospacedDigitSystemFont(
+            ofSize: UIFont.preferredFont(forTextStyle: .caption2).pointSize,
+            weight: .regular
+        )
+        durationLabel.textColor = .secondaryLabel
+        durationLabel.numberOfLines = 1
+
+        sectionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        currentTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for label in [sectionLabel, badgeLabel, durationLabel, currentTitleLabel, allLabel] {
+            label.adjustsFontForContentSizeCategory = true
+        }
+        let metaSpacer = UIView()
+        metaSpacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+
+        let topMeta = UIStackView(arrangedSubviews: [sectionLabel, badgeContainer, durationLabel, metaSpacer])
+        topMeta.axis = .horizontal
+        topMeta.alignment = .center
+        topMeta.spacing = 6
+
+        currentTitleLabel.font = UIFont.systemFont(
+            ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize,
+            weight: .semibold
+        )
+        currentTitleLabel.textColor = .label
+        currentTitleLabel.numberOfLines = 1
+        currentTitleLabel.lineBreakMode = .byTruncatingTail
+
+        let centerStack = UIStackView(arrangedSubviews: [topMeta, currentTitleLabel])
+        centerStack.axis = .vertical
+        centerStack.alignment = .fill
+        centerStack.spacing = 3
+        centerStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        allLabel.text = String(localized: "All")
+        allLabel.font = UIFont.systemFont(
+            ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize,
+            weight: .medium
+        )
+        allLabel.textColor = .biliAccent
+        allLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        chevronView.image = UIImage(
+            systemName: "chevron.forward",
+            withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2, scale: .medium)
+        )
+        chevronView.tintColor = .biliAccent
+        chevronView.setContentHuggingPriority(.required, for: .horizontal)
+
+        let trailingStack = UIStackView(arrangedSubviews: [allLabel, chevronView])
+        trailingStack.axis = .horizontal
+        trailingStack.alignment = .center
+        trailingStack.spacing = 3
+        trailingStack.setContentHuggingPriority(.required, for: .horizontal)
+        trailingStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let row = UIStackView(arrangedSubviews: [iconBg, centerStack, trailingStack])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 12
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        cardButton.addSubview(row)
+
+        leadingConstraint = cardButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
+        trailingConstraint = cardButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
+
+        NSLayoutConstraint.activate([
+            cardButton.topAnchor.constraint(equalTo: contentView.topAnchor),
+            cardButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
+            leadingConstraint,
+            trailingConstraint,
+
+            row.topAnchor.constraint(equalTo: cardButton.topAnchor, constant: 11),
+            row.bottomAnchor.constraint(equalTo: cardButton.bottomAnchor, constant: -11),
+            row.leadingAnchor.constraint(equalTo: cardButton.leadingAnchor, constant: AppSpacing.inset),
+            row.trailingAnchor.constraint(equalTo: cardButton.trailingAnchor, constant: -AppSpacing.inset),
+        ])
+
+        updateTextLayout()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+            (cell: VideoEpisodeCardCell, _) in cell.updateTextLayout()
+        }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (self: VideoEpisodeCardCell, _) in
+            self.applyBorderColor()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+
+    private func updateTextLayout() {
+        let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        currentTitleLabel.numberOfLines = large ? 2 : 1
+        allLabel.isHidden = large
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        onTap = nil
+        cardButton.layer.removeAllAnimations()
+        cardButton.transform = .identity
+        cardButton.alpha = 1.0
+    }
+
+    private func applyBorderColor() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        cardButton.backgroundColor = isDark
+            ? (UIAccessibility.isReduceTransparencyEnabled
+                ? UIColor(white: 0.11, alpha: 1)
+                : UIColor.white.withAlphaComponent(0.075))
+            : .secondarySystemBackground
+        cardButton.layer.borderColor = AppStroke.cardBorder(for: traitCollection).cgColor
+    }
+
+    func configure(model: Model, onTap: @escaping () -> Void) {
+        self.onTap = onTap
+        leadingConstraint.constant = model.horizontalInset
+        trailingConstraint.constant = -model.horizontalInset
+
+        let accent = UIColor.biliAccent
+        applyBorderColor()
+
+        iconBg.backgroundColor = accent.withAlphaComponent(0.14)
+        iconView.image = UIImage(
+            systemName: model.iconName,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        )
+        iconView.tintColor = accent
+
+        sectionLabel.text = model.sectionTitle
+        badgeLabel.text = model.progressBadge
+        badgeLabel.textColor = accent
+        badgeContainer.backgroundColor = .clear
+
+        allLabel.textColor = accent
+        chevronView.tintColor = accent
+        durationLabel.text = model.durationText
+        durationLabel.isHidden = (model.durationText ?? "").isEmpty
+        currentTitleLabel.text = model.currentItemTitle
+
+        cardButton.accessibilityLabel = [model.sectionTitle, model.progressBadge, model.currentItemTitle, model.durationText]
+            .compactMap { $0 }.joined(separator: ", ")
+        cardButton.accessibilityHint = String(localized: "All")
+    }
+
+    @objc private func handleTap() {
+        onTap?()
+    }
+
+    @objc private func handlePressDown() {
+        cardButton.animatePress(pressed: true)
+    }
+
+    @objc private func handlePressUp() {
+        cardButton.animatePress(pressed: false)
+    }
+}
+
+@MainActor
 final class UIKitVideoDockedEpisodeBarCell: UICollectionViewCell {
     static let reuseIdentifier = "UIKitVideoDockedEpisodeBarCell"
 
     struct Model: Equatable {
         let actionTitle: String
-        var isCollection = false
         let sectionTitle: String
         let progressBadge: String
         let durationText: String?
@@ -2516,7 +2672,7 @@ final class HotCommentsCardView: UIView {
         backgroundColor = .clear
 
         cardControl.backgroundColor = .clear
-        cardControl.layer.cornerRadius = 16
+        cardControl.layer.cornerRadius = AppRadius.featuredCard
         cardControl.layer.cornerCurve = .continuous
         cardControl.layer.borderWidth = AppStroke.hairlineWidth
         cardControl.isAccessibilityElement = true
@@ -2557,7 +2713,7 @@ final class HotCommentsCardView: UIView {
 
         bodyStack.axis = .vertical
         bodyStack.alignment = .fill
-        bodyStack.spacing = 10
+        bodyStack.spacing = AppSpacing.block
 
         rootStack.axis = .vertical
         rootStack.alignment = .fill
@@ -2577,14 +2733,14 @@ final class HotCommentsCardView: UIView {
             leadingConstraint,
             trailingConstraint,
 
-            rootStack.topAnchor.constraint(equalTo: cardControl.topAnchor, constant: 14),
-            rootStack.bottomAnchor.constraint(equalTo: cardControl.bottomAnchor, constant: -14),
+            rootStack.topAnchor.constraint(equalTo: cardControl.topAnchor, constant: AppSpacing.block),
+            rootStack.bottomAnchor.constraint(equalTo: cardControl.bottomAnchor, constant: -AppSpacing.block),
             rootStack.leadingAnchor.constraint(equalTo: cardControl.leadingAnchor, constant: 16),
             rootStack.trailingAnchor.constraint(equalTo: cardControl.trailingAnchor, constant: -16),
         ])
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self,
-                                 UITraitHorizontalSizeClass.self, UITraitDisplayScale.self]) { (self: HotCommentsCardView, _) in
+                                 UITraitHorizontalSizeClass.self, UITraitDisplayScale.self, UITraitAccessibilityContrast.self]) { (self: HotCommentsCardView, _) in
             guard let model = self.model, let action = self.onOpenComments else { return }
             self.configure(model: model, onOpenComments: action)
         }
@@ -2620,9 +2776,7 @@ final class HotCommentsCardView: UIView {
                 ? UIColor(white: 0.11, alpha: 1)
                 : UIColor.white.withAlphaComponent(0.075))
             : .secondarySystemBackground
-        cardControl.layer.borderColor = (isDark
-            ? UIColor.white.withAlphaComponent(0.10)
-            : UIColor.black.withAlphaComponent(0.06)).cgColor
+        cardControl.layer.borderColor = AppStroke.cardBorder(for: traitCollection).cgColor
     }
 
     func configure(model: Model, onOpenComments: @escaping () -> Void) {
@@ -2868,7 +3022,7 @@ final class HotCommentsCardView: UIView {
     private func makeDivider() -> UIView {
         let wrap = UIView()
         let line = UIView()
-        line.backgroundColor = .separator.withAlphaComponent(0.22)
+        line.backgroundColor = AppDivider.subtle.color
         line.translatesAutoresizingMaskIntoConstraints = false
         wrap.addSubview(line)
         NSLayoutConstraint.activate([
@@ -2876,7 +3030,7 @@ final class HotCommentsCardView: UIView {
             line.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
             line.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 38),
             line.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
-            line.heightAnchor.constraint(equalToConstant: 0.5),
+            AppDivider.constraint(for: line),
         ])
         return wrap
     }

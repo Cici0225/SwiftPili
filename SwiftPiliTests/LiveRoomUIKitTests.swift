@@ -6,6 +6,56 @@ import UIKit
 @MainActor
 @Suite("Native live room controls")
 struct LiveRoomUIKitTests {
+    @MainActor private final class Route {
+        var active = true
+    }
+
+    @Test func statusPushSupersedesCachedRoomStatusAndOnlyAnnouncesTransitions() throws {
+        let room = LiveRoomViewModel()
+        room.roomInfo = try JSONDecoder().decode(LiveRoomInfo.self, from: Data(
+            #"{"room_id":17,"live_status":0}"#.utf8
+        ))
+        #expect(room.roomAvailability == .offline)
+        room.streamUnavailable = .roomOffline
+        room.handleRoomStatusPush(.startedLive, roomID: 17)
+        room.handleRoomStatusPush(.startedLive, roomID: 17)
+        #expect(room.roomAvailability == .live)
+        #expect(room.streamUnavailable == nil)
+        #expect(room.chatMessages.count == 1)
+        room.handleRoomStatusPush(.preparing, roomID: 17)
+        room.handleRoomStatusPush(.preparing, roomID: 17)
+        #expect(room.roomAvailability == .offline)
+        #expect(room.streamUnavailable == .roomOffline)
+        #expect(room.chatMessages.count == 2)
+    }
+
+    @Test func superChatTimerBoundsExpiredAndOutOfRangeTimestamps() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        #expect(LiveRoomViewModel.superChatPruneDelay(until: now, now: now) == .milliseconds(500))
+        let normal = LiveRoomViewModel.superChatPruneDelay(until: now.addingTimeInterval(60), now: now)
+        #expect(normal > .seconds(60) && normal < .seconds(61))
+        for end in [1_700_000_300_000.0, .infinity, .nan] {
+            let expiry = Date(timeIntervalSince1970: end)
+            #expect(LiveRoomViewModel.superChatPruneDelay(until: expiry, now: now) == .seconds(86_400))
+        }
+    }
+
+    @Test func chatBatchesKeepStatusOrderAndTrimOnlyTheOldestMessages() {
+        let room = LiveRoomViewModel()
+        room.chatMessages = (0..<499).map { ChatMessage(uname: "Viewer", text: "\($0)") }
+        func message(_ text: String) -> LiveDanmakuParsedCommand {
+            .danmaku(.init(uid: 0, uname: "Viewer", text: text, medalName: nil,
+                           medalLevel: nil, medalColor: nil))
+        }
+        room.handleCommands([message("499"), .roomStatus(.startedLive), message("501"),
+                             .roomStatus(.onlineCount(35)), message("502")], roomID: 1)
+        #expect(room.chatMessages.count == 500)
+        #expect(room.chatMessages.first?.text == "3")
+        #expect(room.chatMessages.suffix(4).map(\.isSystem) == [false, true, false, false])
+        #expect(room.chatMessages.suffix(2).map(\.text) == ["501", "502"])
+        #expect(room.popularity == 35)
+    }
+
     @Test
     func broadcasterAccountObservation() async {
         let observation = LiveRoomBroadcasterObservation()
@@ -68,10 +118,10 @@ struct LiveRoomUIKitTests {
     @Test func retainedRetryRejectsInactiveRoomAndReplacedRequest() throws {
         let model = LiveRoomViewModel()
         model.error = "failure"
-        var active = true
+        let route = Route()
         var retries = 0
         func buttonAction() throws -> UIAction {
-            let allowed = model.retryAdmission { active }
+            let allowed = model.retryAdmission { route.active }
             let config = LiveRoomFeedback.failure(message: "failure", canRetry: true) {
                 if allowed() { retries += 1 }
             }
@@ -79,11 +129,11 @@ struct LiveRoomUIKitTests {
         }
         let button = UIButton()
         let old = try buttonAction()
-        active = false
+        route.active = false
         button.sendAction(old)
         #expect(retries == 0)
         model.revokeLoadForRouteDeparture()
-        active = true
+        route.active = true
         model.error = "failure"
         button.sendAction(old)
         #expect(retries == 0)
@@ -99,17 +149,17 @@ struct LiveRoomUIKitTests {
         let actions = PlayerPageNavigationActions(onBack: { taps.append("back") },
                                                   onHome: { taps.append("home") },
                                                   onDownload: nil, onReport: nil)
-        var active = true
-        let guarded = LiveRoomInlineNavigationView.guardedActions(actions) { active }
+        let route = Route()
+        let guarded = LiveRoomInlineNavigationView.guardedActions(actions) { route.active }
         view.configure(actions: guarded, hasExitChrome: false, controlsVisible: false)
         view.layoutIfNeeded()
         let back = CGPoint(x: 34, y: 30)
         for point in [back, CGPoint(x: 84, y: 30)] {
             let button = try #require(view.hitTest(point, with: nil) as? UIControl)
             button.sendActions(for: .touchUpInside)
-            active = false
+            route.active = false
             button.sendActions(for: .touchUpInside)
-            active = true
+            route.active = true
         }
         #expect(taps == ["back", "home"])
         #expect(view.hitTest(CGPoint(x: 200, y: 30), with: nil) == nil)
@@ -330,5 +380,87 @@ struct LiveRoomUIKitTests {
             UIButton().sendAction(retry)
             #expect(retries == (allowed ? 1 : 0))
         }
+    }
+
+    @Test func liveChatEstimatesRespectWrappingAndImmersiveLimit() {
+        let short = ChatMessage(uname: "Viewer", text: "Hi")
+        let long = ChatMessage(uname: "Viewer", text: String(repeating: "直播间消息", count: 50))
+        let normal = LiveChatMode.standard(isWide: false)
+        let compact = LiveChatTableViewController.estimatedHeight(long, mode: normal, width: 320)
+        #expect(compact > LiveChatTableViewController.estimatedHeight(short, mode: normal, width: 320))
+        #expect(compact > LiveChatTableViewController.estimatedHeight(long, mode: normal, width: 720))
+        #expect(compact > LiveChatTableViewController.estimatedHeight(long, mode: .immersive, width: 320))
+    }
+
+    private func chatRows(_ chat: LiveChatTableViewController) -> Int {
+        func find(_ view: UIView) -> UITableView? {
+            if let table = view as? UITableView { return table }
+            for subview in view.subviews {
+                if let table = find(subview) { return table }
+            }
+            return nil
+        }
+        return find(chat.view)?.numberOfRows(inSection: 0) ?? -1
+    }
+
+    @Test("A burst of chat messages is coalesced and the latest messages render after the flush interval")
+    func chatBurstCoalescing() async throws {
+        let model = LiveRoomViewModel()
+        model.chatMessages = [ChatMessage(uname: "Viewer", text: "0")]
+        let chat = LiveChatTableViewController(mode: .standard(isWide: false))
+        chat.bind(model, mode: .standard(isWide: false)) { _ in }
+        #expect(chatRows(chat) == 1)
+
+        let interval = LiveChatTableViewController.messageFlushInterval
+        let total = 9
+        let clock = ContinuousClock()
+        let start = clock.now
+        for index in 1..<total {
+            model.chatMessages.append(ChatMessage(uname: "Viewer", text: "\(index)"))
+            for _ in 0..<5 { await Task.yield() }
+        }
+        // Only meaningful when the burst itself finished inside one flush interval.
+        if clock.now - start < interval {
+            #expect(chatRows(chat) < total)
+        }
+
+        try await Task.sleep(for: interval * 5)
+        for _ in 0..<100 where chatRows(chat) != total { await Task.yield() }
+        #expect(chatRows(chat) == total)
+
+        // Idle again: the next message is applied without waiting for another interval.
+        model.chatMessages.append(ChatMessage(uname: "Viewer", text: "last"))
+        for _ in 0..<100 where chatRows(chat) != total + 1 { await Task.yield() }
+        #expect(chatRows(chat) == total + 1)
+        chat.unbind()
+    }
+
+    @Test("Rebinding or unbinding drops a pending chat flush from the previous source")
+    func chatRebindDropsPendingFlush() async throws {
+        let first = LiveRoomViewModel(), second = LiveRoomViewModel()
+        second.chatMessages = [ChatMessage(uname: "Other", text: "a"), ChatMessage(uname: "Other", text: "b")]
+        let chat = LiveChatTableViewController(mode: .standard(isWide: false))
+        chat.bind(first, mode: .standard(isWide: false)) { _ in }
+        #expect(chatRows(chat) == 0)
+
+        let interval = LiveChatTableViewController.messageFlushInterval
+        for index in 0..<5 {
+            first.chatMessages.append(ChatMessage(uname: "Viewer", text: "\(index)"))
+            for _ in 0..<5 { await Task.yield() }
+        }
+        chat.bind(second, mode: .standard(isWide: false)) { _ in }
+        #expect(chatRows(chat) == 2)
+        first.chatMessages.append(ChatMessage(uname: "Viewer", text: "late"))
+        try await Task.sleep(for: interval * 5)
+        #expect(chatRows(chat) == 2)
+
+        second.chatMessages.append(ChatMessage(uname: "Other", text: "c"))
+        for _ in 0..<100 where chatRows(chat) != 3 { await Task.yield() }
+        #expect(chatRows(chat) == 3)
+        second.chatMessages.append(ChatMessage(uname: "Other", text: "d"))
+        for _ in 0..<5 { await Task.yield() }
+        chat.unbind()
+        try await Task.sleep(for: interval * 5)
+        #expect(chatRows(chat) == 3)
     }
 }

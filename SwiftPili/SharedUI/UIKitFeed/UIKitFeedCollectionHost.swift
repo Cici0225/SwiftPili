@@ -48,7 +48,8 @@ class UIKitBaseCollectionViewController: UIViewController,
     let refreshControl = UIRefreshControl()
     let prefetchCoordinator = UIKitPrefetchCoordinator()
 
-    var currentContentWidth: CGFloat = FeedWidth.seed
+    private(set) var currentContentWidth: CGFloat = FeedWidth.seed
+    private var hasMeasuredColumn = false
     private(set) var divisionSpan: CGRect?
     private var hasVerticalDivision: Bool { divisionSpan != nil }
 
@@ -73,12 +74,19 @@ class UIKitBaseCollectionViewController: UIViewController,
     private var activeRefreshToken: UUID?
     private var refreshTask: Task<Void, Never>?
     private var pendingScrollToTopAfterRefresh = false
+    private var refreshCollapsePending = false
     private var pendingBottomSafeAreaSync = false
     private var refreshScrollGeneration: UInt64 = 0
     private var refreshScrollTask: Task<Void, Never>?
     private var lastPaginationKey: AnyHashable?
 
     var layoutHorizontalInset: CGFloat { UIKitFeedLayoutMetrics.horizontalInset }
+
+    var adaptiveFeedInset: CGFloat {
+        guard let view = viewIfLoaded else { return AppSpacing.inset }
+        return FeedColumnPolicy.feedMargin(for: view.safeAreaLayoutGuide.layoutFrame.width,
+                                           divided: view.activeVerticalDivision != nil)
+    }
     var allowsSelectionHighlight: Bool { true }
 
     override func viewDidLoad() {
@@ -107,6 +115,16 @@ class UIKitBaseCollectionViewController: UIViewController,
         syncBottomSafeAreaIfNeeded()
     }
 
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        // The container already knows its safe width before the first cell is requested.
+        // A guessed window width is especially misleading in split panes.
+        guard !hasMeasuredColumn else { return }
+        let width = view.safeAreaLayoutGuide.layoutFrame.width
+        guard width > 1 else { return }
+        updateMeasuredWidth(width - layoutHorizontalInset * 2)
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         syncBottomSafeAreaIfNeeded()
@@ -125,6 +143,11 @@ class UIKitBaseCollectionViewController: UIViewController,
             traitsDidChange()
         }
         let measured = max(0, insetWidth - layoutHorizontalInset * 2)
+        if measured > 1 { hasMeasuredColumn = true }
+        updateMeasuredWidth(measured)
+    }
+
+    private func updateMeasuredWidth(_ measured: CGFloat) {
         guard measured > 1, abs(measured - currentContentWidth) > 0.5 else { return }
 
         let oldWidth = currentContentWidth
@@ -185,7 +208,8 @@ class UIKitBaseCollectionViewController: UIViewController,
     func didFinishHostUpdate() {
         guard pendingScrollToTopAfterRefresh else { return }
         pendingScrollToTopAfterRefresh = false
-        scheduleSettledRefreshScrollToTop(afterSnapshot: true)
+        // While the refresh control is collapsing, its completion performs the scroll.
+        if !refreshCollapsePending { scrollToRestingTopIfIdle() }
     }
 
     func resetPaginationGate() {
@@ -286,6 +310,13 @@ class UIKitBaseCollectionViewController: UIViewController,
         flushPendingBottomSafeAreaSyncIfIdle()
     }
 
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        // UIRefreshControl reports the end of its inset collapse through this callback.
+        guard refreshCollapsePending else { return }
+        refreshCollapsePending = false
+        scrollToRestingTopIfIdle()
+    }
+
     // MARK: - Private Helpers
 
     private func syncRefreshControlAttachment() {
@@ -317,10 +348,8 @@ class UIKitBaseCollectionViewController: UIViewController,
             guard !Task.isCancelled, activeRefreshToken == token else { return }
             activeRefreshToken = nil
             if didPublishNewTop {
-                pendingScrollToTopAfterRefresh = true
                 refreshControl.endRefreshing()
-                // Fallback if SwiftUI already flushed the new snapshot synchronously before returning.
-                scheduleSettledRefreshScrollToTop(afterSnapshot: false)
+                awaitRefreshCollapse()
             } else {
                 refreshControl.endRefreshing()
             }
@@ -329,28 +358,27 @@ class UIKitBaseCollectionViewController: UIViewController,
 
     private func cancelPendingRefreshScrollToTop() {
         pendingScrollToTopAfterRefresh = false
+        refreshCollapsePending = false
         refreshScrollGeneration &+= 1
         refreshScrollTask?.cancel()
         refreshScrollTask = nil
     }
 
-    private func scheduleSettledRefreshScrollToTop(afterSnapshot: Bool) {
+    /// The refreshed snapshot and the end of the collapse arrive in either order.
+    /// Scroll on whichever comes last, so the collapse never fights a prepended section.
+    private func awaitRefreshCollapse() {
         refreshScrollGeneration &+= 1
         let generation = refreshScrollGeneration
+        pendingScrollToTopAfterRefresh = true
+        refreshCollapsePending = true
         refreshScrollTask?.cancel()
         refreshScrollTask = Task { @MainActor [weak self] in
-            // Wait for SwiftUI to commit the refreshed diffable snapshot (if not yet applied)
-            // and for UIRefreshControl.endRefreshing() to collapse its top inset.
-            let initialDelayMs = afterSnapshot ? 60 : 120
-            try? await Task.sleep(for: .milliseconds(initialDelayMs))
+            // The collapse reports no completion when it runs without animation.
+            try? await Task.sleep(for: .milliseconds(500))
             guard let self, !Task.isCancelled, self.refreshScrollGeneration == generation else { return }
             self.pendingScrollToTopAfterRefresh = false
-            self.scrollToRestingTopIfIdle()
-
-            // Follow-up check after UIRefreshControl's ~0.3s collapse animation settles
-            // in case UIKit's collapse offset clashed with the newly prepended top section.
-            try? await Task.sleep(for: .milliseconds(260))
-            guard !Task.isCancelled, self.refreshScrollGeneration == generation else { return }
+            guard self.refreshCollapsePending else { return }
+            self.refreshCollapsePending = false
             self.scrollToRestingTopIfIdle()
         }
     }
@@ -422,5 +450,152 @@ extension CommentFeedContext {
             coordinator: coordinator,
             openURL: { url in values.openURL(url) }
         )
+    }
+}
+
+@MainActor
+final class FeedGridInteraction: NSObject, UIGestureRecognizerDelegate {
+    private weak var list: UICollectionView?
+    private var options: () -> ([Int], Int) = { ([], 0) }
+    private var refresh: () -> Void = {}
+    private var session: FeedGridProfile?
+    private var locate: (IndexPath) -> (() -> IndexPath?)? = { _ in nil }
+    private var anchor: (() -> IndexPath?)?
+    private var fraction: CGFloat = 0
+    private var offset: CGFloat = 0
+    private var preview: Int?
+    private var saved: (profile: FeedGridProfile, value: Int)?
+    private let badge = UILabel()
+
+    func install<Section: Hashable & Sendable, Item: Hashable & Sendable>(on list: UICollectionView,
+                                source: UICollectionViewDiffableDataSource<Section, Item>?,
+                                options: @escaping () -> ([Int], Int), refresh: @escaping () -> Void) {
+        locate = { [weak source] path in
+            guard let id = source?.itemIdentifier(for: path) else { return nil }
+            return { [weak source] in source?.indexPath(for: id) }
+        }
+        self.list = list
+        self.options = options
+        self.refresh = refresh
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handle(_:)))
+        pinch.delegate = self
+        list.addGestureRecognizer(pinch)
+        NotificationCenter.default.addObserver(self, selector: #selector(changed), name: FeedGridProfile.changed, object: UserDefaults.standard)
+    }
+
+    func tearDown() {
+        NotificationCenter.default.removeObserver(self)
+        options = { ([], 0) }
+        refresh = {}
+        badge.removeFromSuperview()
+    }
+
+    @objc private func changed() {
+        saved = nil
+        guard session == nil else { return }
+        refresh()
+    }
+
+    func columns(width: CGFloat, pane: CGFloat?, automatic: Int) -> Int {
+        guard let list else { return automatic }
+        let profile = FeedGridProfile.current(list)
+        if saved?.profile != profile { saved = (profile, profile.preferred()) }
+        let requested = session == profile ? preview : nil
+        return profile.resolve(requested ?? saved?.value ?? 0, automatic: automatic, width: width, pane: pane,
+                               accessibility: list.traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let list, FeedGridProfile.current(list).supportsPinch,
+              !list.traitCollection.preferredContentSizeCategory.isAccessibilityCategory,
+              UserDefaults.standard.object(forKey: FeedGridProfile.pinchKey) as? Bool ?? true else { return false }
+        let (choices, current) = options()
+        return choices.contains { $0 != current }
+    }
+
+    @objc private func handle(_ pinch: UIPinchGestureRecognizer) {
+        guard let list else { return }
+        if update(state: pinch.state, scale: pinch.scale, point: pinch.location(in: list)) {
+            pinch.scale = 1
+        }
+    }
+
+    // Consume relative scale only when crossing a step, so reversing feels immediate at a limit.
+    @discardableResult
+    func update(state: UIGestureRecognizer.State, scale: CGFloat, point: CGPoint) -> Bool {
+        guard let list else { return false }
+        let profile = FeedGridProfile.current(list)
+        switch state {
+        case .began:
+            session = profile
+            let nearest = list.visibleCells.min {
+                hypot($0.center.x - point.x, $0.center.y - point.y) < hypot($1.center.x - point.x, $1.center.y - point.y)
+            }.flatMap { list.indexPath(for: $0) }
+            anchor = nearest.flatMap(locate)
+            if let nearest, let frame = list.cellForItem(at: nearest)?.frame {
+                fraction = min(1, max(0, (point.y - frame.minY) / max(1, frame.height)))
+                offset = frame.minY + fraction * frame.height - list.contentOffset.y
+            }
+            return true
+        case .changed:
+            guard session == profile, scale < 0.84 || scale > 1.19 else { return false }
+            let (choices, current) = options()
+            let next = scale < 1 ? choices.first { $0 > current } : choices.last { $0 < current }
+            guard let next else { return true }
+            preview = next
+            reflow(list)
+            UISelectionFeedbackGenerator().selectionChanged()
+            show(next, in: list)
+            return true
+        case .ended, .cancelled, .failed:
+            let value = preview
+            preview = nil
+            if let value, state == .ended, session == profile, !options().0.isEmpty {
+                profile.save(value)
+            } else if value != nil {
+                reflow(list)
+            }
+            session = nil
+            anchor = nil
+        default: break
+        }
+        return false
+    }
+
+    private func reflow(_ list: UICollectionView) {
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.2,
+                       delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.refresh()
+            list.layoutIfNeeded()
+            guard let path = self.anchor?(), path.section < list.numberOfSections,
+                  path.item < list.numberOfItems(inSection: path.section),
+                  let frame = list.layoutAttributesForItem(at: path)?.frame else { return }
+            let bottom = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+            let y = frame.minY + self.fraction * frame.height - self.offset
+            list.contentOffset.y = max(-list.adjustedContentInset.top, min(bottom, y))
+        }
+    }
+
+    private func show(_ count: Int, in list: UICollectionView) {
+        guard let host = list.superview else { return }
+        badge.layer.removeAllAnimations()
+        badge.text = String(format: String(localized: "%lld columns"), count)
+        badge.textAlignment = .center
+        badge.backgroundColor = .label.withAlphaComponent(0.85)
+        badge.textColor = .systemBackground
+        badge.font = .preferredFont(forTextStyle: .headline)
+        badge.sizeToFit()
+        badge.bounds.size.width += 32
+        badge.bounds.size.height += 20
+        badge.layer.cornerRadius = 14
+        badge.clipsToBounds = true
+        badge.center = CGPoint(x: host.bounds.midX, y: host.bounds.midY)
+        host.addSubview(badge)
+        badge.alpha = 1
+        UIView.animate(withDuration: 0.2, delay: 0.55, options: []) {
+            self.badge.alpha = 0
+        } completion: { finished in
+            if finished { self.badge.removeFromSuperview() }
+        }
     }
 }

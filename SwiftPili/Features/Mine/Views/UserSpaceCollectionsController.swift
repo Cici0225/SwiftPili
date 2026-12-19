@@ -28,7 +28,7 @@ final class UserSpaceCollectionsController: UITableViewController {
         super.viewDidLoad()
         title = String(localized: "Collections & Series")
         navigationItem.largeTitleDisplayMode = .never
-        navigationItem.leftBarButtonItem = UIBarButtonItem(primaryAction: UIAction(title: String(localized: "Close")) {
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction {
             [weak self] _ in self?.onClose?()
         })
         tableView.backgroundColor = .systemBackground

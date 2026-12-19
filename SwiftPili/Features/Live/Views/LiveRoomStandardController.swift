@@ -139,19 +139,35 @@ final class LiveRoomStandardController: UIViewController {
             guard rtl else { return rect }
             return CGRect(x: view.bounds.width - rect.maxX, y: rect.minY, width: rect.width, height: rect.height)
         }
-        header.frame = physical(layout.header)
-        let keyboardTop = view.keyboardLayoutGuide.layoutFrame.minY
-        panel.frame = physical(Self.visiblePanel(layout, keyboardTop: keyboardTop,
-                                                 editing: configuration?.focused == true && !input.isHidden))
-        inputTrailing.constant = layout.wide ? (panel.frame.maxX - view.bounds.width) : 0
-        spinner.center = CGPoint(x: panel.bounds.midX, y: panel.bounds.midY)
-        chat.view.frame = CGRect(x: 0, y: 0, width: panel.bounds.width,
-                                 height: max(0, panel.bounds.height - layout.inputReserve))
         var heights = LiveRoomStandardHeights()
-        if !header.isHidden, header.bounds.width > 0 {
-            heights.header = header.sizeThatFits(CGSize(width: header.bounds.width, height: .greatestFiniteMagnitude)).height
+        if !header.isHidden, layout.header.width > 0 {
+            heights.header = header.sizeThatFits(CGSize(width: layout.header.width, height: .greatestFiniteMagnitude)).height
         }
         if !input.isHidden { heights.input = input.intrinsicContentSize.height }
+
+        // Lay out the compact panel against this pass's header, even before the
+        // parent consumes the measurement. Preserve the keyboard and fold boundary.
+        var headerFrame = layout.header
+        var panelFrame = Self.visiblePanel(layout, keyboardTop: view.keyboardLayoutGuide.layoutFrame.minY,
+                                           editing: configuration?.focused == true && !input.isHidden)
+        if !layout.wide && !header.isHidden {
+            let previous = headerFrame.height
+            headerFrame.size.height = heights.header
+            let stacked = layout.header.minY > layout.player.maxY + 0.5
+            let delta = stacked
+                ? LivePortraitOverlayMetrics.reservedHeader(headerHeight: heights.header)
+                    - LivePortraitOverlayMetrics.reservedHeader(headerHeight: previous)
+                : heights.header - previous
+            panelFrame.origin.y += delta
+            panelFrame.size.height = max(0, panelFrame.height - delta)
+        }
+        header.frame = physical(headerFrame)
+        panel.frame = physical(panelFrame)
+        inputTrailing.constant = layout.wide ? (panel.frame.maxX - view.bounds.width) : 0
+        spinner.center = CGPoint(x: panel.bounds.midX, y: panel.bounds.midY)
+        let reserve = input.isHidden ? 0 : (layout.wide ? heights.input + AppSpacing.m
+            : LivePortraitOverlayMetrics.reservedInput(inputHeight: heights.input))
+        chat.view.frame = CGRect(x: 0, y: 0, width: panel.bounds.width, height: max(0, panel.bounds.height - reserve))
         guard heights != lastMeasurement else { return }
         lastMeasurement = heights
         measurementTask?.cancel()

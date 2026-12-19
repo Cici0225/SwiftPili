@@ -430,6 +430,20 @@ struct LiveRoomStandardControllerTests {
         controller.view.layoutIfNeeded()
     }
 
+    @Test func firstCompactLayoutUsesMeasuredHeaderAndInput() throws {
+        let controller = Controller()
+        let model = LiveRoomViewModel()
+        model.roomInfo = try room()
+        defer { controller.unbind() }
+        bind(controller, model: model, draft: LiveDanmakuDraftModel(), session: UUID())
+        let header = controller.header
+        let height = header.sizeThatFits(CGSize(width: header.bounds.width, height: .greatestFiniteMagnitude)).height
+        #expect(abs(header.frame.height - height) < 0.5)
+        #expect(abs(controller.panel.frame.minY - header.frame.maxY) < 0.5)
+        let reserve = LivePortraitOverlayMetrics.reservedInput(inputHeight: controller.input.intrinsicContentSize.height)
+        #expect(abs(controller.chat.view.frame.height + reserve - controller.panel.bounds.height) < 0.5)
+    }
+
     @Test func stageSwitchRetiresOldInputWithoutLosingDraftOrBlockingPlayer() async throws {
         let stage = LiveRoomStageController(), state = LiveRoomStageState()
         let fixture = try await LiveRoomTestWindow(stage)

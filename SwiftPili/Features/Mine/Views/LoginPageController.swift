@@ -59,7 +59,7 @@ final class LoginPageController: UIViewController {
         view.trackDivisionLayout()
         view.backgroundColor = pushed ? .systemGroupedBackground : .clear
         if pushed {
-            additionalSafeAreaInsets.bottom = SettingsScaffoldingMetrics.floatingTabBarClearance
+            additionalSafeAreaInsets.bottom = SettingsScaffoldingMetrics.bottomClearance(for: traitCollection)
         }
         let safe = view.safeAreaLayoutGuide
         let fill = column.widthAnchor.constraint(equalTo: safe.widthAnchor)
@@ -138,6 +138,12 @@ final class LoginPageController: UIViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
+        if pushed {
+            let next = SettingsScaffoldingMetrics.bottomClearance(for: traitCollection)
+            if additionalSafeAreaInsets.bottom != next {
+                additionalSafeAreaInsets.bottom = next
+            }
+        }
         let safe = view.safeAreaLayoutGuide.layoutFrame
         guard safe.width > 0 else { return }
         let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft

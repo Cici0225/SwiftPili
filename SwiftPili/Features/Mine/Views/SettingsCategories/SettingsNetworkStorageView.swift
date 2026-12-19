@@ -26,14 +26,14 @@ extension SettingsCategoryController {
                 _ = experiments.setDecoderPrewarmEnabled($0)
             }),
         ])
-        let limit = UserDefaults.standard.object(forKey: CacheManager.sizeLimitKey) as? Int ?? 500
+        let limit = CacheManager.sizeLimitMB
         let storage = SettingsFormSection(String(localized: "Downloads & Storage"), [
             .preference(String(localized: "Multi-Connection Downloads"), "arrow.triangle.branch",
                         key: DownloadNetworkPolicy.multiConnectionSettingsKey, fallback: true),
             .preference(String(localized: "Download over Cellular"), "arrow.down.circle",
                         key: DownloadNetworkPolicy.cellularSettingsKey, fallback: true),
             .init(String(localized: "Cached Data"), "internaldrive", value: cacheSize, .text),
-            .menu(String(localized: "Max Cache Size"), "gauge.with.needle", values: [100, 250, 500, 1024, 0],
+            .menu(String(localized: "Max Cache Size"), "gauge.with.needle", values: CacheManager.sizeLimitChoices,
                   selected: limit, label: Self.cacheLabel) {
                 UserDefaults.standard.set($0, forKey: CacheManager.sizeLimitKey)
                 CacheManager.apply()

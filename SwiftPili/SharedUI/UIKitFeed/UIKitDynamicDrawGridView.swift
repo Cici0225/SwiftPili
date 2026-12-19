@@ -30,7 +30,7 @@ final class UIKitDynamicDrawGridView: UIView {
         let placeholderIcon = UIImageView()
         let loadingSpinner = UIActivityIndicatorView(style: .medium)
         let imageView = UIImageView()
-        let badgeView = UIKitMediaBadgeView(horizontalPadding: 5, verticalPadding: 2)
+        let badgeView = UIKitMediaBadgeView()
         let overflowLabel = UILabel()
         var activeRequest: UIKitCoverPipeline.CoverRequest?
         var loadGeneration: UInt64 = 0
@@ -423,12 +423,12 @@ final class UIKitDynamicDrawGridView: UIView {
     ) {
         if item.isGIF {
             tile.badgeView.configurePill(
-                text: "GIF", backgroundColor: UIColor.black.withAlphaComponent(0.55), traitCollection: traits
+                text: "GIF", backgroundColor: MediaBadgeStyle.fill, traitCollection: traits
             )
         } else if item.isLongImage {
             tile.badgeView.configurePill(
                 text: String(localized: "Long Image"),
-                backgroundColor: UIColor.black.withAlphaComponent(0.55),
+                backgroundColor: MediaBadgeStyle.fill,
                 traitCollection: traits
             )
         } else {

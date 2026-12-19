@@ -23,11 +23,11 @@ enum DanmakuPopoverAction: Equatable {
 final class DanmakuPopoverCard: UIView {
     private let glass = DanmakuPopoverGlass(interactive: true)
     let preview = UILabel()
-    let closeButton = UIButton(type: .custom)
-    let likeButton = UIButton(type: .custom)
-    let copyButton = UIButton(type: .custom)
-    let blockButton = UIButton(type: .custom)
-    let moreButton = UIButton(type: .custom)
+    let closeButton = ContentActionButton(type: .custom)
+    let likeButton = ContentActionButton(type: .custom)
+    let copyButton = ContentActionButton(type: .custom)
+    let blockButton = ContentActionButton(type: .custom)
+    let moreButton = ContentActionButton(type: .custom)
     private var selection: DanmakuPopoverSelection?
     var onAction: ((DanmakuPopoverAction) -> Void)?
 
@@ -54,7 +54,7 @@ final class DanmakuPopoverCard: UIView {
         }
         moreButton.showsMenuAsPrimaryAction = true
         closeButton.accessibilityLabel = String(localized: "Close")
-        moreButton.accessibilityLabel = String(localized: "More actions")
+        moreButton.accessibilityLabel = NavigationButtonStyle.moreLabel
         styleButtons()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: DanmakuPopoverCard, _) in
             view.styleButtons()
@@ -74,7 +74,7 @@ final class DanmakuPopoverCard: UIView {
 
     private func styleButtons() {
         style(closeButton, symbol: "xmark")
-        style(moreButton, symbol: "ellipsis")
+        style(moreButton, symbol: NavigationButtonStyle.more)
         style(copyButton, symbol: "doc.on.doc", title: String(localized: "Copy"))
         style(blockButton, symbol: "person.slash", title: String(localized: "Block Sender"))
         styleLikeButton()
@@ -82,7 +82,8 @@ final class DanmakuPopoverCard: UIView {
 
     private func styleLikeButton() {
         let liked = selection?.liked == true
-        style(likeButton, symbol: liked ? "hand.thumbsup.fill" : "hand.thumbsup",
+        likeButton.accessibilityTraits = liked ? [.button, .selected] : .button
+        style(likeButton, symbol: ContentActionKind.like.symbol(active: liked),
               title: liked ? String(localized: "Liked") : String(localized: "+1"), fill: liked ? accent : nil)
     }
 
@@ -95,9 +96,7 @@ final class DanmakuPopoverCard: UIView {
         preview.text = next.bullet.displayText
         styleLikeButton()
         likeButton.isEnabled = next.likeEnabled
-        likeButton.alpha = next.likeEnabled ? 1 : 0.38
         blockButton.isEnabled = next.blockSenderEnabled
-        blockButton.alpha = next.blockSenderEnabled ? 1 : 0.38
         if rebuildMenu { moreButton.menu = menu(for: next) }
     }
 

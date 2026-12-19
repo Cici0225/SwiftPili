@@ -5,12 +5,12 @@ enum VideoDetailLayoutMetrics {
     /// leaves too little space for the two-column stage. Hosts retain their
     /// own vertical safe area and their existing player session.
     static func singlePane(bounds: CGRect, safeArea: UIEdgeInsets, division: CGRect?,
-                           regular: Bool, rtl: Bool) -> CGRect? {
+                           regular: Bool, rtl: Bool, folding: Bool = false) -> CGRect? {
         guard let division, division.height > division.width else { return nil }
         let safe = bounds.inset(by: safeArea)
         guard safe.intersects(division),
               dividedStage(bounds: bounds, safeArea: safeArea, division: division,
-                           regularWidth: regular, rtl: rtl) == nil else { return nil }
+                           regularWidth: regular, rtl: rtl, folding: folding) == nil else { return nil }
         let left = floor(division.minX - safe.minX)
         let right = floor(safe.maxX - division.maxX)
         guard max(left, right) > 0 else { return nil }
@@ -23,7 +23,7 @@ enum VideoDetailLayoutMetrics {
     static func singlePane(in view: UIView, division: CGRect?) -> CGRect? {
         singlePane(bounds: view.bounds, safeArea: view.safeAreaInsets, division: division,
                    regular: view.traitCollection.horizontalSizeClass == .regular,
-                   rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+                   rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft, folding: view.usesFoldingDetailLayout)
     }
 
     struct Canvas: Equatable {
@@ -32,11 +32,16 @@ enum VideoDetailLayoutMetrics {
         let top: CGFloat
         let bottom: CGFloat
         let singlePane: CGRect?
+        let folding: Bool
+        let panelClearance: CGFloat
 
-        init(safeArea: UIEdgeInsets = .zero, rtl: Bool = false, singlePane: CGRect? = nil) {
+        init(safeArea: UIEdgeInsets = .zero, rtl: Bool = false, singlePane: CGRect? = nil, folding: Bool = false,
+             panelClearance: CGFloat = 0) {
+            self.panelClearance = panelClearance
+            self.folding = folding
             self.singlePane = singlePane
-            leading = rtl ? safeArea.right : safeArea.left
-            trailing = rtl ? safeArea.left : safeArea.right
+            leading = folding ? 0 : (rtl ? safeArea.right : safeArea.left)
+            trailing = folding ? 0 : (rtl ? safeArea.left : safeArea.right)
             top = safeArea.top
             bottom = safeArea.bottom
         }
@@ -47,7 +52,7 @@ enum VideoDetailLayoutMetrics {
         @MainActor
         func geometry(for controller: DetailStageController, width: CGFloat, height: CGFloat) -> DetailStageLayout.Geometry {
             var layout = controller.geometry(containerWidth: max(0, width - leading - trailing),
-                                             containerHeight: max(0, height - top - bottom))
+                                             containerHeight: max(0, height - top - bottom), folding: folding)
             layout.playerOriginX += leading
             layout.columnOriginX += leading
             return layout
@@ -64,12 +69,12 @@ enum VideoDetailLayoutMetrics {
             self.init(bounds: view.bounds, safeArea: view.safeAreaInsets,
                       division: division,
                       regularWidth: view.traitCollection.horizontalSizeClass == .regular,
-                      rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+                      rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft, folding: view.usesFoldingDetailLayout)
         }
 
-        init?(bounds: CGRect, safeArea: UIEdgeInsets, division: CGRect?, regularWidth: Bool, rtl: Bool) {
+        init?(bounds: CGRect, safeArea: UIEdgeInsets, division: CGRect?, regularWidth: Bool, rtl: Bool, folding: Bool = false) {
             guard let stage = VideoDetailLayoutMetrics.dividedStage(
-                bounds: bounds, safeArea: safeArea, division: division, regularWidth: regularWidth, rtl: rtl
+                bounds: bounds, safeArea: safeArea, division: division, regularWidth: regularWidth, rtl: rtl, folding: folding
             ) else { return nil }
             geometry = stage
         }
@@ -77,15 +82,15 @@ enum VideoDetailLayoutMetrics {
 
     /// Keep both the player and the comment panel inside their own usable pane.
     static func dividedStage(bounds: CGRect, safeArea: UIEdgeInsets, division: CGRect?,
-                             regularWidth: Bool, rtl: Bool) -> DetailStageLayout.Geometry? {
+                             regularWidth: Bool, rtl: Bool, folding: Bool = false) -> DetailStageLayout.Geometry? {
         guard regularWidth, let division, division.height > division.width,
               bounds.width.isFinite, bounds.height.isFinite, bounds.intersects(division) else { return nil }
         let margin = DetailStageLayout.outerMargin
-        let leading = (rtl ? safeArea.right : safeArea.left) + margin
-        let trailing = (rtl ? safeArea.left : safeArea.right) + margin
+        let leading = folding ? 12 : (rtl ? safeArea.right : safeArea.left) + margin
+        let trailing = folding ? 12 : (rtl ? safeArea.left : safeArea.right) + margin
         let near = rtl ? bounds.maxX - division.maxX : division.minX - bounds.minX
         let far = rtl ? division.minX - bounds.minX : bounds.maxX - division.maxX
-        let gutter = DetailStageLayout.columnGap / 2
+        let gutter = folding ? 0 : DetailStageLayout.columnGap / 2
         let primary = floor(near - leading - gutter)
         let panel = min(DetailStageLayout.panelMaximumWidth, floor(far - trailing - gutter))
         let height = bounds.height - safeArea.top - safeArea.bottom
@@ -109,6 +114,55 @@ enum VideoDetailLayoutMetrics {
             playerHeight = floor(panes.primary.height)
             contentStartOffset = ceil(panes.companion.minY - safe.minY)
         }
+    }
+
+    // A vertical status bar can report an empty or full-height frame during
+    // rotation. Reserve its two control rows only in the affected corner.
+    static func panelClearance(bounds: CGRect, rtl: Bool, trailingBar: Bool, regions: [CGRect]) -> CGFloat {
+        guard !bounds.isEmpty else { return 0 }
+        let fallback: CGFloat = trailingBar ? 112 : 0
+        return regions.reduce(fallback) { inset, region in
+            let local = region.intersection(bounds)
+            guard !local.isNull, !local.isEmpty, local.maxY < bounds.midY,
+                  rtl ? local.maxX <= bounds.midX : local.minX >= bounds.midX else { return inset }
+            return max(inset, local.maxY - bounds.minY + 8)
+        }
+    }
+
+    @MainActor
+    static func panelClearance(in host: UIView) -> CGFloat {
+        guard host.usesFoldingDetailLayout, let window = host.window else { return 0 }
+        let rtl = host.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        var regions: [CGRect] = []
+        var trailingBar = false
+        #if canImport(UIKit, _version: 9127.0.85)
+        if #available(iOS 27.1, *) {
+            let edge = window.traitCollection.verticalBarEdge
+            let sameDirection = window.effectiveUserInterfaceLayoutDirection == host.effectiveUserInterfaceLayoutDirection
+            trailingBar = edge == (sameDirection ? .trailing : .leading)
+            regions = host.reservedRegions(kind: .occlusion).filter(\.isActive).map(\.frame)
+        }
+        #endif
+        if let scene = window.windowScene, let frame = scene.statusBarManager?.statusBarFrame {
+            regions.append(host.convert(frame, from: scene.coordinateSpace))
+        }
+        let side = rtl ? window.safeAreaInsets.left : window.safeAreaInsets.right
+        return panelClearance(bounds: host.bounds, rtl: rtl, trailingBar: trailingBar || side > 0, regions: regions)
+    }
+
+    // Keep only the top of the companion panel below the vertical status controls.
+    @MainActor
+    static func positionPanel(in host: UIView, top: NSLayoutConstraint, trailing: NSLayoutConstraint) {
+        let folding = host.usesFoldingDetailLayout
+        let side = host.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            ? host.safeAreaInsets.left : host.safeAreaInsets.right
+        let x = folding ? side - 12 : -DetailStageLayout.outerMargin
+        let y = folding ? max(12, panelClearance(in: host) - host.safeAreaInsets.top) : DetailStageLayout.outerMargin
+        // Keep sorting controls reachable even with the keyboard docked.
+        let priority = UILayoutPriority(folding ? 999.75 : 999)
+        if top.priority != priority { top.priority = priority }
+        if trailing.constant != x { trailing.constant = x }
+        if top.constant != y { top.constant = y }
     }
 
     static let compactCapsuleMinimumWidth: CGFloat = 600
@@ -231,8 +285,8 @@ final class VideoDetailColumnController: UIViewController {
         if let pages = info.pages, pages.count > 1 {
             let activePage = pages.first(where: { $0.cid == cid }) ?? pages[0]
             let trimmed = activePage.part.trimmingCharacters(in: .whitespacesAndNewlines)
-            rows.append(.partsBar(UIKitVideoDockedEpisodeBarCell.Model(
-                actionTitle: String(localized: "Episodes"),
+            rows.append(.partsBar(VideoEpisodeCardCell.Model(
+                iconName: "list.number",
                 sectionTitle: String(localized: "Parts"),
                 progressBadge: "P\(activePage.page)/\(pages.count)",
                 durationText: activePage.duration > 0 ? FormatUtils.duration(activePage.duration) : nil,
@@ -248,9 +302,8 @@ final class VideoDetailColumnController: UIViewController {
             }) ?? allEpisodes.firstIndex(where: { $0.aid == info.aid }) ?? 0
             let ep = allEpisodes[activeIndex]
             let trimmedTitle = season.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            rows.append(.seasonBar(UIKitVideoDockedEpisodeBarCell.Model(
-                actionTitle: String(localized: "Collection"),
-                isCollection: true,
+            rows.append(.seasonBar(VideoEpisodeCardCell.Model(
+                iconName: "rectangle.stack.fill",
                 sectionTitle: trimmedTitle.isEmpty ? String(localized: "Collection") : trimmedTitle,
                 progressBadge: "\(activeIndex + 1)/\(allEpisodes.count)",
                 durationText: ep.durationSeconds.flatMap { $0 > 0 ? FormatUtils.duration($0) : nil },
@@ -276,22 +329,12 @@ final class VideoDetailColumnController: UIViewController {
         column.view.accessibilityElementsHidden = covered
         var headerRows = rows
         if let info = payload.info {
-            var bars = episodeRows(info: info, cid: payload.cid, horizontalInset: layout.horizontalInset)
-            if layout.presentation == .hero, case .creatorActions(var creator) = headerRows.first,
-               let first = bars.first {
-                switch first {
-                case .partsBar(let model), .seasonBar(let model):
-                    creator.heroEpisode = model
-                    headerRows[0] = .creatorActions(creator)
-                    bars.removeFirst()
-                default: break
-                }
-            }
-            let title = headerRows.firstIndex {
-                if case .titleStats = $0 { return true }
+            let bars = episodeRows(info: info, cid: payload.cid, horizontalInset: layout.horizontalInset)
+            let comments = headerRows.firstIndex {
+                if case .hotComments = $0 { return true }
                 return false
             }
-            headerRows.insert(contentsOf: bars, at: title.map { $0 + 1 } ?? headerRows.endIndex)
+            headerRows.insert(contentsOf: bars, at: comments ?? headerRows.endIndex)
         }
         column.update(
             presentation: layout.presentation, onHeroHeight: onHeroHeight,
@@ -307,6 +350,14 @@ final class VideoDetailColumnController: UIViewController {
             summaryTask = nil
             startSummaryIfNeeded()
         }
+    }
+
+    // Scroll-driven insets only. Rows, payload and callbacks stay as last updated.
+    func applyGeometry(_ layout: Layout) {
+        guard !detached, isViewLoaded, self.layout != nil else { return }
+        self.layout = layout
+        layoutColumn()
+        column.applyGeometry(topInset: layout.topInset, fadeTopInset: layout.fadeTopInset, animated: false)
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -501,8 +552,10 @@ extension VideoDetailViewModel {
     @discardableResult
     func performTripleCombo() async -> Bool {
         guard let aid = videoInfo?.aid else { return false }
+        let current = actionStillCurrent(aid: aid)
         do {
             let result = try await VideoAPI.likeTriple(aid: aid)
+            guard current() else { return false }
             let didLike = result.like == true
             let didCoin = result.coin == true
             let didFav = result.fav == true
@@ -510,20 +563,20 @@ extension VideoDetailViewModel {
             if didLike {
                 if !isLiked {
                     isLiked = true
-                    videoInfo?.stat.like += 1
+                    videoInfo?.stat.adjust(\.like, by: 1)
                 }
             }
             if didCoin {
                 let addedCoins = max(1, result.multiply ?? maxCoins)
                 let targetCoins = min(maxCoins, max(coinCount, addedCoins))
-                let delta = max(0, targetCoins - coinCount)
+                let delta = max(0, targetCoins - max(0, coinCount))
                 coinCount = targetCoins
-                videoInfo?.stat.coin += delta
+                videoInfo?.stat.adjust(\.coin, by: delta)
             }
             if didFav {
                 if !isFavorited {
                     isFavorited = true
-                    videoInfo?.stat.favorite += 1
+                    videoInfo?.stat.adjust(\.favorite, by: 1)
                 }
             }
             tripleComboCelebrationTick &+= 1
@@ -531,7 +584,7 @@ extension VideoDetailViewModel {
             return true
         } catch {
             PlayerLog.log("[VideoDetailVM] triple combo failed: \(error)")
-            guard !Task.isCancelled, !error.isCancellation else { return false }
+            guard current(), !error.isCancellation else { return false }
             if case let .apiError(code, message) = error {
                 showToast(
                     String(localized: "Triple combo failed (\(code)): \(message)"),

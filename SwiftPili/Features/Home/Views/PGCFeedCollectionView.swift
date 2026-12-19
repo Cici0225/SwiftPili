@@ -69,9 +69,11 @@ final class PGCFeedCollectionViewController: UIKitBaseCollectionViewController,
     private var margins = HomeFeedMargins(width: 0, division: nil)
     private var feedWidth: CGFloat { margins.contentWidth(currentContentWidth) }
 
+    override var layoutHorizontalInset: CGFloat { adaptiveFeedInset }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let next = HomeFeedMargins(in: collectionView, width: currentContentWidth, inset: UIKitFeedLayoutMetrics.horizontalInset)
+        let next = HomeFeedMargins(in: collectionView, width: currentContentWidth, inset: layoutHorizontalInset)
         guard margins != next else { return }
         margins = next
         prefetchCoordinator.cancelAll()
@@ -102,7 +104,7 @@ final class PGCFeedCollectionViewController: UIKitBaseCollectionViewController,
             let sections = currentSections
             guard sectionIndex < sections.count else { return nil }
             let effectiveWidth = environment.container.effectiveContentSize.width
-            let contentWidth = margins.contentWidth(effectiveWidth - UIKitFeedLayoutMetrics.horizontalInset * 2)
+            let contentWidth = margins.contentWidth(effectiveWidth - layoutHorizontalInset * 2)
 
             switch sections[sectionIndex] {
             case .followedRail:
@@ -398,9 +400,9 @@ private extension PGCFeedCollectionViewController {
         section.interGroupSpacing = UIKitFeedLayoutMetrics.gridColumnSpacing
         section.contentInsets = NSDirectionalEdgeInsets(
             top: 0,
-            leading: UIKitFeedLayoutMetrics.horizontalInset,
+            leading: layoutHorizontalInset,
             bottom: AppSpacing.m,
-            trailing: UIKitFeedLayoutMetrics.horizontalInset
+            trailing: layoutHorizontalInset
         )
 
         applyMargins(section)
@@ -456,9 +458,9 @@ private extension PGCFeedCollectionViewController {
         section.interGroupSpacing = UIKitFeedLayoutMetrics.gridRowSpacing
         section.contentInsets = NSDirectionalEdgeInsets(
             top: showsCatalogHeader ? AppSpacing.xs : UIKitFeedLayoutMetrics.subBarTopInset,
-            leading: UIKitFeedLayoutMetrics.horizontalInset,
+            leading: layoutHorizontalInset,
             bottom: UIKitFeedLayoutMetrics.bottomInset,
-            trailing: UIKitFeedLayoutMetrics.horizontalInset
+            trailing: layoutHorizontalInset
         )
         applyMargins(section)
         if showsCatalogHeader {

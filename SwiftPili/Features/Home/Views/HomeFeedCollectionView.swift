@@ -66,6 +66,8 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
         }
     }
 
+    override var layoutHorizontalInset: CGFloat { adaptiveFeedInset }
+
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         let safeWidth = view.safeAreaLayoutGuide.layoutFrame.width
@@ -82,26 +84,30 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
         divided ? margins.homePane(width: width, leading: false, rtl: rtl) : nil
     }
     var leadingInset: CGFloat {
-        UIKitFeedLayoutMetrics.horizontalInset + (divided ? 0 : (rtl ? margins.right : margins.left))
+        layoutHorizontalInset + (divided ? 0 : (rtl ? margins.right : margins.left))
     }
     var trailingInset: CGFloat {
-        UIKitFeedLayoutMetrics.horizontalInset + (divided ? 0 : (rtl ? margins.left : margins.right))
+        layoutHorizontalInset + (divided ? 0 : (rtl ? margins.left : margins.right))
+    }
+
+    private func narrowPane(_ width: CGFloat) -> CGFloat? {
+        divided ? (margins.contentWidth(width) - margins.spacing) / 2 : nil
     }
 
     func columns(for width: CGFloat) -> Int {
-        let accessibility = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        if layoutMode == .grid && !divided && !accessibility {
-            return FeedColumnPolicy.homeGridColumns(width: width, regularWidth: traitCollection.horizontalSizeClass == .regular,
-                                                    accessibility: accessibility)
+        let narrow = divided && margins.columnWidth(width: margins.contentWidth(width), count: 4) < 160
+        if layoutMode == .grid {
+            let automatic = narrow ? 2 : FeedColumnPolicy.homeGridColumns(width: width, divided: divided, traits: traitCollection)
+            return gridInteraction.columns(width: width, pane: narrowPane(width), automatic: automatic)
         }
-        if divided && margins.columnWidth(width: margins.contentWidth(width), count: 4) < 160 { return 2 }
-        return FeedColumnPolicy.homeColumns(layoutMode == .grid ? .videoGrid : .videoRow,
-                                            width: width, divided: divided, accessibility: accessibility)
+        if narrow { return 2 }
+        return FeedColumnPolicy.homeColumns(.videoRow, width: width, divided: divided,
+                                            accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let next = HomeFeedMargins(in: collectionView, width: currentContentWidth, inset: UIKitFeedLayoutMetrics.horizontalInset)
+        let next = HomeFeedMargins(in: collectionView, width: currentContentWidth, inset: layoutHorizontalInset)
         guard margins != next else { return }
         captureReadingPosition()
         margins = next
@@ -130,10 +136,22 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
         makeHomeLayout()
     }
 
+    private let gridInteraction = FeedGridInteraction()
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        collectionView.prefetchDataSource = self
         configureDataSource()
+        gridInteraction.install(on: collectionView, source: dataSource, options: { [weak self] in
+            guard let self, layoutMode == .grid else { return ([], 0) }
+            let profile = FeedGridProfile.current(collectionView)
+            return (profile.allowed(width: feedWidth, pane: narrowPane(feedWidth)), activeColumnCount)
+        }, refresh: { [weak self] in
+            guard let self, layoutMode == .grid else { return }
+            prefetchCoordinator.cancelAll()
+            collectionView.collectionViewLayout.invalidateLayout()
+            reconfigureGrid()
+        })
+        collectionView.prefetchDataSource = self
         applySnapshot(reconfigureItemIDs: [])
     }
 
@@ -252,6 +270,7 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
     }
 
     override func tearDown() {
+        gridInteraction.tearDown()
         geometryTask?.cancel()
         geometryTask = nil
         pendingAnchor = nil
@@ -291,12 +310,16 @@ final class HomeFeedCollectionViewController: UIKitBaseCollectionViewController 
         geometryTask?.cancel()
         geometryTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled else { return }
-            rebuildIndexCaches()
-            applySnapshot(
-                reconfigureItemIDs: Set(orderedItemIDs),
-                reconfigureSkeletons: orderedItemIDs.isEmpty && placeholderCount > 0
-            )
-            restoreReadingPosition()
+            reconfigureGrid()
         }
+    }
+
+    private func reconfigureGrid() {
+        rebuildIndexCaches()
+        applySnapshot(
+            reconfigureItemIDs: Set(orderedItemIDs),
+            reconfigureSkeletons: orderedItemIDs.isEmpty && placeholderCount > 0
+        )
+        restoreReadingPosition()
     }
 }

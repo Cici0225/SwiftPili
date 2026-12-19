@@ -18,13 +18,34 @@ final class DownloadManager {
         observeAppLifecycle()
     }
 
+    @ObservationIgnored private var restorationTask: Task<Void, Never>?
+    @ObservationIgnored private var changedDuringRestoration: Set<String> = []
+
     var container: ModelContainer? {
         didSet {
-            guard container != nil else { return }
-            reconcileInterruptedDownloads()
+            restorationTask?.cancel()
+            restorationTask = nil
+            changedDuringRestoration.removeAll()
+            guard let container, !AppStorageContainer.isInMemory(container) else { return }
+            restorationTask = Task { [weak self] in
+                let restored = await DownloadStore.scanInterruptedDownloads()
+                guard !Task.isCancelled, let self, self.container === container else { return }
+                self.reconcileInterruptedDownloads(restored)
+                self.changedDuringRestoration.removeAll()
+                self.restorationTask = nil
+            }
         }
     }
     private var context: ModelContext? { container?.mainContext }
+
+    // A temporary database cannot tell us which files are already in the user's library.
+    func requireStorage(notices: AppNoticeCenter = .shared) -> Bool {
+        guard let container, !AppStorageContainer.isInMemory(container) else {
+            notices.showError(DownloadError.storeUnavailable.localizedDescription)
+            return false
+        }
+        return true
+    }
 
     private let activityState = DownloadActivityState()
 
@@ -541,7 +562,12 @@ final class DownloadManager {
         partIndex: Int? = nil,
         partTitle: String? = nil
     ) async {
+        guard requireStorage() else { return }
         let id = "\(bvid)_\(cid)"
+        guard DownloadStagingIdentity.isValidComponent(id) else {
+            AppNoticeCenter.shared.showError(String(localized: "Download Failed"))
+            return
+        }
         guard !DownloadExportCoordinator.shared.sourceIsLocked(downloadID: id) else { return }
         guard existing(bvid: bvid, cid: cid) == nil, !isActive(bvid: bvid, cid: cid) else {
             PlayerLog.log("[Download] duplicate start ignored id=\(id)")
@@ -602,6 +628,7 @@ final class DownloadManager {
     }
 
     func resumeDownload(id: String) async {
+        guard requireStorage() else { return }
         enqueueResume(id: id)
         prepareBackgroundExecutionForPendingWork()
         drainQueue()
@@ -640,6 +667,7 @@ final class DownloadManager {
     private func enqueueDownload(_ plan: DownloadManifest) {
         let id = plan.contentID
         guard pendingTokens[id] == nil, queuedManifests[id] == nil else { return }
+        if restorationTask != nil { changedDuringRestoration.insert(id) }
 
         if let folder = try? DownloadStore.makeStagingDirectory(contentID: id) {
             try? DownloadStore.writeManifest(plan, folder: folder)
@@ -730,6 +758,7 @@ final class DownloadManager {
             return
         }
         automaticResumeQueue.revoke(id)
+        if restorationTask != nil { changedDuringRestoration.insert(id) }
         halt(id: id, promoteNext: !isBackgrounded)
     }
 
@@ -776,6 +805,8 @@ final class DownloadManager {
         presentAs initialPhase: ActiveDownload.Phase
     ) async {
         let id = plan.contentID
+        // A queued task can reach the main actor after a pause or cancellation.
+        guard pendingTokens[id] == token, !Task.isCancelled else { return }
         let tokenLabel = String(token.uuidString.prefix(8))
         let stagedBytes = DownloadStore.effectiveStagedBytes(
             manifest: plan,
@@ -1045,9 +1076,9 @@ final class DownloadManager {
                         : DownloadAssetIntegrity.missingAudio).errorDescription
                 )
             }
-            let verifiedLength = DownloadStore.stagedByteLengths(
-                stages: requiredStages, folder: stagingFolder
-            ).values.reduce(0, +)
+            let verifiedLength: Int64
+            if case .complete(let totalBytes) = completeness { verifiedLength = totalBytes }
+            else { verifiedLength = 0 }
 
             updatePhase(id: id, token: token, .committing)
             await Self.persistOfflineSidecars(
@@ -1083,7 +1114,7 @@ final class DownloadManager {
                 qualityLabel: PlayerViewModel.qualityLabel(for: video.id),
                 codecs: video.codecs, folderName: id,
                 hasSeparateAudio: audio != nil, fileSizeBytes: size,
-                verifiedByteLength: completeness.isVerified ? verifiedLength : 0,
+                verifiedByteLength: verifiedLength,
                 ownerMid: manifest.ownerMid,
                 ownerAvatarURL: manifest.ownerAvatarURL,
                 isBangumi: manifest.isBangumi,
@@ -1372,27 +1403,25 @@ final class DownloadManager {
         try? DownloadStore.writeManifest(operation.manifest, folder: operation.stagingFolder)
     }
 
-    func reconcileInterruptedDownloads() {
-        let restored = DownloadStore.reconcileStaging()
-        guard !restored.isEmpty else { return }
-        var resumable: [String] = []
-        for manifest in restored {
+    private func reconcileInterruptedDownloads(_ restored: [DownloadStore.InterruptedDownload]) {
+        guard !restored.isEmpty, let context else { return }
+        let candidates = restored.map(\.manifest.contentID)
+        let query = FetchDescriptor<DownloadedVideo>(predicate: #Predicate { candidates.contains($0.id) })
+        guard let completed = try? context.fetch(query) else { return }
+        let excluded = changedDuringRestoration.union(active.map(\.id)).union(completed.map(\.id))
+        let pending = DownloadStore.restorableDownloads(restored, excluding: excluded)
+        guard !pending.isEmpty else { return }
+        var rows: [ActiveDownload] = []
+        var deferred: [String] = []
+        for snapshot in pending {
+            let manifest = snapshot.manifest
             let id = manifest.contentID
-            guard existing(bvid: manifest.bvid, cid: manifest.cid) == nil else {
-                DownloadStore.removeStaging(contentID: id)
-                continue
-            }
-            guard !active.contains(where: { $0.id == id }) else { continue }
-            let staged = DownloadStore.effectiveStagedBytes(
-                manifest: manifest,
-                folder: DownloadStore.stagingFolder(contentID: id)
-            )
-            if let restoredEpId = manifest.epId ?? DownloadStore.readPGCEpisodeID(
-                folder: DownloadStore.stagingFolder(contentID: id)
-            ), restoredEpId > 0 {
+            let staged = snapshot.stagedBytes
+            if let restoredEpId = manifest.epId, restoredEpId > 0 {
                 pgcEpisodeIDs[id] = restoredEpId
             }
-            active.append(
+            let enqueue = manifest.allowsAutomaticResume && !isBackgrounded
+            rows.append(
                 ActiveDownload(
                     id: id, aid: manifest.aid, bvid: manifest.bvid, cid: manifest.cid,
                     title: manifest.title, coverURL: manifest.coverURL,
@@ -1408,7 +1437,7 @@ final class DownloadManager {
                         bytesTransferred: staged,
                         expectedBytes: manifest.totalExpectedBytes
                     ),
-                    speedBytesPerSecond: nil, fractionIsEstimated: false, phase: .paused,
+                    speedBytesPerSecond: nil, fractionIsEstimated: false, phase: enqueue ? .queued : .paused,
                     ownerMid: manifest.ownerMid,
                     ownerAvatarURL: manifest.ownerAvatarURL,
                     isBangumi: manifest.isBangumi,
@@ -1419,18 +1448,25 @@ final class DownloadManager {
                     partTitle: manifest.partTitle
                 )
             )
-            if manifest.allowsAutomaticResume { resumable.append(id) }
+            if enqueue {
+                queuedOrder.append(id)
+                queuedManifests[id] = manifest
+            } else if manifest.allowsAutomaticResume {
+                deferred.append(id)
+            }
             PlayerLog.log(
                 "[Download] restored interrupted id=\(id) staged=\(staged)B of " +
                     "\(manifest.totalExpectedBytes.map(String.init) ?? "unknown")"
             )
         }
-        guard !resumable.isEmpty else { return }
-        automaticResumeQueue.enqueue(resumable)
-        scheduleAutomaticResumes()
+        // Mutating active once avoids rebuilding live-activity metrics for every restored row.
+        active.append(contentsOf: rows)
+        automaticResumeQueue.enqueue(deferred)
+        drainQueue()
     }
 
     func cancel(id: String) {
+        if restorationTask != nil { changedDuringRestoration.insert(id) }
         removeFromQueue(id: id)
         stopActiveExecution(id: id)
         automaticResumeQueue.revoke(id)
@@ -1460,15 +1496,17 @@ final class DownloadManager {
 
     @discardableResult
     func delete(_ item: DownloadedVideo) -> Bool {
-        guard !DownloadExportCoordinator.shared.sourceIsLocked(downloadID: item.id) else { return false }
+        guard requireStorage(), let context, item.modelContext === context, !item.isDeleted,
+              DownloadStagingIdentity.isValidComponent(item.folderName),
+              !DownloadExportCoordinator.shared.sourceIsLocked(downloadID: item.id) else { return false }
         let deletedID = item.id
         cancel(id: deletedID)
         do {
             if FileManager.default.fileExists(atPath: item.folderURL.path) {
                 try FileManager.default.removeItem(at: item.folderURL)
             }
-            context?.delete(item)
-            try context?.save()
+            context.delete(item)
+            try context.save()
             if let identifier = SpotlightIndexManager.downloadIdentifier(id: deletedID) {
                 Task { await SpotlightIndexManager.shared.removeItem(identifier: identifier) }
             }
@@ -2262,6 +2300,9 @@ extension DownloadStore {
     }
 
     static func makeStagingDirectory(contentID: String) throws -> URL {
+        guard DownloadStagingIdentity.isValidComponent(contentID) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
         try FileManager.default.createDirectory(
             at: stagingDir, withIntermediateDirectories: true
         )
@@ -2355,13 +2396,16 @@ extension DownloadStore {
     }
 
     static func readManifest(contentID: String) -> DownloadManifest? {
-        readManifest(folder: stagingFolder(contentID: contentID))
+        guard DownloadStagingIdentity.isValidComponent(contentID) else { return nil }
+        return readManifest(folder: stagingFolder(contentID: contentID))
     }
 
     static func readManifest(folder: URL) -> DownloadManifest? {
         guard let data = try? Data(contentsOf: manifestURL(folder: folder)),
               let manifest = try? JSONDecoder().decode(DownloadManifest.self, from: data),
-              manifest.isSupportedVersion
+              manifest.isSupportedVersion,
+              manifest.contentID == "\(manifest.bvid)_\(manifest.cid)",
+              DownloadStagingIdentity.matches(folderName: folder.lastPathComponent, contentID: manifest.contentID)
         else { return nil }
         return manifest
     }
@@ -2397,11 +2441,16 @@ extension DownloadStore {
     }
 
     static func removeStaging(contentID: String) {
+        guard DownloadStagingIdentity.isValidComponent(contentID) else { return }
         removeStaging(stagingFolder(contentID: contentID))
     }
 
     @discardableResult
     static func commit(stagingFolder: URL, contentID: String) throws -> URL {
+        guard DownloadStagingIdentity.isValidComponent(contentID),
+              stagingFolder.standardizedFileURL == Self.stagingFolder(contentID: contentID).standardizedFileURL else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
         let finalFolder = downloadsDir.appendingPathComponent(contentID, isDirectory: true)
         if FileManager.default.fileExists(atPath: finalFolder.path) {
             try FileManager.default.removeItem(at: finalFolder)
@@ -2417,34 +2466,37 @@ extension DownloadStore {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    @discardableResult
-    static func reconcileStaging() -> [DownloadManifest] {
+    struct InterruptedDownload: Sendable {
+        let manifest: DownloadManifest
+        let stagedBytes: Int64
+    }
+
+    // This launch scan is read-only. Inaccessible, newer-version or partly written
+    // manifests must not cause deletion of their existing media files.
+    @concurrent
+    static func scanInterruptedDownloads(in directory: URL? = nil) async -> [InterruptedDownload] {
         guard let folders = try? FileManager.default.contentsOfDirectory(
-            at: stagingDir,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            at: directory ?? stagingDir,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else { return [] }
-        var resumable: [DownloadManifest] = []
+        var resumable: [InterruptedDownload] = []
         for folder in folders {
-            let name = folder.lastPathComponent
-            guard let manifest = readManifest(folder: folder),
-                  DownloadStagingIdentity.matches(
-                      folderName: name, contentID: manifest.contentID
-                  )
-            else {
-                do {
-                    try FileManager.default.removeItem(at: folder)
-                    PlayerLog.log("[Download] staging discarded name=\(name)")
-                } catch {
-                    PlayerLog.log(
-                        "[Download] staging cleanup failed name=\(name) error=\(error.localizedDescription)"
-                    )
-                }
-                continue
-            }
-            resumable.append(manifest)
+            guard !Task.isCancelled else { return [] }
+            guard let attributes = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  attributes.isDirectory == true, attributes.isSymbolicLink == false,
+                  var manifest = readManifest(folder: folder) else { continue }
+            if manifest.epId == nil { manifest.epId = readPGCEpisodeID(folder: folder) }
+            let bytes = effectiveStagedBytes(manifest: manifest, folder: folder)
+            resumable.append(.init(manifest: manifest, stagedBytes: bytes))
         }
-        return resumable
+        return resumable.sorted { $0.manifest.contentID < $1.manifest.contentID }
+    }
+
+    static func restorableDownloads(_ scans: [InterruptedDownload],
+                                    excluding ids: Set<String>) -> [InterruptedDownload] {
+        var seen = ids
+        return scans.filter { seen.insert($0.manifest.contentID).inserted }
     }
 
     static func integrity(folder: URL, hasSeparateAudio: Bool) -> DownloadAssetIntegrity {

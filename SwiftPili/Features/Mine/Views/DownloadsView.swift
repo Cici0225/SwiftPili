@@ -261,7 +261,9 @@ final class OfflineMetadataBackfill {
         fetchVideoInfo: @escaping @Sendable (VideoID) async throws -> VideoInfo
     ) async -> Int {
         guard !isOffline() else { return 0 }
-        let candidates = items.filter(\.needsUploaderMetadataBackfill)
+        let candidates = items.filter {
+            $0.modelContext === context && !$0.isDeleted && $0.needsUploaderMetadataBackfill
+        }
         guard !candidates.isEmpty else { return 0 }
 
         var groupedByVideoKey: [String: (videoID: VideoID, rows: [DownloadedVideo])] = [:]
@@ -314,16 +316,20 @@ final class OfflineMetadataBackfill {
                 return collected
             }
 
+            guard !Task.isCancelled else { return updatedRows }
             var hitConnectivityFailure = false
             var batchMutated = false
             for (key, outcome) in outcomes {
                 switch outcome {
                 case .success(let info):
-                    attemptedKeys.insert(key)
                     guard let rows = groupedByVideoKey[key]?.rows else { continue }
-                    for row in rows where apply(info: info, to: row) {
-                        updatedRows += 1
-                        batchMutated = true
+                    // A user may delete the download in another window while this request is in flight.
+                    for row in rows where row.modelContext === context && !row.isDeleted {
+                        attemptedKeys.insert(key)
+                        if apply(info: info, to: row) {
+                            updatedRows += 1
+                            batchMutated = true
+                        }
                     }
                 case .failure(let error):
                     if error is CancellationError {
@@ -426,7 +432,7 @@ final class OfflineMetadataBackfill {
 enum DownloadsView {
 
     static let gridHorizontalHalfGap: CGFloat = AppSpacing.m / 2
-    static let gridVerticalHalfGap: CGFloat = AppSpacing.xs
+    static let gridVerticalHalfGap: CGFloat = AppSpacing.compactRow / 2
     static let trailingMenuTitleInset: CGFloat = 36
 
     // MARK: - Pure Filtering, Sorting & Grouping
@@ -844,14 +850,6 @@ enum DownloadsView {
     }
 
     // MARK: - Shared row metrics and formatting
-
-    static func coverWidth(columnWidth: CGFloat?, isRegularWidth: Bool) -> CGFloat {
-        let cardWidth = columnWidth.map { max(0, $0 - Self.gridHorizontalHalfGap * 2 - AppSpacing.m * 2) }
-        return LibraryRowMetrics.coverWidth(
-            columnWidth: cardWidth,
-            isRegularWidth: isRegularWidth
-        )
-    }
 
     static func byteString(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)

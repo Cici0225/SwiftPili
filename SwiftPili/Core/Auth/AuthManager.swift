@@ -18,28 +18,45 @@ final class AuthManager: @unchecked Sendable {
     private let sessionIdentity = OSAllocatedUnfairLock(initialState: UUID())
     var sessionGeneration: UUID { sessionIdentity.withLock { $0 } }
 
-    private let cachedDedeUserID = OSAllocatedUnfairLock<String??>(initialState: nil)
+    enum UserIDCache: Sendable {
+        case unread
+        case resolved(String?)
+
+        mutating func resolve(_ read: () -> KeychainService.Lookup) -> String? {
+            if case .resolved(let value) = self { return value }
+            switch read() {
+            case .value(let value):
+                self = .resolved(value)
+                return value
+            case .notFound:
+                self = .resolved(nil)
+                return nil
+            case .unavailable:
+                // A locked device or a transient Keychain failure can recover on a later read.
+                return nil
+            }
+        }
+    }
+
+    private let cachedDedeUserID = OSAllocatedUnfairLock(initialState: UserIDCache.unread)
 
     var sessData: String? { KeychainService.get(key: "SESSDATA") }
     var biliJct: String? { KeychainService.get(key: "bili_jct") }
     var dedeUserID: String? {
-        cachedDedeUserID.withLock { box in
-            if let cached = box { return cached }
-            let stored = KeychainService.get(key: "DedeUserID")
-            if let stored { box = .some(stored) }
-            return stored
-        }
+        cachedDedeUserID.withLock { $0.resolve { KeychainService.lookup(key: "DedeUserID") } }
     }
 
     var ckMd5: String? { KeychainService.get(key: "DedeUserID__ckMd5") }
 
     private func cacheDedeUserID(_ value: String?) {
-        cachedDedeUserID.withLock { $0 = .some(value) }
+        cachedDedeUserID.withLock { $0 = .resolved(value) }
     }
 
     private init() {
-        isLoggedIn = KeychainService.get(key: "SESSDATA") != nil
-        restoreCookies()
+        if let sessData = KeychainService.get(key: "SESSDATA") {
+            isLoggedIn = true
+            restoreCookies(sessData: sessData)
+        }
     }
 
     @MainActor
@@ -72,10 +89,8 @@ final class AuthManager: @unchecked Sendable {
         AccountManager.shared.noteLogout()
     }
 
-    private func restoreCookies() {
-        guard let sessData = KeychainService.get(key: "SESSDATA"),
-              let biliJct = KeychainService.get(key: "bili_jct"),
-              let dedeUserID = KeychainService.get(key: "DedeUserID") else { return }
+    private func restoreCookies(sessData: String) {
+        guard let biliJct, let dedeUserID else { return }
         syncCookiesToStorage(sessData: sessData, biliJct: biliJct, dedeUserID: dedeUserID, ckMd5: ckMd5)
     }
 

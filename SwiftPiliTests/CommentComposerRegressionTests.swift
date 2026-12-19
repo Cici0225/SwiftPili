@@ -9,6 +9,15 @@ import UIKit
 @MainActor
 @Suite(.serialized)
 struct CommentComposerRegressionTests {
+    @Test func inlineAuthorBadgeScalesWithText() {
+        let regular = UITraitCollection(preferredContentSizeCategory: .large)
+        let large = UITraitCollection(preferredContentSizeCategory: .accessibilityLarge)
+        let original = UPBadge.inlineImage(traits: regular)
+        let enlarged = UPBadge.inlineImage(traits: large)
+        #expect(enlarged.size.height > original.size.height)
+        #expect(UPBadge.inlineImage(traits: regular).size == original.size)
+    }
+
     private func drawerStack(onApply: @escaping () -> Void) -> CommentReplyStack {
         let root = CommentReplyRoot(make: { CommentFeedPageController() }, linksCurrent: { true }) { _, _ in
             onApply()
@@ -804,6 +813,64 @@ struct CommentComposerRegressionTests {
         #expect(try display(other).contentConfiguration is NativeCommentChromeConfiguration)
     }
 
+    @Test func coverDrawerUsesAvailableWidth() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        guard window.traitCollection.shellUsesVerticalBar, DeviceCapability.supportsOrientationLock(for: window) else { return }
+        let previous = scene.keyWindow
+        let owner = UIViewController()
+        let host = CommentDrawerViewController()
+        window.rootViewController = owner
+        window.overrideUserInterfaceStyle = .dark
+        window.makeKeyAndVisible()
+        let area = UIView(frame: window.bounds.divided(atDistance: window.bounds.width * 9 / 16, from: .minYEdge).remainder)
+        owner.view.addSubview(area)
+        host.mountDrawer(in: owner, container: area)
+        defer { host.teardown(); window.isHidden = true; previous?.makeKey() }
+        let fixture = CommentDrawerFixture()
+        fixture.isLoading = false
+        let comments = try (1...6).map { id in
+            try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
+            {"rpid":\(id),"oid":123,"mid":8888,"rcount":0,"like":12,"ctime":1700000000,
+            "member":{"mid":"8888","uname":"测试用户 \(id)","avatar":""},"content":{"message":"外屏上看视频时，评论区的长句会在靠近右边缘的位置自然换行。"}}
+            """.utf8))
+        }
+        let draft = SingleDraftCommentComposer()
+        let composer = draft.configuration(bezelAware: true, reduceTransparency: true, animated: false,
+                                           isCurrent: { true }, isVisible: { true }, post: { _ in .accepted })
+        let presentation = CommentZoomPresentation()
+        presentation.isPresented = true
+        let content = CommentDrawerFixtureContent(presentation: presentation, fixture: fixture,
+                                                  comments: comments, composer: composer).content
+        host.update(.init(presentation: presentation, isPresented: true, allowsInteractiveDismissal: true,
+                          reducesMotion: true, interfaceStyle: .dark, onPresentationChanged: { _ in }, onDismissed: {}),
+                    stack: .init(content: content, reducesMotion: true, environment: .init(), parentLink: nil,
+                                 defersLinks: false, threadLinks: ContentLinkLifetime()))
+        try await Task.sleep(for: .milliseconds(400))
+        window.layoutIfNeeded()
+        let nav = try #require(host.children.first as? CommentReplyNavigationController)
+        let page = try #require(nav.topViewController as? CommentFeedPageController)
+        let image = UIGraphicsImageRenderer(bounds: page.view.bounds).pngData { context in
+            page.view.traitCollection.performAsCurrent {
+                UIColor.systemBackground.setFill()
+                context.fill(page.view.bounds)
+            }
+            page.view.drawHierarchy(in: page.view.bounds, afterScreenUpdates: true)
+        }
+        Attachment.record(image, named: "cover.png")
+        let cell = try #require(page.feed.collectionView.visibleCells.first)
+        #expect(cell.frame.midX == window.bounds.midX)
+        #expect(cell.bounds.width == page.feed.measuredColumnWidth(for: window.bounds.width, safeAreaInsets: .zero))
+        #expect(page.header?.bounds.width == window.bounds.width)
+        let target = CGPoint(x: window.bounds.maxX - 44, y: window.bounds.maxY - max(14, window.safeAreaInsets.bottom) - 30)
+        let button = try #require(window.hitTest(target, with: nil) as? UIButton)
+        let dock = try #require(page.dock)
+        #expect(button.isDescendant(of: dock))
+        button.sendActions(for: .touchUpInside)
+        #expect(draft.isExpanded)
+    }
+
     @Test func openingFullCommentListSizesNativeRowsAndFooter() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -914,6 +981,11 @@ struct CommentComposerRegressionTests {
             return cell.preferredLayoutAttributesFitting(attributes).size.height
         }
         let collapsed = fittedHeight(width: 288)
+        let menu = try #require(findSubview(in: cell.contentView, ofType: UIButton.self) {
+            $0.accessibilityLabel == String(localized: "More comment actions")
+        })
+        #expect(menu.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize) == CGSize(width: 44, height: 44))
+        #expect(menu.showsMenuAsPrimaryAction && menu.menu != nil)
         let more = try #require(findSubview(in: cell.contentView, ofType: UIButton.self) {
             $0.title(for: .normal) == String(localized: "View Full Text")
         })
@@ -1548,6 +1620,35 @@ struct CommentComposerRegressionTests {
         }
     }
 
+    @Test func previewResizeWhileDraggingRestoresPagingAndInteraction() {
+        let viewer = ImagePreviewViewController()
+        viewer.loadViewIfNeeded()
+        viewer.view.frame = CGRect(x: 0, y: 0, width: 375, height: 667)
+        viewer.view.layoutIfNeeded()
+        viewer.phase = .dragging
+        viewer.pagerView.isScrollEnabled = false
+        viewer.pagerView.transform = CGAffineTransform(translationX: 50, y: 130).scaledBy(x: 0.73, y: 0.73)
+        viewer.backdropView.alpha = 0.5
+        viewer.chromeView.alpha = 0
+        viewer.view.frame = CGRect(x: 0, y: 0, width: 800, height: 550)
+        viewer.view.setNeedsLayout()
+        viewer.view.layoutIfNeeded()
+        #expect(viewer.phase == .presented)
+        #expect(viewer.pagerView.isScrollEnabled)
+        #expect(viewer.pagerView.transform == .identity)
+        #expect(viewer.pagerView.bounds.width == 800 + 2 * ImagePreviewPageCell.horizontalInset)
+        #expect(viewer.flowLayout.itemSize == viewer.pagerView.bounds.size)
+        #expect(viewer.backdropView.alpha == 1 && viewer.chromeView.alpha == 1)
+    }
+
+    @Test func previewReuseInvalidatesOutstandingThumbnailAndGIFCallbacks() {
+        let cell = ImagePreviewPageCell(frame: CGRect(x: 0, y: 0, width: 350, height: 550))
+        let generation = cell.loadGeneration
+        cell.prepareForReuse()
+        #expect(cell.loadGeneration != generation)
+        #expect(cell.currentURL == nil && cell.imageView.image == nil)
+    }
+
     @Test(arguments: [false, true])
     func previewRetainsItsFinalFrameUntilTheSourceWindowIsReady(croppedTile: Bool) async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -1966,6 +2067,7 @@ private struct CommentDrawerFixtureContent {
     let presentation: CommentZoomPresentation
     let fixture: CommentDrawerFixture
     let comments: [CommentResult.CommentItem]
+    var composer: CommentFeedPageController.Composer? = nil
 
     var content: CommentReplyContent {
         let rows: [UIKitCommentFeedItem] = fixture.isLoading ? [] : comments.map { comment in
@@ -1981,7 +2083,7 @@ private struct CommentDrawerFixtureContent {
             skeletonCount: fixture.isLoading ? 6 : 0, showsItemDividers: true, dividerLeadingInset: 48
         )
         return .init(presentation: fixture.replyPresentation,
-                     root: .init(config: config, header: header, linksCurrent: { true }),
+                     root: .init(config: config, header: header, composer: composer, linksCurrent: { true }),
                      destination: nil, onDismissed: {})
     }
 

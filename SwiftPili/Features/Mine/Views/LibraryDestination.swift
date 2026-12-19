@@ -1,6 +1,40 @@
 import Observation
 import UIKit
 
+@MainActor
+final class LibraryNavigationSearch {
+    let controller = UISearchController(searchResultsController: nil)
+    private var restore: (() -> Void)?
+
+    func install(on owner: UIViewController) {
+        let item = owner.navigationItem
+        if restore == nil {
+            let placement = item.preferredSearchBarPlacement
+            let hides = item.hidesSearchBarWhenScrolling
+            let definesContext = owner.definesPresentationContext
+            restore = { [weak owner, weak controller] in
+                guard let owner, let controller, owner.navigationItem.searchController === controller else { return }
+                let item = owner.navigationItem
+                item.searchController = nil
+                item.preferredSearchBarPlacement = placement
+                item.hidesSearchBarWhenScrolling = hides
+                owner.definesPresentationContext = definesContext
+            }
+        }
+        // Integrated search ignores hidesSearchBarWhenScrolling. Reserve its
+        // own row even when the sidebar and toolbar compete for space.
+        if !owner.definesPresentationContext { owner.definesPresentationContext = true }
+        if item.preferredSearchBarPlacement != .stacked { item.preferredSearchBarPlacement = .stacked }
+        if item.hidesSearchBarWhenScrolling { item.hidesSearchBarWhenScrolling = false }
+        if item.searchController !== controller { item.searchController = controller }
+    }
+
+    func remove() {
+        restore?()
+        restore = nil
+    }
+}
+
 /// The API client sends the shared cookie jar. A restored session may be
 /// usable before the account roster has a numeric user ID.
 struct LibraryReadSession {
@@ -180,6 +214,11 @@ final class LibraryPageHostController: UIViewController, UIKitCollectionControll
         self.bottom = bottom
         dismissPage = dismiss
         reconcile(page)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
     }
 
     override func viewWillAppear(_ animated: Bool) {

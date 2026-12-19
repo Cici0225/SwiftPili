@@ -293,6 +293,11 @@ final class AppKeyboardCommandController: UIViewController {
         return Self.bindings.filter { playback || $0.action.isNavigationAction }.map { $0.command }
     }
 
+    #if canImport(UIKit, _version: 9127.0.85)
+    @available(iOS 27.1, *)
+    override var childForPreferredVerticalBarBehavior: UIViewController? { children.first }
+    #endif
+
     override var childForStatusBarHidden: UIViewController? { children.first }
     override var childForStatusBarStyle: UIViewController? { children.first }
     override var childForHomeIndicatorAutoHidden: UIViewController? { children.first }

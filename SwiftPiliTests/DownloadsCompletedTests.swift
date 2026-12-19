@@ -8,10 +8,10 @@ import UIKit
 struct DownloadsCompletedTests {
     private let presentation = CoverPresentation(aspect: .sixteenByNine, display: .fill)
 
-    private func video(_ id: Int, bvid: String = "BV1", owner: Int = 7, season: Int? = nil) -> DownloadedVideo {
+    private func video(_ id: Int, bvid: String = "BV1", owner: Int = 7, season: Int? = nil, bytes: Int64? = nil) -> DownloadedVideo {
         DownloadedVideo(aid: 1, bvid: bvid, cid: id, title: "Course - P\(id)", coverURL: "",
                         ownerName: "UP \(owner)", durationSeconds: 100, qualityCode: 80, qualityLabel: "1080P",
-                        codecs: "", folderName: "test-\(id)", hasSeparateAudio: false, fileSizeBytes: Int64(id * 100),
+                        codecs: "", folderName: "test-\(id)", hasSeparateAudio: false, fileSizeBytes: bytes ?? Int64(id * 100),
                         addedAt: Date(timeIntervalSince1970: Double(id)), ownerMid: owner, isBangumi: season != nil,
                         seasonId: season, seasonTitle: season == nil ? nil : "Show", partIndex: id, partTitle: "Lesson \(id)")
     }
@@ -129,20 +129,21 @@ struct DownloadsCompletedTests {
         card.primary.sendActions(for: .touchUpInside)
         let group = try #require(list([a, b], mode: .byUploader).rows.first)
         card.configure(group, presentation: presentation, accent: .systemPink)
-        #expect(!card.queue.isHidden && !card.space.isHidden)
-        card.queue.sendActions(for: .touchUpInside)
-        card.space.sendActions(for: .touchUpInside)
+        let menu = try #require(card.more.menu)
+        #expect(menu.children.contains { $0.title == String(localized: "Play Queue") })
+        #expect(menu.children.contains { $0.title == String(localized: "View Personal Space") })
+        card.primary.sendActions(for: .touchUpInside)
         var selection = DownloadBatchSelectionState()
         selection.selectAll([a.id, b.id])
         let selecting = try #require(list([a, b], mode: .byUploader, selection: selection).rows.first)
         card.configure(selecting, presentation: presentation, accent: .systemPink)
-        #expect(card.more.menu == nil && card.queue.isHidden && card.space.isHidden)
+        #expect(card.more.menu == nil && card.more.isHidden)
         #expect(card.primary.accessibilityTraits.contains(.selected))
         card.primary.sendActions(for: .touchUpInside)
         card.check.sendActions(for: .touchUpInside)
         card.detach()
         card.primary.sendActions(for: .touchUpInside)
-        #expect(events == [.open, .queue, .space, .expand, .select])
+        #expect(events == [.open, .expand, .expand, .select])
     }
 
     @Test func wideLineUsesLibrarySpacingAndResetsForExpandedGroup() throws {
@@ -161,7 +162,7 @@ struct DownloadsCompletedTests {
         let first = try #require(cards.first), second = try #require(cards.last)
         #expect(cards.count == 2)
         #expect(second.frame.minX - first.frame.maxX == AppSpacing.m)
-        #expect(first.frame.minY == 2 * AppSpacing.xs)
+        #expect(first.frame.minY == AppSpacing.compactRow)
         let expanded = list(items, mode: .series, expanded: ["bvid:BV1"])
         let header = try #require(expanded.rows.first)
         let child = try #require(expanded.rows.last)
@@ -169,7 +170,7 @@ struct DownloadsCompletedTests {
         #expect(top.frame.width == width)
         #expect(top.layer.maskedCorners.contains(.layerMinXMaxYCorner))
         let bottom = try #require(render([child], columns: 1).first)
-        #expect(bottom.frame.minY == 2 * AppSpacing.xs)
+        #expect(bottom.frame.minY == AppSpacing.compactRow)
         #expect(bottom.layer.maskedCorners.contains(.layerMinXMaxYCorner))
         #expect(bottom.layer.maskedCorners.contains(.layerMinXMinYCorner))
     }
@@ -179,7 +180,7 @@ struct DownloadsCompletedTests {
         let items = [video(1), video(2), video(3)]
         let library = list(items, mode: .series, broken: [items[1].id], expanded: ["bvid:BV1"])
         let sample = UIView()
-        sample.backgroundColor = .systemGroupedBackground
+        sample.backgroundColor = .systemBackground
         sample.traitOverrides.preferredContentSizeCategory = width == 270 ? .accessibilityLarge : .large
         sample.updateTraitsIfNeeded()
         var y: CGFloat = 0
@@ -192,6 +193,10 @@ struct DownloadsCompletedTests {
             let size = card.sizeThatFits(CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
             card.frame = CGRect(origin: CGPoint(x: 0, y: y), size: size)
             card.layoutIfNeeded()
+            if !card.redownload.isHidden {
+                #expect(card.redownload.bounds.width >= 44 && card.redownload.bounds.height >= 44)
+                #expect(!card.redownload.frame.intersects(card.more.frame))
+            }
             #expect(card.layer.borderWidth == 0)
             if row.missing > 0 {
                 #expect(card.primary.accessibilityLabel?.contains(String(localized: "Missing files")) == true)
@@ -202,10 +207,15 @@ struct DownloadsCompletedTests {
                 }
             }
             if row.isGroup {
-                let play = card.queue.convert(card.queue.bounds, to: card)
-                let collapse = card.expand.convert(card.expand.bounds, to: card)
-                #expect(play.height >= 44 && collapse.height >= 44)
-                #expect(!play.intersects(collapse))
+                #expect(card.primary.bounds.height >= 44)
+                #expect(card.layer.cornerRadius == 0)
+                #expect(card.more.menu != nil)
+                let arrow = card.disclosure.convert(card.disclosure.bounds, to: card)
+                #expect(!arrow.isEmpty && !arrow.intersects(card.more.frame))
+                let warning = card.missing
+                let singleLine = warning.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+                #expect(warning.bounds.width + 1 >= singleLine.width)
+                #expect(warning.bounds.height <= ceil(singleLine.height) + 1)
             }
             y += size.height
         }
@@ -217,6 +227,19 @@ struct DownloadsCompletedTests {
         Attachment.record(image, named: "Downloads-Series-\(width).png")
     }
 
+    @Test func emptyDownloadsShowOnlyAvailableActions() {
+        let toolbar = DownloadsToolbar()
+        let owner = UIViewController()
+        for pause in [false, true, false] {
+            toolbar.configure(.init(selecting: false, canSelect: false, allSelected: false, canPlay: false,
+                                    sort: nil, hasMissing: false, canPause: pause, canResume: false), query: "")
+            toolbar.install(on: owner)
+            let ids = owner.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityIdentifier) ?? []
+            #expect(ids == (pause ? ["downloads.more"] : []))
+        }
+        toolbar.remove()
+    }
+
     @Test func toolbarSwitchesModesAndDetachesOnlyOwnedItems() throws {
         let toolbar = DownloadsToolbar()
         let owner = UIViewController()
@@ -225,6 +248,10 @@ struct DownloadsCompletedTests {
                                 sort: .title, hasMissing: true, canPause: true, canResume: true), query: "UP")
         toolbar.install(on: owner)
         #expect(item.searchController?.searchBar.text == "UP")
+        #expect(item.preferredSearchBarPlacement == .stacked)
+        let originalSearch = try #require(item.searchController)
+        toolbar.install(on: nil)
+        #expect(item.searchController === originalSearch)
         #expect(item.rightBarButtonItems?.last?.isEnabled == false)
         let menu = try #require(item.rightBarButtonItems?.first?.menu)
         #expect(menu.children.count == 4)
@@ -297,6 +324,32 @@ struct DownloadsCompletedTests {
             return try #require(cell.contentView.subviews.compactMap { $0 as? DownloadsCompletedCard }.first)
         }
         render(selecting: false)
+        #expect(page.view.backgroundColor == .systemBackground)
+        for mode in [DownloadBrowseMode.all, .byUploader] {
+            let library = [video(1, bytes: 452_000_000), video(2, owner: 8, bytes: 618_000_000), video(3, owner: 9, bytes: 530_000_000)]
+            for (index, video) in library.enumerated() {
+                video.title = ["在京都等一场雪", "调色课 02｜怎样拍出清透自然的日常影像", "从东京到镰仓，沿着海岸线坐一趟江之电"][index]
+                video.ownerName = ["冬日手记", "光影研究所", "沿途放映室"][index]
+                video.durationSeconds = [823, 1264, 957][index]
+            }
+            library[1].resumePositionSeconds = 516
+            page.configure(list: list(library, mode: mode), tasks: [],
+                           metrics: .init(offlineBytes: 1_600_000_000, completedCount: 3, availableBytes: 32_500_000_000), browseMode: mode,
+                           exports: .init(status: nil, artifacts: [], savingID: nil),
+                           summary: nil, notice: nil, bottomClearance: 58, presentation: presentation, accent: .systemPink)
+            page.view.layoutIfNeeded()
+            table.layoutIfNeeded()
+            // Capture the shared tab indicator after its selection animation settles.
+            try await Task.sleep(for: .milliseconds(500))
+            installOfflineSampleCovers(in: page.view)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: page.view.bounds, format: format).pngData {
+                page.view.layer.render(in: $0.cgContext)
+            }
+            Attachment.record(image, named: mode == .all ? "Downloads-Library.png" : "Downloads-Uploaders.png")
+        }
+        render(selecting: false)
         #expect(page.mode.superview === table.tableHeaderView)
         #expect(!page.mode.isHidden && page.active.isHidden && page.batch.isHidden)
         let baseline = table.contentInset.bottom
@@ -311,5 +364,29 @@ struct DownloadsCompletedTests {
         #expect(actions == [.open, .select])
         #expect(table.dataSource == nil)
         #expect(page.exportProgress.parent == nil)
+    }
+
+    @Test func seriesResumeHintAndInlineMissingRedownload() throws {
+        let p1 = video(1), p2 = video(2), p3 = video(3)
+        p1.resumePositionSeconds = 98
+        p2.resumePositionSeconds = 42
+        let series = list([p1, p2, p3], mode: .series)
+        let groupRow = try #require(series.rows.first)
+        #expect(groupRow.resumeEpisodeHint == String(format: String(localized: "Resume P%d"), 2))
+        #expect(DownloadsPageModel.preferredSeriesResumeEpisode(in: [p1, p2, p3])?.id == p2.id)
+
+        p2.resumePositionSeconds = 99
+        let nextSeries = list([p1, p2, p3], mode: .series)
+        #expect(nextSeries.rows.first?.resumeEpisodeHint == String(format: String(localized: "Next P%d"), 3))
+        #expect(DownloadsPageModel.preferredSeriesResumeEpisode(in: [p1, p2, p3])?.id == p3.id)
+
+        let card = DownloadsCompletedCard()
+        var events: [DownloadsRowAction] = []
+        card.onAction = { _, action in events.append(action) }
+        let brokenRow = try #require(list([p1], broken: [p1.id]).rows.first)
+        card.configure(brokenRow, presentation: presentation, accent: .systemPink)
+        #expect(!card.redownload.isHidden)
+        card.redownload.sendActions(for: .touchUpInside)
+        #expect(events == [.redownload])
     }
 }

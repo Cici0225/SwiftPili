@@ -6,6 +6,13 @@ import UIKit
 @MainActor
 @Suite("CDN settings page")
 struct CDNSettingsPageTests {
+    @Test("Imported priorities retain the first known entry and fill in every missing provider exactly once")
+    func importedPriority() {
+        let order = CDNProvider.normalizedPriority(["huawei", "unknown", "tencent", "huawei", "tencent"])
+        #expect(order == [.huawei, .tencent, .alibaba, .baidu, .other, .overseas])
+        #expect(CDNProvider.normalizedPriority([]) == CDNProvider.defaultPriority)
+    }
+
     @Test("Manual probes cover both defaults then each provider's primary node")
     func services() {
         let expected: [CDNService] = [.baseUrl, .backupUrl] + CDNProvider.allCases.map(\.primaryService)

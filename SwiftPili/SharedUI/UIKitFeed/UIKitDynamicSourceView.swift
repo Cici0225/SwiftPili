@@ -91,6 +91,7 @@ final class UIKitDynamicSourceContentView: UIView {
         let traits = traitCollection
         let isA11y = traits.preferredContentSizeCategory.isAccessibilityCategory
         let openPost = (expanded || (quoted && actions.onOpenPost == nil)) ? nil : actions.onOpenPost
+        stack.spacing = expanded && !quoted ? 14 : 10
         let mediaTitleLimit: Int? = (expanded || openPost == nil || isA11y) ? nil : 2
 
         if quoted, let name = owner.modules?.moduleAuthor?.name, !name.isEmpty {

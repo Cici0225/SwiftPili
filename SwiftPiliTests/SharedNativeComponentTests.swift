@@ -1,4 +1,5 @@
 import Foundation
+import Kingfisher
 import Testing
 import UIKit
 @testable import SwiftPili
@@ -61,6 +62,65 @@ struct SharedNativeComponentTests {
     }
 
     private let cover = "//i0.hdslb.com/bfs/archive/poster.jpg"
+
+    @MainActor
+    @Test func synchronousCoverReplacementRetiresPreviousRequest() async throws {
+        let view = UIImageView()
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12))
+        let red = renderer.image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 12, height: 12))
+        }
+        let previous = renderer.pngData { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 12, height: 12))
+        }
+        let provider = RawImageDataProvider(data: previous, cacheKey: UUID().uuidString)
+        let newRequest = UIKitCoverPipeline.avatarRequest(
+            urlString: "https://example.com/\(UUID()).jpg", pointSize: 40, scale: 2
+        )
+        let url = try #require(newRequest.url)
+        let key = UIKitCoverPipeline.memoryCacheKey(for: url, request: newRequest)
+        let cache = KingfisherManager.shared.cache
+        cache.store(red, forKey: key, toDisk: false, completionHandler: nil)
+        defer {
+            cache.removeImage(forKey: key, fromDisk: false)
+            cache.removeImage(forKey: provider.cacheKey, fromDisk: false)
+        }
+        var active: UIKitCoverPipeline.CoverRequest?
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            view.kf.setImage(with: provider, options: [.forceRefresh, .cacheMemoryOnly]) { result in
+                if case .failure(let error) = result {
+                    #expect(error.isNotCurrentTask)
+                } else {
+                    Issue.record("An obsolete request was allowed to display its image")
+                }
+                done.resume()
+            }
+            #expect(view.kf.taskIdentifier != nil)
+            UIKitCoverPipeline.apply(to: view, request: newRequest, activeRequest: &active)
+            #expect(view.kf.taskIdentifier == nil)
+        }
+        #expect(view.image === red)
+        let empty = UIKitCoverPipeline.avatarRequest(urlString: nil, pointSize: 40, scale: 2)
+        view.kf.setImage(with: provider, options: [.forceRefresh, .cacheMemoryOnly])
+        UIKitCoverPipeline.apply(to: view, request: empty, activeRequest: &active, placeholderImage: red)
+        #expect(view.kf.taskIdentifier == nil && view.image === red && active == empty)
+        view.kf.setImage(with: provider, options: [.forceRefresh, .cacheMemoryOnly])
+        UIKitCoverPipeline.cancel(on: view, activeRequest: &active)
+        #expect(view.kf.taskIdentifier == nil && view.image == nil && active == nil)
+    }
+
+    @Test func malformedCoverGeometryNeverCreatesAnImageTask() {
+        for value: CGFloat in [.nan, .infinity, .greatestFiniteMagnitude] {
+            let request = UIKitCoverPipeline.request(
+                urlString: cover, drawnBox: CGSize(width: value, height: 100), scale: value
+            )
+            #expect(request.url == nil && request.requestBox == .zero && request.scale == 1)
+            let avatar = UIKitCoverPipeline.avatarRequest(urlString: cover, pointSize: value, scale: value)
+            #expect(avatar.url == nil && avatar.requestBox == .zero && avatar.scale == 1)
+        }
+    }
 
     @Test func coverRequestsMatchNativeFeedGeometryAndCacheURLs() {
         let drawn = CGSize(width: 181.4, height: 102.2)

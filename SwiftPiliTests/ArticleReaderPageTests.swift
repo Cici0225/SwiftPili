@@ -7,6 +7,21 @@ import WebKit
 @MainActor
 @Suite("Article reader page")
 struct ArticleReaderPageTests {
+    @Test func longParagraphEstimateMatchesReaderAndReflows() throws {
+        let style = ArticleTypographySnapshot(fontScale: 1.15, lineSpacing: 9)
+        let block = ArticleBlock.paragraph(AttributedString(String(repeating: "正文排版与滚动稳定性。Long paragraphs. ", count: 70)))
+        let view = try #require(ArticleBlockView.makeNativeView(block: block, typography: style,
+            openURL: { _ in }, openImage: {}) as? ArticleTextView)
+        for width: CGFloat in [330, 650] {
+            let estimate = ArticleBlockView.estimatedHeight(block, typography: style, width: width)
+            let fitted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            #expect(estimate > 300)
+            #expect(abs(estimate - fitted) < fitted * 0.05)
+        }
+        let image = try #require(ArticlePicture(source: "https://example.org/a", width: 1, height: 12))
+        #expect(ArticleBlockView.estimatedHeight(.image(image), typography: style, width: 320) == 1920)
+    }
+
     @Test(arguments: [false, true])
     func dividedReadingKeepsCommentsInsideSafePane(rtl: Bool) throws {
         let safe = CGRect(x: 12, y: 48, width: 896, height: 601)
@@ -282,7 +297,7 @@ struct ArticleReaderPageTests {
         defer { page.tearDown() }
         page.view.frame = CGRect(x: 0, y: 0, width: 800, height: 1100)
         func item(_ id: String) -> UIKitCommentFeedItem {
-            UIKitCommentFeedItem(id: id, fingerprint: id, nativeView: {
+            UIKitCommentFeedItem(id: id, fingerprint: id, estimatedHeight: { _ in 80 }, nativeView: {
                 let view = UIView()
                 view.heightAnchor.constraint(equalToConstant: 80).isActive = true
                 return view

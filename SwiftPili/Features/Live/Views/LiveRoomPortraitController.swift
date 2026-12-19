@@ -1,3 +1,4 @@
+import Observation
 import UIKit
 
 // Measure the controls themselves, not their padding. The player and overlay
@@ -44,6 +45,55 @@ private final class LivePortraitShade: UIView {
 
 @MainActor
 final class LiveRoomPortraitController: UIViewController {
+    struct Playback {
+        let visible: Bool
+        let playing: Bool
+        let stats: PlaybackStats
+
+        init(visible: Bool, playing: Bool, stats: PlaybackStats) {
+            self.visible = visible
+            self.playing = playing
+            self.stats = stats
+        }
+
+        @MainActor init(_ player: PlayerViewModel, needsSpeed: Bool = true) {
+            visible = player.showControls
+            playing = player.isPlaying
+            stats = needsSpeed ? player.stats : PlaybackStats()
+        }
+    }
+
+    private var playbackRevision = 0
+
+    func observePlayback(_ player: PlayerViewModel, render: Bool = false) {
+        guard let config = configuration else { return }
+        playbackRevision &+= 1
+        let revision = playbackRevision
+        let value = withObservationTracking {
+            Playback(player, needsSpeed: config.hasTransport && config.showNetworkSpeed && config.isPlayerOwner)
+        } onChange: { [weak self, weak player] in
+            Task { @MainActor in
+                guard let self, let player, revision == self.playbackRevision else { return }
+                self.observePlayback(player, render: true)
+            }
+        }
+        if render { updatePlayback(value) }
+    }
+
+    func updatePlayback(_ playback: Playback) {
+        guard let config = configuration, let actions, let model = source else { return }
+        if config.hasTransport {
+            transport.configure(playing: playback.playing, availability: config.availability,
+                                stats: playback.stats, showNetworkSpeed: config.showNetworkSpeed,
+                                isPlayerOwner: config.isPlayerOwner, reduceTransparency: config.reduceTransparency,
+                                reduceMotion: config.reduceMotion, onToggle: actions.toggle,
+                                onFullscreen: actions.fullscreen)
+        }
+        let active = playback.visible || (config.hasInput && config.focused) || !playback.playing
+            || model.streamUnavailable != nil || model.error != nil || config.availability.isOffline
+        setChromeActive(active, reduceMotion: config.reduceMotion)
+    }
+
     struct Configuration {
         let roomID: Int
         let availability: LiveRoomAvailability
@@ -140,6 +190,7 @@ final class LiveRoomPortraitController: UIViewController {
         if configuration != nil, source !== model || self.draft !== draft || configuration?.roomID != config.roomID {
             unbind()
         }
+        playbackRevision &+= 1
         configuration = config
         source = model
         self.draft = draft
@@ -148,15 +199,7 @@ final class LiveRoomPortraitController: UIViewController {
         refreshHeader()
         chat.bind(model, mode: .immersive, onSelectUser: actions.profile)
         transport.isHidden = !config.hasTransport
-        if config.hasTransport {
-            transport.configure(playing: config.playing, availability: config.availability,
-                                stats: stats(), showNetworkSpeed: config.showNetworkSpeed,
-                                isPlayerOwner: config.isPlayerOwner, reduceTransparency: config.reduceTransparency,
-                                reduceMotion: config.reduceMotion, onToggle: actions.toggle,
-                                onFullscreen: actions.fullscreen)
-        } else {
-            transport.unbind()
-        }
+        if !config.hasTransport { transport.unbind() }
         let focused = config.hasInput && config.focused
         if config.hasInput {
             input.isHidden = false
@@ -167,9 +210,9 @@ final class LiveRoomPortraitController: UIViewController {
             input.isHidden = true
         }
         dismissArea.isUserInteractionEnabled = focused
-        let active = config.showControls || focused || !config.playing || model.streamUnavailable != nil
-            || model.error != nil || config.availability.isOffline
-        setChromeActive(active, reduceMotion: config.reduceMotion)
+        let needsSpeed = config.hasTransport && config.showNetworkSpeed && config.isPlayerOwner
+        updatePlayback(Playback(visible: config.showControls, playing: config.playing,
+                                stats: needsSpeed ? stats() : PlaybackStats()))
         view.setNeedsLayout()
     }
 
@@ -245,6 +288,7 @@ final class LiveRoomPortraitController: UIViewController {
     }
 
     func unbind() {
+        playbackRevision &+= 1
         measurementTask?.cancel()
         measurementTask = nil
         lastMeasurement = nil

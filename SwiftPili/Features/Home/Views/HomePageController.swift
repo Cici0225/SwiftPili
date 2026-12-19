@@ -88,16 +88,24 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private var headerTop: NSLayoutConstraint?
+    private var pageInset = AppSpacing.inset
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
+        let margin = FeedColumnPolicy.feedMargin(for: view.safeAreaLayoutGuide.layoutFrame.width,
+                                                 divided: view.activeVerticalDivision != nil)
+        if pageInset != margin {
+            pageInset = margin
+            renderHeader()
+        }
         let offset = max(0, view.phoneHeaderClearance)
         if headerTop?.constant != offset { headerTop?.constant = offset }
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
+        view.trackDivisionLayout()
         header.alignment = .center
         header.spacing = AppSpacing.m
         header.isLayoutMarginsRelativeArrangement = true
@@ -208,12 +216,12 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
         let regular = state.regular
         let inset = regular ? AppSpacing.xs : 0
         tabs.configure(entries: state.visible.map { .init(id: $0, title: $0.title) }, selection: selection.selected,
-                       style: .sectionTabs, horizontalInset: regular ? AppSpacing.l : 0, verticalInset: inset) {
+                       style: .sectionTabs, horizontalInset: regular ? pageInset : 0, verticalInset: inset) {
             [weak self] section in self?.select(section)
         }
         tabHeight.constant = tabs.intrinsicBarHeight(for: .sectionTabs, verticalInset: inset)
-        header.directionalLayoutMargins = regular ? .zero : .init(top: AppSpacing.xs, leading: AppSpacing.inset,
-                                                                 bottom: AppSpacing.xs, trailing: AppSpacing.inset)
+        header.directionalLayoutMargins = regular ? .zero : .init(top: AppSpacing.xs, leading: pageInset,
+                                                                 bottom: AppSpacing.xs, trailing: pageInset)
         compactBell.isHidden = regular || !state.loggedIn
         let badge = state.loggedIn ? state.badge : nil
         compactBell.update(badge: badge, reduceTransparency: state.reduceTransparency)

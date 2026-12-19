@@ -277,7 +277,7 @@ struct DownloadsPageTests {
     func renderTransferStates(width: Int) throws {
         let section = DownloadsActiveSection()
         defer { section.detach() }
-        section.backgroundColor = .systemGroupedBackground
+        section.backgroundColor = .systemBackground
         section.traitOverrides.preferredContentSizeCategory = width == 260 ? .accessibilityLarge : .large
         section.updateTraitsIfNeeded()
         var running = task(.downloadingVideo)
@@ -340,21 +340,23 @@ struct DownloadsPageTests {
     }
 
     @Test func storageAndBrowseControls() {
-        let overview = DownloadsOverviewView()
         let metrics = OfflineStorageOverviewMetrics(offlineBytes: 1, completedCount: 1, availableBytes: 4096)
-        #expect(metrics.offlineFraction == 0.03)
-        overview.configure(metrics, accent: .systemPink)
-        #expect(overview.accessibilityLabel?.contains(DownloadsView.byteString(4096)) == true)
-        overview.configure(.init(offlineBytes: 0, completedCount: 0, availableBytes: nil), accent: .systemPink)
-        #expect(overview.accessibilityLabel?.contains(DownloadsView.byteString(4096)) == false)
+        #expect(metrics.storageSubtitle.contains(DownloadsView.byteString(4096)))
+        let unknown = OfflineStorageOverviewMetrics(offlineBytes: 1, completedCount: 1, availableBytes: nil)
+        #expect(!unknown.storageSubtitle.contains(DownloadsView.byteString(4096)))
         let control = DownloadsModeControl()
         var changes: [DownloadBrowseMode] = []
         control.onChange = { changes.append($0) }
         control.select(.series)
-        #expect(control.selectedSegmentIndex == 2)
+        func buttons(in view: UIView) -> [UIButton] {
+            if let button = view as? UIButton { return [button] }
+            return view.subviews.flatMap { buttons(in: $0) }
+        }
+        let tabs = buttons(in: control)
+        #expect(tabs.count == 3)
+        #expect(tabs.first { $0.accessibilityTraits.contains(.selected) }?.accessibilityLabel == DownloadBrowseMode.series.label)
         #expect(changes.isEmpty)
-        control.selectedSegmentIndex = 1
-        control.sendActions(for: .valueChanged)
+        tabs.first { $0.accessibilityLabel == DownloadBrowseMode.byUploader.label }?.sendActions(for: .touchUpInside)
         #expect(changes == [.byUploader])
     }
 
@@ -376,5 +378,186 @@ struct DownloadsPageTests {
         #expect(!bar.play.isEnabled)
         #expect(!bar.delete.isEnabled)
         #expect(bar.delete.configuration?.subtitle == nil)
+    }
+
+    @Test func oversizedTransferEstimatesDoNotOverflowTheQueueOrActivity() {
+        var first = task(.downloadingVideo, id: "first")
+        first.expectedBytes = .max
+        first.bytesTransferred = Int64.max / 2
+        first.fraction = 0.5
+        first.speedBytesPerSecond = 0.01
+        var second = task(.downloadingVideo, id: "second")
+        second.expectedBytes = .max
+        second.bytesTransferred = .max
+        second.fraction = 1
+        let summary = DownloadsActiveSummary([first, second])
+        #expect(summary.fraction == 0.75)
+        #expect(summary.estimatedRemainingSeconds == nil)
+        #expect(!summary.detailText.isEmpty)
+        let activity = DownloadActivityState()
+        activity.active = [first, second]
+        #expect(activity.batchExpectedBytes == nil)
+        #expect(activity.batchBytesTransferred == Int64.max)
+        #expect(activity.overallProgress == 0.75)
+
+        let manifest = DownloadManifest(contentID: "BV123_1", aid: 1, bvid: "BV123", cid: 1,
+                                        title: "Video", coverURL: "", ownerName: "", durationSeconds: 1,
+                                        requestedQuality: 80, hasSeparateAudio: true,
+                                        expectedBytes: ["video": .max, "audio": 1])
+        #expect(manifest.totalExpectedBytes == nil)
+        let result = DownloadCompletenessPolicy.verdict(
+            stages: [.video, .audio], bytesOnDisk: [.video: .max, .audio: 1], expected: manifest.expectedBytesByStage
+        )
+        #expect(!result.isVerified)
+    }
+
+    @Test func activeSummaryCollapsesMultipleTasksComputesSpeedETAAndTogglesInline() throws {
+        var first = task(.downloadingVideo, id: "first")
+        first.bytesTransferred = 50_000_000
+        first.expectedBytes = 100_000_000
+        first.fraction = 0.5
+        first.speedBytesPerSecond = 5_000_000
+        let failed = task(.failed("Timeout"), id: "failed")
+
+        let summary = DownloadsActiveSummary([first, failed])
+        #expect(summary.totalCount == 2)
+        #expect(summary.runningCount == 1)
+        #expect(summary.failedCount == 1)
+        #expect(summary.canPause && summary.canResume)
+        #expect(summary.failureBadgeText != nil)
+        #expect(summary.estimatedRemainingSeconds == 10)
+
+        let section = DownloadsActiveSection()
+        section.collapsesMultipleTasks = true
+        var batchActions: [DownloadsActiveBatchAction] = []
+        var toggleCount = 0
+        section.onBatchAction = { batchActions.append($0) }
+        section.onToggleExpanded = { toggleCount += 1 }
+
+        section.configure([first], presentation: presentation, accent: .systemPink)
+        #expect(section.summaryCard.isHidden)
+
+        section.configure([first, failed], presentation: presentation, accent: .systemPink)
+        #expect(!section.summaryCard.isHidden)
+        #expect(!section.isExpanded)
+        let collapsedHeight = section.sizeThatFits(CGSize(width: 360, height: CGFloat.greatestFiniteMagnitude)).height
+
+        section.summaryCard.actionButton.sendActions(for: .touchUpInside)
+        section.summaryCard.toggleButton.sendActions(for: .touchUpInside)
+        #expect(section.isExpanded)
+        #expect(toggleCount == 1)
+        let expandedHeight = section.sizeThatFits(CGSize(width: 360, height: CGFloat.greatestFiniteMagnitude)).height
+        #expect(expandedHeight > collapsedHeight)
+        #expect(batchActions == [.pauseAll])
+        section.detach()
+    }
+
+    @Test func storageCleanupPlanAndLibraryHeaderBar() throws {
+        let watched = DownloadedVideo(
+            aid: 1, bvid: "BV1", cid: 1, title: "Finished", coverURL: "", ownerName: "UP",
+            durationSeconds: 100, qualityCode: 80, qualityLabel: "1080P", codecs: "",
+            folderName: "f1", hasSeparateAudio: false, fileSizeBytes: 500_000_000
+        )
+        watched.resumePositionSeconds = 95
+        let huge = DownloadedVideo(
+            aid: 2, bvid: "BV2", cid: 2, title: "Huge 4K", coverURL: "", ownerName: "UP",
+            durationSeconds: 600, qualityCode: 120, qualityLabel: "4K", codecs: "",
+            folderName: "f2", hasSeparateAudio: false, fileSizeBytes: 2_000_000_000
+        )
+        let missing = DownloadedVideo(
+            aid: 3, bvid: "BV3", cid: 3, title: "Broken", coverURL: "", ownerName: "UP",
+            durationSeconds: 100, qualityCode: 80, qualityLabel: "1080P", codecs: "",
+            folderName: "f3", hasSeparateAudio: false, fileSizeBytes: 100_000_000
+        )
+        missing.resumePositionSeconds = 99
+
+        let plan = DownloadsStorageCleanupPlan(
+            library: [watched, huge, missing],
+            brokenIDs: [missing.id],
+            availableBytes: 10_000_000_000
+        )
+        #expect(plan.watchedFiles == [watched.fileSnapshot])
+        #expect(plan.watchedBytes == 500_000_000)
+        #expect(plan.missingFiles == [missing.fileSnapshot])
+        #expect(plan.largestItems.map(\.title) == ["Huge 4K", "Finished", "Broken"])
+
+
+        let headerBar = DownloadsLibraryHeaderBar()
+        var played = 0
+        headerBar.onPlayAll = { played += 1 }
+        headerBar.configure(count: 3, canPlayAll: true, sort: .largestSize, accent: .systemPink)
+        headerBar.playAllButton.sendActions(for: .touchUpInside)
+        #expect(played == 1)
+        let sortActions = try #require(headerBar.sortButton.menu?.children as? [UIAction])
+        #expect(sortActions.filter { $0.state == .on }.map(\.title) == [DownloadSortOption.largestSize.label])
+    }
+
+    @Test func progressTicksKeepTaskStructure() {
+        let rendered = [task(.downloadingVideo), task(.queued, id: "queued")]
+        let structure = rendered.map(\.downloadsStructure)
+        var tick = rendered
+        tick[0].bytesTransferred = 512
+        tick[0].expectedBytes = 2048
+        tick[0].fraction = 0.5
+        tick[0].speedBytesPerSecond = 4096
+        tick[0].fractionIsEstimated = true
+        #expect(tick != rendered)
+        #expect(DownloadsPageController.isProgressOnly(tick, since: structure))
+        #expect(DownloadsPageController.isProgressOnly([], since: []))
+
+        var paused = tick
+        paused[0].phase = .paused
+        #expect(!DownloadsPageController.isProgressOnly(paused, since: structure))
+        var failed = tick
+        failed[0].phase = .failed("offline")
+        #expect(!DownloadsPageController.isProgressOnly(failed, since: structure))
+        var started = tick
+        started[1].phase = .preparing
+        #expect(!DownloadsPageController.isProgressOnly(started, since: structure))
+        var quality = tick
+        quality[0].qualityLabel = "720P"
+        #expect(!DownloadsPageController.isProgressOnly(quality, since: structure))
+        #expect(!DownloadsPageController.isProgressOnly(Array(tick.dropLast()), since: structure))
+        #expect(!DownloadsPageController.isProgressOnly(tick + [task(.queued, id: "added")], since: structure))
+        #expect(!DownloadsPageController.isProgressOnly(Array(tick.reversed()), since: structure))
+    }
+
+    @Test func progressUpdateReusesCardsInPlace() throws {
+        let section = DownloadsActiveSection()
+        defer { section.detach() }
+        var running = task(.downloadingVideo)
+        #expect(!section.updateProgress([running]))
+        section.configure([running], presentation: presentation, accent: .systemBlue)
+        let size = section.sizeThatFits(CGSize(width: 350, height: CGFloat.greatestFiniteMagnitude))
+        section.frame = CGRect(origin: .zero, size: size)
+        section.layoutIfNeeded()
+        let card = try #require(section.subviews.compactMap { $0 as? DownloadsTaskCard }.first)
+        #expect(card.progress.progress == 0.25)
+        running.fraction = 0.5
+        running.bytesTransferred = 512
+        #expect(!section.updateProgress([running]))
+        #expect(card.superview === section)
+        #expect(card.progress.progress == 0.5)
+        #expect(section.sizeThatFits(CGSize(width: 350, height: CGFloat.greatestFiniteMagnitude)) == size)
+        // A mismatched task list falls back to the full configuration.
+        #expect(section.updateProgress([]))
+        #expect(card.superview == nil)
+    }
+
+    @Test func collapsedCardsCatchUpOnExpand() throws {
+        let section = DownloadsActiveSection()
+        defer { section.detach() }
+        section.collapsesMultipleTasks = true
+        var running = task(.downloadingVideo)
+        let queued = task(.queued, id: "queued")
+        section.configure([running, queued], presentation: presentation, accent: .systemBlue)
+        let card = try #require(section.subviews.compactMap { $0 as? DownloadsTaskCard }.first)
+        #expect(card.isHidden)
+        running.fraction = 0.5
+        _ = section.updateProgress([running, queued])
+        #expect(card.progress.progress == 0.25)
+        section.setExpanded(true)
+        #expect(!card.isHidden)
+        #expect(card.progress.progress == 0.5)
     }
 }

@@ -102,7 +102,7 @@ private struct PortraitChromeInputs {
     @Binding var showSponsorBlock: Bool
     @Binding var isDraggingHairlineBar: Bool
     let onOpenComments: (() -> Void)?
-    let scenePhase: ScenePhase
+    let sceneActive: Bool
     let displayScale: CGFloat
     let highEnergyBarEnabled: Bool
     let speedCapsulePersistenceRaw: String
@@ -288,7 +288,7 @@ private struct PortraitChromeInputs {
     private var topFeatherItems: ([PlayerChromeItem], [PlayerChromeItem]) {
         let admit = admitPortraitAction
         let back = PlayerChromeItem(id: "player.portrait.back", label: String(localized: "Back"),
-                                    symbol: "chevron.backward", style: .portraitBack, canCollapse: false, action: .tap {
+                                    symbol: NavigationButtonStyle.back, style: .portraitBack, canCollapse: false, action: .tap {
             guard admit() else { return }
             if let back = context?.onBackToFeed { back() }
             else { player.requestFullscreenTransition(target: false, source: .button) }
@@ -686,6 +686,10 @@ final class PortraitChromeSheetCoordinator {
         guard let fetch = context.onRequestFavoriteSheet else { return }
         let expected = revision
         run(.favorite, admit: admit) { [weak self] in
+            if !context.isFavorited, let quick = context.onQuickFavoriteDefault, await quick() {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                return
+            }
             let fetched = await fetch()
             guard let self, admit(), active == nil, revision == expected else { return }
             favoriteSheetFolders = fetched.map {
@@ -853,7 +857,7 @@ final class PlayerPortraitChromeController: UIViewController, UIAdaptivePresenta
             doubleTapLikePulse: configuration.doubleTapLikePulse, danmakuPanelPresented: configuration.$danmakuPanelPresented,
             subtitlePanelPresented: configuration.$subtitlePanelPresented, showSponsorBlock: configuration.$showSponsorBlock,
             isDraggingHairlineBar: configuration.$isDraggingHairlineBar, onOpenComments: configuration.onOpenComments,
-            scenePhase: env.scenePhase, displayScale: display.scale,
+            sceneActive: env.isSceneActive, displayScale: display.scale,
             highEnergyBarEnabled: PlayerPlaybackPreferences.highEnergyBarEnabled,
             speedCapsulePersistenceRaw: PlayerPlaybackPreferences.speedCapsulePersistence.rawValue,
             motion: display.motion, appSceneID: display.sceneID, accent: display.accent, danmakuEnabled: danmakuEnabled,
@@ -1230,7 +1234,7 @@ final class PortraitChromeEffectsView: UIView {
         play.center = CGPoint(x: 29, y: 27)
         indicator.addSubview(play)
         addSubview(burst)
-        burst.image = UIImage(systemName: "hand.thumbsup.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 56, weight: .bold))
+        burst.image = UIImage(systemName: ContentActionKind.like.symbol(active: true), withConfiguration: UIImage.SymbolConfiguration(pointSize: 56, weight: .bold))
         burst.sizeToFit()
         burst.layer.shadowOpacity = 0.45
         burst.layer.shadowRadius = 10
@@ -1615,7 +1619,7 @@ private extension PortraitChromeInputs {
         highEnergyPoints: [CGFloat]
     ) -> PortraitSeekSurface {
         let source = scrubSource
-        let active = scenePhase == .active
+        let active = sceneActive
         let scale = displayScale
         // Read observable clock eligibility even when UIKit has not measured the bar yet.
         let cadence = samplingCadence(sceneIsActive: active, displayScale: scale)

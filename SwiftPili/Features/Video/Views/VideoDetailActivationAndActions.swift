@@ -183,9 +183,7 @@ extension VideoRouteLifecycle {
                 title: player.nowPlayingMeta?.title ?? "",
                 coverURL: player.nowPlayingMeta?.cover ?? player.ambientCoverURL ?? "",
                 ownerName: player.nowPlayingMeta?.artist ?? "",
-                durationSeconds: player.duration.isFinite && player.duration > 0
-                    ? Int(player.duration.rounded())
-                    : 0,
+                durationSeconds: max(0, Int(exactly: player.duration.rounded()) ?? 0),
                 isPortraitHint: player.isPortraitContent,
                 aspectRatioHint: player.videoAspectRatio
             ),
@@ -615,7 +613,7 @@ extension VideoDetailView {
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
-            lifecycle.inlineScrollOffset = 0
+            lifecycle.setInlineScrollOffset(0)
             lifecycle.detailScrollToTopTick &+= 1
         }
     }
@@ -634,10 +632,11 @@ extension VideoDetailView {
         guard !lifecycle.isPortraitImmersiveStageActive,
               !lifecycle.commentPresentation.isPresented,
               !player.isFullscreenPresentationActive else { return }
-        syncInlineScrollOffset(from: offset)
+        syncInlineScrollOffset(from: offset, tracksScroll: true)
     }
 
-    func syncInlineScrollOffset(from rawOffset: CGFloat) {
+    // `tracksScroll` applies the geometry directly; other changes keep the animated page refresh.
+    func syncInlineScrollOffset(from rawOffset: CGFloat, tracksScroll: Bool) {
         let offset = rawOffset.isFinite ? rawOffset : 0
         let compact = compactBaseWidth / (16.0 / 9.0)
         let maxTravel = max(0, expandedInlineVideoHeight - compact)
@@ -649,7 +648,11 @@ extension VideoDetailView {
             target = (clamped * 2).rounded() / 2
         }
         if abs(lifecycle.inlineScrollOffset - target) >= 0.5 || (target == 0 && lifecycle.inlineScrollOffset != 0) {
-            lifecycle.inlineScrollOffset = target
+            if tracksScroll {
+                lifecycle.trackInlineScrollOffset(target)
+            } else {
+                lifecycle.setInlineScrollOffset(target)
+            }
         }
     }
 
@@ -660,7 +663,7 @@ extension VideoDetailView {
               !lifecycle.commentPresentation.isPresented,
               !player.isFullscreenPresentationActive,
               CACurrentMediaTime() >= lifecycle.suppressCompactScrollWritebackUntil else { return }
-        syncInlineScrollOffset(from: lifecycle.pageOffsetStore.offsets[0] ?? 0)
+        syncInlineScrollOffset(from: lifecycle.pageOffsetStore.offsets[0] ?? 0, tracksScroll: false)
     }
 
     func recordPageOffsets(_ offsets: [Int: CGFloat]) {
@@ -903,7 +906,7 @@ extension VideoDetailView {
         player.portraitPureViewEnabled = false
         lifecycle.immersiveDragOffsetBox.y = 0
         lifecycle.suppressCompactScrollWritebackUntil = 0
-        lifecycle.inlineScrollOffset = 0
+        lifecycle.setInlineScrollOffset(0)
         lifecycle.pageOffsetStore.offsets[0] = 0
         let ownsPlayer: Bool = if let lease = viewModel.playerLease {
             player.isCurrentOwner(lease)
@@ -1333,6 +1336,12 @@ extension VideoDetailView {
                 )
             }
         }
+        context.onQuickFavoriteDefault = {
+            guard let folder = DefaultFavoriteFolderStore.current(), !viewModel.isFavorited else { return false }
+            let ok = await viewModel.quickFavoriteToDefaultFolder(folder)
+            if ok { syncPortraitFullscreenContext() }
+            return ok
+        }
         context.onCommitFavoriteFolders = { selected in
             await viewModel.applyFavorite(selectedIds: selected)
             syncPortraitFullscreenContext()
@@ -1406,6 +1415,7 @@ extension VideoDetailView {
     }
 
     func offerDownload(_ info: VideoInfo) {
+        guard DownloadManager.shared.requireStorage() else { return }
         let cid = viewModel.currentCid ?? info.cid
         let isMultiPart = (info.pages?.count ?? 0) > 1
         if !isMultiPart {
@@ -1495,9 +1505,22 @@ extension VideoDetailView {
         lifecycle.partsPage.presentAction(page) { page.tearDown() }
     }
 
-    func presentFavorites(_ info: VideoInfo) {
+    func presentFavorites(_ info: VideoInfo, forcePicker: Bool = false) {
         let current = actionIsCurrent(for: info.aid)
         guard AuthManager.shared.isLoggedIn, lifecycle.partsPage.sheet.root == nil else { return }
+        if !forcePicker, !viewModel.isFavorited, let defaultFolder = DefaultFavoriteFolderStore.current() {
+            lifecycle.partsPage.requests.start(.favorite, current: current) {
+                guard AuthManager.shared.isLoggedIn else { return }
+                let saved = await viewModel.quickFavoriteToDefaultFolder(defaultFolder)
+                if saved {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    syncPortraitFullscreenContext()
+                } else if !Task.isCancelled, current(), lifecycle.partsPage.sheet.root == nil {
+                    presentFavorites(info, forcePicker: true)
+                }
+            }
+            return
+        }
         lifecycle.partsPage.requests.start(.folders, current: current) {
             guard lifecycle.partsPage.sheet.root == nil else { return }
             await viewModel.loadFavFolders()
@@ -1535,6 +1558,7 @@ extension VideoDetailView {
     }
 
     func startDownload(_ info: VideoInfo, cid: Int, quality: Int) {
+        guard DownloadManager.shared.requireStorage() else { return }
         let matchedPage = info.pages?.first(where: { $0.cid == cid })
         let duration = matchedPage?.duration ?? info.duration
         viewModel.showToast(String(localized: "Download started"), style: .progress)

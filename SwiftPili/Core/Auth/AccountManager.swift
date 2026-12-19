@@ -81,8 +81,9 @@ final class AccountManager {
 
     func validateActiveSession() async {
         guard let expected = activeMid else { return }
+        let revision = identityRevision
         guard let identity = try? await AuthAPI.sessionIdentity() else { return }
-        guard activeMid == expected else { return }
+        guard !Task.isCancelled, identityRevision == revision, activeMid == expected else { return }
         let valid = identity.isLogin && identity.mid.map(String.init) == expected
         if let index = accounts.firstIndex(where: { $0.mid == expected }) {
             let flaggedExpired = accounts[index].sessionExpired == true

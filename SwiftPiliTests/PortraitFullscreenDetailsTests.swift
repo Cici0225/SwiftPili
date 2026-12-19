@@ -66,7 +66,7 @@ struct PortraitFullscreenDetailsTests {
         let fixture = try Fixture()
         let page = fixture.makePage()
         let root = try #require(page.topViewController as? PortraitDetailsPageController)
-        let standard = try #require(root.navigationItem.leftBarButtonItem?.customView as? UIButton)
+        let standard = try #require(root.navigationItem.rightBarButtonItem?.customView as? UIButton)
         #expect(page.overrideUserInterfaceStyle == .dark)
         #expect(page.mode == .grid)
         fixture.active = false
@@ -86,7 +86,7 @@ struct PortraitFullscreenDetailsTests {
     @Test func nativeButtonClosesBeforeSwitchingToStandardView() throws {
         let fixture = try Fixture()
         let page = fixture.makePage()
-        let button = try #require(page.topViewController?.navigationItem.leftBarButtonItem?.customView as? UIButton)
+        let button = try #require(page.topViewController?.navigationItem.rightBarButtonItem?.customView as? UIButton)
         button.sendActions(for: .touchUpInside)
         button.sendActions(for: .touchUpInside)
         #expect(fixture.events == ["close", "standard"])
@@ -95,7 +95,7 @@ struct PortraitFullscreenDetailsTests {
     @Test func stalePageCannotNavigateWhileVideoIsBeingReplaced() throws {
         let fixture = try Fixture()
         let page = fixture.makePage()
-        let button = try #require(page.topViewController?.navigationItem.leftBarButtonItem?.customView as? UIButton)
+        let button = try #require(page.topViewController?.navigationItem.rightBarButtonItem?.customView as? UIButton)
         fixture.model.videoInfo = nil
         button.sendActions(for: .touchUpInside)
         page.handle(.user(7))

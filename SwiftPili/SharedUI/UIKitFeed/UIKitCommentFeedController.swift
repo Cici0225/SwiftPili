@@ -1,7 +1,7 @@
 import UIKit
 
 enum CommentFeedSectionKey: Hashable, Sendable {
-    case header, items, skeletons, footer
+    case header, block(AnyHashableSendable), items, skeletons, footer
 }
 
 enum CommentFeedCellKey: Hashable, Sendable {
@@ -42,10 +42,24 @@ final class UIKitCommentFeedViewController: UIViewController,
     var config = UIKitCommentFeedConfiguration()
     var hostEnvironment = CommentFeedEnvironment()
     var orderedHeaderIDs: [AnyHashableSendable] = []
+    var usesBlockSections = false
+    var blockHeights: [AnyHashableSendable: (width: CGFloat, size: UIContentSizeCategory, height: CGFloat)] = [:]
     var headerByID: [AnyHashableSendable: UIKitCommentFeedItem] = [:]
     var orderedItemIDs: [AnyHashableSendable] = []
     var itemByID: [AnyHashableSendable: UIKitCommentFeedItem] = [:]
     private var itemIndexByID: [AnyHashableSendable: Int] = [:]
+
+    private var fillsPanel = false
+
+    func setPanelWidthOverride(_ enabled: Bool) {
+        guard enabled != fillsPanel,
+              let layout = collectionView.collectionViewLayout as? UICollectionViewCompositionalLayout else { return }
+        fillsPanel = enabled
+        let configuration = layout.configuration
+        configuration.contentInsetsReference = enabled ? .none : .safeArea
+        layout.configuration = configuration
+        view.setNeedsLayout()
+    }
 
     var currentColumnWidth: CGFloat = FeedWidth.seed
     private var hasAppliedInitialSnapshot = false
@@ -54,6 +68,11 @@ final class UIKitCommentFeedViewController: UIViewController,
     private var refreshTask: Task<Void, Never>?
     private var lastReportedScrollOffset: CGFloat?
     var pendingScrollToItemID: AnyHashableSendable?
+    struct ReadingAnchor {
+        let id: AnyHashableSendable
+        let fraction: CGFloat
+    }
+    var readingAnchor: ReadingAnchor?
     private var lastHandledScrollToItemID: AnyHashableSendable?
     private var geometryTask: Task<Void, Never>?
     private var scrollTask: Task<Void, Never>?
@@ -105,7 +124,7 @@ final class UIKitCommentFeedViewController: UIViewController,
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         syncBottomSafeAreaIfNeeded()
-        let width = measuredColumnWidth(for: collectionView.bounds.width, safeAreaInsets: collectionView.safeAreaInsets)
+        let width = measuredColumnWidth(for: collectionView.bounds.width, safeAreaInsets: fillsPanel ? .zero : collectionView.safeAreaInsets)
         if !hasAppliedInitialSnapshot {
             if width > 1 {
                 currentColumnWidth = width
@@ -246,6 +265,7 @@ final class UIKitCommentFeedViewController: UIViewController,
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        readingAnchor = nil
         scrollSettleTask?.cancel()
         scrollSettleTask = nil
     }
@@ -278,6 +298,13 @@ private extension UIKitCommentFeedViewController {
         for item in newConfig.headerItems where headerMap[item.id] == nil {
             headers.append(item.id)
             headerMap[item.id] = item
+        }
+        usesBlockSections = headerMap.values.contains { $0.estimatedHeight != nil }
+        if !blockHeights.isEmpty {
+            blockHeights = blockHeights.filter { id, _ in
+                guard let next = headerMap[id], next.estimatedHeight != nil else { return false }
+                return !next.needsUpdate(from: headerByID[id])
+            }
         }
         orderedHeaderIDs = headers
         headerByID = headerMap
@@ -312,7 +339,7 @@ private extension UIKitCommentFeedViewController {
         guard collectionView.bounds.width > 1 else { return false }
         let width = measuredColumnWidth(
             for: collectionView.bounds.width,
-            safeAreaInsets: collectionView.safeAreaInsets
+            safeAreaInsets: fillsPanel ? .zero : collectionView.safeAreaInsets
         )
         guard width > 1 else { return false }
         currentColumnWidth = width
@@ -369,6 +396,7 @@ private extension UIKitCommentFeedViewController {
     }
 
     func updateScrollTarget(_ newTarget: AnyHashableSendable?) {
+        if newTarget != nil { readingAnchor = nil }
         let active = pendingScrollToItemID ?? lastHandledScrollToItemID
         guard newTarget != active else { return }
         if let newTarget {
@@ -380,7 +408,7 @@ private extension UIKitCommentFeedViewController {
     }
 
     func schedulePendingScrollIfNeeded() {
-        guard pendingScrollToItemID != nil else { return }
+        guard pendingScrollToItemID != nil || readingAnchor != nil else { return }
         scrollTask?.cancel()
         scrollTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled else { return }
@@ -389,6 +417,22 @@ private extension UIKitCommentFeedViewController {
     }
 
     func performPendingScrollIfReady() {
+        if let anchor = readingAnchor, pendingScrollToItemID == nil,
+           collectionView.window != nil, collectionView.bounds.height > 0,
+           collectionView.bounds.width > 0, hasAppliedInitialSnapshot,
+           let path = dataSource?.indexPath(for: .item(anchor.id)) {
+            readingAnchor = nil
+            scrollSettleTask?.cancel()
+            collectionView.layoutIfNeeded()
+            collectionView.scrollToItem(at: path, at: .top, animated: false)
+            collectionView.layoutIfNeeded()
+            guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
+            let inset = collectionView.adjustedContentInset
+            let y = frame.minY + frame.height * anchor.fraction - inset.top
+            let limit = collectionView.contentSize.height + inset.bottom - collectionView.bounds.height
+            collectionView.contentOffset.y = max(-inset.top, min(limit, y))
+            return
+        }
         guard let targetID = pendingScrollToItemID,
               let dataSource,
               collectionView.window != nil,

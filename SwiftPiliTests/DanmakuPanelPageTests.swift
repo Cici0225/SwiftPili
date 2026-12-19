@@ -6,6 +6,27 @@ import UIKit
 struct DanmakuPanelPageTests {
     private typealias P = DanmakuRenderPreferences
 
+    @Test func panelCloseTargetsKeepTheDiscSmallerThanTheHitArea() throws {
+        try withDefaults { defaults in
+            let panel = DanmakuPanelPage(presentation: .fullscreen, overlay: true, defaults: defaults)
+            let share = VideoShareStudioView(frame: .zero)
+            let tray = CommentMentionTrayView(frame: .zero)
+            for root in [panel as UIView, share, tray] {
+                root.isHidden = false
+                root.frame = CGRect(x: 0, y: 0, width: 336, height: 480)
+                root.layoutIfNeeded()
+                let close = try button(root, String(localized: "Close"))
+                let size = close.bounds.size
+                let edge = close.convert(CGPoint(x: 2, y: 22), to: root)
+                #expect(root.hitTest(edge, with: nil) === close)
+                #expect(size == CGSize(width: 44, height: 44))
+                let insets = try #require(close.configuration?.background.backgroundInsets)
+                #expect(size.width - insets.leading - insets.trailing == 30)
+                #expect(size.height - insets.top - insets.bottom == 30)
+            }
+        }
+    }
+
     private func withDefaults(_ test: (UserDefaults) throws -> Void) throws {
         let suite = "DanmakuPanelPageTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

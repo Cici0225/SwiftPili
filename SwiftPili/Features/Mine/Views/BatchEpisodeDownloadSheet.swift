@@ -339,6 +339,7 @@ final class BatchDownloadSession {
     private func enqueueSelected(_ toEnqueue: [BatchDownloadEpisodeItem], quality: Int) {
         let session = AuthManager.shared.sessionGeneration
         let manager = DownloadManager.shared
+        guard manager.requireStorage() else { dismiss(); return }
         let accepted = toEnqueue.filter { item in
             guard !manager.isActive(bvid: item.bvid, cid: item.cid) else { return false }
             guard let existing = manager.existing(bvid: item.bvid, cid: item.cid) else { return true }

@@ -180,7 +180,7 @@ final class ArticleReaderPageController: UIViewController, UIKitCollectionContro
     override func viewDidLoad() {
         super.viewDidLoad()
         view.trackDivisionLayout()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         embed(primaryPage, in: view)
         panel.backgroundColor = .secondarySystemGroupedBackground
         panel.layer.cornerRadius = AppRadius.panel
@@ -197,8 +197,7 @@ final class ArticleReaderPageController: UIViewController, UIKitCollectionContro
         header.addArrangedSubview(sortControl)
         sortControl.setContentCompressionResistancePriority(.required, for: .horizontal)
         panel.addSubview(header)
-        divider.backgroundColor = .separator
-        divider.alpha = 0.35
+        divider.backgroundColor = AppDivider.standard.color
         panel.addSubview(divider)
         embed(commentPage, in: panel)
         comments.collectionView.scrollsToTop = false
@@ -303,8 +302,11 @@ final class ArticleReaderPageController: UIViewController, UIKitCollectionContro
     private func updateColumns(refresh: Bool = false) {
         guard let content else { return }
         let sizeClass = view.window == nil ? environment.snapshot.horizontalSizeClass : traitCollection.horizontalSizeClass
+        let verticalClass = view.window == nil ? .regular : traitCollection.verticalSizeClass
         let usesSplit = supportsPadSplit && (displayPanes != nil || DetailSplitPolicy.usesSplit(
-            isRegularWidth: sizeClass == .regular, containerSize: view.safeAreaLayoutGuide.layoutFrame.size
+            isRegularWidth: sizeClass == .regular && verticalClass != .compact,
+            supportsPadSplit: supportsPadSplit,
+            containerSize: view.safeAreaLayoutGuide.layoutFrame.size
         ))
         guard refresh || split != usesSplit else { return }
         if let split, split != usesSplit {
@@ -395,7 +397,7 @@ final class ArticleReaderPageController: UIViewController, UIKitCollectionContro
         ).height
         header.frame = CGRect(x: inset, y: AppSpacing.l, width: width, height: ceil(height))
         divider.frame = CGRect(x: 0, y: header.frame.maxY + AppSpacing.m, width: panel.bounds.width,
-                               height: AppStroke.hairlineWidth)
+                               height: AppDivider.thickness(traitCollection))
         let top = divider.frame.maxY
         commentPage.view.frame = CGRect(x: 0, y: top, width: panel.bounds.width, height: max(0, panel.bounds.height - top))
     }
@@ -468,7 +470,7 @@ private final class ArticleThreadPresentation {
         page.navigationItem.largeTitleDisplayMode = .never
         page.edgesForExtendedLayout = .bottom
         page.view.backgroundColor = .systemGroupedBackground
-        page.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction {
+        page.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction {
             [weak sheet] _ in sheet?.dismiss()
         })
         let feedback = UIStackView(arrangedSubviews: [notice, undo])

@@ -12,6 +12,40 @@ private final class SceneTestAccount {
 
 @MainActor
 struct AppSceneSessionTests {
+    @Test func failedStorageOpenCanRetryAndConcurrentScenesShareOneContainer() async throws {
+        let bootstrap = AppStorageBootstrap()
+        enum Failure: Error { case unavailable }
+        await #expect(throws: Failure.unavailable) {
+            _ = try await bootstrap.container { throw Failure.unavailable }
+        }
+        async let first = bootstrap.container { try AppStorageContainer.makeInMemoryModelContainer() }
+        async let second = bootstrap.container { try AppStorageContainer.makeInMemoryModelContainer() }
+        let (a, b) = try await (first, second)
+        #expect(a === b)
+        #expect(AppStorageContainer.isInMemory(a))
+        let next = try await bootstrap.container { throw Failure.unavailable }
+        #expect(next === a)
+    }
+
+    @Test func onlyPhoneDisplayChangesRefreshOrientationPolicy() {
+        func traits(_ idiom: UIUserInterfaceIdiom, _ width: UIUserInterfaceSizeClass,
+                    _ height: UIUserInterfaceSizeClass) -> UITraitCollection {
+            UITraitCollection {
+                $0.userInterfaceIdiom = idiom
+                $0.horizontalSizeClass = width
+                $0.verticalSizeClass = height
+            }
+        }
+        let cover = traits(.phone, .compact, .regular)
+        let widePhone = traits(.phone, .regular, .compact)
+        let inner = traits(.phone, .regular, .regular)
+        #expect(AppOrientation.lockPolicyChanged(from: widePhone, to: inner))
+        #expect(AppOrientation.lockPolicyChanged(from: inner, to: cover))
+        #expect(!AppOrientation.lockPolicyChanged(from: cover, to: widePhone))
+        #expect(!AppOrientation.lockPolicyChanged(from: traits(.pad, .compact, .regular),
+                                                  to: traits(.pad, .regular, .regular)))
+    }
+
     @Test func routeEnvironmentKeepsWindowAndLinkOverridesLocal() throws {
         let store = try ModelContainer(for: SearchHistoryItem.self,
                                        configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -103,6 +137,191 @@ struct AppSceneSessionTests {
         bind([])
         #expect(nav.viewControllers.count == 1 && nav.topViewController === root)
         #expect(nav.isNavigationBarHidden)
+    }
+
+    @Test(arguments: [false, true])
+    func interactivePopCanCancelAndFinish(offline: Bool) async throws {
+        guard !AppMotionPreferences.current.reducesGeometry else { return }
+        final class TestPan: UIPanGestureRecognizer {
+            var offset: CGFloat = 0
+            override func translation(in view: UIView?) -> CGPoint { CGPoint(x: offset, y: 0) }
+            override func velocity(in view: UIView?) -> CGPoint { .zero }
+            func advance(to next: UIGestureRecognizer.State) { state = next }
+        }
+        final class PanNavigation: UINavigationController {
+            let testPan = TestPan()
+            override var interactivePopGestureRecognizer: UIGestureRecognizer? { testPan }
+        }
+        let window = UIWindow(windowScene: try await activeMessageTestScene(needsKeyWindow: true))
+        let nav = PanNavigation()
+        let driver = SidebarStackDriver()
+        nav.delegate = driver
+        let root = UIViewController()
+        let coordinator = AppCoordinator(playbackHookProvider: { nil })
+        let route = Route.offlinePlayer("missing")
+        coordinator.navigate(to: route)
+        let session = OfflinePlayerSession(pagingContext: .single("missing"),
+            routePosition: coordinator.playerRoutePosition(for: route), coordinator: coordinator,
+            downloads: [], regularWidth: false)
+        let target = PlayerViewportTarget()
+        let detail = offline ? OfflinePlayerSessionController(session: session, target: target) : UIViewController()
+        root.view.backgroundColor = .systemBackground
+        detail.view.backgroundColor = .systemBackground
+        nav.setViewControllers([root, detail], animated: false)
+        window.rootViewController = nav
+        window.isHidden = false
+        nav.view.addGestureRecognizer(nav.testPan)
+        defer {
+            window.isHidden = true
+            nav.delegate = nil
+            (detail as? OfflinePlayerSessionController)?.tearDown()
+            withExtendedLifetime(driver) {}
+        }
+        try await Task.sleep(for: .milliseconds(120))
+        let original = detail.view.frame
+        for cancel in [true, false] {
+            let pan = nav.testPan
+            pan.offset = 0
+            pan.advance(to: .began)
+            nav.popViewController(animated: true)
+            try await Task.sleep(for: .milliseconds(70))
+            #expect(nav.transitionCoordinator?.isInteractive == true)
+            let sign: CGFloat = nav.view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+            pan.offset = nav.view.bounds.width * sign * 0.6
+            pan.advance(to: .changed)
+            try await Task.sleep(for: .milliseconds(70))
+            #expect(abs((nav.transitionCoordinator?.percentComplete ?? 0) - 0.6) < 0.02)
+            if offline {
+                #expect(!session.departing)
+                #expect(detail.view.isUserInteractionEnabled)
+            }
+            pan.advance(to: cancel ? .cancelled : .ended)
+            try await Task.sleep(for: .milliseconds(550))
+            #expect(nav.transitionCoordinator == nil)
+            #expect(nav.topViewController === (cancel ? detail : root), "Cancelled: \(cancel)")
+            #expect(nav.topViewController?.view.frame == original)
+            if offline && cancel {
+                #expect(!session.departing)
+                #expect(detail.view.isUserInteractionEnabled)
+                #expect(!detail.view.accessibilityElementsHidden)
+                #expect(target.controller?.parent === detail)
+                #expect(nav.isNavigationBarHidden)
+            } else if offline {
+                #expect(target.controller == nil)
+            }
+        }
+    }
+
+    @Test func popKeepsBackgroundBrightnessStable() async throws {
+        guard !AppMotionPreferences.current.reducesGeometry else { return }
+        let scene = try await activeMessageTestScene(needsKeyWindow: true)
+        let window = UIWindow(windowScene: scene)
+        window.windowLevel = .normal + 1
+        let stack = ShellTabSessions.Stack()
+        let cover = DetailCoverNavigationController()
+        stack.controller.delegate = stack.driver
+        defer {
+            window.isHidden = true
+            stack.controller.delegate = nil
+            cover.detach()
+        }
+        // Exercise both delegates with identical backgrounds. A push/pop between
+        // different colors naturally changes the sample as the leading edge passes.
+        for nav in [stack.controller, cover] {
+            let root = UIViewController()
+            let next = UIViewController()
+            window.rootViewController = nav
+            window.isHidden = false
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                window.overrideUserInterfaceStyle = style
+                let color: UIColor = nav === cover ? .systemGroupedBackground : .systemBackground
+                root.view.backgroundColor = color
+                next.view.backgroundColor = color
+                nav.setViewControllers([root, next], animated: false)
+                try await Task.sleep(for: .milliseconds(400))
+                let started = CACurrentMediaTime()
+                nav.popViewController(animated: true)
+                #expect(nav.transitionCoordinator != nil)
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.preferredRange = .standard
+                let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format)
+                var samples: [Int] = []
+                while CACurrentMediaTime() - started < 0.65 {
+                    let image = renderer.image { _ in
+                        window.drawHierarchy(in: window.bounds.offsetBy(dx: -12, dy: -320), afterScreenUpdates: false)
+                    }
+                    if let data = image.cgImage?.dataProvider?.data, let pointer = CFDataGetBytePtr(data) {
+                        samples.append(Int(pointer[0]))
+                    }
+                    try await Task.sleep(for: .milliseconds(12))
+                }
+                #expect(nav.topViewController === root)
+                #expect(samples.count >= 3)
+                #expect((samples.max() ?? 255) - (samples.min() ?? 0) <= 2)
+            }
+        }
+    }
+
+    @Test func compactChatProfileCanReturnTwiceBeforeShellRefresh() throws {
+        let store = try ModelContainer(for: SearchHistoryItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        var environment = AppServiceEnvironment()
+        environment.modelContext = store.mainContext
+        environment.horizontalSizeClass = .compact
+        let scene = session()
+        let driver = SidebarStackDriver()
+        let nav = UINavigationController()
+        let selection = SidebarSelection.tab(.search)
+        let history = MineHistorySession()
+        let downloads = DownloadsRouteState()
+        scene.attach(account: 1)
+        defer { driver.detach(); scene.detach() }
+        scene.coordinator.select(selection)
+        func bind() {
+            let request = scene.shellPathRequest(for: selection, account: 1)
+            driver.bind(nav, session: scene, tab: .search, history: history, request: request,
+                        path: request.origin, environment: environment, motion: .current,
+                        bottom: 0, downloads: downloads)
+        }
+        let chat = Route.chat(talkerId: 123, name: "Test", face: nil)
+        scene.coordinator.navigate(to: .messages)
+        scene.coordinator.navigate(to: chat)
+        bind()
+        let conversation = try #require(nav.topViewController as? MessageCenterController)
+        #expect(conversation.hidesBottomBarWhenPushed)
+        conversation.beginAppearanceTransition(true, animated: false)
+        conversation.endAppearanceTransition()
+        let avatar = try #require(conversation.navigationItem.rightBarButtonItem?.customView as? UIButton)
+        avatar.sendActions(for: .touchUpInside)
+        #expect(scene.coordinator.stack(for: .search) == [.messages, chat, .userSpace(123)])
+        bind()
+        nav.delegate = nil
+        func back() throws {
+            nav.popViewController(animated: false)
+            let top = try #require(nav.topViewController)
+            driver.navigationController(nav, willShow: top, animated: false)
+            driver.navigationController(nav, didShow: top, animated: false)
+        }
+        try back()
+        #expect(nav.topViewController === conversation)
+        #expect(scene.coordinator.stack(for: .search) == [.messages, chat])
+        // A cancelled swipe must leave the conversation and the next back action intact.
+        let center = try #require(nav.viewControllers.dropFirst().first as? MessageCenterController)
+        driver.navigationController(nav, willShow: center, animated: true)
+        driver.navigationController(nav, didShow: conversation, animated: true)
+        #expect(nav.topViewController === conversation)
+        try back()
+        #expect(scene.coordinator.stack(for: .search) == [.messages])
+        #expect(nav.viewControllers.count == 2)
+        center.notificationNavigation.open(.init(tab: .system, model: MessageCenterViewModel()),
+                                           from: center, coordinator: scene.coordinator)
+        #expect(nav.viewControllers.count == 3)
+        try back()
+        #expect(nav.topViewController === center)
+        try back()
+        #expect(scene.coordinator.stack(for: .search).isEmpty)
+        #expect(nav.viewControllers.count == 1)
     }
 
     @Test func wideMinePreservesNativeSettingsAndReadableColumn() throws {
@@ -295,6 +514,19 @@ struct AppSceneSessionTests {
         }
     }
 
+    @Test func aFoldOutsideTheVisiblePaneCannotProduceAnInvertedFrame() throws {
+        let safe = CGRect(x: 30, y: 310, width: 800, height: 550)
+        let above = CGRect(x: 0, y: 30, width: 900, height: 28)
+        let below = above.offsetBy(dx: 0, dy: 1_050)
+        #expect(DetailSplitPolicy.horizontalPanes(in: safe, division: above) == nil)
+        #expect(DetailSplitPolicy.horizontalPanes(in: safe, division: below) == nil)
+        let centered = above.offsetBy(dx: 0, dy: 535)
+        let panes = try #require(DetailSplitPolicy.horizontalPanes(in: safe, division: centered))
+        #expect(safe.contains(panes.primary) && safe.contains(panes.companion))
+        #expect(panes.primary.maxY == centered.minY)
+        #expect(panes.companion.minY == centered.maxY)
+    }
+
     @Test func divisionChangesInvalidateOnlyTheirOwnWindowWithoutResizing() {
         let frame = CGRect(x: 0, y: 0, width: 835, height: 669)
         let window = DivisionTrackingWindow(frame: frame)
@@ -335,15 +567,16 @@ struct AppSceneSessionTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = DivisionTrackingWindow(windowScene: scene)
         let root = UIViewController()
-        var division: CGRect?
-        window.startTrackingDivision { _ in division }
+        @MainActor final class Pose { var division: CGRect? }
+        let pose = Pose()
+        window.startTrackingDivision { _ in pose.division }
         window.rootViewController = root
         window.isHidden = false
         defer { window.isHidden = true }
         window.layoutIfNeeded()
         let size = root.view.bounds.size
         var changes: [CGRect?] = []
-        root.view.trackDivisionLayout { changes.append(division) }
+        root.view.trackDivisionLayout { changes.append(pose.division) }
         func layout() {
             window.updateConstraintsIfNeeded()
             window.layoutIfNeeded()
@@ -352,17 +585,17 @@ struct AppSceneSessionTests {
         }
         let vertical = CGRect(x: size.width / 2 - 20, y: 0, width: 40, height: size.height)
         let horizontal = CGRect(x: 0, y: size.height / 2 - 20, width: size.width, height: 40)
-        division = vertical
+        pose.division = vertical
         window.setNeedsUpdateConstraints()
         layout()
         #expect(changes == [vertical])
-        division = horizontal
+        pose.division = horizontal
         window.setNeedsLayout()
         layout()
         window.setNeedsLayout()
         layout()
         #expect(changes == [vertical, horizontal])
-        division = nil
+        pose.division = nil
         window.setNeedsUpdateConstraints()
         layout()
         #expect(changes == [vertical, horizontal, nil])
@@ -971,5 +1204,254 @@ struct AppSceneSessionTests {
             coordinator.select(selection)
             #expect(coordinator.scrollToTopTick == previous + 1)
         }
+    }
+
+    @Test func legacyBarAppearancePreservesDefaultBlurForScrollEdge() throws {
+        let tabBar = UITabBar()
+        LegacyBarAppearance.applyTabBar(tabBar)
+        #expect(tabBar.isTranslucent)
+        let tabScrollEdge = try #require(tabBar.scrollEdgeAppearance)
+        #expect(tabScrollEdge.backgroundEffect != nil)
+        #expect(tabBar.standardAppearance.backgroundEffect != nil)
+
+        let navBar = UINavigationBar()
+        LegacyBarAppearance.applyNavigationBar(navBar)
+        #expect(navBar.isTranslucent)
+        let navScrollEdge = try #require(navBar.scrollEdgeAppearance)
+        #expect(navScrollEdge.backgroundEffect != nil)
+        #expect(navBar.standardAppearance.backgroundEffect != nil)
+        #expect(navBar.compactAppearance?.backgroundEffect != nil)
+        #expect(navBar.compactScrollEdgeAppearance?.backgroundEffect != nil)
+    }
+
+    @Test func sidebarProfileButtonMountsRemoteAvatarWithoutExclusivityCrash() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let button = NavigationProfileButton(.sidebar)
+        button.configure(title: "Haiki", url: "https://i0.hdslb.com/bfs/face/member/noface.jpg", onTap: {})
+        host.view.addSubview(button)
+        button.frame = CGRect(x: 0, y: 0, width: 220, height: 72)
+        button.layoutIfNeeded()
+        #expect(button.window === window)
+        button.reset()
+    }
+
+    @Test func shellAndStandalonePagesUseOpaqueBackgroundsToPreventGhosting() throws {
+        let scene = session()
+        scene.attach(account: 1)
+        defer { scene.detach() }
+        let store = try ModelContainer(for: SearchHistoryItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        var env = AppServiceEnvironment()
+        env.modelContext = store.mainContext
+        env.horizontalSizeClass = .regular
+        let tabs = ShellTabController()
+        let sessions = ShellTabSessions()
+        tabs.update(session: scene, account: 1, showsSidebar: true, sessions: sessions,
+                    environment: env, motion: .current, bottom: 0)
+        defer { tabs.detach() }
+
+        #expect(tabs.view.backgroundColor == .systemBackground)
+        let homeStack = sessions.stack(.tab(.home))
+        homeStack.controller.loadViewIfNeeded()
+        #expect(homeStack.controller.view.backgroundColor == .systemBackground)
+
+        let libraryHost = LibraryPageHostController()
+        libraryHost.loadViewIfNeeded()
+        #expect(libraryHost.view.backgroundColor == .systemBackground)
+
+        let favorites = FavoritesPageController(coordinator: scene.coordinator)
+        favorites.loadViewIfNeeded()
+        #expect(favorites.view.backgroundColor == .systemBackground)
+        favorites.tearDown()
+
+        let downloads = DownloadsPageController()
+        downloads.loadViewIfNeeded()
+        #expect(downloads.view.backgroundColor == .systemBackground)
+
+        let search = SearchPageController(model: SearchViewModel(), coordinator: scene.coordinator)
+        search.loadViewIfNeeded()
+        #expect(search.view.backgroundColor == .systemBackground)
+        search.tearDown()
+    }
+
+    @Test func shellTabSelectionCommitsSynchronouslyAcrossSidebarRows() throws {
+        let scene = session()
+        scene.attach(account: 1)
+        defer { scene.detach() }
+        let store = try ModelContainer(for: SearchHistoryItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        var env = AppServiceEnvironment()
+        env.modelContext = store.mainContext
+        env.horizontalSizeClass = .regular
+        let tabs = ShellTabController()
+        let sessions = ShellTabSessions()
+        var commitCount = 0
+        tabs.onSelectionCommitted = { commitCount += 1 }
+        tabs.update(session: scene, account: 1, showsSidebar: true, sessions: sessions,
+                    environment: env, motion: .current, bottom: 0)
+        defer { tabs.detach() }
+
+        let dynamicsTab = try #require(NativeTabCatalog.tab(for: .tab(.dynamics), in: tabs.tabs))
+        tabs.tabBarController(tabs, didSelectTab: dynamicsTab, previousTab: tabs.selectedTab)
+        #expect(scene.coordinator.shellSelection == .tab(.dynamics))
+        #expect(commitCount == 1)
+
+        for row in SidebarDestination.myContent {
+            let tab = try #require(NativeTabCatalog.tab(for: .row(row), in: tabs.tabs))
+            let previous = tabs.selectedTab
+            tabs.selectedTab = tab
+            tabs.tabBarController(tabs, didSelectTab: tab, previousTab: previous)
+            #expect(scene.coordinator.shellSelection == .row(row))
+            #expect(tabs.selectedViewController === sessions.stack(.row(row)).controller)
+        }
+    }
+
+    @Test func settingsContainerSupportsRegularPadSplitAndConditionalBottomClearance() {
+        let padRegular = UITraitCollection { traits in
+            traits.userInterfaceIdiom = .pad
+            traits.horizontalSizeClass = .regular
+            traits.verticalSizeClass = .regular
+        }
+        let phoneLandscape = UITraitCollection { traits in
+            traits.userInterfaceIdiom = .phone
+            traits.horizontalSizeClass = .regular
+            traits.verticalSizeClass = .compact
+        }
+        let padCompact = UITraitCollection { traits in
+            traits.userInterfaceIdiom = .pad
+            traits.horizontalSizeClass = .compact
+            traits.verticalSizeClass = .regular
+        }
+
+        let wideCanvas = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        let padPanes = MinePageSettingsContainer.splitPanes(
+            in: wideCanvas, division: nil, traitCollection: padRegular, rtl: false
+        )
+        #expect(padPanes != nil)
+        #expect((padPanes?.primary.width ?? 0) >= 340)
+        #expect((padPanes?.companion.width ?? 0) >= DetailSplitPolicy.companionMinimumWidth)
+
+        #expect(MinePageSettingsContainer.splitPanes(
+            in: CGRect(x: 0, y: 0, width: 852, height: 393),
+            division: nil, traitCollection: phoneLandscape, rtl: false
+        ) == nil)
+        #expect(MinePageSettingsContainer.splitPanes(
+            in: CGRect(x: 0, y: 0, width: 375, height: 768),
+            division: nil, traitCollection: padCompact, rtl: false
+        ) == nil)
+
+        #expect(SettingsScaffoldingMetrics.bottomClearance(for: padRegular) == 0)
+        #expect(SettingsScaffoldingMetrics.bottomClearance(for: padCompact) == SettingsScaffoldingMetrics.floatingTabBarClearance)
+        #expect(SettingsScaffoldingMetrics.bottomClearance(for: phoneLandscape) == SettingsScaffoldingMetrics.floatingTabBarClearance)
+    }
+
+    @Test func detailCoverAnchorDoesNotBlockRootWhenPresentationIsBlockedByAnotherModal() async throws {
+        let windowScene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: windowScene)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            root.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let blockingModal = UIViewController()
+        root.present(blockingModal, animated: false)
+
+        let scene = session()
+        let probe = AppSceneWindowView(session: scene)
+        scene.attach(account: 1, probe: probe)
+        scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
+        defer { scene.detach(probe: probe) }
+
+        let anchor = DetailCoverAnchor()
+        root.view.addSubview(anchor)
+        #expect(!anchor.blocksRootInteraction)
+
+        scene.coordinator.navigate(to: .articleReader(77))
+        for _ in 0..<40 where !scene.detailPresentation.isVisible { await Task.yield() }
+        let cover = scene.detailCover(account: 1, sidebar: true)
+        let links = try #require(scene.detailPresentation.coverLinks)
+        let rootOccurrence = try #require(cover.root)
+        let overlay = ShellOverlayMount(
+            session: scene, links: links.capture(), layout: nil, activeDetailRoute: rootOccurrence.route,
+            bottomChrome: false, showsMini: false, covered: false, blocked: false, motion: .current
+        )
+        let stack = DetailCoverStack(
+            cover: cover, path: [rootOccurrence], motion: .current, scrollTick: 0,
+            covers: CoverPresentationStore.shared.presentation, live: nil, bangumi: nil,
+            overlay: overlay, hidesStatus: false, ownsTouch: false, guardsContent: false,
+            identity: .init(account: UUID(), context: ObjectIdentifier(root))
+        )
+        anchor.update(stack, environment: AppServiceEnvironment(), animated: false)
+        await Task.yield()
+        await Task.yield()
+
+        #expect(root.presentedViewController === blockingModal)
+        #expect(!anchor.blocksRootInteraction)
+    }
+
+    @Test func playerMatchesScenePreventsCrossWindowFullscreenLockout() {
+        let player = PlayerViewModel.shared
+        let savedScene = player.activeSceneID
+        defer { player.activeSceneID = savedScene }
+
+        let windowA = UUID()
+        let windowB = UUID()
+        player.activeSceneID = windowA
+        #expect(player.matchesScene(windowA))
+        #expect(!player.matchesScene(windowB))
+        #expect(player.matchesScene(nil))
+
+        player.activeSceneID = nil
+        #expect(player.matchesScene(windowA))
+        #expect(player.matchesScene(windowB))
+    }
+
+    @Test func sceneActivityDefaultsActiveUntilAttached() {
+        let scene = session()
+        var changes = 0
+        scene.onActivityChanged = { changes += 1 }
+        #expect(scene.isSceneActive)
+        // Activity reports are ignored before the window attaches.
+        scene.setActivity(active: false, key: false)
+        #expect(scene.isSceneActive && changes == 0)
+        scene.attach(account: 1)
+        #expect(!scene.isSceneActive && changes == 0)
+        scene.setActivity(active: true, key: true)
+        #expect(scene.isSceneActive && changes == 1)
+        scene.detach()
+        #expect(scene.isSceneActive && changes == 1)
+    }
+
+    @Test func activityChangeNotifiesOncePerActiveFlip() {
+        let scene = session()
+        var changes = 0
+        scene.onActivityChanged = { changes += 1 }
+        scene.attach(account: 1)
+        defer { scene.detach() }
+        scene.setActivity(active: false, key: true)
+        #expect(changes == 0)
+        scene.setActivity(active: true, key: true)
+        #expect(changes == 1 && scene.isSceneActive)
+        scene.setActivity(active: true, key: true)
+        #expect(changes == 1)
+        scene.setActivity(active: true, key: false)
+        #expect(changes == 1 && scene.isSceneActive)
+        scene.setActivity(active: false, key: false)
+        #expect(changes == 2 && !scene.isSceneActive)
+        scene.setActivity(active: false, key: false)
+        scene.setActivity(active: false, key: true)
+        #expect(changes == 2 && !scene.isSceneActive)
     }
 }

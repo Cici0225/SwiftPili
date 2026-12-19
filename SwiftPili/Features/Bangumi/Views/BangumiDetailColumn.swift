@@ -46,7 +46,7 @@ struct BangumiDetailColumnState: @MainActor Equatable {
         let tags = (season.areas ?? []).compactMap(\.name) + (season.styles ?? [])
         header = Header(
             seasonID: seasonID, title: season.title ?? "", cover: season.cover, episode: model.currentEpisodeTitle,
-            score: season.rating?.score.map { String(format: "%.1f", $0) },
+            score: season.rating?.score.flatMap(RatingBadge.text),
             ratingCount: season.rating?.count.map { "(\(FormatUtils.viewCount($0)))" },
             progress: season.newEp?.desc, tags: tags.prefix(4).joined(separator: " / "),
             views: season.stat?.views.map { FormatUtils.viewCount($0) },
@@ -307,6 +307,10 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
     private var accent: UIColor?
     private var reportedHeight: CGFloat = 0
     private var applyingLayout = false
+    // Row heights only depend on these inputs; offset and geometry animations relayout far more often.
+    private var measuredFor: (state: BangumiDetailColumnState, width: CGFloat, category: UIContentSizeCategory,
+                              sizeClass: UIUserInterfaceSizeClass)?
+    private var measured: [ObjectIdentifier: CGSize] = [:]
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -473,11 +477,29 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
 
         let width = max(1, bounds.width - 2 * metrics.inset)
         let size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        let category = traitCollection.preferredContentSizeCategory
+        let sizeClass = traitCollection.horizontalSizeClass
+        let reusable = measuredFor.map {
+            $0.state == state && $0.width == width && $0.category == category && $0.sizeClass == sizeClass
+        } ?? false
+        if !reusable {
+            measured.removeAll()
+            measuredFor = (state, width, category, sizeClass)
+        }
+        func measure(_ row: UIView, _ fit: () -> CGSize) -> CGSize {
+            if let cached = measured[ObjectIdentifier(row)] { return cached }
+            let result = fit()
+            measured[ObjectIdentifier(row)] = result
+            return result
+        }
+        func fitting(_ row: UIView) -> CGFloat { measure(row) { row.sizeThatFits(size) }.height }
         var y: CGFloat = 0
         func place(_ row: UIView, height: CGFloat? = nil, minimum: CGFloat = 0, spacing: CGFloat = 18, fullWidth: Bool = false) {
             if y > 0 { y += spacing }
-            let h = height ?? row.systemLayoutSizeFitting(CGSize(width: width, height: 0),
-                withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+            let h = height ?? measure(row) {
+                row.systemLayoutSizeFitting(CGSize(width: width, height: 0),
+                    withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+            }.height
             row.frame = CGRect(x: fullWidth ? 0 : metrics.inset, y: y,
                                width: fullWidth ? bounds.width : width, height: max(minimum, ceil(h)))
             y = row.frame.maxY
@@ -487,10 +509,10 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
             if state.presentation == .hero { reportHeroHeight(header.bounds.height) }
         }
         if !state.seasons.isEmpty {
-            place(seasonTitle, height: seasonTitle.sizeThatFits(size).height)
+            place(seasonTitle, height: fitting(seasonTitle))
             place(seasons, height: seasons.intrinsicBarHeight(for: .filterChip, verticalInset: 2), spacing: 6, fullWidth: true)
         }
-        if state.selector != nil { place(episodes, height: episodes.sizeThatFits(size).height) }
+        if state.selector != nil { place(episodes, height: fitting(episodes)) }
         if state.feedback == .loading {
             spinner.sizeToFit()
             spinner.frame.origin = CGPoint(x: (bounds.width - spinner.bounds.width) / 2, y: 60)
@@ -500,9 +522,9 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
             place(feedback, minimum: state.header == nil ? 220 : 160, spacing: state.header == nil ? 0 : 18)
         }
         if state.synopsis != nil {
-            place(synopsisTitle, height: synopsisTitle.sizeThatFits(size).height)
-            place(summary, height: summary.sizeThatFits(size).height, spacing: 6)
-            let buttonSize = toggle.sizeThatFits(size)
+            place(synopsisTitle, height: fitting(synopsisTitle))
+            place(summary, height: fitting(summary), spacing: 6)
+            let buttonSize = measure(toggle) { toggle.sizeThatFits(size) }
             place(toggle, height: buttonSize.height, spacing: 6)
             toggle.frame.size.width = min(width, ceil(buttonSize.width))
         }
@@ -528,6 +550,8 @@ final class BangumiDetailColumnView: UIView, UIScrollViewDelegate {
     func detach() {
         actions = nil
         state = nil
+        measuredFor = nil
+        measured.removeAll()
         scroll.delegate = nil
         header.actions = nil
         header.configure(nil, hero: false, cinematic: false, reduced: false)

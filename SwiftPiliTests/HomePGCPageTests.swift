@@ -262,6 +262,42 @@ struct HomePGCPageTests {
         #expect(page.catalogTask == nil && attempts == 2)
     }
 
+    @Test func initialCatalogWaitsForTheFollowedRailSoItsFirstLayoutIsFinal() async throws {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        let model = makeModel(followed: { _, _, _, _ in
+            for await _ in stream { break }
+            return .init(list: [.init(seasonId: 7, title: "Followed")], total: 1)
+        }) { _, _, _, _, _, _ in .init(list: [Self.poster(11)], hasNext: 0) }
+        let page = HomePGCPageController(model: model, indexType: 2) { _ in }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+        window.rootViewController = page
+        window.isHidden = false
+        defer { page.tearDown(); window.isHidden = true }
+        page.applyHostEnvironment(.init())
+        let list = try #require(page.children.first as? PGCFeedCollectionViewController)
+        for _ in 0..<200 where model.movieItems.isEmpty { await Task.yield() }
+        for _ in 0..<20 { await Task.yield() }
+        try #require(!model.movieItems.isEmpty)
+        window.layoutIfNeeded()
+        // The catalog is known but the rail is not: only placeholders are shown.
+        #expect(list.collectionView.numberOfSections == 1)
+        #expect(list.collectionView.numberOfItems(inSection: 0) >= 6)
+        continuation.yield(())
+        await page.loadTask?.value
+        window.layoutIfNeeded()
+        #expect(list.collectionView.numberOfSections == 2)
+        #expect(list.collectionView.numberOfItems(inSection: 1) == 1)
+        let poster = IndexPath(item: 0, section: 1)
+        let frame = list.collectionView.layoutAttributesForItem(at: poster)?.frame
+        #expect(frame != nil)
+        window.layoutIfNeeded()
+        list.collectionView.layoutIfNeeded()
+        #expect(list.collectionView.layoutAttributesForItem(at: poster)?.frame == frame)
+    }
+
     @Test func teardownBeforeAdmissionCancelsAllInitialRequests() async throws {
         let model = makeModel(followed: { _, _, _, _ in
             Issue.record("Retired page fetched followed seasons")

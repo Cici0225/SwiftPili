@@ -1,23 +1,22 @@
 import CoreSpotlight
+import os
 import SwiftData
 import UIKit
 
-@MainActor
-private enum AppStorageBootstrap {
-    static let container: ModelContainer? = {
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
-        ExperimentalSettingsStore.shared.bootstrap()
-        ExperimentalDiagnosticsRuntime.applyPolicy()
-        BuvidManager.ensureBuvid()
-        CacheManager.apply()
-        DownloadExportCoordinator.shared.configure(native: NativeMediaExportBackend())
-        PlayerPlaybackPreferences.clearDebugOnlyPlaybackExperiments()
-        do {
-            return try AppStorageContainer.makeModelContainer()
-        } catch {
-            fatalError("Failed to create the model container: \(error)")
-        }
-    }()
+/// Opening or migrating a store can take several frames. Serialize it across windows
+/// without running it on the main actor, and allow a failed open to be retried.
+actor AppStorageBootstrap {
+    static let shared = AppStorageBootstrap()
+    private var cached: ModelContainer?
+
+    func container(open: @Sendable () throws -> ModelContainer = {
+        try AppStorageContainer.makeRecoveringModelContainer()
+    }) throws -> ModelContainer {
+        if let cached { return cached }
+        let container = try open()
+        cached = container
+        return container
+    }
 }
 
 final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
@@ -25,6 +24,8 @@ final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var session: AppSceneSession?
     private var rootShell: RootShellController?
     private var probe: AppSceneWindowView?
+    private var startup: Task<Void, Never>?
+    private var pendingActions: [(AppSceneSession) -> Void] = []
 
     func scene(_ scene: UIScene, willConnectTo sceneSession: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
@@ -32,21 +33,64 @@ final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
         let window = DivisionTrackingWindow(windowScene: scene)
         window.startTrackingDivision()
         self.window = window
-        guard let container = AppStorageBootstrap.container else {
-            window.rootViewController = UIViewController()
-            window.makeKeyAndVisible()
+        let placeholder = UIViewController()
+        placeholder.view.backgroundColor = .systemBackground
+        window.rootViewController = placeholder
+        window.makeKeyAndVisible()
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        self.scene(scene, openURLContexts: connectionOptions.urlContexts)
+        for activity in connectionOptions.userActivities {
+            self.scene(scene, continue: activity)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(startIfReady),
+            name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        startIfReady()
+    }
+
+    @objc private func startIfReady() {
+        guard let window, let placeholder = window.rootViewController,
+              startup == nil, session == nil else { return }
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            var locked = UIContentUnavailableConfiguration.empty()
+            locked.image = UIImage(systemName: "lock")
+            locked.text = String(localized: "Unlock your device to open SwiftPili.")
+            placeholder.contentUnavailableConfiguration = locked
             return
         }
+        placeholder.contentUnavailableConfiguration = UIContentUnavailableConfiguration.loading()
+        AppProcessBootstrap.configure()
+        startup = Task { [weak self, weak window] in
+            do {
+                let container = try await AppStorageBootstrap.shared.container()
+                await AppProcessBootstrap.cookiesReady.value
+                guard let self, let window, self.window === window, !Task.isCancelled else { return }
+                self.startup = nil
+                guard UIApplication.shared.isProtectedDataAvailable else {
+                    self.startIfReady()
+                    return
+                }
+                self.mount(in: window, container: container)
+            } catch {
+                guard let self, let window, self.window === window, !Task.isCancelled else { return }
+                self.startup = nil
+                Logger(subsystem: "com.swiftpili.app", category: "Storage")
+                    .error("Could not start storage: \(error.localizedDescription)")
+                var failure = UIContentUnavailableConfiguration.empty()
+                failure.image = UIImage(systemName: "externaldrive.badge.exclamationmark")
+                failure.text = String(localized: "Could not open local data.")
+                failure.button = .filled()
+                failure.button.title = String(localized: "Retry")
+                failure.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.startIfReady() }
+                window.rootViewController?.contentUnavailableConfiguration = failure
+            }
+        }
+    }
+
+    private func mount(in window: UIWindow, container: ModelContainer) {
+        stopObservingUnlock()
         let session = AppSceneSession(currentAccount: { AccountManager.shared.identityRevision })
         self.session = session
         let root = AppKeyboardCommandController(session: session)
-        let shell = RootShellController(modelContainer: container, session: session)
-        self.rootShell = shell
-        root.addChild(shell)
-        shell.view.frame = root.view.bounds
-        shell.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        root.view.addSubview(shell.view)
-        shell.didMove(toParent: root)
         let probe = AppSceneWindowView(session: session) {
             AppProcessBootstrap.runIfNeeded(modelContainer: container)
             #if DEBUG
@@ -56,29 +100,55 @@ final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.probe = probe
         root.view.addSubview(probe)
         window.rootViewController = root
-        window.makeKeyAndVisible()
-        self.scene(scene, openURLContexts: connectionOptions.urlContexts)
-        for activity in connectionOptions.userActivities {
-            self.scene(scene, continue: activity)
+        AppOrientation.observeDisplayChanges(in: window)
+        let shell = RootShellController(modelContainer: container, session: session)
+        self.rootShell = shell
+        root.addChild(shell)
+        shell.view.frame = root.view.bounds
+        shell.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        root.view.insertSubview(shell.view, belowSubview: probe)
+        shell.didMove(toParent: root)
+        if AppStorageContainer.isInMemory(container) {
+            session.notices.showError(String(localized: "Local storage is unavailable. Downloads are disabled and search history will not be saved. Reopen SwiftPili to try again."))
         }
+        let actions = pendingActions
+        pendingActions.removeAll()
+        for action in actions { action(session) }
+    }
+
+    private func whenReady(_ action: @escaping (AppSceneSession) -> Void) {
+        if let session { action(session) } else { pendingActions.append(action) }
     }
 
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
-        guard scene === window?.windowScene, let session else { return }
+        guard scene === window?.windowScene else { return }
         for context in contexts {
-            session.openSceneURL(context.url, account: AccountManager.shared.identityRevision)
+            whenReady { [url = context.url] session in
+                session.openSceneURL(url, account: AccountManager.shared.identityRevision)
+            }
         }
     }
 
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
-        guard scene === window?.windowScene, let session,
+        guard scene === window?.windowScene,
               [CSSearchableItemActionType, HandoffActivityManager.activityType, NSUserActivityTypeBrowsingWeb]
                 .contains(userActivity.activityType) else { return }
-        HandoffActivityManager.handleContinueUserActivity(userActivity, coordinator: session.coordinator)
+        whenReady { session in
+            HandoffActivityManager.handleContinueUserActivity(userActivity, coordinator: session.coordinator)
+        }
+    }
+
+    private func stopObservingUnlock() {
+        NotificationCenter.default.removeObserver(self, name: UIApplication.protectedDataDidBecomeAvailableNotification,
+                                                  object: nil)
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
         guard scene === window?.windowScene else { return }
+        stopObservingUnlock()
+        startup?.cancel()
+        startup = nil
+        pendingActions.removeAll()
         rootShell?.detach()
         rootShell = nil
         probe?.stop()
@@ -90,6 +160,28 @@ final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
 @MainActor
 private enum AppProcessBootstrap {
+    // HTTPCookieStorage's first synchronous write waits on a system service.
+    // Use a utility queue so neither UIKit nor a cooperative executor is blocked.
+    static let cookiesReady = Task<Void, Never> {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                BuvidManager.ensureBuvid()
+                continuation.resume()
+            }
+        }
+    }
+
+    private static let configuration: Void = {
+        _ = cookiesReady
+        ExperimentalSettingsStore.shared.bootstrap()
+        ExperimentalDiagnosticsRuntime.applyPolicy()
+        CacheManager.apply()
+        DownloadExportCoordinator.shared.configure(native: NativeMediaExportBackend())
+        PlayerPlaybackPreferences.clearDebugOnlyPlaybackExperiments()
+    }()
+
+    static func configure() { _ = configuration }
+
     private static var hasStarted = false
 
     static func runIfNeeded(modelContainer: ModelContainer) {
@@ -99,8 +191,12 @@ private enum AppProcessBootstrap {
         KeyboardAnimation.beginObserving()
         HangDiagnosticsReporter.start()
         DownloadLiveActivityCoordinator.shared.cleanupOrphanedActivitiesOnLaunch()
-        DownloadManager.shared.container = modelContainer
-        OfflineProgressStore.shared.container = modelContainer
+        // A temporary store has no record of existing files. Never reconcile or
+        // replace downloads until the persistent store is available.
+        if !AppStorageContainer.isInMemory(modelContainer) {
+            DownloadManager.shared.container = modelContainer
+            OfflineProgressStore.shared.container = modelContainer
+        }
 
         let allowDecoderPrewarm = ExperimentalSettingsPolicy.isAllowed(.decoderPrewarm)
         Task.detached(priority: .utility) {

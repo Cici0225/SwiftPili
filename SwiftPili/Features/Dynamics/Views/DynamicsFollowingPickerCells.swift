@@ -248,7 +248,8 @@ final class DynamicsFollowingPickerRecentCell: UITableViewCell, UICollectionView
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "item", for: indexPath) as! RecentItem
+        let dequeued = collectionView.dequeueReusableCell(withReuseIdentifier: "item", for: indexPath)
+        guard let cell = dequeued as? RecentItem else { return dequeued }
         if people.indices.contains(indexPath.item) {
             let person = people[indexPath.item]
             cell.configure(person, selected: person.mid == selectedMID, font: font)

@@ -55,13 +55,13 @@ final class DetailStageController {
 
     func geometry(
         containerWidth: CGFloat,
-        containerHeight: CGFloat
+        containerHeight: CGFloat, folding: Bool = false
     ) -> DetailStageLayout.Geometry {
         let reservedBarHeight = effectiveHeroBarHeight
         return DetailStageLayout.geometry(
             for: presentation,
             containerSize: CGSize(width: containerWidth, height: containerHeight),
-            heroReserve: reservedBarHeight > 0 ? reservedBarHeight + DetailStageLayout.heroContentGap : 0
+            heroReserve: reservedBarHeight > 0 ? reservedBarHeight + DetailStageLayout.heroContentGap : 0, folding: folding
         )
     }
 

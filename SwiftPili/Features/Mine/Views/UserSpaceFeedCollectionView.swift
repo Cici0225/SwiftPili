@@ -34,6 +34,7 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
     private var dynamicSummaryByID: [String: DynamicsWaterfallSummary] = [:]
     private var waterfallFramesCache: [WaterfallLayoutCacheKey: DynamicsWaterfallMetrics.LayoutFrames] = [:]
     private var dynamicIndexByID: [String: Int] = [:]
+    private var lastFilteredDynamicID: String?
     private var lastInlineTitleVisible = false
     private var isHeaderExpanded = false
     private var isUpdatingHeaderExpansion = false
@@ -187,7 +188,7 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
             previous: oldTrigger,
             dynamicsChanged: dynamicsChanged,
             reconfigureAll: identityChanged || themeChanged,
-            invalidateLayout: tabChanged || presentationChanged || dynamicsChanged
+            invalidateLayout: presentationChanged || (!tabChanged && dynamicsChanged)
         )
     }
 
@@ -288,11 +289,9 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
             }
         } else if case .dynamic(let itemID) = key, viewModel.selectedTab == .dynamic,
                   viewModel.dynamicsHasMore, let index = dynamicIndexByID[itemID] {
-            let filtered = viewModel.filteredDynamics
-            let count = filtered.count
-            let lastID = filtered.last.map { DynamicsViewModel.stableItemID($0) }
+            let count = dynamicIndexByID.count
             let filterMode = UserSpaceDynamicFilter.allCases.firstIndex(of: viewModel.dynamicFilter) ?? 0
-            let pageKey = PaginationKey(tab: .dynamic, subMode: filterMode, count: count, lastID: lastID)
+            let pageKey = PaginationKey(tab: .dynamic, subMode: filterMode, count: count, lastID: lastFilteredDynamicID)
             triggerNearEndPaginationIfNeeded(index: index, totalCount: count, key: pageKey, thresholdOffset: 6) {
                 Task { [weak self] in
                     guard let self else { return }
@@ -387,6 +386,7 @@ private extension UserSpaceFeedCollectionViewController {
                 (DynamicsViewModel.stableItemID($0.element), $0.offset)
             }
             dynamicIndexByID = keyed(filteredIndices)
+            lastFilteredDynamicID = filteredIndices.last?.0
         }
     }
 
@@ -648,7 +648,8 @@ private extension UserSpaceFeedCollectionViewController {
             return collection.dequeueConfiguredReusableCell(using: regs.profileBio, for: indexPath, item: model)
         case .profileMetadata:
             guard let metadata = trigger.profile.metadata else { return nil }
-            let model = UIKitUserSpaceMetadataModel(mid: mid, summary: metadata.summary, horizontalInset: layoutHorizontalInset)
+            let model = UIKitUserSpaceMetadataModel(mid: mid, summary: metadata.summary,
+                                                    horizontalInset: layoutHorizontalInset, membership: metadata.membership)
             return collection.dequeueConfiguredReusableCell(using: regs.profileMetadata, for: indexPath, item: model)
         case .video(let id):
             guard let model = videoEntries[id]?.0 else { return nil }
@@ -714,7 +715,12 @@ private extension UserSpaceFeedCollectionViewController {
         if let cached = waterfallFramesCache[key] {
             return cached
         }
-        // Global prewarmed frames are keyed by ID and geometry, not edited content.
+        if let item = dynamicByID[id], let prewarmed = DynamicsWaterfallPrewarmCache.frames(
+            for: item.payloadRevision, widthBucket: widthBucket, sizeCategory: sizeCategory
+        ) {
+            waterfallFramesCache[key] = prewarmed
+            return prewarmed
+        }
         let computed = DynamicsWaterfallMetrics.computeLayout(
             summary: summary,
             columnWidth: columnWidth,
@@ -833,7 +839,7 @@ private extension UserSpaceFeedCollectionViewController {
         case .profileHeader: return layoutSection(est: 64, insetH: 0, bottom: AppSpacing.m, spacing: 0)
         case .submissionFilter: return layoutSection(est: 44, insetH: hInset, bottom: AppSpacing.s)
         case .dynamicFilter:
-            let side = DynamicsWaterfallCollectionLayout.horizontalInset
+            let side = FeedColumnPolicy.feedMargin(for: effectiveWidth, divided: divisionSpan != nil)
             return layoutSection(est: 40, insetH: side, trailingH: side, bottom: AppSpacing.xs)
         case .shelfHeader: return layoutSection(est: 44, insetH: hInset, top: AppSpacing.xs, bottom: AppSpacing.xs)
         case .shelfVideos, .videoGrid:
@@ -879,7 +885,7 @@ private extension UserSpaceFeedCollectionViewController {
         top: CGFloat,
         bottom: CGFloat
     ) -> NSCollectionLayoutSection {
-        let hInset = DynamicsWaterfallCollectionLayout.horizontalInset
+        let hInset = FeedColumnPolicy.feedMargin(for: effectiveWidth, divided: divisionSpan != nil)
         let rowSpacing = DynamicsWaterfallCollectionLayout.rowSpacing
         let isA11y = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let columns = DynamicsWaterfallCollectionLayout.columns(
@@ -1007,27 +1013,26 @@ private extension UserSpaceFeedCollectionViewController {
             snapshot.appendItems(unique, toSection: section)
             sectionItems[section] = unique
         }
-        let hasCustomGroup = sectionItems[.shelfMoments] != nil || sectionItems[.dynamicWaterfall] != nil
-        let customGroupChanged = currentSectionItems[.shelfMoments] != sectionItems[.shelfMoments]
-            || currentSectionItems[.dynamicWaterfall] != sectionItems[.dynamicWaterfall]
-        let useReloadData = customGroupChanged || (reconfigureAll && hasCustomGroup)
-        if !useReloadData {
-            let existing = dataSource.snapshot()
-            let targets = snapshot.itemIdentifiers.filter { key in
-                guard existing.indexOfItem(key) != nil else { return false }
-                guard !reconfigureAll, let previous else { return true }
-                return activeTrigger.needsRefresh(key, from: previous, dynamicsChanged: dynamicsChanged)
-            }
-            if !targets.isEmpty { snapshot.reconfigureItems(targets) }
+        let existing = dataSource.snapshot()
+        // A custom group owns one frame per item. Rebuild only a retained group
+        // whose membership changed. Section insertion/removal is already a diff.
+        let changedGroups = [UserSpaceSectionKey.shelfMoments, .dynamicWaterfall].filter { key in
+            guard let before = currentSectionItems[key], let after = sectionItems[key] else { return false }
+            return before != after
         }
+        if !changedGroups.isEmpty { snapshot.reloadSections(changedGroups) }
+        let targets = snapshot.itemIdentifiers.filter { key in
+            guard existing.indexOfItem(key) != nil else { return false }
+            if !changedGroups.isEmpty, let section = snapshot.sectionIdentifier(containingItem: key),
+               changedGroups.contains(section) { return false }
+            guard !reconfigureAll, let previous else { return true }
+            return activeTrigger.needsRefresh(key, from: previous, dynamicsChanged: dynamicsChanged)
+        }
+        if !targets.isEmpty { snapshot.reconfigureItems(targets) }
         currentSections = snapshot.sectionIdentifiers
         currentSectionItems = sectionItems
         lastReconfiguredWidth = currentContentWidth
-        if useReloadData {
-            dataSource.applySnapshotUsingReloadData(snapshot)
-        } else {
-            dataSource.apply(snapshot, animatingDifferences: false)
-        }
+        dataSource.apply(snapshot, animatingDifferences: false)
         if invalidateLayout {
             collectionView.collectionViewLayout.invalidateLayout()
         }
@@ -1209,15 +1214,8 @@ private final class SpaceIdentityCell: SpaceStackCell {
             details.addArrangedSubview(live)
         }
         if profile.showsControls && !profile.blocked {
-            var config = profile.following ? UIButton.Configuration.gray() : .filled()
-            config.title = profile.following ? String(localized: "Following") : String(localized: "Follow")
-            config.image = profile.following ? nil : UIImage(systemName: "plus")
-            config.imagePadding = 4
-            config.cornerStyle = .medium
-            config.buttonSize = .small
-            config.contentInsets = .init(top: 8, leading: 14, bottom: 8, trailing: 14)
-            config.baseForegroundColor = profile.following ? .secondaryLabel : .white
-            let follow = UIButton(configuration: config, primaryAction: UIAction { _ in actions.onToggleFollow() })
+            let config = FollowButtonStyle(following: profile.following, traits: traitCollection).configuration
+            let follow = ContentActionButton(configuration: config, primaryAction: UIAction { _ in actions.onToggleFollow() })
             follow.setContentCompressionResistancePriority(.required, for: .horizontal)
             follow.setContentHuggingPriority(.required, for: .horizontal)
             follow.isEnabled = !profile.followingBusy
@@ -1383,6 +1381,30 @@ struct SpaceTabViewport: Equatable {
 }
 
 private final class SpaceStatsCell: SpaceStackCell {
+    private struct Content: Equatable {
+        let mid: Int
+        let stats: [Int?]
+        let loading: Bool
+        let tabs: [UserSpaceTab]
+        let inset: CGFloat
+        let textSize: UIContentSizeCategory
+    }
+    private var content: Content?
+    private var navigate: ((Route) -> Void)?
+    private var select: ((UserSpaceTab) -> Void)?
+    private var buttons: [UserSpaceTab: UIButton] = [:]
+    private let indicator: UIView = {
+        let line = UIView()
+        line.isUserInteractionEnabled = false
+        line.backgroundColor = .biliAccent
+        line.layer.cornerRadius = 1.25
+        line.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            line.widthAnchor.constraint(equalToConstant: 20),
+            line.heightAnchor.constraint(equalToConstant: 2.5),
+        ])
+        return line
+    }()
     private weak var statsRow: UIStackView?
     private weak var tabScroll: UIScrollView?
     private weak var selectedButton: UIButton?
@@ -1392,6 +1414,10 @@ private final class SpaceStatsCell: SpaceStackCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        content = nil
+        navigate = nil
+        select = nil
+        buttons.removeAll(keepingCapacity: true)
         selection = nil
         viewport = nil
         savedOffset = nil
@@ -1399,12 +1425,22 @@ private final class SpaceStatsCell: SpaceStackCell {
 
     func configure(_ state: UserSpaceFeedTrigger, inset: CGFloat, navigate: @escaping (Route) -> Void,
                    select: @escaping (UserSpaceTab) -> Void) {
+        self.navigate = navigate
+        self.select = select
+        let profile = state.profile
+        let next = Content(mid: profile.mid, stats: profile.stats, loading: profile.loadingStats,
+                           tabs: profile.tabs, inset: inset, textSize: traitCollection.preferredContentSizeCategory)
+        if content == next {
+            if selection?.tab != state.selectedTab { updateSelection(state.selectedTab) }
+            return
+        }
+        content = next
+        buttons.removeAll(keepingCapacity: true)
         if viewport != nil, savedOffset == nil { savedOffset = tabScroll?.contentOffset.x }
         selectedButton = nil
         selection = (state.profile.mid, state.profile.tabs, state.selectedTab)
         resetStack(inset: inset, top: 4)
         stack.spacing = AppSpacing.m
-        let profile = state.profile
         let (_, stats) = scrollingRow(spacing: 22)
         statsRow = stats
         let titles = [String(localized: "FollowingStat"), String(localized: "Followers"),
@@ -1415,8 +1451,8 @@ private final class SpaceStatsCell: SpaceStackCell {
             let stat = SpaceStatistic(title: titles[index], value: value, traits: traitCollection)
             if index < 2 {
                 stat.accessibilityTraits = .button
-                stat.addAction(UIAction { _ in
-                    navigate(index == 0 ? .following(mid: profile.mid) : .followers(mid: profile.mid))
+                stat.addAction(UIAction { [weak self, mid = profile.mid] _ in
+                    self?.navigate?(index == 0 ? .following(mid: mid) : .followers(mid: mid))
                 }, for: .touchUpInside)
             } else {
                 stat.isUserInteractionEnabled = false
@@ -1427,41 +1463,50 @@ private final class SpaceStatsCell: SpaceStackCell {
         let (scroll, tabs) = scrollingRow(spacing: 20)
         tabScroll = scroll
         for tab in profile.tabs {
-            let active = tab == state.selectedTab
             let button = UIButton(type: .system)
+            buttons[tab] = button
             button.setTitle(NSLocalizedString(tab.rawValue, comment: ""), for: .normal)
-            button.setTitleColor(active ? .label : .secondaryLabel, for: .normal)
-            button.titleLabel?.font = UIKitFeedFont.systemFont(textStyle: .subheadline,
-                weight: active ? .bold : .regular, traitCollection: traitCollection)
-            button.addAction(UIAction { _ in
-                guard !active else { return }
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, selection?.tab != tab else { return }
                 UISelectionFeedbackGenerator().selectionChanged()
-                select(tab)
+                self.select?(tab)
             }, for: .touchUpInside)
             tabs.addArrangedSubview(button)
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-            if active {
-                button.accessibilityTraits.insert(.selected)
-                let indicator = UIView()
-                indicator.isUserInteractionEnabled = false
-                indicator.backgroundColor = .biliAccent
-                indicator.layer.cornerRadius = 1.25
-                indicator.translatesAutoresizingMaskIntoConstraints = false
-                button.addSubview(indicator)
-                NSLayoutConstraint.activate([
-                    indicator.widthAnchor.constraint(equalToConstant: 20),
-                    indicator.heightAnchor.constraint(equalToConstant: 2.5),
-                    indicator.bottomAnchor.constraint(equalTo: button.bottomAnchor),
-                    indicator.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-                ])
-                selectedButton = button
-            }
+        }
+        updateSelection(state.selectedTab)
+    }
+
+    private func updateSelection(_ selected: UserSpaceTab) {
+        selection?.tab = selected
+        indicator.removeFromSuperview()
+        selectedButton = buttons[selected]
+        for (tab, button) in buttons {
+            let active = tab == selected
+            button.setTitleColor(active ? .label : .secondaryLabel, for: .normal)
+            button.titleLabel?.font = UIKitFeedFont.systemFont(textStyle: .subheadline,
+                weight: active ? .bold : .regular, traitCollection: traitCollection)
+            if active { button.accessibilityTraits.insert(.selected) }
+            else { button.accessibilityTraits.remove(.selected) }
+        }
+        if let button = selectedButton {
+            button.addSubview(indicator)
+            NSLayoutConstraint.activate([
+                indicator.bottomAnchor.constraint(equalTo: button.bottomAnchor),
+                indicator.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            ])
         }
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // A rebuilt row has no frame yet. Resolve it now, or the spacing and the tab
+        // offset below would only apply in some later, unrelated layout pass.
+        if statsRow?.superview?.bounds.width == 0 {
+            stack.setNeedsLayout()
+            stack.layoutIfNeeded()
+        }
         if let row = statsRow, let scroll = row.superview, scroll.bounds.width > 0 {
             let widths = row.arrangedSubviews.map { max(44, $0.intrinsicContentSize.width) }
             let spacing = SpaceStatsLayout.spacing(available: scroll.bounds.width, widths: widths)
@@ -1545,8 +1590,8 @@ private final class SpaceSubmissionCell: SpaceStackCell, UITextFieldDelegate {
         let (scroll, row) = scrollingRow(spacing: 12)
         row.widthAnchor.constraint(greaterThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor).isActive = true
         let divider = UIView()
-        divider.backgroundColor = .separator
-        divider.widthAnchor.constraint(equalToConstant: UIKitFeedLayoutMetrics.hairlineWidth).isActive = true
+        divider.backgroundColor = AppDivider.standard.color
+        AppDivider.constraint(for: divider, vertical: true).isActive = true
         divider.heightAnchor.constraint(equalToConstant: 11).isActive = true
         let spacer = UIView()
         for view in [videos, divider, articles, spacer, collections, orderButton, searchButton] {

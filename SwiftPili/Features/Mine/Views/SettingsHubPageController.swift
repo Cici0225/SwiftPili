@@ -19,6 +19,18 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
     private var accounts = AccountManager.shared
     private var auth = AuthManager.shared
     var onNavigate: ((SettingsHubDestination) -> Void)?
+    private var visibleDetail: SettingsHubDestination?
+
+    func highlightDetail(_ destination: SettingsHubDestination?) {
+        guard visibleDetail != destination else { return }
+        let layoutChanged = (visibleDetail == nil) != (destination == nil)
+        visibleDetail = destination
+        if layoutChanged {
+            tableView.reloadData()
+        } else if let paths = tableView.indexPathsForVisibleRows {
+            tableView.reconfigureRows(at: paths)
+        }
+    }
 
     func updateRoutes(openUser: @escaping (Int) -> Void, openVideo: @escaping (VideoRouteTarget) -> Void,
                       openLink: @escaping (URL) -> Void, accounts: AccountManager, auth: AuthManager) {
@@ -37,7 +49,7 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        tableView.backgroundColor = .clear
+        tableView.backgroundColor = .systemGroupedBackground
         tableView.keyboardDismissMode = .onDrag
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "setting")
         SettingsHubMenuCell.register(in: tableView)
@@ -223,7 +235,7 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
         content.secondaryTextProperties.color = .secondaryLabel
         content.secondaryTextProperties.numberOfLines = 1
         let enabled = row != .clearCache || !clearingCache
-        cell.accessoryType = row.destination == nil ? .none : .disclosureIndicator
+        cell.accessoryType = row.destination == nil || visibleDetail != nil ? .none : .disclosureIndicator
         cell.isUserInteractionEnabled = enabled
         cell.accessibilityTraits = enabled ? .button : [.button, .notEnabled]
         switch row {
@@ -251,6 +263,23 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
             content.secondaryText = entry.categoryBreadcrumb
             content.image = UIImage(systemName: entry.symbol)
             content.imageProperties.tintColor = entry.category.iconTint
+        }
+        if let visibleDetail, state.query.isEmpty, let destination = row.destination {
+            let active = destination == visibleDetail
+            content.secondaryText = nil
+            content.textProperties.font = UIKitFeedFont.systemFont(
+                textStyle: .body, weight: active ? .semibold : .regular, traitCollection: traitCollection
+            )
+            content.imageProperties.tintColor = active ? .biliAccent : .secondaryLabel
+            var background = UIBackgroundConfiguration.listCell()
+            if active {
+                background.backgroundColor = UIColor.biliAccent.withAlphaComponent(0.12)
+                content.textProperties.color = .label
+                cell.accessibilityTraits.insert(.selected)
+            }
+            cell.backgroundConfiguration = background
+        } else {
+            cell.backgroundConfiguration = .listCell()
         }
         content.textProperties.numberOfLines = 0
         if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
@@ -283,6 +312,7 @@ private protocol SettingsLeafController: UITableViewController {
     func tearDown()
 }
 
+extension FeedGridSettingsController: SettingsLeafController {}
 extension SettingsCategoryController: SettingsLeafController {}
 extension ColorSettingsPageController: SettingsLeafController {}
 extension SponsorBlockSettingsPageController: SettingsLeafController {}
@@ -318,9 +348,6 @@ private final class SettingsStackPage: UIViewController {
         super.init(nibName: nil, bundle: nil)
         self.title = title
         navigationItem.largeTitleDisplayMode = .never
-        if !(content is HangReportPageController) {
-            additionalSafeAreaInsets.bottom = SettingsScaffoldingMetrics.floatingTabBarClearance
-        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -329,8 +356,24 @@ private final class SettingsStackPage: UIViewController {
         super.viewDidLoad()
         guard !retired else { return }
         view.backgroundColor = .systemGroupedBackground
+        view.clipsToBounds = true
+        updateBottomClearance()
         mount()
         observe()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateBottomClearance()
+    }
+
+    private func updateBottomClearance() {
+        let next: CGFloat = (content is HangReportPageController)
+            ? 0
+            : SettingsScaffoldingMetrics.bottomClearance(for: traitCollection)
+        if additionalSafeAreaInsets.bottom != next {
+            additionalSafeAreaInsets.bottom = next
+        }
     }
 
     private func mount() {
@@ -340,7 +383,8 @@ private final class SettingsStackPage: UIViewController {
         view.addSubview(column)
         let safe = view.safeAreaLayoutGuide
         let fill = column.widthAnchor.constraint(equalTo: safe.widthAnchor)
-        if !(content is HangReportPageController) {
+        let inPadDetail = traitCollection.userInterfaceIdiom == .pad && navigationController?.parent is MinePageSettingsContainer
+        if !(content is HangReportPageController) && !inPadDetail {
             fill.priority = .defaultHigh
             column.widthAnchor.constraint(lessThanOrEqualToConstant: ReadableWidth.form).isActive = true
         }
@@ -409,10 +453,16 @@ extension SettingsHubPageController {
 
 private extension SettingsHubPageController {
     func activeNavigation(from source: UIViewController) -> UINavigationController? {
-        guard !retired, let owner = libraryNavigationOwner, let nav = owner.navigationController,
-              let top = source.libraryNavigationOwner, nav.topViewController === top,
+        guard !retired, let owner = libraryNavigationOwner, let outer = owner.navigationController,
+              let top = source.libraryNavigationOwner, let nav = top.navigationController,
+              nav.topViewController === top,
               !top.isMovingFromParent, !nav.isBeingDismissed, nav.transitionCoordinator == nil,
               nav.presentedViewController == nil, top.presentedViewController == nil else { return nil }
+        if nav !== outer {
+            guard nav.parent === owner, outer.topViewController === owner,
+                  nav.viewIfLoaded?.isHidden == false, outer.transitionCoordinator == nil,
+                  outer.presentedViewController == nil, !outer.isBeingDismissed else { return nil }
+        }
         if source !== self {
             guard let page = top as? SettingsStackPage, pages.contains(page), page.content === source else { return nil }
         }
@@ -511,6 +561,8 @@ private extension SettingsHubPageController {
                 guard let self, let about, activeNavigation(from: about) != nil else { return }
                 openLink?(url)
             }
+        case .gridLayout:
+            page = SettingsStackPage(FeedGridSettingsController(style: .insetGrouped), title: String(localized: "Grid Columns"))
         case .channels, .wizard:
             // SettingsCategoryController owns these sheets and their dismissal.
             return

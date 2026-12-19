@@ -131,7 +131,7 @@ struct BangumiEpisodePageTests {
             guard case .close = result else { Issue.record("Unexpected action"); return }
             closes += 1
         }
-        #expect(page.navigationItem.leftBarButtonItems?.count == 1)
+        #expect(page.navigationItem.rightBarButtonItems?.count == 1)
         page.requestDownload()
         page.selectSection("main")
         let search = try #require(page.navigationItem.searchController)
@@ -156,7 +156,7 @@ struct BangumiEpisodePageTests {
             requests += 1
         }
         page.loadViewIfNeeded()
-        #expect(page.navigationItem.leftBarButtonItems?.last?.accessibilityIdentifier == "bangumi.episodes.batchDownload")
+        #expect(page.navigationItem.rightBarButtonItems?.last?.accessibilityIdentifier == "bangumi.episodes.batchDownload")
         page.requestDownload()
         page.requestDownload()
         page.toggleMode()

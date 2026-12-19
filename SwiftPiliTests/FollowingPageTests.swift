@@ -5,6 +5,38 @@ import UIKit
 @MainActor
 @Suite("Native following and followers pages")
 struct FollowingPageTests {
+    @Test func widePeopleListRespectsWindowSizeAndAccessibleText() {
+        let page = FollowingCollectionViewController()
+        page.traitOverrides.horizontalSizeClass = .regular
+        page.traitOverrides.verticalSizeClass = .regular
+        func layout(_ width: CGFloat) -> LibraryRowDivision {
+            FollowingCollectionViewController.rowLayout(
+                safe: CGRect(x: 0, y: 0, width: width, height: 980), traits: page.traitCollection, division: nil)
+        }
+        #expect(layout(640).columns != 2)
+        #expect((layout(834).columns == 2) == (page.traitCollection.userInterfaceIdiom == .pad))
+        page.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+        #expect(layout(1024).columns != 2)
+        #expect(layout(1024).frame.width == ReadableWidth.feed)
+    }
+
+    @Test("Follow controls share localized titles and symbols across presentations")
+    func followAppearance() throws {
+        let traits = UITraitCollection(preferredContentSizeCategory: .large)
+        for mode in [FollowButtonStyle.Presentation.capsule, .inline, .immersive] {
+            let idle = FollowButtonStyle(following: false, traits: traits, accent: .systemBlue, presentation: mode)
+            let active = FollowButtonStyle(following: true, traits: traits, accent: .systemBlue, presentation: mode)
+            #expect(idle.title == String(localized: "Follow"))
+            #expect(active.title == String(localized: "Following"))
+            let plus = try #require(idle.configuration.image)
+            let check = try #require(active.configuration.image)
+            #expect(plus != check)
+            #expect(idle.insets == active.insets)
+            #expect(idle.background == (mode == .inline ? UIColor.clear : UIColor.systemBlue))
+            #expect(active.background != UIColor.systemBlue)
+        }
+    }
+
     @Test("The page owns search, forwards refresh and releases only its own navigation items")
     func searchLifecycle() throws {
         let model = FollowingListViewModel(mode: .followers, mid: 123)
@@ -78,5 +110,25 @@ struct FollowingPageTests {
             Issue.record("Missing empty state or create row")
             return
         }
+    }
+
+    @Test("The group bar holds its height before groups arrive, so the list does not move down")
+    func groupBarReservesHeight() throws {
+        let model = FollowingListViewModel(mode: .following, mid: 123)
+        let page = FollowingPageController(model: model, coordinator: AppCoordinator())
+        page.loadViewIfNeeded()
+        defer { page.tearDown() }
+        page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let feed = try #require(page.children.first as? FollowingCollectionViewController)
+        page.configureGroups(supported: true, tags: [])
+        page.view.layoutIfNeeded()
+        let top = feed.view.frame.minY
+        #expect(top > 0)
+        page.configureGroups(supported: true, tags: [-10, 0, 7].map { RelationTag(tagid: $0, name: nil, count: 1) })
+        page.view.layoutIfNeeded()
+        #expect(feed.view.frame.minY == top)
+        page.configureGroups(supported: false, tags: [])
+        page.view.layoutIfNeeded()
+        #expect(feed.view.frame.minY == 0)
     }
 }

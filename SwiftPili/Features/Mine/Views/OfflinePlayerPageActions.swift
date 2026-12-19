@@ -12,6 +12,15 @@ final class OfflinePlayerPageActions {
     func metadata(
         for item: DownloadedVideo, asset: OfflinePlaybackAsset, player: PlayerViewModel,
         queue: PlaybackQueueContext?, coordinator: AppCoordinator,
+        hasOfflineDanmaku: Bool = false,
+        hasOfflineSubtitles: Bool = false,
+        canExport: Bool = false,
+        onExport: (() -> Void)? = nil,
+        deleteAfterWatching: Bool = false,
+        onToggleDeleteAfterWatching: (() -> Void)? = nil,
+        otherDownloads: [OfflineDiscoveryItem] = [],
+        onSelectOtherDownload: ((String) -> Void)? = nil,
+        onPlayAllDownloads: (() -> Void)? = nil,
         isCurrent: @escaping @MainActor () -> Bool
     ) -> OfflineMetadata {
         let destination = OfflineOriginalVideoDestination.resolve(for: item)
@@ -22,6 +31,18 @@ final class OfflinePlayerPageActions {
         var data = OfflineMetadata(
             title: item.title, ownerName: asset.artist, qualityLabel: item.qualityLabel,
             fileSizeBytes: item.fileSizeBytes, isBangumi: item.resolvedIsBangumi,
+            hasOfflineDanmaku: hasOfflineDanmaku,
+            hasOfflineSubtitles: hasOfflineSubtitles,
+            canExport: canExport,
+            onExport: onExport,
+            sleepTimerOption: player.sleepTimerOption,
+            sleepTimerBadge: player.sleepTimerMenuBadge,
+            onSelectSleepTimer: { option in
+                guard isCurrent() else { return }
+                player.setSleepTimer(option)
+            },
+            deleteAfterWatching: deleteAfterWatching,
+            onToggleDeleteAfterWatching: onToggleDeleteAfterWatching,
             playlistQueue: queue, isPlaying: player.isPlaying, orderOption: order,
             currentQueue: {
                 guard isCurrent(), let current = player.playbackQueue, current.isOfflineQueue,
@@ -30,16 +51,24 @@ final class OfflinePlayerPageActions {
             },
             onSelectOrderOption: { option in
                 guard isCurrent() else { return }
-                if let mode = option.playlistOrderMode {
-                    player.playbackOrder = .playNext
-                    player.setPlaylistOrderMode(mode)
-                } else {
+                switch option {
+                case .loopOne:
                     player.playbackOrder = .loopOne
+                case .pauseAtEnd:
+                    player.playbackOrder = .pauseAtEnd
+                default:
+                    if let mode = option.playlistOrderMode {
+                        player.playbackOrder = .playNext
+                        player.setPlaylistOrderMode(mode)
+                    }
                 }
             },
             onSelectQueueItem: { if isCurrent() { _ = player.jumpToPlaylistItem(id: $0) } },
             onMoveQueueItems: { if isCurrent() { player.movePlaylistItems(fromOffsets: $0, toOffset: $1) } },
-            onRemoveQueueItem: { if isCurrent() { player.removePlaylistItem(id: $0) } }
+            onRemoveQueueItem: { if isCurrent() { player.removePlaylistItem(id: $0) } },
+            otherDownloads: otherDownloads,
+            onSelectOtherDownload: onSelectOtherDownload,
+            onPlayAllDownloads: onPlayAllDownloads
         )
         if let destination {
             data.onOpenOriginal = { [weak self] in

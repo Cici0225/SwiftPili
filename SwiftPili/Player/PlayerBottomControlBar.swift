@@ -24,6 +24,7 @@ final class PlayerControlsContainer: UIView {
     let bottom = PlayerBottomChromeView()
     private(set) var top: PlayerTopControlContainer?
     private var topHeight: CGFloat = 0
+    private var inlineControls = false
     private weak var lastContent: PlayerBottomChromeContent?
     private var lastLayout: PlayerBottomChromeLayout?
     let seekRuntime = SeekStripRuntime()
@@ -77,6 +78,7 @@ final class PlayerControlsContainer: UIView {
                 }
             }
             let bar = input.topInput(sceneID: display.sceneID, enabled: toggle, panels: panels)
+            self.inlineControls = !layout.fullscreen
             self.installTop(height: layout.height).bind(bar, layout: layout)
             let session = SeekStripRuntime.Session(runtime: self.seekRuntime, player: player, owner: input.owner,
                 isCurrentOwner: input.isCurrentOwner, gestureDisplay: input.gestureDisplay, chromeInsets: input.chromeInsets,
@@ -153,8 +155,15 @@ final class PlayerControlsContainer: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        bottom.frame = bounds
-        top?.frame = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: topHeight)
+        // The video remains edge-to-edge. Only the buttons need to clear
+        // the cover display’s vertical system controls.
+        var area = bounds
+        if inlineControls, usesFoldingDetailLayout, safeAreaLayoutGuide.layoutFrame.width > 0 {
+            area.origin.x = safeAreaLayoutGuide.layoutFrame.minX
+            area.size.width = safeAreaLayoutGuide.layoutFrame.width
+        }
+        bottom.frame = area
+        top?.frame = CGRect(x: area.minX, y: area.minY, width: area.width, height: topHeight)
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {

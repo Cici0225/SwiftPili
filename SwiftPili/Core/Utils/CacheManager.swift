@@ -5,9 +5,15 @@ import UniformTypeIdentifiers
 
 enum CacheManager {
     static let sizeLimitKey = "cache_size_limit_mb"
+    static let sizeLimitChoices = [100, 250, 500, 1024, 0]
 
     static var sizeLimitMB: Int {
-        UserDefaults.standard.object(forKey: sizeLimitKey) as? Int ?? 500
+        normalizedSizeLimitMB(UserDefaults.standard.object(forKey: sizeLimitKey) as? Int)
+    }
+
+    static func normalizedSizeLimitMB(_ limit: Int?) -> Int {
+        guard let limit, sizeLimitChoices.contains(limit) else { return 500 }
+        return limit
     }
 
     static func apply() {
@@ -72,7 +78,7 @@ enum CacheManager {
     }
 
     static func format(_ bytes: UInt) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
     }
 }
 

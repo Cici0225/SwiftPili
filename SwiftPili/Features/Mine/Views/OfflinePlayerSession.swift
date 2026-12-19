@@ -27,6 +27,7 @@ final class OfflinePlayerSession {
     }
 
     let pagingContext: OfflinePortraitPagingContext
+    private let routeItemsByID: [String: OfflinePortraitPagingItem]
     let routePosition: PlayerRoutePosition?
     let coordinator: AppCoordinator
     let owner = "offline-pager-\(UUID().uuidString)"
@@ -45,6 +46,7 @@ final class OfflinePlayerSession {
         pagingReducer.phase == .dragging ? neighbourDrag.offset : dragOffsetBox.y
     }
     private var downloadedItems: [DownloadedVideo]
+    private var downloadedByID: [String: DownloadedVideo]
     private var regularWidth: Bool
     var inlineContainerSize: CGSize = .zero
     private var displayDivision: OfflinePlayerLayout.Division?
@@ -52,6 +54,9 @@ final class OfflinePlayerSession {
     private var hoverSplit: VideoDetailLayoutMetrics.HoverSplit?
     private var immersiveViewportSize: CGSize = WindowMetricsFallback.currentBounds.size
     private(set) var offlineHasDanmaku = false
+    private(set) var offlineHasSubtitles = false
+    private(set) var deleteAfterWatchingIDs: Set<String> = []
+    @ObservationIgnored var onRequestExport: ((DownloadFileSnapshot, String) -> Void)?
     @ObservationIgnored var motion: AppMotionPreferences = .current
     @ObservationIgnored private var sidecarTask: Task<Void, Never>?
     @ObservationIgnored private var observationID = 0
@@ -63,9 +68,11 @@ final class OfflinePlayerSession {
     init(pagingContext: OfflinePortraitPagingContext, routePosition: PlayerRoutePosition?,
          coordinator: AppCoordinator, downloads: [DownloadedVideo], regularWidth: Bool) {
         self.pagingContext = pagingContext
+        routeItemsByID = Dictionary(uniqueKeysWithValues: pagingContext.items.map { ($0.downloadID, $0) })
         self.routePosition = routePosition
         self.coordinator = coordinator
         downloadedItems = downloads
+        downloadedByID = Self.indexDownloads(downloads)
         self.regularWidth = regularWidth
         pagingReducer = PortraitPagingReducer(itemCount: pagingContext.items.count, initialIndex: pagingContext.initialIndex)
         let initialItem = pagingContext.items[pagingContext.initialIndex]
@@ -81,8 +88,22 @@ final class OfflinePlayerSession {
     }
 
     func update(downloads: [DownloadedVideo], regularWidth: Bool) {
-        if !downloadedItems.elementsEqual(downloads, by: { $0 === $1 }) { downloadedItems = downloads }
+        if !downloadedItems.elementsEqual(downloads, by: { $0 === $1 }) {
+            downloadedItems = downloads
+            downloadedByID = Self.indexDownloads(downloads)
+        }
         if self.regularWidth != regularWidth { self.regularWidth = regularWidth }
+    }
+
+    // An offline playlist can contain the entire library. Build this index once per
+    // catalog change instead of scanning the library for every queue entry.
+    private static func indexDownloads(_ downloads: [DownloadedVideo]) -> [String: DownloadedVideo] {
+        var indexed: [String: DownloadedVideo] = [:]
+        indexed.reserveCapacity(downloads.count)
+        for video in downloads where video.modelContext != nil && !video.isDeleted {
+            if indexed[video.id] == nil { indexed[video.id] = video }
+        }
+        return indexed
     }
 
     // Only the UIKit page owning this attachment may stop or resume this session.
@@ -133,6 +154,7 @@ final class OfflinePlayerSession {
         let aspect: Int?
         let url: URL?
         let rendered: Bool
+        let ended: Bool
         let lease: PlayerOwnerLease?
     }
 
@@ -144,7 +166,7 @@ final class OfflinePlayerSession {
             Snapshot(active: isActiveOfflineRoute, queue: offlineQueueSyncFingerprint, asset: currentAsset,
                      downloadID: currentRouteItem.downloadID, immersive: showsInRouteOfflineImmersive,
                      split: isSplitLayout, aspect: resolvedOfflineAspectRatioKey, url: player.currentURL,
-                     rendered: player.hasRenderedFirstFrame, lease: ownerLease)
+                     rendered: player.hasRenderedFirstFrame, ended: player.playbackEnded, lease: ownerLease)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, self.observationID == ticket else { return }
@@ -203,19 +225,50 @@ final class OfflinePlayerSession {
             || old?.url != next.url || old?.queue != next.queue || old?.split != next.split {
             applyModeDPortraitFullscreenIfNeeded()
         }
+        if old?.ended != true, next.ended {
+            handleDeleteAfterWatchingIfArmed(downloadID: next.downloadID)
+        }
+    }
+
+    func toggleDeleteAfterWatching(for downloadID: String) {
+        if deleteAfterWatchingIDs.contains(downloadID) {
+            deleteAfterWatchingIDs.remove(downloadID)
+        } else {
+            deleteAfterWatchingIDs.insert(downloadID)
+        }
+    }
+
+    private func handleDeleteAfterWatchingIfArmed(downloadID: String) {
+        guard deleteAfterWatchingIDs.remove(downloadID) != nil else { return }
+        guard !DownloadExportCoordinator.shared.sourceIsLocked(downloadID: downloadID),
+              let video = downloadedItem(for: downloadID) else { return }
+        let willAdvance = player.playbackOrder == .playNext && (activeOfflineQueue?.totalCount ?? 0) > 1
+        if DownloadManager.shared.delete(video) {
+            if let queue = activeOfflineQueue, queue.items.contains(where: { $0.id == downloadID }) {
+                player.removePlaylistItem(id: downloadID)
+            }
+            if !willAdvance {
+                navigate(home: false)
+            }
+        }
     }
 
     private func loadSidecar(for asset: OfflinePlaybackAsset?) {
         sidecarTask?.cancel()
         offlineHasDanmaku = false
+        offlineHasSubtitles = false
         guard let asset else { return }
         let folderURL = asset.videoURL.deletingLastPathComponent()
         sidecarTask = Task { [weak self] in
-            let exists = await Task.detached(priority: .utility) {
-                OfflineDanmakuSidecar.hasDanmaku(in: folderURL)
+            let (hasDanmaku, hasSubtitles) = await Task.detached(priority: .utility) {
+                (
+                    OfflineDanmakuSidecar.hasDanmaku(in: folderURL),
+                    OfflineSubtitleSidecar.hasSubtitles(in: folderURL)
+                )
             }.value
             guard !Task.isCancelled, let self, mounted, isActiveOfflineRoute, currentAsset == asset else { return }
-            offlineHasDanmaku = exists
+            offlineHasDanmaku = hasDanmaku
+            offlineHasSubtitles = hasSubtitles
             sidecarTask = nil
         }
     }
@@ -354,47 +407,39 @@ final class OfflinePlayerSession {
     }
     var effectivePagingItems: [OfflinePortraitPagingItem] {
         guard let queue = activeOfflineQueue else { return pagingContext.items }
-        let byID = Dictionary(uniqueKeysWithValues: pagingContext.items.map { ($0.downloadID, $0) })
-        let mapped = queue.items.map { queueItem -> OfflinePortraitPagingItem in
-            let downloadID = queueItem.offlinePayload?.downloadID ?? queueItem.id
-            if let existing = byID[downloadID] {
-                return existing
-            }
-            let durationSeconds = queueItem.offlinePayload?.durationSeconds
-                ?? queueItem.duration.map { max(0, Int($0.rounded())) }
-                ?? 0
-            return OfflinePortraitPagingItem(
-                downloadID: downloadID,
-                preview: PortraitPagingPreview(
-                    title: queueItem.title,
-                    coverURL: queueItem.coverURL ?? "",
-                    ownerName: queueItem.artist,
-                    durationSeconds: durationSeconds,
-                    isPortraitHint: queueItem.isPortraitHint,
-                    aspectRatioHint: queueItem.aspectRatioHint
-                )
+        return queue.items.map { pagingItem(for: $0) }
+    }
+    private func pagingItem(for queueItem: PlaybackQueueItem) -> OfflinePortraitPagingItem {
+        let downloadID = queueItem.offlinePayload?.downloadID ?? queueItem.id
+        if let existing = routeItemsByID[downloadID] { return existing }
+        let durationSeconds = queueItem.offlinePayload?.durationSeconds
+            ?? queueItem.duration.flatMap { Int(exactly: $0.rounded()) }
+            ?? 0
+        return OfflinePortraitPagingItem(
+            downloadID: downloadID,
+            preview: PortraitPagingPreview(
+                title: queueItem.title,
+                coverURL: queueItem.coverURL ?? "",
+                ownerName: queueItem.artist,
+                durationSeconds: max(0, durationSeconds),
+                isPortraitHint: queueItem.isPortraitHint,
+                aspectRatioHint: queueItem.aspectRatioHint
             )
-        }
-        return mapped.isEmpty ? pagingContext.items : mapped
+        )
     }
     private var currentRouteItem: OfflinePortraitPagingItem {
-        let items = effectivePagingItems
-        if let activeID = activeOfflineQueue?.currentItem?.offlinePayload?.downloadID
-            ?? activeOfflineQueue?.currentItem?.id,
-           let match = items.first(where: { $0.downloadID == activeID }) {
-            return match
-        }
-        let idx = items.indices.contains(pagingReducer.currentIndex) ? pagingReducer.currentIndex : 0
-        return items.indices.contains(idx) ? items[idx] : pagingContext.items[0]
+        if let active = activeOfflineQueue?.currentItem { return pagingItem(for: active) }
+        let index = pagingReducer.currentIndex
+        return pagingContext.items[pagingContext.items.indices.contains(index) ? index : 0]
     }
     var item: DownloadedVideo? {
         downloadedItem(for: currentRouteItem.downloadID)
     }
 
     private func downloadedItem(for downloadID: String) -> DownloadedVideo? {
-        downloadedItems.first {
-            $0.modelContext != nil && !$0.isDeleted && $0.id == downloadID
-        }
+        guard let video = downloadedByID[downloadID], video.modelContext != nil,
+              !video.isDeleted, video.id == downloadID else { return nil }
+        return video
     }
     private func displayOwnerName(for video: DownloadedVideo) -> String {
         if video.resolvedIsBangumi,
@@ -418,15 +463,109 @@ final class OfflinePlayerSession {
         guard let item else { return .unavailable(.missing, playerPageNavigation) }
         let lease = ownerLease
         let downloadID = item.id
+        let file = item.fileSnapshot
+        let title = item.title
+        let queue = activeOfflineQueue
+        let isSingle = (queue?.totalCount ?? 0) <= 1
+        let discovery = isSingle ? otherDiscoveryItems(excluding: item) : []
+        let canExport = !DownloadExportCoordinator.shared.hasActiveOperation && item.filesExist
         let data = pageActions.metadata(
             for: item, asset: offlineAsset(for: item), player: player,
-            queue: activeOfflineQueue, coordinator: coordinator
+            queue: queue, coordinator: coordinator,
+            hasOfflineDanmaku: offlineHasDanmaku,
+            hasOfflineSubtitles: offlineHasSubtitles,
+            canExport: canExport,
+            onExport: onRequestExport != nil ? { [weak self] in
+                guard let self, mounted, !departing, isActiveOfflineRoute, page.assetValid else { return }
+                onRequestExport?(file, title)
+            } : nil,
+            deleteAfterWatching: deleteAfterWatchingIDs.contains(downloadID),
+            onToggleDeleteAfterWatching: { [weak self] in
+                guard let self, mounted, !departing, isActiveOfflineRoute else { return }
+                toggleDeleteAfterWatching(for: downloadID)
+            },
+            otherDownloads: discovery,
+            onSelectOtherDownload: discovery.isEmpty ? nil : { [weak self] targetID in
+                self?.switchToOfflineLibraryItem(id: targetID, enqueueAll: false)
+            },
+            onPlayAllDownloads: discovery.isEmpty ? nil : { [weak self] in
+                self?.switchToOfflineLibraryItem(id: downloadID, enqueueAll: true)
+            }
         ) { [weak self] in
             guard let self, mounted, !departing, isActiveOfflineRoute, page.assetValid, let lease, lease == ownerLease,
                   player.isCurrentOwner(lease) else { return false }
             return currentRouteItem.downloadID == downloadID
         }
         return .playback(layout, data)
+    }
+
+    private func otherDiscoveryItems(excluding current: DownloadedVideo) -> [OfflineDiscoveryItem] {
+        let candidates = downloadedItems.filter {
+            $0.modelContext != nil && !$0.isDeleted && $0.id != current.id
+        }
+        guard !candidates.isEmpty else { return [] }
+        let sorted = candidates.sorted { lhs, rhs in
+            let lhsSameGroup = (current.seasonId != nil && lhs.seasonId == current.seasonId)
+                || (!current.ownerName.isEmpty && lhs.ownerName == current.ownerName)
+            let rhsSameGroup = (current.seasonId != nil && rhs.seasonId == current.seasonId)
+                || (!current.ownerName.isEmpty && rhs.ownerName == current.ownerName)
+            if lhsSameGroup != rhsSameGroup { return lhsSameGroup }
+            return lhs.addedAt > rhs.addedAt
+        }
+        return sorted.prefix(10).map { video in
+            OfflineDiscoveryItem(
+                id: video.id,
+                title: video.title,
+                subtitle: displayOwnerName(for: video),
+                durationSeconds: video.durationSeconds,
+                fileSizeBytes: video.fileSizeBytes,
+                coverURL: video.coverURL,
+                quality: video.qualityLabel,
+                progress: video.watchedFraction
+            )
+        }
+    }
+
+    private func switchToOfflineLibraryItem(id targetID: String, enqueueAll: Bool) {
+        guard ownsPlayback, let target = validatedItem(for: targetID) else { return }
+        let list = enqueueAll ? downloadedItems
+            .filter { $0.modelContext != nil && !$0.isDeleted && $0.filesExist }
+            .sorted { $0.addedAt > $1.addedAt }
+            : [target]
+        let pagingItems = list.map { video in
+            OfflinePortraitPagingItem(
+                downloadID: video.id,
+                preview: .init(
+                    title: video.title,
+                    coverURL: video.coverURL,
+                    ownerName: displayOwnerName(for: video),
+                    durationSeconds: video.durationSeconds
+                )
+            )
+        }
+        guard let nextContext = OfflinePortraitPagingContext(
+            items: pagingItems,
+            selectedID: target.id,
+            queueTitle: enqueueAll ? String(localized: "Downloads") : nil
+        ), let nextQueue = OfflinePlaybackQueuePolicy.makeQueueContext(
+            pagingContext: nextContext,
+            validVideos: list,
+            selectedDownloadID: target.id,
+            orderMode: PlaylistOrderMode.loadPreferred()
+        ) else { return }
+        if enqueueAll {
+            player.playbackOrder = .playNext
+        }
+        player.setPlaybackQueue(nextQueue, liveNavigationHandler: nil)
+        bindOfflineQueueSelectionHandler()
+        syncReducerToActiveQueue(preferredDownloadID: target.id)
+        if !enqueueAll {
+            resetPaging()
+            dragOffsetBox.y = 0
+            player.portraitPureViewEnabled = false
+            page.resetCollapse()
+            _ = activateDownload(id: target.id)
+        }
     }
 
     // MARK: - Playback and queue
@@ -444,7 +583,8 @@ final class OfflinePlayerSession {
             return false
         }
         page.assetValid = true
-        let previewHint = effectivePagingItems.first(where: { $0.downloadID == downloadID })?.preview.aspectRatioHint
+        let previewHint = routeItemsByID[downloadID]?.preview.aspectRatioHint
+            ?? activeOfflineQueue?.currentItem?.aspectRatioHint
         let opened = player.playOffline(
             videoURL: item.videoFileURL,
             audioURL: item.audioFileURL,
@@ -711,6 +851,16 @@ final class OfflinePlayerSession {
         syncOfflinePortraitFullscreenContext()
     }
 
+    // A split layout can hide an immersive page behind a separate fullscreen host.
+    // Restore the destination before dismissing the host in the same gesture.
+    static func collapseToStandardView(
+        page: OfflinePlayerPageState, isFullscreen: Bool,
+        collapseInline: () -> Void, exitFullscreen: () -> Void
+    ) {
+        if page.isImmersive { collapseInline() }
+        if isFullscreen { exitFullscreen() }
+    }
+
     private func syncOfflinePortraitFullscreenContext() {
         guard isActiveOfflineRoute,
               let lease = ownerLease,
@@ -744,11 +894,11 @@ final class OfflinePlayerSession {
         }
         context.onCollapseToDetail = { [weak self] in
             guard let self, ownerLease == lease, ownsPlayback else { return }
-            if page.isImmersive {
-                collapseFromOfflinePortraitImmersiveStage()
-            } else {
-                player.requestFullscreenTransition(target: false, source: .button)
-            }
+            Self.collapseToStandardView(
+                page: page, isFullscreen: player.isFullscreen,
+                collapseInline: collapseFromOfflinePortraitImmersiveStage,
+                exitFullscreen: { self.player.requestFullscreenTransition(target: false, source: .button) }
+            )
         }
     }
 
@@ -882,7 +1032,7 @@ final class OfflinePlayerSession {
         PortraitPagingPolicy.allowsVerticalPaging(
             on: .offlinePlayback,
             isImmersiveStage: showsInRouteOfflineImmersive,
-            itemCount: effectivePagingItems.count
+            itemCount: activeOfflineQueue?.items.count ?? pagingContext.items.count
         ) && isActiveOfflineRoute && !player.isFullscreenPresentationActive
     }
 

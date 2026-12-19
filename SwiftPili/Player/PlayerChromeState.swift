@@ -73,6 +73,7 @@ final class PlayerPortraitFullscreenContext {
     var onTripleCombo: (@MainActor () async -> Bool)?
     var onGiveCoin: (@MainActor (Int) async -> Void)?
     var onRequestFavoriteSheet: (@MainActor () async -> [FavoriteFolderResult.FavoriteFolder])?
+    var onQuickFavoriteDefault: (@MainActor () async -> Bool)?
     var onCommitFavoriteFolders: (@MainActor (Set<Int>) async -> Void)?
     var onRecordShare: (@MainActor () async -> Void)?
     var sharePayload: VideoSharePayload?

@@ -58,6 +58,7 @@ final class SearchIdleCollectionViewController: UIViewController,
         collectionView.alwaysBounceVertical = true
         collectionView.keyboardDismissMode = .interactive
         collectionView.clipsToBounds = true
+        collectionView.registerUnavailableCell()
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.translatesAutoresizingMaskIntoConstraints = false
@@ -104,7 +105,7 @@ final class SearchIdleCollectionViewController: UIViewController,
         super.viewDidLayoutSubviews()
         syncAdditionalSafeAreaInsets()
         let width = collectionView.safeAreaLayoutGuide.layoutFrame.width
-        let inset = AppSpacing.l
+        let inset = FeedColumnPolicy.feedMargin(for: width, divided: collectionView.activeVerticalDivision != nil)
         let next = HomeFeedMargins(in: collectionView, width: width - 2 * inset, inset: inset)
         if width > 1, abs(width - lastLayoutWidth) > 0.5 || next != margins {
             margins = next
@@ -168,9 +169,10 @@ final class SearchIdleCollectionViewController: UIViewController,
     }
 
     private func horizontalMargin(for containerWidth: CGFloat) -> CGFloat {
-        if margins.divided { return AppSpacing.l }
-        let contentWidth = min(containerWidth, ReadableWidth.feed)
-        return max(AppSpacing.l, (containerWidth - contentWidth) / 2 + AppSpacing.l)
+        let divided = collectionView.activeVerticalDivision != nil
+        let inset = FeedColumnPolicy.feedMargin(for: containerWidth, divided: divided)
+        guard !divided else { return inset }
+        return max(inset, (containerWidth - ReadableWidth.feed) / 2)
     }
 
     private func makeLayout() -> UICollectionViewCompositionalLayout {
@@ -225,11 +227,12 @@ final class SearchIdleCollectionViewController: UIViewController,
                     let emptyItem = NSCollectionLayoutItem(layoutSize: emptySize)
                     return NSCollectionLayoutSection(group: .vertical(layoutSize: emptySize, subitems: [emptyItem]))
                 }
-                let count = Self.trendingColumns(width: margins.contentWidth(containerWidth), divided: margins.divided,
+                let count = Self.trendingColumns(width: margins.contentWidth(availableWidth), divided: margins.divided,
                     accessibility: env.traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
+                let roomy = availableWidth >= 640 && env.container.effectiveContentSize.height >= 900
                 let itemSize = NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0 / CGFloat(count)),
-                    heightDimension: .estimated(44)
+                    heightDimension: .uniformAcrossSiblings(estimate: 44)
                 )
                 let item = NSCollectionLayoutItem(layoutSize: itemSize)
                 let groupSize = NSCollectionLayoutSize(
@@ -246,7 +249,7 @@ final class SearchIdleCollectionViewController: UIViewController,
                 )
                 if !margins.divided { group.interItemSpacing = .fixed(margins.spacing) }
                 let layoutSection = NSCollectionLayoutSection(group: group)
-                layoutSection.interGroupSpacing = AppSpacing.s
+                layoutSection.interGroupSpacing = roomy ? AppSpacing.l : AppSpacing.s
                 layoutSection.contentInsets = NSDirectionalEdgeInsets(
                     top: AppSpacing.s,
                     leading: hMargin + (margins.divided ? 0 : (rtl ? margins.right : margins.left)),
@@ -286,24 +289,28 @@ final class SearchIdleCollectionViewController: UIViewController,
         _ collectionView: UICollectionView,
         cellForItemAt indexPath: IndexPath
     ) -> UICollectionViewCell {
-        guard let sec = Section(rawValue: indexPath.section) else { return UICollectionViewCell() }
+        guard let sec = Section(rawValue: indexPath.section) else { return collectionView.dequeueUnavailableCell(at: indexPath) }
         switch sec {
         case .history:
-            guard let cell = collectionView.dequeueReusableCell(
+            let dequeued = collectionView.dequeueReusableCell(
                 withReuseIdentifier: SearchHistoryFlowCell.reuseIdentifier,
                 for: indexPath
-            ) as? SearchHistoryFlowCell else { return UICollectionViewCell() }
+            )
+            guard let cell = dequeued as? SearchHistoryFlowCell else { return dequeued }
             cell.configure(keywords: historyKeywords) { [weak self] keyword in
                 self?.onSelectKeyword?(keyword)
             }
             return cell
 
         case .trending:
-            guard indexPath.item < hotWords.count,
-                  let cell = collectionView.dequeueReusableCell(
-                      withReuseIdentifier: SearchTrendingWordCell.reuseIdentifier,
-                      for: indexPath
-                  ) as? SearchTrendingWordCell else { return UICollectionViewCell() }
+            guard hotWords.indices.contains(indexPath.item) else {
+                return collectionView.dequeueUnavailableCell(at: indexPath)
+            }
+            let dequeued = collectionView.dequeueReusableCell(
+                withReuseIdentifier: SearchTrendingWordCell.reuseIdentifier,
+                for: indexPath
+            )
+            guard let cell = dequeued as? SearchTrendingWordCell else { return dequeued }
             cell.configure(rank: indexPath.item + 1, title: hotWords[indexPath.item].displayTitle)
             return cell
         }
@@ -314,15 +321,11 @@ final class SearchIdleCollectionViewController: UIViewController,
         viewForSupplementaryElementOfKind kind: String,
         at indexPath: IndexPath
     ) -> UICollectionReusableView {
-        guard kind == UICollectionView.elementKindSectionHeader,
-              let sec = Section(rawValue: indexPath.section),
-              let header = collectionView.dequeueReusableSupplementaryView(
-                  ofKind: kind,
-                  withReuseIdentifier: SearchIdleSectionHeaderView.reuseIdentifier,
-                  for: indexPath
-              ) as? SearchIdleSectionHeaderView else {
-            return UICollectionReusableView()
-        }
+        let dequeued = collectionView.dequeueReusableSupplementaryView(
+            ofKind: kind, withReuseIdentifier: SearchIdleSectionHeaderView.reuseIdentifier, for: indexPath
+        )
+        guard let header = dequeued as? SearchIdleSectionHeaderView,
+              let sec = Section(rawValue: indexPath.section) else { return dequeued }
         switch sec {
         case .history:
             header.configureHistory { [weak self] in self?.onClearHistory?() }
@@ -351,10 +354,6 @@ final class SearchSuggestionsTableViewController: UIViewController,
     private var desiredBottomSafeAreaInset: CGFloat = 0
 
     private var suggestions: [SearchSuggestion] = []
-    private var isVisible = false
-    private var lastHiddenAt: CFTimeInterval = 0
-    private var latestIncomingSuggestionsEmpty = true
-    private var pendingClearWorkItem: DispatchWorkItem?
     private var onSelectSuggestion: ((SearchSuggestion) -> Void)?
     private var onFillSuggestion: ((SearchSuggestion) -> Void)?
 
@@ -439,67 +438,10 @@ final class SearchSuggestionsTableViewController: UIViewController,
         self.onSelectSuggestion = onSelectSuggestion
         self.onFillSuggestion = onFillSuggestion
 
-        let wasVisible = self.isVisible
-        self.isVisible = isVisible
         tableView.scrollsToTop = isVisible
-        latestIncomingSuggestionsEmpty = suggestions.isEmpty
-
-        if wasVisible && !isVisible {
-            lastHiddenAt = CACurrentMediaTime()
-        }
-
-        if !suggestions.isEmpty {
-            pendingClearWorkItem?.cancel()
-            pendingClearWorkItem = nil
-
-            guard self.suggestions != suggestions else { return }
-            let hadRows = !self.suggestions.isEmpty
-            self.suggestions = suggestions
-
-            if hadRows && isVisible && !UIAccessibility.isReduceMotionEnabled {
-                let transition = CATransition()
-                transition.type = .fade
-                transition.duration = 0.12
-                transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                tableView.layer.add(transition, forKey: "suggestionsFade")
-            }
-
-            UIView.performWithoutAnimation {
-                tableView.reloadData()
-            }
-            return
-        }
-
-        // Suggestions became empty. Keep displaying the last non-empty rows while
-        // the overlay fades out (0.16s) to prevent a blank opaque curtain flash.
-        guard !self.suggestions.isEmpty else { return }
-
-        if !isVisible && !UIAccessibility.isReduceMotionEnabled {
-            let elapsed = CACurrentMediaTime() - lastHiddenAt
-            let remaining = 0.20 - elapsed
-            if remaining > 0.01 {
-                if pendingClearWorkItem == nil {
-                    let workItem = DispatchWorkItem { [weak self] in
-                        guard let self else { return }
-                        self.pendingClearWorkItem = nil
-                        guard !self.isVisible, self.latestIncomingSuggestionsEmpty, !self.suggestions.isEmpty else {
-                            return
-                        }
-                        self.suggestions = []
-                        UIView.performWithoutAnimation {
-                            self.tableView.reloadData()
-                        }
-                    }
-                    pendingClearWorkItem = workItem
-                    DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: workItem)
-                }
-                return
-            }
-        }
-
-        pendingClearWorkItem?.cancel()
-        pendingClearWorkItem = nil
-        self.suggestions = []
+        // Never cross-fade two sets of text while the user is typing.
+        guard self.suggestions != suggestions else { return }
+        self.suggestions = suggestions
         UIView.performWithoutAnimation {
             tableView.reloadData()
         }
@@ -951,12 +893,14 @@ private final class SearchTrendingWordCell: UICollectionViewCell {
             monospacedDigit: true,
             traitCollection: traits
         )
-        rankLabel.textColor = rank <= 3 ? .systemOrange : .tertiaryLabel
+        rankLabel.textColor = rank <= 3 ? .systemOrange : .secondaryLabel
         rankLabel.text = "\(rank)"
         rankWidth.constant = max(18, ceil(("88" as NSString).size(withAttributes: [.font: rankLabel.font!]).width))
 
         titleLabel.numberOfLines = traits.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
-        titleLabel.font = UIKitFeedFont.font(for: .messageTitle, traitCollection: traits)
+        titleLabel.font = traits.horizontalSizeClass == .regular
+            ? .preferredFont(forTextStyle: .body, compatibleWith: traits)
+            : UIKitFeedFont.font(for: .messageTitle, traitCollection: traits)
         titleLabel.text = title
     }
 }
@@ -1013,7 +957,7 @@ private final class SearchSuggestionTableCell: UITableViewCell {
         row.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(row)
 
-        divider.backgroundColor = .separator.withAlphaComponent(0.45)
+        divider.backgroundColor = AppDivider.standard.color
         divider.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(divider)
 
@@ -1024,7 +968,7 @@ private final class SearchSuggestionTableCell: UITableViewCell {
             row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
             row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
-            divider.heightAnchor.constraint(equalToConstant: 0.5),
+            AppDivider.constraint(for: divider),
             divider.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 44),
             divider.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             divider.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),

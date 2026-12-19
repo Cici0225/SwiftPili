@@ -178,6 +178,9 @@ struct SeekBarAndBufferingPolishTests {
         update(45, compact: false)
         #expect(preview.transform == .identity)
         #expect(!view.isUserInteractionEnabled)
+        view.frame.size.width = 76
+        update(90, compact: true)
+        #expect(preview.frame.minX >= 0 && preview.frame.maxX <= view.bounds.width)
     }
 
     @Test @MainActor

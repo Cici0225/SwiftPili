@@ -17,7 +17,7 @@ extension UserSpacePageMenuState {
 }
 
 @MainActor
-final class UserSpacePageMenuButton: UIButton {
+final class UserSpacePageMenuButton: ContentActionButton {
     private var menuState: UserSpacePageMenuState?
     private var page: UserSpacePage?
 
@@ -25,12 +25,12 @@ final class UserSpacePageMenuButton: UIButton {
         self.page = page
         guard menuState != state else { return }
         menuState = state
-        setImage(UIImage(systemName: "ellipsis"), for: .normal)
+        setImage(NavigationButtonStyle.moreImage, for: .normal)
         tintColor = .label
-        accessibilityLabel = String(localized: "More")
+        accessibilityLabel = NavigationButtonStyle.moreLabel
         showsMenuAsPrimaryAction = true
 
-        let share = UIAction(title: String(localized: "Share"), image: UIImage(systemName: "square.and.arrow.up")) {
+        let share = UIAction(title: ContentActionKind.share.title, image: UIImage(systemName: ContentActionKind.share.symbol())) {
             [weak self] _ in
             guard let self, menuState == state,
                   let url = URL(string: "https://space.bilibili.com/\(state.identity.mid)") else { return }

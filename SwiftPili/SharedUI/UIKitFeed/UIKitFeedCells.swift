@@ -23,7 +23,7 @@ final class UIKitGridVideoCell: UICollectionViewCell {
     }
 
     private let coverBox = UIKitCoverBoxView()
-    private let achievementBadgeView = UIKitMediaBadgeView(horizontalPadding: 6, verticalPadding: 2)
+    private let achievementBadgeView = UIKitMediaBadgeView()
     private let overlayBar = UIStackView()
     private let playIcon = UIImageView(image: UIImage(systemName: "play.fill"))
     private let viewsLabel = UILabel()
@@ -245,7 +245,7 @@ final class UIKitGridVideoCell: UICollectionViewCell {
             if let normalizedBadge {
                 achievementBadgeView.configurePill(
                     text: normalizedBadge,
-                    backgroundColor: UIColor.black.withAlphaComponent(0.68),
+                    backgroundColor: MediaBadgeStyle.fill,
                     textColor: UIColor.white.withAlphaComponent(0.95),
                     traitCollection: traits
                 )

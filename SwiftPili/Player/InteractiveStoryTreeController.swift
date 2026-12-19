@@ -24,8 +24,8 @@ final class InteractiveStoryTreeController: UITableViewController {
         let restart = UIBarButtonItem(image: UIImage(systemName: "arrow.counterclockwise"),
                                       style: .plain, target: self, action: #selector(restart))
         restart.accessibilityLabel = String(localized: "Restart")
-        navigationItem.leftBarButtonItem = restart
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
+        navigationItem.rightBarButtonItem = restart
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
         tableView.register(StoryNodeCell.self, forCellReuseIdentifier: "node")
         tableView.estimatedRowHeight = 58
         observeStory()
@@ -40,7 +40,7 @@ final class InteractiveStoryTreeController: UITableViewController {
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeStory() }
         }
-        navigationItem.leftBarButtonItem?.isEnabled = !switching
+        navigationItem.rightBarButtonItem?.isEnabled = !switching
         tableView.allowsSelection = !switching
         if next.isEmpty {
             var empty = UIContentUnavailableConfiguration.empty()

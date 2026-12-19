@@ -648,6 +648,27 @@ struct FavoriteBatchOrganizerTests {
     }
 
     @MainActor
+    @Test("iPad batch preview returns to the same organizer and retains the selection")
+    func previewFormReturn() async throws {
+        let vm = makeOrganizer(Recorder())
+        let organizer = FavoriteSmartBatchController(organizer: vm)
+        guard let window = try await presentTestFolderForm(organizer) else { return }
+        defer { window.rootViewController?.dismiss(animated: false); window.isHidden = true }
+        let form = try #require(organizer.navigationController)
+        let preview = FavoriteSmartBatchPreviewController(organizer: vm)
+        organizer.presentFolderSheet(preview)
+        await waitForFolderTransition(form)
+        try #require(form.topViewController === preview)
+        try #require(preview.tableView.numberOfRows(inSection: 0) == 3)
+        preview.tableView(preview.tableView, didSelectRowAt: .init(row: 1, section: 0))
+        let done = try #require(preview.navigationItem.rightBarButtonItem?.primaryAction)
+        UIButton().sendAction(done)
+        await waitForFolderTransition(form)
+        #expect(form.topViewController === organizer)
+        #expect(vm.summary.excludedCount == 1)
+    }
+
+    @MainActor
     @Test("Preview exclusions update the shared selection and can be restored")
     func previewExclusions() async throws {
         let vm = makeOrganizer(Recorder())

@@ -202,6 +202,19 @@ struct LivePortraitHostLayout: Equatable, Sendable {
     }
 }
 
+extension LiveRoomViewModel {
+    /// A status push can arrive long after the initial room metadata was cached.
+    var roomAvailability: LiveRoomAvailability {
+        if streamUnavailable == .roomOffline { return .offline }
+        switch playbackState {
+        case .live: return .live
+        case .roundPlay: return .roundPlay
+        case .offline: return .offline
+        case .unknown, nil: return .resolve(liveStatus: roomInfo?.liveStatus)
+        }
+    }
+}
+
 enum LiveRoomAvailability: Equatable {
     case loading
     case live
@@ -214,26 +227,25 @@ enum LiveRoomAvailability: Equatable {
         case .live: return .live
         case .roundPlay: return .roundPlay
         case .offline: return .offline
-        case .unknown: return .live
+        case .unknown: return .loading
         }
     }
 
     var isOffline: Bool { self == .offline }
 
-    var statusText: String {
+    var statusText: String? {
         switch self {
-        case .loading: String(localized: "LIVE")
-        case .live: String(localized: "LIVE")
-        case .roundPlay: String(localized: "ROUND")
-        case .offline: String(localized: "OFFLINE")
+        case .loading: nil
+        case .live: LiveRoomPlaybackState.live.listBadgeText
+        case .roundPlay: LiveRoomPlaybackState.roundPlay.listBadgeText
+        case .offline: LiveRoomPlaybackState.offline.listBadgeText
         }
     }
 
     var announcedStatusText: String? {
         switch self {
         case .loading, .live: nil
-        case .roundPlay: String(localized: "ROUND")
-        case .offline: String(localized: "OFFLINE")
+        case .roundPlay, .offline: statusText
         }
     }
 

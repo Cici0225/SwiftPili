@@ -30,13 +30,15 @@ enum MinePageContent {
         badges.axis = accessible ? .vertical : .horizontal
         badges.spacing = 6
         if let level = user.level {
-            let levelLabel = label("LV\(level)", style: .caption1, tint: .biliAccent)
+            let levelLabel = label("LV\(level)", style: .caption1, tint: .secondaryLabel)
             levelLabel.font = UIKitFeedFont.font(for: .cardMeta, weight: .bold, monospacedDigit: true, traitCollection: traits)
             badges.addArrangedSubview(levelLabel)
         }
         if user.vip?.status == 1, let vip = user.vip?.label?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !vip.isEmpty {
-            let membership = label(vip, style: .caption1, tint: .biliAccent, symbol: "crown.fill")
-            membership.font = UIKitFeedFont.font(for: .cardMeta, weight: .semibold, traitCollection: traits)
+            let membership = UILabel()
+            membership.adjustsFontForContentSizeCategory = true
+            membership.attributedText = ProfileBadge.membership(vip, traits: traits)
+            membership.accessibilityLabel = vip
             badges.addArrangedSubview(membership)
         }
         if let coins = user.coins {
@@ -180,7 +182,7 @@ final class MineHistoryCell: UITableViewCell {
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        cover.configureStyle(cornerRadius: AppRadius.control, scrim: .cardBottom, showsBorder: true)
+        cover.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .cardBottom, showsBorder: true)
         for child in [progress, duration] {
             child.translatesAutoresizingMaskIntoConstraints = false
             cover.addSubview(child)
@@ -197,7 +199,7 @@ final class MineHistoryCell: UITableViewCell {
         NSLayoutConstraint.activate([
             height, cover.widthAnchor.constraint(equalToConstant: 112),
             progress.leadingAnchor.constraint(equalTo: cover.leadingAnchor), progress.trailingAnchor.constraint(equalTo: cover.trailingAnchor),
-            progress.bottomAnchor.constraint(equalTo: cover.bottomAnchor), progress.heightAnchor.constraint(equalToConstant: 3),
+            progress.bottomAnchor.constraint(equalTo: cover.bottomAnchor), progress.heightAnchor.constraint(equalToConstant: UIKitWatchProgressBar.height),
             duration.trailingAnchor.constraint(equalTo: cover.trailingAnchor, constant: -4),
             duration.bottomAnchor.constraint(equalTo: cover.bottomAnchor, constant: -4),
         ])
@@ -211,9 +213,11 @@ final class MineHistoryCell: UITableViewCell {
         cover.setCover(request: UIKitCoverPipeline.request(sources: HistoryItemRouting.coverSources(for: item),
             drawnBox: CGSize(width: 112, height: height.constant), presentation: presentation,
             scale: UIKitCoverPipeline.resolvedDisplayScale(for: self)))
-        duration.configure(duration: item.duration, font: .preferredFont(forTextStyle: .caption2))
-        progress.configure(progress: item.duration > 0 && item.progress != 0
-            ? FormatUtils.historyProgressFraction(progress: item.progress, duration: item.duration) : nil)
+        duration.configure(duration: item.duration, traits: traitCollection)
+        let fraction = item.duration > 0 && item.progress != 0
+            ? FormatUtils.historyProgressFraction(progress: item.progress, duration: item.duration) : nil
+        progress.configure(progress: fraction)
+        accessibilityValue = UIKitWatchProgressBar.spokenProgress(fraction)
         title.text = item.title
         meta.text = [item.attribution, item.viewAt > 0 ? FormatUtils.timeAgo(from: item.viewAt) : ""]
             .filter { !$0.isEmpty }.joined(separator: "  ")

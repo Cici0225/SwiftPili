@@ -56,6 +56,7 @@ final class LiveListHeader: UIStackView {
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func layoutSubviews() {
+        setFeedMargins(FeedColumnPolicy.feedMargin(for: bounds.width, divided: activeVerticalDivision != nil))
         let panes = LiveFeedCollectionViewController.Panes(
             bounds: bounds, division: activeVerticalDivision,
             rtl: effectiveUserInterfaceLayoutDirection == .rightToLeft

@@ -89,10 +89,11 @@ final class RootDetailPresentationState {
                 self.observeNavigation()
             }
         }
-        let motion = AppMotionPreferences.current
+        // UIKit's DetailCoverAnchor owns presentation and dismissal transitions.
+        // Avoid SwiftUI's orphaned completion-criteria animation delaying projection release.
         reconcile(input,
-                  entryAnimation: motion.feedbackAnimation(normal: AppTransitionMotion.detailEntryAnimation),
-                  exitAnimation: motion.feedbackAnimation(normal: AppTransitionMotion.detailExitAnimation),
+                  entryAnimation: nil,
+                  exitAnimation: nil,
                   currentInput: read)
     }
 

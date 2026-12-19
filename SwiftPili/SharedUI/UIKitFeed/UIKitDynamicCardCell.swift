@@ -45,7 +45,6 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         var expanded: Bool = false
         var showsCardBackground: Bool = true
         var usesFlushHorizontalInsets: Bool = false
-        var showsDetailMetaFooter: Bool = false
         var actions: Actions = .init()
     }
 
@@ -104,7 +103,6 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
     private let quoteAccentBar = UIView()
     private let quoteStack = UIStackView()
     private var quotedSlots: [QuotedSlotView] = []
-    private let detailMetaFooterLabel = UILabel()
     private let actionBar = UIKitDynamicActionBarView()
 
     private var rootLeadingConstraint: NSLayoutConstraint?
@@ -123,7 +121,6 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         let opusPicCount: Int
         let origID: String?
         let polls: [UIKitVoteCardView.Configuration]
-        let footerText: String?
         let hasOpenPost: Bool
     }
 
@@ -156,7 +153,7 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         rootStack.axis = .vertical
         rootStack.alignment = .fill
-        rootStack.spacing = 10
+        rootStack.spacing = AppSpacing.block
         platter.addSubview(rootStack)
 
         quoteContainer.backgroundColor = .tertiarySystemFill
@@ -171,22 +168,17 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         quoteStack.translatesAutoresizingMaskIntoConstraints = false
         quoteStack.axis = .vertical
         quoteStack.alignment = .fill
-        quoteStack.spacing = 10
+        quoteStack.spacing = AppSpacing.block
         quoteContainer.addSubview(quoteStack)
 
-        detailMetaFooterLabel.isHidden = true
-        detailMetaFooterLabel.numberOfLines = 2
-        detailMetaFooterLabel.textColor = .tertiaryLabel
-        detailMetaFooterLabel.adjustsFontForContentSizeCategory = true
-
-        [authorRow, mainSourceView, quoteContainer, detailMetaFooterLabel, actionBar].forEach {
+        [authorRow, mainSourceView, quoteContainer, actionBar].forEach {
             rootStack.addArrangedSubview($0)
         }
-        rootStack.setCustomSpacing(10, after: authorRow)
+        rootStack.setCustomSpacing(AppSpacing.block, after: authorRow)
 
-        let topC = rootStack.topAnchor.constraint(equalTo: platter.topAnchor, constant: 14)
-        let leadC = rootStack.leadingAnchor.constraint(equalTo: platter.leadingAnchor, constant: 16)
-        let trailC = rootStack.trailingAnchor.constraint(equalTo: platter.trailingAnchor, constant: -16)
+        let topC = rootStack.topAnchor.constraint(equalTo: platter.topAnchor, constant: AppSpacing.inset)
+        let leadC = rootStack.leadingAnchor.constraint(equalTo: platter.leadingAnchor, constant: AppSpacing.inset)
+        let trailC = rootStack.trailingAnchor.constraint(equalTo: platter.trailingAnchor, constant: -AppSpacing.inset)
         let botC = rootStack.bottomAnchor.constraint(equalTo: platter.bottomAnchor, constant: -4)
         rootTopConstraint = topC
         rootLeadingConstraint = leadC
@@ -214,14 +206,11 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
 
         registerForTraitChanges([
             UITraitUserInterfaceStyle.self,
+            UITraitAccessibilityContrast.self,
             UITraitPreferredContentSizeCategory.self,
         ]) { (self: UIKitDynamicCardCell, _) in
             self.applyPlatterStyle()
-            self.detailMetaFooterLabel.font = UIKitFeedFont.systemFont(
-                textStyle: .footnote, traitCollection: self.traitCollection
-            )
         }
-        detailMetaFooterLabel.font = UIKitFeedFont.systemFont(textStyle: .footnote, traitCollection: traitCollection)
         applyPlatterStyle()
     }
 
@@ -236,12 +225,13 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
             lastPlatterStyleKey = nil
         }
         platter.backgroundColor = model.showsCardBackground ? .secondarySystemBackground : .clear
-        let hPad: CGFloat = model.usesFlushHorizontalInsets ? 0 : 16
+        let hPad: CGFloat = model.usesFlushHorizontalInsets ? 0 : AppSpacing.inset
         rootLeadingConstraint?.constant = hPad
         rootTrailingConstraint?.constant = -hPad
-        rootTopConstraint?.constant = model.usesFlushHorizontalInsets ? 8 : 14
+        rootTopConstraint?.constant = model.usesFlushHorizontalInsets ? AppSpacing.element : AppSpacing.inset
         applyPlatterStyle()
 
+        rootStack.spacing = model.expanded ? AppSpacing.inset : AppSpacing.block
         let seedWidth = model.availableWidth
             ?? (bounds.width > 1 ? bounds.width : FeedWidth.fullContainerSeed(cappedTo: ReadableWidth.feed))
         let innerWidth = max(160, seedWidth - hPad * 2)
@@ -273,7 +263,6 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
             opusPicCount: item.modules?.moduleDynamic?.major?.opus?.pics?.count ?? 0,
             origID: item.orig?.item.id,
             polls: item.pollConfigurations,
-            footerText: model.showsDetailMetaFooter ? item.modules?.moduleAuthor?.detailMetaFooterText : nil,
             hasOpenPost: resolvedOpenPost != nil
         )
 
@@ -289,22 +278,12 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
 
             configureQuoteChain(item: item, model: model, innerWidth: innerWidth)
 
-            if let footerText = bodyKey.footerText {
-                detailMetaFooterLabel.isHidden = false
-                detailMetaFooterLabel.text = footerText
-                detailMetaFooterLabel.font = UIKitFeedFont.systemFont(
-                    textStyle: .footnote, traitCollection: traitCollection
-                )
-            } else {
-                detailMetaFooterLabel.isHidden = true
-                detailMetaFooterLabel.text = nil
-            }
         }
 
         let showsActions = model.interactionStore != nil || model.actions.onLike != nil
             || model.actions.onComment != nil || model.actions.onRepost != nil
         actionBar.isHidden = !showsActions
-        rootBottomConstraint?.constant = showsActions ? -4 : -10
+        rootBottomConstraint?.constant = showsActions ? -AppSpacing.micro : -AppSpacing.block
         if showsActions {
             actionBar.configure(
                 item: item,
@@ -339,8 +318,6 @@ final class UIKitDynamicCardCell: UICollectionViewCell, UIGestureRecognizerDeleg
         platter.alpha = 1.0
         authorRow.prepareForReuse()
         mainSourceView.prepareForReuse()
-        detailMetaFooterLabel.isHidden = true
-        detailMetaFooterLabel.text = nil
         for slot in quotedSlots {
             slot.contentView.prepareForReuse()
             slot.onTapPost = nil
@@ -376,18 +353,12 @@ private extension UIKitDynamicCardCell {
     func applyPlatterStyle() {
         let traits = traitCollection
         let store = AccentStore.shared
-        let key = "\(traits.userInterfaceStyle.rawValue):\(store.theme?.rawValue ?? ""):\(store.scope.rawValue):\(showsCardPlatter)"
+        let key = "\(traits.userInterfaceStyle.rawValue):\(traits.accessibilityContrast.rawValue):\(store.theme?.rawValue ?? ""):\(store.scope.rawValue):\(showsCardPlatter)"
         guard lastPlatterStyleKey != key else { return }
         lastPlatterStyleKey = key
-        let isDark = traits.userInterfaceStyle == .dark
-        platter.layer.borderWidth = showsCardPlatter ? UIKitFeedLayoutMetrics.hairlineWidth : 0
-        platter.layer.borderColor = (isDark
-            ? UIColor.white.withAlphaComponent(0.08)
-            : UIColor.black.withAlphaComponent(0.06)).cgColor
-        quoteContainer.layer.borderColor = UIColor.separator
-            .withAlphaComponent(0.24)
-            .resolvedColor(with: traits)
-            .cgColor
+        platter.layer.borderWidth = showsCardPlatter ? AppStroke.hairlineWidth : 0
+        platter.layer.borderColor = AppStroke.cardBorder(for: traits).cgColor
+        quoteContainer.layer.borderColor = AppDivider.subtle.color.resolvedColor(with: traits).cgColor
         let accent = UIColor(store.semanticAccent)
         quoteAccentBar.backgroundColor = accent.withAlphaComponent(0.45)
     }

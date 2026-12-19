@@ -397,7 +397,7 @@ final class InlineSeekPreviewView: UIView {
         let fraction: CGFloat = config.duration > 0 && config.target.isFinite
             ? CGFloat(min(max(config.target / config.duration, 0), 1)) : 0
         let halfWidth: CGFloat = fullscreen ? 96 : 74
-        let size = preview.sizeThatFits(CGSize(width: halfWidth * 2, height: CGFloat.greatestFiniteMagnitude))
+        let size = preview.sizeThatFits(CGSize(width: min(halfWidth * 2, stripWidth), height: CGFloat.greatestFiniteMagnitude))
         let minCenter = min(halfWidth + 4, stripWidth * 0.5)
         let maxCenter = max(minCenter, stripWidth - halfWidth - 4)
         let clampedCenter = min(max(fraction * stripWidth, minCenter), maxCenter)

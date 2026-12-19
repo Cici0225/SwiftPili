@@ -43,13 +43,22 @@ enum CDNProvider: String, CaseIterable, Sendable, Identifiable {
     static var priority: [CDNProvider] {
         get {
             let raw = UserDefaults.standard.stringArray(forKey: "smart_cdn_provider_priority") ?? []
-            var order = raw.compactMap(CDNProvider.init(rawValue:))
-            for provider in defaultPriority where !order.contains(provider) {
-                order.append(provider)
-            }
-            return order
+            return normalizedPriority(raw)
         }
         set { UserDefaults.standard.set(newValue.map(\.rawValue), forKey: "smart_cdn_provider_priority") }
+    }
+
+    // Imported preferences can contain duplicates or names from another version.
+    static func normalizedPriority(_ raw: [String]) -> [CDNProvider] {
+        var seen = Set<CDNProvider>()
+        var order: [CDNProvider] = []
+        for name in raw {
+            if let provider = CDNProvider(rawValue: name), seen.insert(provider).inserted {
+                order.append(provider)
+            }
+        }
+        order.append(contentsOf: defaultPriority.filter { !seen.contains($0) })
+        return order
     }
 
     static var rankTable: [CDNProvider: Int] {

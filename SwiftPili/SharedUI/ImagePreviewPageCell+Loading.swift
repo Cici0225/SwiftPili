@@ -22,6 +22,8 @@ extension ImagePreviewPageCell {
     }
 
     func cancelActiveLoads() {
+        // Kingfisher can deliver a cached thumbnail or GIF after cancellation.
+        loadGeneration &+= 1
         fullRequestToken &+= 1
         thumbTask?.cancel()
         thumbTask = nil

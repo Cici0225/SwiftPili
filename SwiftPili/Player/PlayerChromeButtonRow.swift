@@ -507,7 +507,7 @@ final class PlayerChromeButtonRow: UIView {
         collapsedIDs = collapsed
         overflow.isHidden = collapsed.isEmpty
         if !collapsed.isEmpty, overflow.menu == nil {
-            overflow.apply(.init(id: "player.overflow", label: String(localized: "Player Tools"), symbol: "ellipsis",
+            overflow.apply(.init(id: "player.overflow", label: String(localized: "Player Tools"), symbol: NavigationButtonStyle.more,
                                  action: .menu { [weak self] in
                 guard let self else { return [] }
                 return (self.leading + self.trailing).filter { self.collapsedIDs.contains($0.id) }.map { $0.menuElement() }

@@ -141,7 +141,9 @@ struct PlaybackQueueItem: Equatable, Sendable, Identifiable {
         self.title = title
         self.artist = artist
         self.coverURL = coverURL
-        self.duration = duration
+        self.duration = duration.flatMap { time in
+            time >= 0 && Int(exactly: time.rounded()) != nil ? time : nil
+        }
         self.isPortraitHint = isPortraitHint
         self.aspectRatioHint = aspectRatioHint
         self.source = source

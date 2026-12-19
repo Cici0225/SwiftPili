@@ -48,7 +48,7 @@ final class QRLoginController: LoginPanelController {
         importButton.configuration?.title = String(localized: "Import Cookies")
         importButton.addTarget(self, action: #selector(importCookies), for: .touchUpInside)
         let separator = UIView()
-        separator.backgroundColor = .separator
+        separator.backgroundColor = AppDivider.standard.color
         let top = UIView(), bottom = UIView()
         for item in [top, spinner, symbol, status, qr, detail, retry, bottom, separator, importButton] {
             stack.addArrangedSubview(item)
@@ -62,7 +62,7 @@ final class QRLoginController: LoginPanelController {
             qr.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
             top.heightAnchor.constraint(greaterThanOrEqualToConstant: 0),
             top.heightAnchor.constraint(equalTo: bottom.heightAnchor),
-            separator.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth),
+            AppDivider.constraint(for: separator),
             separator.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48),
         ])
     }

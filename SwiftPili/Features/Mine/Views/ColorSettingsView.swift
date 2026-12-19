@@ -191,12 +191,12 @@ private final class ColorSettingsPreviewCell: UITableViewCell {
         centered.alignment = .center
 
         let divider = UIView()
-        divider.backgroundColor = .separator
-        divider.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth).isActive = true
+        divider.backgroundColor = AppDivider.standard.color
+        AppDivider.constraint(for: divider).isActive = true
         let actions = UIStackView(arrangedSubviews: [
-            chip("hand.thumbsup.fill", title: String(localized: "Like"), color: accent, fill: 0.12),
+            chip(ContentActionKind.like.symbol(active: true), title: ContentActionKind.like.title, color: accent, fill: 0.12),
             chip("bitcoinsign.circle.fill", title: String(localized: "Coin"), color: accent, fill: 0.12),
-            chip("star.fill", title: String(localized: "Favorite"), color: accent, fill: 0.12)
+            chip(ContentActionKind.favorite.symbol(active: true), title: ContentActionKind.favorite.title, color: accent, fill: 0.12)
         ])
         actions.distribution = .fillEqually
         actions.spacing = AppSpacing.s

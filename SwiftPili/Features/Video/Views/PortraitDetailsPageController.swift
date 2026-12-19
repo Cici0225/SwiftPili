@@ -30,20 +30,21 @@ final class PortraitDetailsPageController: UIViewController, UICollectionViewDat
         let button = UIButton(configuration: standard)
         button.addAction(UIAction { [weak self] _ in self?.send?(.standardView) }, for: .touchUpInside)
         button.accessibilityIdentifier = "portrait.details.standardView"
-        navigationItem.leftBarButtonItem = UIBarButtonItem(customView: button)
-        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+        navigationItem.rightBarButtonItem = UIBarButtonItem(customView: button)
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.send?(.done)
         })
 
         view.backgroundColor = .systemBackground
         list.backgroundColor = .clear
         list.alwaysBounceVertical = true
+        list.registerUnavailableCell()
         list.dataSource = self
         list.delegate = self
         list.contentInset = .init(top: 14, left: 0, bottom: 36, right: 0)
         let cells: [UICollectionViewCell.Type] = [PortraitDetailsPageCell.self, PortraitDetailsPageDescriptionCell.self,
             PortraitDetailsPageChaptersCell.self, UIKitVideoJointCreatorsCell.self, UIKitVideoDescriptionCell.self,
-            UIKitVideoDockedEpisodeBarCell.self, UIKitGridVideoCell.self]
+            VideoEpisodeCardCell.self, UIKitGridVideoCell.self]
         for type in cells { list.register(type, forCellWithReuseIdentifier: String(describing: type)) }
         toast.alpha = 0
         for subview in [list, loading, toast] as [UIView] {
@@ -87,18 +88,76 @@ final class PortraitDetailsPageController: UIViewController, UICollectionViewDat
         show(toast?.style == .error ? nil : toast, animated: animated)
         if next == nil { loading.startAnimating() } else { loading.stopAnimating() }
         let previous = state
-        state = next
         let sameAccent = self.accent.isEqual(accent)
         self.accent = accent
-        guard let next, let previous, previous.info.aid == next.info.aid, previous.rows == next.rows,
-              previous.cover == next.cover, sameAccent,
-              UIKitVideoRelatedState.content(previous.videos) == .content(next.videos),
-              previous.videos.elementsEqual(next.videos, by: { $0.owner.name == $1.owner.name && $0.cover43 == $1.cover43 }) else {
+        guard let next, let previous, previous.info.aid == next.info.aid, previous.cover == next.cover, sameAccent else {
+            state = next
             list.reloadData()
             return
         }
-        let changes = next.rows.indices.filter { next.changed(next.rows[$0], from: previous) }
+        let sameVideos = UIKitVideoRelatedState.content(previous.videos) == .content(next.videos)
+            && previous.videos.elementsEqual(next.videos, by: { $0.owner.name == $1.owner.name && $0.cover43 == $1.cover43 })
+        if previous.rows == next.rows, sameVideos {
+            state = next
+        } else if list.window != nil, previous.rows.contains(.description) == next.rows.contains(.description) {
+            // Late rows and related videos only touch their own sections; a full reload would drop every
+            // measured height. The tags inset depends on a preceding description, so that change reloads.
+            applySections(from: previous, to: next, reloadsVideos: !sameVideos)
+        } else {
+            state = next
+            list.reloadData()
+            return
+        }
+        let changes = next.rows.indices.filter {
+            previous.rows.contains(next.rows[$0]) && next.changed(next.rows[$0], from: previous)
+        }
         if !changes.isEmpty { list.reconfigureItems(at: changes.map { IndexPath(item: 0, section: $0) }) }
+    }
+
+    private func applySections(from previous: State, to next: State, reloadsVideos: Bool) {
+        let list = self.list
+        var deleted = IndexSet(previous.rows.indices.filter { !next.rows.contains(previous.rows[$0]) })
+        var inserted = IndexSet(next.rows.indices.filter { !previous.rows.contains(next.rows[$0]) })
+        let hadVideos = !previous.videos.isEmpty
+        let hasVideos = !next.videos.isEmpty
+        // A reload keeps its old index, which is ambiguous once rows shift; replace the grid instead.
+        if hadVideos, !hasVideos || reloadsVideos { deleted.insert(previous.rows.count) }
+        if hasVideos, !hadVideos || reloadsVideos { inserted.insert(next.rows.count) }
+        // Sections can arrive above a scrolled viewport; keep its first surviving item where it is.
+        var anchor: (path: IndexPath, viewportY: CGFloat)?
+        let edge = list.contentOffset.y + list.adjustedContentInset.top
+        if edge > 0.5 {
+            for old in list.indexPathsForVisibleItems.sorted() {
+                guard let frame = list.layoutAttributesForItem(at: old)?.frame, frame.maxY > edge else { continue }
+                let section: Int? = old.section < previous.rows.count
+                    ? next.rows.firstIndex(of: previous.rows[old.section])
+                    : (next.videos.indices.contains(old.item) ? next.rows.count : nil)
+                guard let section else { continue }
+                anchor = (IndexPath(item: old.item, section: section), frame.minY - list.contentOffset.y)
+                break
+            }
+        }
+        UIView.performWithoutAnimation {
+            list.performBatchUpdates({
+                // The collection view snapshots the old counts before running this block.
+                self.state = next
+                if !deleted.isEmpty { list.deleteSections(deleted) }
+                if !inserted.isEmpty { list.insertSections(inserted) }
+            }, completion: nil)
+            guard let anchor else { return }
+            // UIKit can already adjust the content offset while resolving estimated
+            // heights. Preserve screen position directly, including after cells that
+            // entered the viewport during the first correction have measured.
+            for _ in 0..<2 {
+                list.layoutIfNeeded()
+                guard let y = list.layoutAttributesForItem(at: anchor.path)?.frame.minY else { break }
+                let minY = -list.adjustedContentInset.top
+                let maxY = max(minY, list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
+                let target = min(maxY, max(minY, y - anchor.viewportY))
+                guard abs(list.contentOffset.y - target) > 0.5 else { break }
+                list.contentOffset.y = target
+            }
+        }
     }
 
     func tearDown() {
@@ -129,7 +188,7 @@ final class PortraitDetailsPageController: UIViewController, UICollectionViewDat
                 let section = NSCollectionLayoutSection(group: group)
                 let followsDescription = row == .tags && index > 0 && state.rows[index - 1] == .description
                 section.contentInsets = .init(top: index == 0 ? 0 : (followsDescription ? 12 : 18), leading: 0,
-                                              bottom: row == .parts || row == .season ? 4 : 0, trailing: 0)
+                                              bottom: 0, trailing: 0)
                 return section
             }
             let cover = state.cover
@@ -160,7 +219,10 @@ final class PortraitDetailsPageController: UIViewController, UICollectionViewDat
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {
-        guard let state else { preconditionFailure("No portrait details for requested cell") }
+        guard let state, (state.rows.indices.contains(path.section) && path.item == 0)
+                || (path.section == state.rows.count && state.videos.indices.contains(path.item)) else {
+            return collectionView.dequeueUnavailableCell(at: path)
+        }
         func dequeue<Cell: UICollectionViewCell>(_ type: Cell.Type) -> Cell {
             let id = String(describing: type)
             guard let cell = collectionView.dequeueReusableCell(withReuseIdentifier: id, for: path) as? Cell else {
@@ -195,7 +257,7 @@ final class PortraitDetailsPageController: UIViewController, UICollectionViewDat
             cell.configure(state.chapters, accent: accent)
             return cell
         case .parts, .season:
-            let cell = dequeue(UIKitVideoDockedEpisodeBarCell.self)
+            let cell = dequeue(VideoEpisodeCardCell.self)
             if let bar = row == .parts ? state.parts : state.season {
                 cell.configure(model: bar) { action(row == .parts ? .parts : .season) }
             }

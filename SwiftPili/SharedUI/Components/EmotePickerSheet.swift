@@ -164,7 +164,7 @@ final class CommentEmotePanelView: UIView, UICollectionViewDataSource, UICollect
         backdropView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(backdropView)
 
-        topEdgeHairline.backgroundColor = UIColor.separator.withAlphaComponent(0.35)
+        topEdgeHairline.backgroundColor = AppDivider.strong.color
         topEdgeHairline.translatesAutoresizingMaskIntoConstraints = false
         addSubview(topEdgeHairline)
 
@@ -181,7 +181,7 @@ final class CommentEmotePanelView: UIView, UICollectionViewDataSource, UICollect
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bottomBar)
 
-        topDivider.backgroundColor = UIColor.separator.withAlphaComponent(0.45)
+        topDivider.backgroundColor = AppDivider.standard.color
         topDivider.translatesAutoresizingMaskIntoConstraints = false
         bottomBar.addSubview(topDivider)
 
@@ -201,7 +201,7 @@ final class CommentEmotePanelView: UIView, UICollectionViewDataSource, UICollect
         tabsStack.translatesAutoresizingMaskIntoConstraints = false
         tabsScrollView.addSubview(tabsStack)
 
-        deleteDivider.backgroundColor = UIColor.separator.withAlphaComponent(0.45)
+        deleteDivider.backgroundColor = AppDivider.standard.color
         deleteDivider.translatesAutoresizingMaskIntoConstraints = false
         bottomBar.addSubview(deleteDivider)
 
@@ -258,7 +258,7 @@ final class CommentEmotePanelView: UIView, UICollectionViewDataSource, UICollect
             topEdgeHairline.leadingAnchor.constraint(equalTo: leadingAnchor),
             topEdgeHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
             topEdgeHairline.topAnchor.constraint(equalTo: topAnchor),
-            topEdgeHairline.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth),
+            AppDivider.constraint(for: topEdgeHairline),
 
             bottomBar.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
             bottomBar.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
@@ -268,7 +268,7 @@ final class CommentEmotePanelView: UIView, UICollectionViewDataSource, UICollect
             topDivider.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
             topDivider.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
             topDivider.topAnchor.constraint(equalTo: bottomBar.topAnchor),
-            topDivider.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth),
+            AppDivider.constraint(for: topDivider),
 
             deleteButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -AppSpacing.s),
             deleteButton.topAnchor.constraint(equalTo: bottomBar.topAnchor),
@@ -277,7 +277,7 @@ final class CommentEmotePanelView: UIView, UICollectionViewDataSource, UICollect
 
             deleteDivider.trailingAnchor.constraint(equalTo: deleteButton.leadingAnchor),
             deleteDivider.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
-            deleteDivider.widthAnchor.constraint(equalToConstant: AppStroke.hairlineWidth),
+            AppDivider.constraint(for: deleteDivider, vertical: true),
             deleteDivider.heightAnchor.constraint(equalToConstant: 18),
 
             tabsScrollView.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
@@ -444,14 +444,15 @@ final class CommentEmotePanelView: UIView, UICollectionViewDataSource, UICollect
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        guard let cell = collectionView.dequeueReusableCell(
+        let dequeued = collectionView.dequeueReusableCell(
             withReuseIdentifier: EmoteGridCell.reuseIdentifier,
             for: indexPath
-        ) as? EmoteGridCell,
+        )
+        guard let cell = dequeued as? EmoteGridCell,
               let package = activePackage,
               let emotes = package.emote,
               emotes.indices.contains(indexPath.item) else {
-            return UICollectionViewCell()
+            return dequeued
         }
         cell.configure(
             emote: emotes[indexPath.item],

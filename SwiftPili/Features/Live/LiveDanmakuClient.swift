@@ -28,7 +28,9 @@ struct LiveSuperChatEvent: Identifiable, Equatable, Sendable {
     let medalColor: Int?
 
     func remainingSeconds(at date: Date = .now) -> Int {
-        max(0, Int(ceil(expiresAt.timeIntervalSince(date))))
+        let remaining = ceil(expiresAt.timeIntervalSince(date))
+        guard remaining.isFinite, remaining > 0 else { return 0 }
+        return Int(exactly: remaining) ?? Int.max
     }
 
     func remainingProgress(at date: Date = .now) -> Double {
@@ -88,6 +90,31 @@ struct LiveDanmakuEndpointBundle: Sendable {
     let token: String
 }
 
+/// A WebSocket message and a decompressed payload can both contain multiple frames.
+/// Slices share storage, so processing a long batch never copies its remaining tail.
+struct LiveDanmakuPacket: Sendable {
+    let operation: UInt32
+    let version: UInt16
+    let body: Data
+
+    static func forEach(in data: Data, _ visit: (LiveDanmakuPacket) -> Bool) {
+        var offset = 0
+        while data.count - offset >= 16 {
+            let length = Int(data.readUInt32BE(at: offset))
+            let header = Int(data.readUInt16BE(at: offset + 4))
+            guard header >= 16, header <= length, length <= data.count - offset else { return }
+            let start = data.startIndex + offset
+            let packet = Self(
+                operation: data.readUInt32BE(at: offset + 8),
+                version: data.readUInt16BE(at: offset + 6),
+                body: data[(start + header)..<(start + length)]
+            )
+            guard visit(packet) else { return }
+            offset += length
+        }
+    }
+}
+
 final class LiveDanmakuClient: @unchecked Sendable {
     private struct State {
         var webSocket: URLSessionWebSocketTask?
@@ -104,10 +131,7 @@ final class LiveDanmakuClient: @unchecked Sendable {
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: State())
-    private let onMessage: @Sendable (LiveDanmakuEvent) -> Void
-    private let onSuperChat: @Sendable (LiveSuperChatEvent) -> Void
-    private let onSuperChatDelete: @Sendable ([Int64]) -> Void
-    private let onRoomStatus: @Sendable (LiveRoomStatusPushEvent) -> Void
+    private let onCommands: @Sendable ([LiveDanmakuParsedCommand]) -> Void
     private let onPopularity: @Sendable (Int) -> Void
     private let onConnectionStateChange: @Sendable (LiveDanmakuConnectionState) -> Void
     private let tokenRefresher: (@Sendable (Int) async throws -> LiveDanmakuEndpointBundle)?
@@ -115,18 +139,12 @@ final class LiveDanmakuClient: @unchecked Sendable {
     private static let fallbackHost = "broadcastlv.chat.bilibili.com"
 
     init(
-        onMessage: @escaping @Sendable (LiveDanmakuEvent) -> Void,
-        onSuperChat: @escaping @Sendable (LiveSuperChatEvent) -> Void = { _ in },
-        onSuperChatDelete: @escaping @Sendable ([Int64]) -> Void = { _ in },
-        onRoomStatus: @escaping @Sendable (LiveRoomStatusPushEvent) -> Void = { _ in },
+        onCommands: @escaping @Sendable ([LiveDanmakuParsedCommand]) -> Void,
         onPopularity: @escaping @Sendable (Int) -> Void = { _ in },
         onConnectionStateChange: @escaping @Sendable (LiveDanmakuConnectionState) -> Void = { _ in },
         tokenRefresher: (@Sendable (Int) async throws -> LiveDanmakuEndpointBundle)? = nil
     ) {
-        self.onMessage = onMessage
-        self.onSuperChat = onSuperChat
-        self.onSuperChatDelete = onSuperChatDelete
-        self.onRoomStatus = onRoomStatus
+        self.onCommands = onCommands
         self.onPopularity = onPopularity
         self.onConnectionStateChange = onConnectionStateChange
         self.tokenRefresher = tokenRefresher
@@ -345,7 +363,7 @@ final class LiveDanmakuClient: @unchecked Sendable {
             return
         }
 
-        let packet = buildPacket(data: jsonData, operation: 7)
+        let packet = Self.buildPacket(data: jsonData, operation: 7)
         socket.send(.data(packet)) { [weak self] error in
             if let error {
                 PlayerLog.log("[DanmakuWS] auth send error: \(error)")
@@ -358,19 +376,14 @@ final class LiveDanmakuClient: @unchecked Sendable {
 
     private func startHeartbeat(socket: URLSessionWebSocketTask, epoch: UInt64) {
         let task = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { break }
-                let stillCurrent = self.lock.withLock { state in
-                    !state.isManuallyDisconnected && state.connectionEpoch == epoch
-                }
-                guard stillCurrent else { break }
-                let packet = self.buildPacket(data: Data(), operation: 2)
+            let packet = Self.buildPacket(data: Data(), operation: 2)
+            while !Task.isCancelled, self?.isCurrent(epoch) == true {
                 do {
                     try await socket.send(.data(packet))
                 } catch {
                     if !Task.isCancelled {
                         PlayerLog.log("[DanmakuWS] heartbeat failed: \(error)")
-                        self.scheduleReconnect(fromEpoch: epoch)
+                        self?.scheduleReconnect(fromEpoch: epoch)
                     }
                     break
                 }
@@ -379,8 +392,8 @@ final class LiveDanmakuClient: @unchecked Sendable {
         }
 
         lock.withLock { state in
-            state.heartbeatTask?.cancel()
             if state.connectionEpoch == epoch, !state.isManuallyDisconnected {
+                state.heartbeatTask?.cancel()
                 state.heartbeatTask = task
             } else {
                 task.cancel()
@@ -388,12 +401,16 @@ final class LiveDanmakuClient: @unchecked Sendable {
         }
     }
 
+    private func isCurrent(_ epoch: UInt64) -> Bool {
+        lock.withLock { !$0.isManuallyDisconnected && $0.connectionEpoch == epoch }
+    }
+
     private func startReceiving(socket: URLSessionWebSocketTask, epoch: UInt64) {
         let task = Task { [weak self] in
-            guard let self else { return }
             while !Task.isCancelled {
                 do {
                     let msg = try await socket.receive()
+                    guard let self, !Task.isCancelled, self.isCurrent(epoch) else { break }
                     switch msg {
                     case .data(let data):
                         self.parsePacket(data, socket: socket, epoch: epoch)
@@ -405,7 +422,7 @@ final class LiveDanmakuClient: @unchecked Sendable {
                 } catch {
                     if !Task.isCancelled {
                         PlayerLog.log("[DanmakuWS] receive error: \(error)")
-                        self.scheduleReconnect(fromEpoch: epoch)
+                        self?.scheduleReconnect(fromEpoch: epoch)
                     }
                     break
                 }
@@ -413,8 +430,8 @@ final class LiveDanmakuClient: @unchecked Sendable {
         }
 
         lock.withLock { state in
-            state.receiveTask?.cancel()
             if state.connectionEpoch == epoch, !state.isManuallyDisconnected {
+                state.receiveTask?.cancel()
                 state.receiveTask = task
             } else {
                 task.cancel()
@@ -422,7 +439,7 @@ final class LiveDanmakuClient: @unchecked Sendable {
         }
     }
 
-    private func buildPacket(data: Data, operation: Int) -> Data {
+    private static func buildPacket(data: Data, operation: Int) -> Data {
         let headerLen = 16
         let packetLen = headerLen + data.count
         var packet = Data(capacity: packetLen)
@@ -444,25 +461,44 @@ final class LiveDanmakuClient: @unchecked Sendable {
     }
 
     private func parsePacket(_ data: Data, socket: URLSessionWebSocketTask, epoch: UInt64) {
-        guard data.count >= 16 else { return }
-
-        let packetLen = data.readUInt32BE(at: 0)
-        let headerLen = data.readUInt16BE(at: 4)
-        let protoVer = data.readUInt16BE(at: 6)
-        let operation = data.readUInt32BE(at: 8)
-
-        guard packetLen >= headerLen, packetLen > 0 else { return }
-
-        let bodyData = data.subdata(in: Int(headerLen)..<min(Int(packetLen), data.count))
-
-        switch operation {
-        case 8:
-            PlayerLog.log("[DanmakuWS] auth success")
-            lock.withLock { state in
-                if state.connectionEpoch == epoch {
-                    state.reconnectAttempt = 0
-                }
+        var pending: [LiveDanmakuParsedCommand] = []
+        func enqueue(_ body: Data) {
+            guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let command = Self.parseCommandJSON(json) else { return }
+            pending.append(command)
+            // Bound the work in each handoff, even when a single compressed frame
+            // contains thousands of messages.
+            if pending.count == 128 {
+                onCommands(pending)
+                pending = []
             }
+        }
+        LiveDanmakuPacket.forEach(in: data) { packet in
+            guard !Task.isCancelled, isCurrent(epoch) else { return false }
+            handle(packet, socket: socket, epoch: epoch, enqueue: enqueue)
+            return true
+        }
+        if !pending.isEmpty, !Task.isCancelled, isCurrent(epoch) { onCommands(pending) }
+    }
+
+    private func handle(_ packet: LiveDanmakuPacket, socket: URLSessionWebSocketTask,
+                        epoch: UInt64, enqueue: (Data) -> Void) {
+        let bodyData = packet.body
+        switch packet.operation {
+        case 8:
+            if let response = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any],
+               let code = response["code"] as? Int, code != 0 {
+                PlayerLog.log("[DanmakuWS] auth rejected: \(code)")
+                scheduleReconnect(fromEpoch: epoch)
+                return
+            }
+            let connected = lock.withLock { state in
+                guard state.connectionEpoch == epoch, !state.isManuallyDisconnected else { return false }
+                state.reconnectAttempt = 0
+                return true
+            }
+            guard connected else { return }
+            PlayerLog.log("[DanmakuWS] auth success")
             onConnectionStateChange(.connected)
             startHeartbeat(socket: socket, epoch: epoch)
 
@@ -473,59 +509,34 @@ final class LiveDanmakuClient: @unchecked Sendable {
             }
 
         case 5:
-            switch protoVer {
+            switch packet.version {
             case 0, 1:
-                parseMessages(bodyData)
+                enqueue(bodyData)
             case 2:
                 if let decompressed = bodyData.zlibDecompress() {
-                    parseMultiPackets(decompressed)
+                    parseMultiPackets(decompressed, epoch: epoch, enqueue: enqueue)
                 }
             case 3:
                 if let decompressed = bodyData.brotliDecompress() {
-                    parseMultiPackets(decompressed)
+                    parseMultiPackets(decompressed, epoch: epoch, enqueue: enqueue)
                 } else {
                     PlayerLog.log("[DanmakuWS] brotli decompress failed, len=\(bodyData.count)")
                 }
             default:
-                PlayerLog.log("[DanmakuWS] unknown protoVer=\(protoVer)")
+                PlayerLog.log("[DanmakuWS] unknown protoVer=\(packet.version)")
             }
 
         default:
             break
         }
 
-        let consumed = Int(packetLen)
-        if consumed < data.count {
-            parsePacket(data.subdata(in: consumed..<data.count), socket: socket, epoch: epoch)
-        }
     }
 
-    private func parseMultiPackets(_ data: Data) {
-        var offset = 0
-        while offset + 16 <= data.count {
-            let packetLen = Int(data.readUInt32BE(at: offset))
-            let headerLen = Int(data.readUInt16BE(at: offset + 4))
-            guard packetLen > headerLen, offset + packetLen <= data.count else { break }
-
-            let body = data.subdata(in: (offset + headerLen)..<(offset + packetLen))
-            parseMessages(body)
-            offset += packetLen
-        }
-    }
-
-    private func parseMessages(_ data: Data) {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let parsed = Self.parseCommandJSON(json) else { return }
-
-        switch parsed {
-        case .danmaku(let event):
-            onMessage(event)
-        case .superChat(let event):
-            onSuperChat(event)
-        case .deleteSuperChat(let ids):
-            onSuperChatDelete(ids)
-        case .roomStatus(let status):
-            onRoomStatus(status)
+    private func parseMultiPackets(_ data: Data, epoch: UInt64, enqueue: (Data) -> Void) {
+        LiveDanmakuPacket.forEach(in: data) { packet in
+            guard !Task.isCancelled, isCurrent(epoch) else { return false }
+            if packet.operation == 5 { enqueue(packet.body) }
+            return true
         }
     }
 
@@ -682,10 +693,9 @@ private extension Data {
 
     private func decompress(algorithm: compression_algorithm, initialMultiplier: Int) -> Data? {
         guard !isEmpty else { return nil }
-        var multiplier = initialMultiplier
         let maxBufferSize = 4 * 1024 * 1024
+        var bufferSize = Swift.min(Swift.max(count * initialMultiplier, 4096), maxBufferSize)
         while true {
-            let bufferSize = Swift.min(Swift.max(count * multiplier, 4096), maxBufferSize)
             var output = Data(count: bufferSize)
             let decodedSize = output.withUnsafeMutableBytes { outPtr in
                 self.withUnsafeBytes { inPtr in
@@ -701,10 +711,11 @@ private extension Data {
             if decodedSize == 0 {
                 return nil
             }
-            if decodedSize < bufferSize || bufferSize >= maxBufferSize {
+            if decodedSize < bufferSize {
                 return output.prefix(decodedSize)
             }
-            multiplier *= 2
+            guard bufferSize < maxBufferSize else { return nil }
+            bufferSize = Swift.min(bufferSize * 2, maxBufferSize)
         }
     }
 }

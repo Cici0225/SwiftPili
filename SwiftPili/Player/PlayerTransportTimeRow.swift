@@ -171,7 +171,7 @@ final class PlayerTransportReadoutView: UIView {
         dot.backgroundColor = .systemRed
         dot.layer.cornerRadius = 4
         live.textColor = .systemRed
-        live.text = String(localized: "LIVE")
+        live.text = LiveRoomPlaybackState.live.listBadgeText
         badge.insets = .init(top: 0, left: 7, bottom: 0, right: 7)
         badge.layer.borderWidth = 0.65
         badge.overrideUserInterfaceStyle = .dark

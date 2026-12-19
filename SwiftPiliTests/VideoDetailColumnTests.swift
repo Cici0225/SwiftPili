@@ -4,6 +4,140 @@ import UIKit
 
 @MainActor
 struct VideoDetailColumnTests {
+    @Test func coverBadgesShareSizingAndHideEmptyValues() {
+        let traits = UITraitCollection(preferredContentSizeCategory: .large)
+        let standard = UIKitDurationBadge()
+        let hero = UIKitDurationBadge(style: .hero)
+        for badge in [standard, hero] {
+            badge.configure(duration: 0, traits: traits)
+            #expect(badge.isHidden)
+            badge.configure(duration: 123, traits: traits)
+            #expect(!badge.isHidden)
+        }
+        let fitting = UIView.layoutFittingCompressedSize
+        #expect(hero.systemLayoutSizeFitting(fitting).height > standard.systemLayoutSizeFitting(fitting).height)
+        #expect(RatingBadge.text(9.25) == String(format: "%.1f", 9.25))
+        #expect(RatingBadge.text(0) == nil)
+        #expect(UIKitWatchProgressBar.fraction(.nan) == nil)
+        #expect(UIKitWatchProgressBar.fraction(0) == nil)
+        #expect(UIKitWatchProgressBar.fraction(1.1) == 1)
+        #expect(UIKitWatchProgressBar.spokenProgress(1) == String(localized: "Watched"))
+        #expect(UIKitWatchProgressBar.spokenProgress(0.5) != nil)
+    }
+
+    @Test func contentButtonRestoresFeedbackAfterReuse() {
+        let button = ContentActionButton(type: .custom)
+        button.isHighlighted = true
+        #expect(abs(button.alpha - ContentActionStyle.pressedAlpha) < 0.0001)
+        button.isEnabled = false
+        button.isHighlighted = false
+        #expect(abs(button.alpha - ContentActionStyle.disabledAlpha) < 0.0001)
+        button.reservesEmptySpace = true
+        button.isEnabled = true
+        #expect(button.alpha == 0)
+        button.reservesEmptySpace = false
+        #expect(button.alpha == 1)
+    }
+
+    @Test func tripleAndRegularPillsHaveMatchingTouchHeights() {
+        let regular = DetailActionPillControl(frame: .zero)
+        let triple = TripleComboPillControl()
+        regular.setHorizontalPill(true)
+        triple.setHorizontalPill(true)
+        #expect(regular.intrinsicContentSize.height == ContentActionStyle.rowHeight)
+        #expect(triple.intrinsicContentSize.height == regular.intrinsicContentSize.height)
+        #expect(ContentActionStyle.rowHeight >= 44)
+    }
+
+
+    @Test func contentActionsUseDistinctAvailableSymbols() {
+        #expect(ContentActionKind.like.symbol() == "hand.thumbsup")
+        #expect(ContentActionKind.share.symbol() == "square.and.arrow.up")
+        #expect(ContentActionKind.repost.symbol() == "arrow.2.squarepath")
+        let actions = ContentActionKind.allCases
+        #expect(Set(actions.map { $0.symbol() }).count == actions.count)
+        for action in actions {
+            let symbol = action.symbol()
+            let active = action.symbol(active: true)
+            #expect(UIImage(systemName: symbol) != nil)
+            #expect(UIImage(systemName: active) != nil)
+            switch action {
+            case .share, .repost: #expect(active == symbol)
+            case .like, .coin, .favorite: #expect(active == symbol + ".fill")
+            }
+        }
+    }
+
+    @Test func triplePreviewKeepsExistingSelectionsWhenCancelled() {
+        let start = TripleComboPreview(coined: false, favorited: false, progress: 0.35)
+        let middle = TripleComboPreview(coined: false, favorited: false, progress: 0.65)
+        let end = TripleComboPreview(coined: false, favorited: false, progress: 1)
+        let cancelled = TripleComboPreview(coined: false, favorited: true, progress: 0)
+        #expect(!start.coin && !start.favorite)
+        #expect(middle.coin && !middle.favorite)
+        #expect(end.coin && end.favorite)
+        #expect(!cancelled.coin && cancelled.favorite)
+    }
+
+    @Test func statusCornerRemainsClearAcrossFullscreenAndRotation() {
+        let bounds = CGRect(x: 0, y: 0, width: 951, height: 669)
+        let status = CGRect(x: 867, y: 16, width: 72, height: 108)
+        let strip = CGRect(x: 867, y: 0, width: 84, height: 669)
+        for (frames, expected) in [([status], 132), ([], 112), ([strip], 112), ([strip, status], 132)] {
+            let inset = VideoDetailLayoutMetrics.panelClearance(bounds: bounds, rtl: false,
+                                                                 trailingBar: true, regions: frames)
+            #expect(inset == CGFloat(expected))
+        }
+        #expect(VideoDetailLayoutMetrics.panelClearance(bounds: bounds, rtl: true,
+                                                       trailingBar: false, regions: [status]) == 0)
+        #expect(VideoDetailLayoutMetrics.panelClearance(bounds: bounds, rtl: true,
+                                                       trailingBar: true, regions: [status.offsetBy(dx: -855, dy: 0)]) == 132)
+        #expect(VideoDetailLayoutMetrics.panelClearance(bounds: bounds, rtl: false,
+                                                       trailingBar: false, regions: [.zero]) == 0)
+    }
+
+
+    @Test func foldingStageUsesFullWidthWithoutChangingTabletGeometry() throws {
+        let size = CGSize(width: 951, height: 669)
+        let safe = UIEdgeInsets(top: 0, left: 0, bottom: 24, right: 84)
+        let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: safe, folding: true)
+        #expect(canvas.leading == 0 && canvas.trailing == 0 && canvas.bottom == 24)
+        #expect(VideoDetailLayoutMetrics.Canvas(safeArea: safe).trailing == 84)
+        let flat = DetailStageLayout.geometry(for: .stage, containerSize: size, folding: true)
+        #expect(flat.playerOriginX == 12 && flat.playerSize.width == 611)
+        #expect(flat.columnWidth + flat.panelWidth + 36 == size.width)
+        let tablet = DetailStageLayout.geometry(for: .stage, containerSize: size)
+        #expect(tablet.playerOriginX == 24 && tablet.columnWidth == 543)
+        let hero = DetailStageLayout.geometry(for: .hero, containerSize: size, folding: true)
+        #expect(hero.playerOriginX + hero.playerSize.width / 2 == size.width / 2)
+    }
+
+    @Test func foldingPanesRespectCreaseAcrossRotations() throws {
+        let landscape = CGRect(x: 0, y: 0, width: 951, height: 669)
+        let portrait = CGRect(x: 0, y: 0, width: 669, height: 951)
+        let book = CGRect(x: 454, y: 0, width: 43, height: 669)
+        let hover = CGRect(x: 0, y: 454, width: 669, height: 43)
+        for rtl in [false, true] {
+            for region in [book, nil, hover, nil, book] {
+                let bounds = region == hover ? portrait : landscape
+                let safe = UIEdgeInsets(top: 0, left: 0, bottom: 20, right: 84)
+                let stage = VideoDetailLayoutMetrics.dividedStage(bounds: bounds, safeArea: safe,
+                    division: region, regularWidth: true, rtl: rtl, folding: true)
+                let split = VideoDetailLayoutMetrics.HoverSplit(bounds: bounds, safeArea: safe, division: region)
+                #expect((stage != nil) == (region == book))
+                #expect((split != nil) == (region == hover))
+                if let stage {
+                    #expect(stage.columnOriginX + stage.columnWidth <= book.minX)
+                    #expect(landscape.width - 12 - stage.panelWidth >= book.maxX)
+                }
+                if let split {
+                    #expect(split.playerHeight == hover.minY)
+                    #expect(split.contentStartOffset == hover.maxY)
+                }
+            }
+        }
+    }
+
     @Test func embeddedCommentPanelConsumesHorizontalSafeAreaOnce() throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -37,6 +171,19 @@ struct VideoDetailColumnTests {
             #expect(list.safeAreaInsets.right == 0)
             let cell = try #require(list.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
             #expect(abs(cell.frame.width - page.feed.measuredColumnWidth(for: width, safeAreaInsets: .zero)) < 0.5)
+        }
+    }
+
+    @Test func panelWidthOverrideDoesNotLeakIntoStandaloneComments() throws {
+        let feed = UIKitCommentFeedViewController()
+        feed.loadViewIfNeeded()
+        let list = feed.collectionView
+        let layout = try #require(list.collectionViewLayout as? UICollectionViewCompositionalLayout)
+        for embedded in [true, true, false, true, false] {
+            feed.setPanelWidthOverride(embedded)
+            let expected: UIContentInsetsReference = embedded ? .none : .safeArea
+            #expect(layout.configuration.contentInsetsReference == expected)
+            #expect(list.collectionViewLayout === layout)
         }
     }
 
@@ -476,12 +623,35 @@ struct VideoDetailColumnTests {
         #expect(jumps == ["first", "second"])
     }
 
+    @Test func disappearingItemsReturnARegisteredCellAcrossReloads() throws {
+        final class Source: NSObject, UICollectionViewDataSource {
+            func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { 1 }
+            func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+                collectionView.dequeueUnavailableCell(at: indexPath)
+            }
+        }
+        let source = Source()
+        for width in [320, 768] {
+            let list = UICollectionView(frame: CGRect(x: 0, y: 0, width: CGFloat(width), height: 120),
+                                        collectionViewLayout: UICollectionViewFlowLayout())
+            list.registerUnavailableCell()
+            list.dataSource = source
+            for _ in 0..<2 {
+                list.reloadData()
+                list.layoutIfNeeded()
+                let cell = try #require(list.cellForItem(at: IndexPath(item: 0, section: 0)))
+                #expect(cell.reuseIdentifier != nil && !cell.isUserInteractionEnabled)
+                #expect(cell.accessibilityElementsHidden)
+            }
+        }
+    }
+
     @Test func episodeEntryResizesAndClearsCallbacks() throws {
-        let episode = UIKitVideoDockedEpisodeBarCell.Model(actionTitle: "选集", sectionTitle: "分P",
+        let episode = VideoEpisodeCardCell.Model(iconName: "list.number", sectionTitle: "分P",
             progressBadge: "P100/180", durationText: nil, currentItemTitle: String(repeating: "长标题", count: 20),
             horizontalInset: 16)
         var taps = 0
-        let row = UIKitVideoDockedEpisodeBarCell(frame: .zero)
+        let row = VideoEpisodeCardCell(frame: .zero)
         row.configure(model: episode) { taps += 1 }
         for category: UIContentSizeCategory in [.large, .accessibilityExtraLarge] {
             row.traitOverrides.preferredContentSizeCategory = category
@@ -495,18 +665,17 @@ struct VideoDetailColumnTests {
             #expect(open.frame.width == 288)
             open.sendActions(for: .touchUpInside)
         }
-        let cell = UIKitVideoCreatorActionsCell(frame: CGRect(x: 0, y: 0, width: 660, height: 180))
-        var model = creator(.hero)
-        model.heroEpisode = episode
-        cell.onOpenEpisodes = { taps += 1 }
-        cell.configure(model: model, onOpenUser: {}, onToggleFollow: {}, onToggleLike: {},
-                       onTripleCombo: {}, onTapCoin: {}, onTapFavorite: {}, onTapShare: {}, onToggleWatchLater: {})
-        cell.layoutIfNeeded()
-        let entry = try #require(button("videoDetail.heroEpisode", in: cell))
-        #expect(!entry.isHidden && entry.configuration?.title == "选集 P100/180")
-        entry.sendActions(for: .touchUpInside)
-        cell.prepareForReuse()
-        entry.sendActions(for: .touchUpInside)
+        let open = try #require(row.contentView.subviews.compactMap { $0 as? UIButton }.first)
+        #expect(open.layer.cornerRadius == AppRadius.featuredCard && open.layer.borderWidth > 0)
+        row.prepareForReuse()
+        open.sendActions(for: .touchUpInside)
+        #expect(taps == 2)
+        row.configure(model: .init(iconName: "rectangle.stack.fill", sectionTitle: "合集",
+            progressBadge: "2/12", durationText: "03:24", currentItemTitle: "第二集", horizontalInset: 16)) {
+            taps += 1
+        }
+        #expect(open.accessibilityLabel == "合集, 2/12, 第二集, 03:24")
+        open.sendActions(for: .touchUpInside)
         #expect(taps == 3)
     }
 
@@ -711,5 +880,184 @@ struct VideoDetailColumnTests {
         list.contentOffset.y = 120
         page.scrollViewDidScroll(list)
         #expect(offsets.count == count)
+    }
+
+    @Test func scrollGeometryMovesTheClipWithoutReportingOrShiftingContent() throws {
+        let page = VideoDetailCollectionViewController()
+        page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+        let list = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        var offsets: [CGFloat] = []
+        page.update(presentation: nil, onHeroHeight: { _ in }, topInset: 300, fadeTopInset: 300,
+                    bottomSpacer: 500, horizontalInset: 16, scrollToTopTrigger: 0,
+                    headerRows: [.creatorActions(creator(nil))], headerPayload: payload,
+                    relatedState: .placeholder(count: 4), coverPresentation: .init(aspect: .sixteenByNine, display: .fill),
+                    onScrollOffset: { offsets.append($0) }, onSelectVideo: { _ in }, actions: actions)
+        page.view.layoutIfNeeded()
+        list.layoutIfNeeded()
+        #expect(abs(list.contentInset.top - 14) < 0.01)
+        list.contentOffset.y = 60 - list.contentInset.top
+        page.scrollViewDidScroll(list)
+        #expect(offsets.last == -60)
+        let count = offsets.count
+        let animations = list.layer.animationKeys()
+
+        // The player condensed by 60 points: the clip follows and the scrolled distance is kept.
+        page.applyGeometry(topInset: 300, fadeTopInset: 240, animated: false)
+        #expect(abs(list.contentInset.top - 74) < 0.01)
+        #expect(abs(list.contentOffset.y + list.contentInset.top - 60) < 0.01)
+        #expect(list.layer.animationKeys() == animations)
+        page.scrollViewDidScroll(list)
+        #expect(offsets.count == count)
+
+        page.applyGeometry(topInset: 300, fadeTopInset: 240, animated: false)
+        #expect(abs(list.contentOffset.y + list.contentInset.top - 60) < 0.01 && offsets.count == count)
+        page.detach()
+    }
+
+    @Test func columnAppliesScrollGeometryWithoutAnUpdate() throws {
+        let page = VideoDetailColumnController()
+        page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        func phone(_ visible: CGFloat) -> VideoDetailColumnController.Layout {
+            .init(compactTop: 47, expandedInset: 240, visibleInset: visible, bottomInset: 34, hasPlaylist: false)
+        }
+        page.applyGeometry(phone(120))
+        render(page, layout: phone(240))
+        let child = try #require(page.children.first as? VideoDetailCollectionViewController)
+        let list = try #require(child.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        #expect(abs(list.contentInset.top - 14) < 0.01)
+        page.applyGeometry(phone(180))
+        #expect(abs(list.contentInset.top - 74) < 0.01)
+        #expect(child.view.frame == CGRect(x: 0, y: 47, width: 390, height: 797))
+        page.detach()
+        page.applyGeometry(phone(120))
+        #expect(abs(list.contentInset.top - 74) < 0.01)
+    }
+
+    @Test func scrollTrackingSkipsPageObservationWhileOtherOffsetWritesRequestIt() {
+        final class Counter { var value = 0 }
+        let tracked = Counter()
+        let route = VideoRouteLifecycle(viewModel: VideoDetailViewModel())
+        route.onInlineScroll = { tracked.value += 1 }
+        route.trackInlineScrollOffset(-40)
+        #expect(route.inlineScrollOffset == -40 && tracked.value == 1 && route.inlineScrollRevision == 0)
+        route.setInlineScrollOffset(0)
+        #expect(route.inlineScrollOffset == 0 && tracked.value == 1 && route.inlineScrollRevision == 1)
+    }
+
+    private func titleStats(online: String? = nil, summary: Int? = nil) -> UIKitVideoTitleStatsCell.Model {
+        .init(title: String(repeating: "A long video title ", count: 4), canExpand: true, isExpanded: false,
+              playsText: "12.3万", danmakuText: "4567", onlineText: online, timeAgoText: "3天前",
+              aiSummarySectionCount: summary, horizontalInset: 16)
+    }
+
+    private func fittedHeight(_ cell: UICollectionViewCell, width: CGFloat) -> CGFloat {
+        cell.frame = CGRect(x: 0, y: 0, width: width, height: 300)
+        cell.layoutIfNeeded()
+        return cell.contentView.systemLayoutSizeFitting(CGSize(width: width, height: 0),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+    }
+
+    @Test func headerHeightRefreshCoversOnlineCountAndCreatorRoles() {
+        let categories: [UIContentSizeCategory] = [.large, .accessibilityExtraLarge]
+        let offline = UIKitVideoDetailHeaderRow.titleStats(titleStats())
+        let online = UIKitVideoDetailHeaderRow.titleStats(titleStats(online: "1234人在看"))
+        // The online count only toggles a single-line item in the stats row, so it never needs a height refresh.
+        #expect(!VideoDetailCollectionViewController.headerRowHeightMayChange(from: offline, to: online))
+        for width: CGFloat in [393, 320] {
+            for category in categories {
+                let heights = [nil, "1234人在看"].map { text in
+                    let cell = UIKitVideoTitleStatsCell(frame: .zero)
+                    cell.traitOverrides.horizontalSizeClass = .compact
+                    cell.traitOverrides.preferredContentSizeCategory = category
+                    cell.updateTraitsIfNeeded()
+                    cell.configure(model: titleStats(online: text), onToggleDescription: {}, onOpenAISummary: {})
+                    return fittedHeight(cell, width: width)
+                }
+                #expect(abs(heights[0] - heights[1]) < 0.5, "online count resized title row at \(width) \(category.rawValue)")
+            }
+        }
+
+        let roles = [VideoInfo.StaffMember(mid: 1, title: "UP主", name: "Owner", face: ""),
+                     VideoInfo.StaffMember(mid: 2, title: "", name: "Guest", face: "")]
+        let plain = roles.map { VideoInfo.StaffMember(mid: $0.mid, title: "", name: $0.name, face: "") }
+        let mayChange = VideoDetailCollectionViewController.headerRowHeightMayChange(
+            from: .jointCreators(staffSignature: plain, horizontalInset: 16),
+            to: .jointCreators(staffSignature: roles, horizontalInset: 16))
+        #expect(!VideoDetailCollectionViewController.headerRowHeightMayChange(
+            from: .jointCreators(staffSignature: roles, horizontalInset: 16),
+            to: .jointCreators(staffSignature: Array(roles.reversed()), horizontalInset: 16)))
+        var resizedAtAccessibilitySize = false
+        for width: CGFloat in [393, 320] {
+            for category in categories {
+                let heights = [plain, roles].map { staff in
+                    let cell = UIKitVideoJointCreatorsCell(frame: .zero)
+                    cell.traitOverrides.horizontalSizeClass = .compact
+                    cell.traitOverrides.preferredContentSizeCategory = category
+                    cell.updateTraitsIfNeeded()
+                    cell.configure(staff: staff, horizontalInset: 16, onOpenUser: { _ in })
+                    return fittedHeight(cell, width: width)
+                }
+                if abs(heights[0] - heights[1]) > 0.5 {
+                    #expect(mayChange)
+                    if category.isAccessibilityCategory { resizedAtAccessibilitySize = true }
+                }
+            }
+        }
+        #expect(resizedAtAccessibilitySize)
+    }
+
+    @Test func lateSummaryAboveTheViewportKeepsVisibleCardsStill() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let page = VideoDetailCollectionViewController()
+        window.rootViewController = page
+        window.isHidden = false
+        defer {
+            page.detach()
+            window.isHidden = true
+        }
+        let list = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        var offsets: [CGFloat] = []
+        func apply(summary: Int?) {
+            page.update(presentation: nil, onHeroHeight: { _ in }, topInset: 300, fadeTopInset: 300,
+                        bottomSpacer: 0, horizontalInset: 16, scrollToTopTrigger: 0,
+                        headerRows: [.titleStats(titleStats(summary: summary)), .creatorActions(creator(nil))],
+                        headerPayload: payload, relatedState: .placeholder(count: 30),
+                        coverPresentation: .init(aspect: .sixteenByNine, display: .fill),
+                        onScrollOffset: { offsets.append($0) }, onSelectVideo: { _ in }, actions: actions)
+        }
+        apply(summary: nil)
+        window.layoutIfNeeded()
+        list.contentOffset.y = 600 - list.contentInset.top
+        list.layoutIfNeeded()
+        #expect(list.cellForItem(at: IndexPath(item: 0, section: 0)) == nil)
+        let anchor = try #require(list.indexPathsForVisibleItems.filter { $0.section == 1 }.min())
+        func screenTop() -> CGFloat? {
+            list.layoutAttributesForItem(at: anchor).map { $0.frame.minY - list.contentOffset.y }
+        }
+        let before = try #require(screenTop())
+        let reported = offsets.count
+
+        apply(summary: 3)
+        #expect(list.layer.animationKeys() == nil)
+        #expect(list.visibleCells.allSatisfy { $0.layer.animationKeys() == nil })
+        window.layoutIfNeeded()
+        #expect(screenTop() == before)
+        for _ in 0..<2 {
+            list.setNeedsLayout()
+            window.layoutIfNeeded()
+            #expect(screenTop() == before)
+        }
+        #expect(offsets.count == reported)
+
+        // Back at the top the row is measured with the capsule and no blank space is reserved elsewhere.
+        list.contentOffset.y = -list.contentInset.top
+        window.layoutIfNeeded()
+        list.layoutIfNeeded()
+        let cell = try #require(list.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let capsule = try #require(button("video.detail.aiSummaryCapsule", in: cell))
+        #expect(capsule.window != nil && capsule.bounds.height > 0)
+        #expect(capsule.convert(capsule.bounds, to: cell).maxY <= cell.bounds.height + 0.5)
     }
 }

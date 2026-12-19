@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 struct DetailAuthor: Hashable, Sendable {
     let mid: Int
@@ -120,5 +121,59 @@ final class DetailAuthorRelationship {
                 AppNoticeCenter.shared.showError(String(localized: "Follow failed"))
             }
         }
+    }
+}
+
+@MainActor
+struct FollowButtonStyle {
+    enum Presentation { case capsule, inline, immersive }
+
+    let title: String
+    let icon: UIImage?
+    let font: UIFont
+    let foreground: UIColor
+    let background: UIColor
+    let insets: NSDirectionalEdgeInsets
+    let spacing: CGFloat = 4
+
+    init(following: Bool, traits: UITraitCollection, accent: UIColor = .biliAccent,
+         presentation: Presentation = .capsule) {
+        title = following ? String(localized: "Following") : String(localized: "Follow")
+        if presentation == .immersive {
+            // The portrait player reserves a fixed 28-point author row.
+            let caption = UIKitFeedFont.systemFont(textStyle: .caption, weight: .semibold, traitCollection: traits)
+            font = caption.withSize(min(caption.pointSize, 16))
+        } else {
+            font = UIKitFeedFont.font(for: .controlLabel, weight: .semibold, traitCollection: traits)
+        }
+        icon = UIImage(systemName: following ? "checkmark" : "plus",
+                       withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small))
+        switch presentation {
+        case .capsule:
+            foreground = following ? .secondaryLabel : .white
+            background = following ? .tertiarySystemFill : accent
+            insets = .init(top: 6, leading: 14, bottom: 6, trailing: 14)
+        case .inline:
+            foreground = following ? .secondaryLabel : accent
+            background = .clear
+            insets = .init(top: 0, leading: 6, bottom: 0, trailing: 4)
+        case .immersive:
+            foreground = .white
+            background = following ? .white.withAlphaComponent(0.16) : accent
+            insets = .init(top: 5, leading: 10, bottom: 5, trailing: 10)
+        }
+    }
+
+    var configuration: UIButton.Configuration {
+        var config = UIButton.Configuration.plain()
+        config.cornerStyle = .capsule
+        config.contentInsets = insets
+        config.image = icon
+        config.imagePadding = spacing
+        config.baseForegroundColor = foreground
+        config.background.backgroundColor = background
+        config.titleLineBreakMode = .byTruncatingTail
+        config.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: font]))
+        return config
     }
 }

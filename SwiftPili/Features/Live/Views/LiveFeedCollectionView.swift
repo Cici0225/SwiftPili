@@ -64,7 +64,7 @@ final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
         let gap: CGFloat
         init?(bounds: CGRect, division: CGRect?, rtl: Bool) {
             guard let division else { return nil }
-            let inset = UIKitFeedLayoutMetrics.horizontalInset + UIKitFeedLayoutMetrics.gridColumnSpacing / 2
+            let inset = AppSpacing.inset + UIKitFeedLayoutMetrics.gridColumnSpacing / 2
             let left = division.minX - bounds.minX - inset
             let right = bounds.maxX - division.maxX - inset
             guard min(left, right) >= 150 else { return nil }
@@ -76,11 +76,13 @@ final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
     private var panes: Panes?
     private var liveColumnCount: Int { columns(for: currentContentWidth) }
 
-    private func columns(for width: CGFloat) -> Int {
+    func columns(for width: CGFloat) -> Int {
         let usable = panes.map { 2 * min($0.leading, $0.trailing) + UIKitFeedLayoutMetrics.gridColumnSpacing } ?? width
-        return FeedColumnPolicy.homeColumns(.liveGrid, width: usable, divided: panes != nil,
-                                     accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
+        let automatic = FeedColumnPolicy.homeGridColumns(width: usable, divided: panes != nil, traits: traitCollection)
+        return gridInteraction.columns(width: usable, pane: panes.map { min($0.leading, $0.trailing) }, automatic: automatic)
     }
+
+    override var layoutHorizontalInset: CGFloat { adaptiveFeedInset }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -110,7 +112,7 @@ final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
         UICollectionViewCompositionalLayout { [weak self] sectionIndex, environment in
             guard let self else { return nil }
             let effectiveWidth = environment.container.effectiveContentSize.width
-            let contentWidth = max(1, effectiveWidth - UIKitFeedLayoutMetrics.horizontalInset * 2)
+            let contentWidth = max(1, effectiveWidth - layoutHorizontalInset * 2)
             let isSkeleton = sectionIndex < currentSections.count && currentSections[sectionIndex] == .skeletonCards
             return makeGridSection(
                 contentWidth: contentWidth,
@@ -120,10 +122,22 @@ final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
         }
     }
 
+    private let gridInteraction = FeedGridInteraction()
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        collectionView.prefetchDataSource = self
         configureDataSource()
+        gridInteraction.install(on: collectionView, source: dataSource, options: { [weak self] in
+            guard let self else { return ([], 0) }
+            let profile = FeedGridProfile.current(collectionView)
+            return (profile.allowed(width: currentContentWidth, pane: panes.map { min($0.leading, $0.trailing) }), liveColumnCount)
+        }, refresh: { [weak self] in
+            guard let self else { return }
+            prefetchCoordinator.cancelAll()
+            collectionView.collectionViewLayout.invalidateLayout()
+            reconfigureGrid()
+        })
+        collectionView.prefetchDataSource = self
         applySnapshot()
     }
 
@@ -230,6 +244,7 @@ final class LiveFeedCollectionViewController: UIKitBaseCollectionViewController,
     }
 
     override func tearDown() {
+        gridInteraction.tearDown()
         onLastAppear = {}
         onSelectRoom = { _ in }
         collectionView.backgroundView = nil
@@ -418,9 +433,9 @@ private extension LiveFeedCollectionViewController {
         section.interGroupSpacing = UIKitFeedLayoutMetrics.gridRowSpacing
         section.contentInsets = NSDirectionalEdgeInsets(
             top: UIKitFeedLayoutMetrics.subBarTopInset,
-            leading: UIKitFeedLayoutMetrics.horizontalInset,
+            leading: layoutHorizontalInset,
             bottom: UIKitFeedLayoutMetrics.bottomInset,
-            trailing: UIKitFeedLayoutMetrics.horizontalInset
+            trailing: layoutHorizontalInset
         )
         return section
     }
@@ -465,11 +480,15 @@ private extension LiveFeedCollectionViewController {
         geometryTask?.cancel()
         geometryTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled else { return }
-            applySnapshot(
-                reconfigureAll: !items.isEmpty,
-                reconfigureSkeletons: items.isEmpty && showsSkeletons
-            )
+            reconfigureGrid()
         }
+    }
+
+    private func reconfigureGrid() {
+        applySnapshot(
+            reconfigureAll: !items.isEmpty,
+            reconfigureSkeletons: items.isEmpty && showsSkeletons
+        )
     }
 
     func roomID(at indexPath: IndexPath) -> Int? {

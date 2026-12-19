@@ -60,7 +60,7 @@ final class InAppWebPageController: UIViewController, UIKitCollectionControllabl
     private let browser: WKWebView
     private let toolbar = UIToolbar()
     private var groupedControls = false
-    private let back = UIBarButtonItem(image: UIImage(systemName: "chevron.left"), style: .plain, target: nil, action: nil)
+    private let back = UIBarButtonItem(image: UIImage(systemName: NavigationButtonStyle.back), style: .plain, target: nil, action: nil)
     private let reload = UIBarButtonItem(image: UIImage(systemName: "arrow.clockwise"), style: .plain, target: nil, action: nil)
     private let progress = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
     private let spinner = UIActivityIndicatorView(style: .medium)
@@ -149,7 +149,7 @@ final class InAppWebPageController: UIViewController, UIKitCollectionControllabl
             self?.reloadPage()
         }
         reload.accessibilityLabel = String(localized: "Reload")
-        let done = UIBarButtonItem(primaryAction: UIAction(title: String(localized: "Close")) { [weak self] _ in
+        let done = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             guard let self, current, visible else { return }
             close?()
         })

@@ -5,6 +5,8 @@ final class UIKitDynamicAuthorRowView: UIView {
     struct FollowState: Equatable {
         let isFollowing: Bool
         var isBusy: Bool = false
+        // Lays out an invisible button so the row keeps its final width split until the relation arrives.
+        var isPending: Bool = false
     }
 
     var onOpenProfile: ((Int) -> Void)?
@@ -17,7 +19,7 @@ final class UIKitDynamicAuthorRowView: UIView {
     private let metaStack = UIStackView()
     private let timeLabel = UILabel()
     private let typeLabel = UILabel()
-    private let followButton = UIButton(type: .system)
+    private let followButton = ContentActionButton(type: .custom)
 
     private static let avatarPlaceholder = UIImage(systemName: "person.crop.circle.fill")
 
@@ -148,7 +150,7 @@ final class UIKitDynamicAuthorRowView: UIView {
             isDetailPresentation = isDetail
             lastStyledTraitKey = nil
         }
-        let avatarSize: CGFloat = isDetail ? 42 : 38
+        let avatarSize: CGFloat = isDetail ? 44 : 38
         avatarWidthConstraint?.constant = avatarSize
         avatarHeightConstraint?.constant = avatarSize
         avatarView.layer.cornerRadius = avatarSize * 0.5
@@ -178,9 +180,9 @@ final class UIKitDynamicAuthorRowView: UIView {
         }
 
         nameLabel.text = author.name ?? ""
-        let timeText = author.pubTs.map { FormatUtils.timeAgo(from: $0) }
+        let timeText = isDetail ? author.detailMetaFooterText : author.pubTs.map { FormatUtils.timeAgo(from: $0) }
         let hasTime = timeText?.isEmpty == false
-        let resolvedType = contentType ?? author.pubAction
+        let resolvedType = isDetail ? nil : (contentType ?? author.pubAction)
         let hasType = resolvedType?.isEmpty == false
         timeLabel.text = hasTime ? timeText : nil
         timeLabel.isHidden = !hasTime
@@ -234,35 +236,16 @@ final class UIKitDynamicAuthorRowView: UIView {
             return
         }
         followButton.isHidden = false
-        followButton.isEnabled = !state.isBusy
-        let traits = traitCollection
-        let font = UIKitFeedFont.systemFont(textStyle: .footnote, weight: .semibold, traitCollection: traits)
-        let accent = UIColor.biliAccent
-        var config = state.isFollowing ? UIButton.Configuration.tinted() : UIButton.Configuration.filled()
-        config.cornerStyle = .capsule
-        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
-        if state.isFollowing {
-            config.baseBackgroundColor = .secondarySystemFill
-            config.baseForegroundColor = .secondaryLabel
-            config.attributedTitle = AttributedString(
-                String(localized: "Following"),
-                attributes: AttributeContainer([.font: font, .foregroundColor: UIColor.secondaryLabel])
-            )
-        } else {
-            config.baseBackgroundColor = accent
-            config.baseForegroundColor = .white
-            config.image = UIImage(
-                systemName: "plus",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
-            )
-            config.imagePadding = 4
-            config.attributedTitle = AttributedString(
-                String(localized: "Follow"),
-                attributes: AttributeContainer([.font: font, .foregroundColor: UIColor.white])
-            )
-        }
+        followButton.isEnabled = !state.isBusy && !state.isPending
+        followButton.isUserInteractionEnabled = !state.isPending
+        followButton.accessibilityElementsHidden = state.isPending
+        let config = FollowButtonStyle(
+            following: state.isFollowing, traits: traitCollection,
+            presentation: isDetailPresentation ? .inline : .capsule
+        ).configuration
         UIView.performWithoutAnimation {
             followButton.configuration = config
+            followButton.reservesEmptySpace = state.isPending
             followButton.layoutIfNeeded()
         }
     }

@@ -14,6 +14,7 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
     private var retired = false
     private var enabled = false
     private var prefs: Prefs = .default
+    private var senderCell: (hashes: [String], width: CGFloat, cell: UITableViewCell)?
     private let master = UISwitch()
     private let smartMask = UISwitch()
     private let overlap = UISwitch()
@@ -332,12 +333,17 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
             guard !prefs.blockedSenderHashes.isEmpty else {
                 return DanmakuGlobalCell(DanmakuGlobalCell.label(String(localized: "Tap any danmaku in the player to block its sender."), .footnote, color: .secondaryLabel))
             }
-            let grid = DanmakuGlobalSenderGrid(prefs.blockedSenderHashes, width: tableView.bounds.width - 72) { [weak self] hash in
+            let hashes = prefs.blockedSenderHashes
+            let width = tableView.bounds.width
+            if let senderCell, senderCell.hashes == hashes, senderCell.width == width { return senderCell.cell }
+            let grid = DanmakuGlobalSenderGrid(hashes, width: width - 72) { [weak self] hash in
                 guard let self, canEdit else { return }
                 Prefs.removeBlockedSenderHash(hash, in: defaults)
                 syncPreferences()
             }
-            return DanmakuGlobalCell(grid)
+            let cell = DanmakuGlobalCell(grid)
+            senderCell = (hashes, width, cell)
+            return cell
         case .cloud: return cloudCell(path.row)
         case nil: preconditionFailure("Unexpected danmaku section")
         }

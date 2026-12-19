@@ -201,7 +201,7 @@ extension HomeFeedCollectionViewController {
             let sectionKey = sections[sectionIndex]
             let isLast = sectionIndex == sections.count - 1
             let effectiveWidth = environment.container.effectiveContentSize.width
-            let contentWidth = margins.homeWidth(effectiveWidth - UIKitFeedLayoutMetrics.horizontalInset * 2)
+            let contentWidth = margins.homeWidth(effectiveWidth - layoutHorizontalInset * 2)
 
             switch sectionKey {
             case .hero, .skeletonHero:
@@ -270,7 +270,7 @@ extension HomeFeedCollectionViewController {
         let fixedGrid = layoutMode == .grid && !hasGridEditorialNotes
             && !traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let height = max(60, ceil(estimatedHeight))
-        let splitRow = divided && (count == 4 || count == 2)
+        let splitRow = divided && count.isMultiple(of: 2)
         let itemSize = NSCollectionLayoutSize(
             widthDimension: splitRow ? .absolute(colWidth) : .fractionalWidth(1.0 / CGFloat(count)),
             heightDimension: fixedGrid ? .absolute(height) : .uniformAcrossSiblings(estimate: height)

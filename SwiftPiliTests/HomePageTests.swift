@@ -16,6 +16,156 @@ private final class DivisionFeedSpy: UIKitBaseCollectionViewController {
 @MainActor
 @Suite(.serialized)
 struct HomePageTests {
+    @Test func adaptiveMarginsAndFoldedGutters() {
+        for (width, margin): (CGFloat, CGFloat) in [(390, 16), (679, 16), (680, 20), (834, 20), (999, 20), (1000, 24), (1366, 24)] {
+            #expect(FeedColumnPolicy.feedMargin(for: width, divided: false) == margin)
+            #expect(FeedColumnPolicy.feedMargin(for: width, divided: true) == 16)
+            let columns = DynamicsWaterfallCollectionLayout.columns(width: width, division: nil, accessibility: false)
+            #expect(columns.origins.first == margin)
+            #expect((columns.origins.last ?? 0) + columns.width <= width - margin)
+            #expect(FeedColumnPolicy.scheduleMargin(for: width, divided: false) == max(margin, (width - 1040) / 2))
+        }
+        #expect(LibraryRowMetrics.contentWidth(for: 1366) == 1240)
+        #expect(LibraryRowMetrics.contentWidth(for: 834) == 794)
+        for width: CGFloat in [669, 834, 951, 1024, 1366] {
+            for x: CGFloat in [70, width / 2 - 20, width - 130] {
+                let fold = CGRect(x: x, y: 0, width: 40, height: 740)
+                for large in [false, true] {
+                    let layout = DynamicsWaterfallCollectionLayout.columns(width: width, division: fold, accessibility: large)
+                    for origin in layout.origins {
+                        #expect(origin >= 0 && origin + layout.width <= width)
+                        #expect(origin + layout.width <= fold.minX || origin >= fold.maxX)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func dividerIsOnePhysicalPixel() {
+        for scale: CGFloat in [2, 3] {
+            let traits = UITraitCollection(displayScale: scale)
+            #expect(AppDivider.thickness(traits) * scale == 1)
+        }
+        let high = UITraitCollection(accessibilityContrast: .high)
+        #expect(AppDivider.subtle.color.resolvedColor(with: high).cgColor.alpha >= 0.6)
+    }
+
+    @Test func skeletonAndLoadedCoversShareGeometry() throws {
+        let skeleton = UIKitGridSkeletonCell(frame: .zero)
+        skeleton.configurePoster(columnWidth: 120, accessibilityLabel: nil)
+        let poster = UIKitPosterCardCell(frame: .zero)
+        let cover = try #require(poster.contentView.subviews.compactMap { $0 as? UIKitCoverBoxView }.first)
+        #expect(cover.layer.cornerRadius == VideoCardMetrics.posterRadius)
+        #expect(skeleton.contentView.subviews.contains { $0.layer.cornerRadius == cover.layer.cornerRadius })
+        for style: UIKitRowVideoCell.RowStyle in [.feed, .library] {
+            let row = UIKitRowSkeletonCell(frame: .zero)
+            row.configure(style: style, columnWidth: 350, coverPresentation: .init(aspect: .current, display: .current),
+                          accessibilityLabel: nil)
+            #expect(row.contentView.subviews.contains { $0.layer.cornerRadius == style.coverRadius })
+        }
+    }
+
+    @Test func gridSettingUpdatesBothFeedsAndLeavesRowsAlone() {
+        let home = HomeFeedCollectionViewController()
+        let live = LiveFeedCollectionViewController()
+        home.loadViewIfNeeded()
+        live.loadViewIfNeeded()
+        let profile = FeedGridProfile.current(home.collectionView)
+        let old = profile.preferred()
+        defer {
+            home.tearDown()
+            live.tearDown()
+            profile.save(old)
+        }
+        profile.save(2)
+        #expect(home.columns(for: 1040) == 2)
+        #expect(live.columns(for: 1040) == 2)
+        profile.save(3)
+        #expect(home.columns(for: 1040) == 3)
+        #expect(live.columns(for: 1040) == 3)
+        home.layoutMode = .list
+        #expect(home.columns(for: 1040) == 2)
+        profile.save(0)
+        #expect(live.columns(for: 1040) >= 4)
+    }
+
+    @Test func pinchStepsPreviewCancelAndCommit() {
+        let list = UICollectionView(frame: CGRect(x: 0, y: 0, width: 1000, height: 700),
+                                    collectionViewLayout: UICollectionViewFlowLayout())
+        let source = UICollectionViewDiffableDataSource<Int, Int>(collectionView: list) { _, _, _ in nil }
+        let profile = FeedGridProfile.current(list)
+        let old = profile.preferred()
+        defer { profile.save(old) }
+        profile.save(0)
+        let interaction = FeedGridInteraction()
+        defer { interaction.tearDown() }
+        var current = 2
+        interaction.install(on: list, source: source, options: { ([2, 3, 4], current) }, refresh: {
+            current = interaction.columns(width: 1000, pane: nil, automatic: 2)
+        })
+        interaction.update(state: .began, scale: 1, point: .zero)
+        #expect(!interaction.update(state: .changed, scale: 0.95, point: .zero))
+        interaction.update(state: .changed, scale: 0.8, point: .zero)
+        #expect(current == 3)
+        #expect(profile.preferred() == 0)
+        interaction.update(state: .cancelled, scale: 1, point: .zero)
+        #expect(current == 2)
+        interaction.update(state: .began, scale: 1, point: .zero)
+        interaction.update(state: .changed, scale: 0.8, point: .zero)
+        interaction.update(state: .changed, scale: 1.3, point: .zero)
+        #expect(current == 2)
+        interaction.update(state: .changed, scale: 0.8, point: .zero)
+        interaction.update(state: .ended, scale: 1, point: .zero)
+        #expect(profile.preferred() == 3)
+    }
+
+    @Test func columnSettingsPreviewAndChoices() {
+        let settings = FeedGridSettingsController(style: .insetGrouped)
+        settings.loadViewIfNeeded()
+        settings.view.layoutIfNeeded()
+        let table = settings.tableView!
+        let profile = FeedGridProfile.current(table)
+        let old = profile.preferred()
+        defer { profile.save(old) }
+        #expect(settings.tableView(table, numberOfRowsInSection: 1) == profile.choices.count + 1)
+        let path = IndexPath(row: 1, section: 1)
+        settings.tableView(table, didSelectRowAt: path)
+        #expect(profile.preferred() == 2)
+        #expect(settings.tableView(table, cellForRowAt: path).accessoryType == .checkmark)
+        settings.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 1))
+        #expect(profile.preferred() == 0)
+    }
+
+    @Test func manualGridKeepsPreferencesAcrossWindowChanges() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let profile = FeedGridProfile.padLandscape
+        profile.save(8, in: defaults)
+        #expect(FeedGridProfile.padPortrait.preferred(in: defaults) == 0)
+        let saved = profile.preferred(in: defaults)
+        #expect(profile.resolve(saved, automatic: 2, width: 420, pane: nil, accessibility: false) == 2)
+        #expect(profile.resolve(saved, automatic: 6, width: 1300, pane: nil, accessibility: false) == 8)
+        #expect(profile.resolve(saved, automatic: 2, width: 1300, pane: nil, accessibility: true) == 2)
+        profile.save(0, in: defaults)
+        #expect(profile.preferred(in: defaults) == 0)
+    }
+
+    @Test func foldingGridUsesEvenColumnsAndFitsBothPanes() {
+        let profile = FeedGridProfile.unfolded
+        #expect(profile.allowed(width: 1300, pane: 430) == [2, 4])
+        #expect(profile.allowed(width: 1300, pane: 432) == [2, 4, 6])
+        #expect(profile.allowed(width: 1300, pane: 580) == [2, 4, 6, 8])
+        let margins = HomeFeedMargins(width: 1300, division: CGRect(x: 610, y: 0, width: 40, height: 800))
+        for count in [6, 8] {
+            let widths = (0..<count).map { margins.homeColumn(width: 1300, count: count, item: $0, rtl: false) }
+            let total = widths.reduce(0, +) + CGFloat(count - 2) * AppSpacing.column + margins.spacing
+            #expect(abs(total - 1300) < 0.001)
+        }
+        #expect(!FeedGridProfile.cover.supportsPinch)
+        #expect(FeedGridProfile.unfolded.supportsPinch)
+    }
+
     @Test func feedRelayoutsWhenOnlyTheDivisionChanges() throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = DivisionTrackingWindow(windowScene: scene)
@@ -70,7 +220,8 @@ struct HomePageTests {
         for layout in layouts {
             feed.traitOverrides.horizontalSizeClass = layout.regular ? .regular : .compact
             feed.updateTraitsIfNeeded()
-            let width = layout.width - layout.bar - 2 * UIKitFeedLayoutMetrics.horizontalInset
+            let safeWidth = layout.width - layout.bar
+            let width = safeWidth - 2 * FeedColumnPolicy.horizontalMargin(for: safeWidth)
             #expect(feed.columns(for: width) == layout.columns)
             #expect(feed.usesWideHero(width: width) == (layout.columns >= 3))
             #expect(feed.collectionView === collection)
@@ -411,6 +562,31 @@ struct HomePageTests {
         #expect(tabs.frame.maxX <= issue.frame.minX)
     }
 
+    @Test func chartHeaderIsRebuiltOnlyWhenItsInputsChange() async throws {
+        let model = model { _, _ in .init(item: []) }
+        func card(_ aid: Int) -> VideoCard {
+            VideoCard(aid: aid, bvid: "BVTest\(aid)", title: "Clip", pic: "", cover43: nil, duration: 90,
+                      dimension: nil, owner: .init(mid: 3, name: "UP", face: ""),
+                      stat: .init(view: 12, danmaku: 0, reply: 0, favorite: 0, coin: 0, share: 0, like: 1))
+        }
+        model.weeklyIssues = [.init(number: 321, subject: "", status: 1, name: "")]
+        model.weeklyItems = [.init(card: card(42), rcmdReason: "editorial")]
+        let page = HomeChartsPageController(model: model, ranking: false, openVideo: { _ in }, playAll: { _, _ in })
+        defer { page.tearDown() }
+        page.update(environment: .init(), layout: .grid)
+        page.select(.weekly)
+        let controls = page.view.subviews.flatMap(\.subviews).flatMap(\.subviews)
+        let issue = try #require(controls.compactMap { $0 as? UIButton }.first { $0.menu != nil })
+        let menu = try #require(issue.menu)
+        // Another page of the feed leaves the header inputs unchanged.
+        model.weeklyItems.append(.init(card: card(43), rcmdReason: "editorial"))
+        for _ in 0..<10 { await Task.yield() }
+        #expect(issue.menu === menu)
+        model.weeklyIssues.append(.init(number: 322, subject: "", status: 1, name: ""))
+        for _ in 0..<10 { await Task.yield() }
+        #expect(issue.menu !== menu && issue.menu?.children.count == 2)
+    }
+
     @Test func rankingHeaderKeepsAllPartitionsBesideCount() throws {
         let model = model { _, _ in .init(item: []) }
         let page = HomeChartsPageController(model: model, ranking: true, openVideo: { _ in }, playAll: { _, _ in })
@@ -546,6 +722,11 @@ struct HomePageTests {
             list.view.layoutIfNeeded()
             await Task.yield()
             list.collectionView.layoutIfNeeded()
+            let available = list.view.safeAreaLayoutGuide.layoutFrame.width
+            let inset = FeedColumnPolicy.horizontalMargin(for: available)
+            #expect(list.currentContentWidth == available - 2 * inset)
+            let first = list.collectionView.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))
+            #expect(first?.frame.minX == inset)
         }
         await resize(420)
         let path = try #require(source.indexPath(for: .gridCard(.int(9))))
@@ -694,5 +875,47 @@ struct HomePageTests {
         #expect(task.isCancelled)
         #expect(controller.loadTask == nil)
         #expect(requests == 0)
+    }
+}
+
+private final class RefreshFeedSpy: UIKitBaseCollectionViewController, UICollectionViewDataSource {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        collectionView.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "cell")
+        collectionView.dataSource = self
+    }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { 60 }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        collectionView.dequeueReusableCell(withReuseIdentifier: "cell", for: indexPath)
+    }
+}
+
+@MainActor
+struct FeedRefreshScrollTests {
+    @Test func refreshSettlesAtTopAndDropsStaleSnapshotRequest() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let controller = RefreshFeedSpy()
+        window.rootViewController = UINavigationController(rootViewController: controller)
+        window.isHidden = false
+        defer { controller.tearDown(); window.isHidden = true }
+        controller.applyHostEnvironment(.init(onRefresh: { true }))
+        window.layoutIfNeeded()
+        let list = controller.collectionView
+        let top = controller.restingTopContentOffsetY
+
+        controller.refreshControl.beginRefreshing()
+        controller.refreshControl.sendActions(for: .valueChanged)
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(!controller.refreshControl.isRefreshing)
+        #expect(abs(list.contentOffset.y - top) < 1)
+
+        // A later host update belongs to pagination, not to the finished refresh.
+        list.setContentOffset(CGPoint(x: 0, y: top + 240), animated: false)
+        controller.didFinishHostUpdate()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(abs(list.contentOffset.y - (top + 240)) < 1)
     }
 }

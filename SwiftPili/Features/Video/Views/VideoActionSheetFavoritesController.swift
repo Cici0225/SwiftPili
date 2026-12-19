@@ -106,8 +106,17 @@ final class VideoActionSheetFavoritesController: UITableViewController {
         let cell = tableView.dequeueReusableCell(withIdentifier: "folder", for: indexPath)
         let folder = model.folders[indexPath.row]
         (cell as? VideoActionSheetFolderCell)?.configure(folder, meta: model.metadata[folder.id],
-                                                       selected: model.selection.contains(folder.id))
+                                                       selected: model.selection.contains(folder.id),
+                                                       isDefaultSave: model.isDefaultSaveFolder(folder.id))
         return cell
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        guard section == 1, !model.folders.isEmpty else { return nil }
+        if let saved = model.defaultFolder {
+            return String(format: String(localized: "Quick save is set to “%@”. Tapping Favorite on an unsaved video adds it directly; long-press Favorite to choose folders."), saved.title)
+        }
+        return String(localized: "Swipe or touch and hold a folder to set it as your default quick-save folder.")
     }
 
     override func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
@@ -123,23 +132,77 @@ final class VideoActionSheetFavoritesController: UITableViewController {
         model.toggle(model.folders[indexPath.row].id)
         tableView.reconfigureRows(at: [indexPath])
     }
+
+    override func tableView(
+        _ tableView: UITableView,
+        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+    ) -> UISwipeActionsConfiguration? {
+        guard indexPath.section == 1, model.isCurrent, !model.isCreating,
+              editor.root == nil, model.folders.indices.contains(indexPath.row) else { return nil }
+        let folder = model.folders[indexPath.row]
+        let isDefault = model.isDefaultSaveFolder(folder.id)
+        let action = UIContextualAction(
+            style: .normal,
+            title: isDefault ? String(localized: "Clear Default") : String(localized: "Set Default")
+        ) { [weak self] _, _, completion in
+            self?.toggleDefaultFolder(folder)
+            completion(true)
+        }
+        action.image = UIImage(systemName: isDefault ? "star.slash.fill" : "star.fill")
+        action.backgroundColor = isDefault ? .systemGray : .biliAccent
+        let config = UISwipeActionsConfiguration(actions: [action])
+        config.performsFirstActionWithFullSwipe = false
+        return config
+    }
+
+    override func tableView(
+        _ tableView: UITableView,
+        contextMenuConfigurationForRowAt indexPath: IndexPath,
+        point: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard indexPath.section == 1, model.isCurrent, !model.isCreating,
+              editor.root == nil, model.folders.indices.contains(indexPath.row) else { return nil }
+        let folder = model.folders[indexPath.row]
+        let isDefault = model.isDefaultSaveFolder(folder.id)
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            let toggle = UIAction(
+                title: isDefault
+                    ? String(localized: "Clear Default Save Folder")
+                    : String(localized: "Set as Default Save Folder"),
+                image: UIImage(systemName: isDefault ? "star.slash" : "star.circle.fill")
+            ) { _ in
+                self?.toggleDefaultFolder(folder)
+            }
+            return UIMenu(children: [toggle])
+        }
+    }
+
+    private func toggleDefaultFolder(_ folder: FavFolderListResult.FavFolder) {
+        _ = model.toggleDefaultSaveFolder(folder)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+    }
 }
 
 @MainActor
 final class VideoActionSheetFolderCell: UITableViewCell {
     private let icon = UIKitFolderIconView(size: 36)
     private let heading = FavoriteFolderHeading(frame: .zero)
+    private let quickSaveBadge = UIKitMediaBadgeView()
     private let check = UIImageView()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         isAccessibilityElement = true
+        quickSaveBadge.setContentHuggingPriority(.required, for: .horizontal)
+        quickSaveBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        quickSaveBadge.isHidden = true
         check.preferredSymbolConfiguration = .init(textStyle: .title3)
         check.setContentHuggingPriority(.required, for: .horizontal)
         check.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let row = UIStackView(arrangedSubviews: [icon, heading, check])
+        let row = UIStackView(arrangedSubviews: [icon, heading, quickSaveBadge, check])
         row.alignment = .center
-        row.spacing = 12
+        row.spacing = 10
         row.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(row)
         let margins = contentView.layoutMarginsGuide
@@ -153,14 +216,25 @@ final class VideoActionSheetFolderCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(_ folder: FavFolderListResult.FavFolder, meta: FavoriteFolderResult.FavoriteFolder?, selected: Bool) {
+    func configure(_ folder: FavFolderListResult.FavFolder, meta: FavoriteFolderResult.FavoriteFolder?,
+                   selected: Bool, isDefaultSave: Bool = false) {
         icon.refreshAccent()
         heading.configure(title: folder.title, count: folder.mediaCount ?? meta?.mediaCount,
                           isPrivate: meta?.isPrivate == true,
                           kind: meta?.isDefault == true ? String(localized: "Default") : nil)
+        quickSaveBadge.isHidden = !isDefaultSave
+        if isDefaultSave {
+            quickSaveBadge.configurePill(
+                text: String(localized: "Quick Save"),
+                backgroundColor: UIColor.biliAccent.withAlphaComponent(0.14),
+                textColor: .biliAccent,
+                traitCollection: traitCollection
+            )
+        }
         check.image = UIImage(systemName: selected ? "checkmark.circle.fill" : "circle")
         check.tintColor = selected ? .biliAccent : .secondaryLabel
-        accessibilityLabel = heading.accessibilityLabel
+        accessibilityLabel = [heading.accessibilityLabel, isDefaultSave ? String(localized: "Quick Save") : nil]
+            .compactMap { $0 }.joined(separator: ", ")
         accessibilityTraits = selected ? [.button, .selected] : .button
     }
 }

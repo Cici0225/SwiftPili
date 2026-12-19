@@ -31,7 +31,7 @@ final class SearchUserCardCell: UICollectionViewCell {
     private let nameRow = UIStackView()
     private let nameLabel = UILabel()
     private let verifiedIcon = UIImageView(image: UIImage(systemName: "checkmark.seal.fill"))
-    private let liveBadge = UIKitMediaBadgeView(horizontalPadding: 5, verticalPadding: 2)
+    private let liveBadge = UIKitMediaBadgeView()
     private let statsLabel = UILabel()
     private let officialDescLabel = UILabel()
     private let bioLabel = UILabel()
@@ -44,7 +44,6 @@ final class SearchUserCardCell: UICollectionViewCell {
     private var rootLeadingConstraint: NSLayoutConstraint?
     private var rootTrailingConstraint: NSLayoutConstraint?
     private var rootBottomConstraint: NSLayoutConstraint?
-    private var separatorHeightConstraint: NSLayoutConstraint?
 
     private var activeAvatarRequest: UIKitCoverPipeline.CoverRequest?
     private var onSelectVideoAtIndex: ((Int) -> Void)?
@@ -83,7 +82,7 @@ final class SearchUserCardCell: UICollectionViewCell {
         rootStack.addArrangedSubview(videosStack)
 
         separatorView.translatesAutoresizingMaskIntoConstraints = false
-        separatorView.backgroundColor = .separator
+        separatorView.backgroundColor = AppDivider.standard.color
         separatorView.isHidden = true
         contentView.addSubview(separatorView)
 
@@ -91,12 +90,11 @@ final class SearchUserCardCell: UICollectionViewCell {
         let leading = rootStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor)
         let trailing = rootStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor)
         let bottom = rootStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -10)
-        let sepHeight = separatorView.heightAnchor.constraint(equalToConstant: 0.5)
+        let sepHeight = AppDivider.constraint(for: separatorView)
         rootTopConstraint = top
         rootLeadingConstraint = leading
         rootTrailingConstraint = trailing
         rootBottomConstraint = bottom
-        separatorHeightConstraint = sepHeight
 
         NSLayoutConstraint.activate([
             cardView.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -263,8 +261,7 @@ final class SearchUserCardCell: UICollectionViewCell {
 
         applyContainerStyle(
             hasVideos: !previewVideos.isEmpty,
-            showsSeparator: model.showsSeparator,
-            scale: traits.displayScale
+            showsSeparator: model.showsSeparator
         )
         configureVideoTiles(previewVideos)
 
@@ -276,8 +273,8 @@ final class SearchUserCardCell: UICollectionViewCell {
         headerView.accessibilityLabel = a11y.joined(separator: ", ")
     }
 
-    private func applyContainerStyle(hasVideos: Bool, showsSeparator: Bool, scale: CGFloat) {
-        let verticalInset: CGFloat = hasVideos ? AppSpacing.m : 10
+    private func applyContainerStyle(hasVideos: Bool, showsSeparator: Bool) {
+        let verticalInset = hasVideos ? AppSpacing.block : AppSpacing.element
         let horizontalInset: CGFloat = hasVideos ? AppSpacing.m : 0
         cardView.backgroundColor = hasVideos ? .secondarySystemBackground : .clear
         cardView.layer.cornerRadius = hasVideos ? AppRadius.card : 0
@@ -286,7 +283,6 @@ final class SearchUserCardCell: UICollectionViewCell {
         rootLeadingConstraint?.constant = horizontalInset
         rootTrailingConstraint?.constant = -horizontalInset
         separatorView.isHidden = hasVideos || !showsSeparator
-        separatorHeightConstraint?.constant = 1.0 / max(1.0, scale)
     }
 
     private func configureVerificationAndLive(model: Model, traits: UITraitCollection) {
@@ -304,11 +300,7 @@ final class SearchUserCardCell: UICollectionViewCell {
         }
 
         if model.isLive {
-            liveBadge.configurePill(
-                text: String(localized: "LIVE"),
-                backgroundColor: .systemRed,
-                traitCollection: traits
-            )
+            liveBadge.configureLiveState(.live, traitCollection: traits)
         } else {
             liveBadge.isHidden = true
         }

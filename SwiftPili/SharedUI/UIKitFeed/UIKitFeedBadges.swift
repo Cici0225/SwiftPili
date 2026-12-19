@@ -1,5 +1,24 @@
 import UIKit
 
+enum MediaBadgeStyle {
+    case compact, standard, hero
+
+    static let fill = UIColor.black.withAlphaComponent(0.68)
+    static let spacing: CGFloat = 3
+    var horizontal: CGFloat {
+        switch self { case .compact: 4; case .standard: 5; case .hero: 7 }
+    }
+    var vertical: CGFloat {
+        switch self { case .compact: 1.5; case .standard: 2; case .hero: 3 }
+    }
+
+    @MainActor func font(traits: UITraitCollection, weight: UIFont.Weight = .semibold) -> UIFont {
+        let base = UIKitFeedFont.systemFont(textStyle: self == .hero ? .caption : .caption2,
+                                            weight: weight, monospacedDigit: true, traitCollection: traits)
+        return self == .compact ? base.withSize(base.pointSize * 10 / 11) : base
+    }
+}
+
 @MainActor
 final class UIKitRankBadgeView: UIView {
     private let gradientLayer = CAGradientLayer()
@@ -29,7 +48,7 @@ final class UIKitRankBadgeView: UIView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 3
+        stack.spacing = MediaBadgeStyle.spacing
         addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
@@ -111,9 +130,9 @@ final class UIKitMediaBadgeView: UIView {
     private let iconView = UIImageView()
     private let label = UILabel()
 
-    init(horizontalPadding: CGFloat = 5, verticalPadding: CGFloat = 2) {
-        super.init(frame: .zero)
-        setup(horizontalPadding: horizontalPadding, verticalPadding: verticalPadding)
+    override init(frame: CGRect = .zero) {
+        super.init(frame: frame)
+        setup(horizontalPadding: MediaBadgeStyle.standard.horizontal, verticalPadding: MediaBadgeStyle.standard.vertical)
     }
 
     required init?(coder: NSCoder) {
@@ -128,7 +147,7 @@ final class UIKitMediaBadgeView: UIView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 3
+        stack.spacing = MediaBadgeStyle.spacing
         addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: topAnchor, constant: verticalPadding),
@@ -145,7 +164,6 @@ final class UIKitMediaBadgeView: UIView {
             dotView.heightAnchor.constraint(equalToConstant: 5),
         ])
 
-        iconView.image = UIImage(systemName: "eye")
         iconView.tintColor = .white
         iconView.contentMode = .scaleAspectFit
         iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -169,6 +187,7 @@ final class UIKitMediaBadgeView: UIView {
         isHidden = false
         dotView.isHidden = true
         iconView.isHidden = false
+        iconView.image = UIImage(systemName: "eye")
         iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
             font: UIKitFeedFont.systemFont(textStyle: .caption2, traitCollection: traitCollection)
         )
@@ -180,27 +199,34 @@ final class UIKitMediaBadgeView: UIView {
             monospacedDigit: true,
             traitCollection: traitCollection
         )
-        backgroundColor = UIColor.black.withAlphaComponent(0.72)
+        backgroundColor = MediaBadgeStyle.fill
     }
 
     func configureLiveState(_ state: LiveRoomPlaybackState, traitCollection: UITraitCollection) {
+        guard let text = state.listBadgeText else {
+            isHidden = true
+            label.text = nil
+            return
+        }
         isHidden = false
-        dotView.isHidden = state != .live
+        dotView.isHidden = false
         iconView.isHidden = true
-        label.text = state.listBadgeText
+        label.text = text
         label.textColor = .white
-        label.font = UIKitFeedFont.font(
-            for: .overlayBadge,
-            weight: .bold,
-            traitCollection: traitCollection
-        )
-        backgroundColor = state == .live ? .systemRed : UIColor.black.withAlphaComponent(0.72)
+        label.font = MediaBadgeStyle.standard.font(traits: traitCollection, weight: .bold)
+        backgroundColor = MediaBadgeStyle.fill
+        dotView.backgroundColor = switch state {
+        case .live: .systemRed
+        case .roundPlay: .systemOrange
+        case .offline, .unknown: .systemGray
+        }
     }
 
     func configurePill(
         text: String?,
         backgroundColor: UIColor,
         textColor: UIColor = .white,
+        symbol: String? = nil,
         traitCollection: UITraitCollection
     ) {
         guard let text, !text.isEmpty else {
@@ -209,16 +235,32 @@ final class UIKitMediaBadgeView: UIView {
         }
         isHidden = false
         dotView.isHidden = true
-        iconView.isHidden = true
+        iconView.isHidden = symbol == nil
+        iconView.image = symbol.flatMap { UIImage(systemName: $0) }
         label.text = text
         label.textColor = textColor
-        label.font = UIKitFeedFont.font(for: .overlayBadge, traitCollection: traitCollection)
+        label.font = MediaBadgeStyle.standard.font(traits: traitCollection)
+        iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: label.font, scale: .small)
         self.backgroundColor = backgroundColor
     }
 }
 
 @MainActor
 final class UIKitWatchProgressBar: UIView {
+    static let height: CGFloat = 3
+
+    static func fraction(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, value > 0 else { return nil }
+        return min(1, value)
+    }
+
+    static func spokenProgress(_ value: Double?) -> String? {
+        guard let fraction = fraction(value) else { return nil }
+        if fraction == 1 { return String(localized: "Watched") }
+        let percent = min(99, max(1, Int(fraction * 100)))
+        return String(format: String(localized: "Watched %@"), (Double(percent) / 100).formatted(.percent))
+    }
+
     private let fillLayer = CALayer()
     private var progress: Double = 0
 
@@ -242,13 +284,13 @@ final class UIKitWatchProgressBar: UIView {
     }
 
     func configure(progress: Double?) {
-        guard let progress, progress.isFinite else {
+        guard let progress = Self.fraction(progress) else {
             isHidden = true
             self.progress = 0
             return
         }
         isHidden = false
-        self.progress = min(max(progress, 0), 1)
+        self.progress = progress
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         fillLayer.backgroundColor = UIColor(AccentStore.shared.semanticAccent)
@@ -270,5 +312,37 @@ final class UIKitWatchProgressBar: UIView {
             height: bounds.height
         )
         CATransaction.commit()
+    }
+}
+
+@MainActor
+enum ProfileBadge {
+    static func membership(_ title: String, traits: UITraitCollection) -> NSAttributedString {
+        let font = UIKitFeedFont.font(for: .cardMeta, weight: .semibold, traitCollection: traits)
+        let tint = UIColor.biliAccent
+        let result = NSMutableAttributedString()
+        if let crown = UIImage(systemName: "crown.fill", withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small)) {
+            let attachment = NSTextAttachment(image: crown.withTintColor(tint, renderingMode: .alwaysOriginal))
+            result.append(NSAttributedString(attachment: attachment))
+            result.append(NSAttributedString(string: " "))
+        }
+        result.append(NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: tint]))
+        return result
+    }
+}
+
+enum RatingBadge {
+    static func text(_ score: Double) -> String? {
+        guard score.isFinite, score > 0 else { return nil }
+        return String(format: "%.1f", score)
+    }
+
+    @MainActor static func configure(star: UIImageView, label: UILabel, traits: UITraitCollection) {
+        let font = UIKitFeedFont.font(for: .rowMeta, weight: .semibold, monospacedDigit: true, traitCollection: traits)
+        label.font = font
+        label.textColor = .systemOrange
+        star.tintColor = .systemOrange
+        star.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: font, scale: .small)
+        star.isAccessibilityElement = false
     }
 }

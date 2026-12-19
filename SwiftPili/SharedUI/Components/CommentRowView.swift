@@ -160,7 +160,7 @@ private final class CommentLiteActionButton: UIControl {
 
     override var isHighlighted: Bool {
         didSet {
-            alpha = isHighlighted ? 0.52 : 1.0
+            alpha = ContentActionStyle.opacity(enabled: isEnabled, highlighted: isHighlighted)
         }
     }
 
@@ -231,10 +231,11 @@ private final class CommentBadgePillView: UIView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
 
-        let hInset: CGFloat = filled ? 5 : 4
+        let style: MediaBadgeStyle = filled ? .standard : .compact
+        let hInset = style.horizontal
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 1.5),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1.5),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: style.vertical),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -style.vertical),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: hInset),
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -hInset),
         ])
@@ -248,11 +249,7 @@ private final class CommentBadgePillView: UIView {
         let style = traitCollection.userInterfaceStyle
         if lastFontSizeTenths != sizeTenths {
             lastFontSizeTenths = sizeTenths
-            if filled, let rounded = baseFont.fontDescriptor.withDesign(.rounded) {
-                label.font = UIFont(descriptor: rounded, size: baseFont.pointSize)
-            } else {
-                label.font = baseFont
-            }
+            label.font = baseFont
         }
         if lastAccent !== accent || lastStyle != style {
             lastAccent = accent
@@ -307,12 +304,11 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
     private static var heightCache: [HeightCacheKey: CGFloat] = [:]
     private static let avatarPlaceholder = UIImage(systemName: "person.crop.circle.fill")
-    private static let ellipsisImage = UIImage(systemName: "ellipsis")
     private static let localizedUpLiked = String(localized: "Liked by UP")
     private static let localizedPinned = String(localized: "Pinned")
     private static let localizedMoreActions = String(localized: "More comment actions")
     private static let localizedReply = String(localized: "Reply")
-    private static let localizedLike = String(localized: "Like")
+    private static let localizedLike = ContentActionKind.like.title
     private static let localizedUnlike = String(localized: "Unlike")
     private static let localizedDislike = String(localized: "Dislike")
     private static let localizedRemoveDislike = String(localized: "Remove dislike")
@@ -393,12 +389,12 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     private let headerStack = UIStackView()
     private let authorRow = UIStackView()
     private let nameLabel = UILabel()
-    private let upBadgeView = CommentBadgePillView(text: "UP", filled: true)
+    private let upBadgeView = CommentBadgePillView(text: UPBadge.title, filled: true)
     private let pinnedBadgeView = CommentBadgePillView(text: NativeCommentRow.localizedPinned, filled: false)
     private let aiBadgeButton = CommentLiteActionButton(trailingSymbol: false)
     private let ornamentImageView = UIImageView()
     private var ornamentRequest: UIKitCoverPipeline.CoverRequest?
-    private let moreButton = UIButton(type: .system)
+    private let moreButton = ContentActionButton(type: .custom)
     private let metaLabel = UILabel()
 
     private let primaryMessage = NativeCommentMessage()
@@ -480,8 +476,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         stack.isLayoutMarginsRelativeArrangement = true
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        divider.backgroundColor = .separator
-        divider.alpha = 0.24
+        divider.backgroundColor = AppDivider.subtle.color
         divider.translatesAutoresizingMaskIntoConstraints = false
 
         highlight.accessibilityIdentifier = "comment.highlight"
@@ -532,7 +527,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
             ornamentImageView.heightAnchor.constraint(equalToConstant: 24),
         ])
 
-        moreButton.setImage(Self.ellipsisImage, for: .normal)
+        moreButton.setImage(NavigationButtonStyle.moreImage, for: .normal)
         moreButton.tintColor = .secondaryLabel
         moreButton.accessibilityLabel = Self.localizedMoreActions
         moreButton.showsMenuAsPrimaryAction = true
@@ -544,8 +539,8 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         moreButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         moreButton.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            moreButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 28),
-            moreButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+            moreButton.widthAnchor.constraint(equalToConstant: NavigationButtonStyle.hitSize),
+            moreButton.heightAnchor.constraint(equalToConstant: NavigationButtonStyle.hitSize),
         ])
 
         let authorSpacer = UIView()
@@ -560,15 +555,18 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         authorRow.addArrangedSubview(aiBadgeButton)
         authorRow.addArrangedSubview(authorSpacer)
         authorRow.addArrangedSubview(ornamentImageView)
-        authorRow.addArrangedSubview(moreButton)
 
         metaLabel.lineBreakMode = .byTruncatingTail
         metaLabel.textColor = .secondaryLabel
 
-        headerStack.axis = .vertical
-        headerStack.spacing = 2
-        headerStack.addArrangedSubview(authorRow)
-        headerStack.addArrangedSubview(metaLabel)
+        let authorDetails = UIStackView(arrangedSubviews: [authorRow, metaLabel])
+        authorDetails.axis = .vertical
+        authorDetails.spacing = 2
+        headerStack.axis = .horizontal
+        headerStack.alignment = .center
+        headerStack.spacing = AppSpacing.micro
+        headerStack.addArrangedSubview(authorDetails)
+        headerStack.addArrangedSubview(moreButton)
 
         // Primary message (mounted once)
         primaryMessage.addInteraction(UIContextMenuInteraction(delegate: self))
@@ -588,9 +586,11 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         upLikedIcon.contentMode = .scaleAspectFit
         upLikedTag.axis = .horizontal
         upLikedTag.alignment = .center
-        upLikedTag.spacing = 3
+        upLikedTag.spacing = MediaBadgeStyle.spacing
         upLikedTag.isLayoutMarginsRelativeArrangement = true
-        upLikedTag.directionalLayoutMargins = .init(top: 2, leading: 6, bottom: 2, trailing: 6)
+        let badge = MediaBadgeStyle.standard
+        upLikedTag.directionalLayoutMargins = .init(top: badge.vertical, leading: badge.horizontal,
+                                                    bottom: badge.vertical, trailing: badge.horizontal)
         upLikedTag.layer.cornerRadius = AppRadius.badge
         upLikedTag.layer.cornerCurve = .continuous
         upLikedTag.addArrangedSubview(upLikedIcon)
@@ -825,7 +825,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         if stack.directionalLayoutMargins != margins {
             stack.directionalLayoutMargins = margins
         }
-        let targetDividerHeight: CGFloat = config.divider ? 1 / max(1, traitCollection.displayScale) : 0
+        let targetDividerHeight: CGFloat = config.divider ? AppDivider.thickness(traitCollection) : 0
         if dividerHeight.constant != targetDividerHeight {
             dividerHeight.constant = targetDividerHeight
         }
@@ -986,7 +986,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
             let tagFont = roleFont(.overlayBadge, weight: .semibold)
             if upLikedLabel.font !== tagFont { upLikedLabel.font = tagFont }
             upLikedLabel.textColor = accent
-            upLikedIcon.image = CommentSymbolCache.image("hand.thumbsup.fill", pointSize: tagFont.pointSize * 0.85, weight: .medium)
+            upLikedIcon.image = CommentSymbolCache.image(ContentActionKind.like.symbol(active: true), pointSize: tagFont.pointSize * 0.85, weight: .medium)
             upLikedIcon.tintColor = accent
             upLikedTag.backgroundColor = accent.withAlphaComponent(0.12)
         }
@@ -1043,7 +1043,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         let showUP = comment.mid == row.upMid
         if upBadgeView.isHidden != !showUP { upBadgeView.isHidden = !showUP }
         if showUP {
-            upBadgeView.applyAppearance(baseFont: roleFont(.overlayBadge, weight: .heavy), accent: accent, traitCollection: traits)
+            upBadgeView.applyAppearance(baseFont: UPBadge.font(traits: traits, compact: false), accent: accent, traitCollection: traits)
         }
 
         let showPinned = row.showsPinned && comment.isPinned
@@ -1158,7 +1158,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
 
         likeButton.configure(
             title: FormatUtils.viewCount(state.likeCount),
-            symbol: state.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
+            symbol: ContentActionKind.like.symbol(active: state.liked),
             font: countFont,
             color: state.liked ? accent : neutralColor
         ) { [weak self] in
@@ -1450,15 +1450,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         while let current = view {
             if let collectionView = current as? UICollectionView {
                 guard collectionView.window != nil else { return }
-                // Coalesce onto the next runloop turn and use performBatchUpdates(nil) so
-                // UICollectionViewCompositionalLayout re-measures self-sizing items and reflows
-                // subsequent cells + contentSize cleanly without raw invalidation-context misuse.
-                scheduleMainRunloopTurn { [weak collectionView] in
-                    guard let collectionView, collectionView.window != nil else { return }
-                    UIView.performWithoutAnimation {
-                        collectionView.performBatchUpdates(nil)
-                    }
-                }
+                CommentRowRelayout.schedule(collectionView)
                 return
             }
             view = current.superview
@@ -2026,8 +2018,9 @@ private final class NativeCommentMessage: UIView {
             result.append(NSAttributedString(string: prefix.name, attributes: authorAttributes))
             if prefix.isUP {
                 result.append(NSAttributedString(string: " ", attributes: authorAttributes))
-                let attachment = NSTextAttachment(image: UPBadge.inlineImage)
-                attachment.bounds = CGRect(origin: CGPoint(x: 0, y: -1.5), size: UPBadge.inlineImage.size)
+                let image = UPBadge.inlineImage(traits: traitCollection)
+                let attachment = NSTextAttachment(image: image)
+                attachment.bounds = CGRect(origin: CGPoint(x: 0, y: (font.capHeight - image.size.height) / 2), size: image.size)
                 result.append(NSAttributedString(attachment: attachment))
             }
             authorAttributes[.foregroundColor] = UIColor.secondaryLabel
@@ -2324,6 +2317,24 @@ private final class CommentJumpCardButton: UIControl {
                     self.alpha = target
                 }
             }
+        }
+    }
+}
+
+// Link titles, polls and moderation results can change several rows in one run loop.
+// The collection layout only needs to reconcile their fitted heights once.
+@MainActor
+enum CommentRowRelayout {
+    private static let pending = NSHashTable<UICollectionView>.weakObjects()
+
+    static func schedule(_ list: UICollectionView) {
+        guard !pending.contains(list) else { return }
+        pending.add(list)
+        scheduleMainRunloopTurn { [weak list] in
+            guard let list else { return }
+            pending.remove(list)
+            guard list.window != nil, list.dataSource != nil else { return }
+            UIView.performWithoutAnimation { list.performBatchUpdates(nil) }
         }
     }
 }

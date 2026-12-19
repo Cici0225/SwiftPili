@@ -32,6 +32,7 @@ final class ChatPageController: UIViewController, UIKitCollectionControllable {
     let composer = ChatComposerView()
     private let keyboardFrame: @MainActor (UIView) -> CGRect
     private var composerBottom: NSLayoutConstraint?
+    private var requiredBottomInset: CGFloat = 0
     private let placeholder = UIContentUnavailableView(configuration: UIContentUnavailableConfiguration.empty())
     private(set) var feedback: ChatPageFeedback?
     private var face: String?
@@ -64,7 +65,7 @@ final class ChatPageController: UIViewController, UIKitCollectionControllable {
         super.viewDidLoad()
         activity.onChange = { [weak self] in self?.syncRun() }
         view.addSubview(activity)
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         addChild(list)
         guard let history = list.view else { return }
         for child in [history, placeholder, composer] {
@@ -143,10 +144,24 @@ final class ChatPageController: UIViewController, UIKitCollectionControllable {
         guard !retired else { return }
         active = environment.isActive && environment.isTabSelected
         loadViewIfNeeded()
-        let natural = max(0, view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom)
-        let extra = max(0, environment.bottomSafeAreaInset - natural)
-        if abs(extra - additionalSafeAreaInsets.bottom) > 0.5 { additionalSafeAreaInsets.bottom = extra }
+        requiredBottomInset = environment.bottomSafeAreaInset
+        syncBottomInset()
         syncRun()
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        syncBottomInset()
+    }
+
+    private func syncBottomInset() {
+        // The host can configure a chat before containment supplies its native safe area.
+        guard isViewLoaded, !retired else { return }
+        let extra = CollectionBottomInset.additional(required: requiredBottomInset,
+            safeArea: view.safeAreaInsets.bottom, applied: additionalSafeAreaInsets.bottom)
+        if abs(extra - additionalSafeAreaInsets.bottom) > 0.5 {
+            additionalSafeAreaInsets.bottom = extra
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {

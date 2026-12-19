@@ -5,6 +5,40 @@ import UIKit
 
 @MainActor
 struct VideoDetailCommentsHostTests {
+    @Test func openingThreadPreservesRootCommentAcrossHostReplacement() throws {
+        let position = VideoCommentReadingPosition()
+        let lineage = UUID()
+        let feed = UIKitCommentFeedViewController()
+        feed.view.frame = CGRect(x: 0, y: 0, width: 360, height: 300)
+        feed.view.layoutIfNeeded()
+        let items = (1...50).map { id in
+            UIKitCommentFeedItem(id: id, fingerprint: id, nativeView: {
+                let label = UILabel()
+                label.text = "Comment \(id)"
+                return label
+            })
+        }
+        feed.apply(config: .init(items: items), environment: .init(), externalBottomSafeAreaInset: 0)
+        let list = feed.collectionView
+        list.layoutIfNeeded()
+        list.contentOffset.y = 480
+        list.layoutIfNeeded()
+        let first = try #require(list.indexPathsForVisibleItems.min())
+        let expected = try #require(feed.dataSource?.itemIdentifier(for: first))
+        position.bind(feed, lineage: lineage, wide: true)
+        position.captureBeforeThread(lineage: lineage)
+        let anchor = try #require(position.restoredID(lineage: lineage))
+        #expect(expected == .item(anchor))
+
+        let drawer = UIKitCommentFeedViewController()
+        position.bind(drawer, lineage: lineage, wide: false)
+        #expect(position.restoredID(lineage: lineage) == anchor)
+        let refreshed = UUID()
+        position.bind(drawer, lineage: refreshed, wide: false)
+        #expect(position.restoredID(lineage: refreshed) == nil)
+        #expect(position.restoredID(lineage: lineage) == nil)
+    }
+
     @Test func nativePortraitNoticesPreferInjectedCenterThenEnvironment() {
         typealias Mount = PortraitFullscreenCommentsSheet.NativeMount
         let injected = AppNoticeCenter()

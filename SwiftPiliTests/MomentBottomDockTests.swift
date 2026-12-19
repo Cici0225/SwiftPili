@@ -56,6 +56,7 @@ struct MomentBottomDockTests {
         #expect(!dock.input.isEnabled)
         #expect(dock.like.accessibilityTraits.contains(.selected))
         #expect(dock.like.accessibilityValue == FormatUtils.viewCount(432))
+        #expect(dock.like.configuration?.attributedTitle == nil && dock.repost.configuration?.attributedTitle == nil)
         configure(dock) { calls.append($0) }
         #expect(dock.input.isEnabled)
         #expect(!dock.like.accessibilityTraits.contains(.selected))

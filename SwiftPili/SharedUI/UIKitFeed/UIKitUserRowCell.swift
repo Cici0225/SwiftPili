@@ -32,7 +32,7 @@ final class UIKitUserRowCell: UICollectionViewCell {
     private let subtitleLabel = UILabel()
     private let chevronView = UIImageView(image: UIImage(systemName: "chevron.right"))
     private let groupButton = UIButton(type: .system)
-    private let followButton = UIButton(type: .custom)
+    private let followButton = ContentActionButton(type: .custom)
     private let separatorView = UIView()
 
     private var avatarWidthConstraint: NSLayoutConstraint?
@@ -140,7 +140,7 @@ final class UIKitUserRowCell: UICollectionViewCell {
         containerStack.addArrangedSubview(chevronView)
 
         separatorView.translatesAutoresizingMaskIntoConstraints = false
-        separatorView.backgroundColor = .separator
+        separatorView.backgroundColor = AppDivider.standard.color
         separatorView.isHidden = true
         contentView.addSubview(separatorView)
     }
@@ -170,7 +170,7 @@ final class UIKitUserRowCell: UICollectionViewCell {
             bottom,
             leading,
             trailing,
-            separatorView.heightAnchor.constraint(equalToConstant: UIKitFeedLayoutMetrics.hairlineWidth),
+            AppDivider.constraint(for: separatorView),
             separatorView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             separatorView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
             sepLeading,
@@ -241,7 +241,6 @@ final class UIKitUserRowCell: UICollectionViewCell {
             groupButton.isHidden = !showsGroup
             followButton.isHidden = false
             followButton.isEnabled = !isBusy
-            followButton.alpha = isBusy ? 0.5 : 1.0
             onGroupTap = groupAction
             onFollowTap = followAction
             isAccessibilityElement = false
@@ -265,17 +264,9 @@ final class UIKitUserRowCell: UICollectionViewCell {
                 groupButton.configuration = updatedGroupConfig
             }
 
-            var config = UIButton.Configuration.filled()
-            config.cornerStyle = .capsule
-            config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
-            config.baseBackgroundColor = isFollowing
-                ? UIColor.tertiarySystemFill
-                : UIColor(accentStore.semanticAccent)
-            config.baseForegroundColor = isFollowing ? .secondaryLabel : .white
-            let titleText = isFollowing ? String(localized: "Following") : String(localized: "Follow")
-            let font = UIKitFeedFont.systemFont(textStyle: .caption, weight: .medium, traitCollection: traits)
-            config.attributedTitle = AttributedString(titleText, attributes: AttributeContainer([.font: font]))
-            followButton.configuration = config
+            followButton.configuration = FollowButtonStyle(
+                following: isFollowing, traits: traits, accent: UIColor(accentStore.semanticAccent)
+            ).configuration
         }
     }
 

@@ -27,9 +27,12 @@ enum UIKitCoverPipeline {
             bypassesDownsampling: Bool = false,
             onlyLoadFirstFrame: Bool = false
         ) {
-            self.url = url
-            self.requestBox = requestBox
-            self.scale = scale
+            let validBox = requestBox.width > 0 && requestBox.height > 0
+                && Int(exactly: requestBox.width.rounded()) != nil
+                && Int(exactly: requestBox.height.rounded()) != nil
+            self.url = validBox || bypassesDownsampling ? url : nil
+            self.requestBox = validBox ? requestBox : .zero
+            self.scale = UIKitCoverPipeline.validScale(scale)
             self.displayMode = displayMode
             self.sourceURL = sourceURL
             self.bypassesDownsampling = bypassesDownsampling
@@ -39,6 +42,10 @@ enum UIKitCoverPipeline {
         var contentMode: UIView.ContentMode {
             displayMode == .fill ? .scaleAspectFill : .scaleAspectFit
         }
+    }
+
+    static func validScale(_ scale: CGFloat) -> CGFloat {
+        scale > 0 && Int(exactly: (scale * 10).rounded()) != nil ? scale : 1
     }
 
     @MainActor
@@ -122,7 +129,7 @@ enum UIKitCoverPipeline {
         pointSize: CGFloat,
         scale: CGFloat
     ) -> CoverRequest {
-        let safeScale = scale > 0 ? scale : 1
+        let safeScale = validScale(scale)
         let trimmed = urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let box = CGSize(width: pointSize, height: pointSize)
         guard !trimmed.isEmpty, pointSize > 1 else {
@@ -237,8 +244,7 @@ enum UIKitCoverPipeline {
         activeRequest = request
 
         guard let url = request.url else {
-            imageView.kf.cancelDownloadTask()
-            imageView.image = placeholderImage
+            replaceImage(on: imageView, with: placeholderImage)
             onStateChange?(.empty)
             return
         }
@@ -251,12 +257,12 @@ enum UIKitCoverPipeline {
         // Fast synchronous RAM lookup: avoids .asyncCacheTypeCheck's 1-frame blank flicker
         // and skips Kingfisher task/options allocation on already-decoded images.
         if let cached = KingfisherManager.shared.cache.memoryStorage.value(forKey: cacheKey) {
-            imageView.kf.cancelDownloadTask()
-            imageView.image = cached
+            replaceImage(on: imageView, with: cached)
             onStateChange?(.loaded(fromMemory: true))
             return
         }
 
+        if imageView.kf.taskIdentifier != nil { imageView.kf.cancelDownloadTask() }
         onStateChange?(.loading)
         if let onStateChange {
             imageView.kf.setImage(
@@ -268,7 +274,7 @@ enum UIKitCoverPipeline {
                 case .success(let value):
                     onStateChange(.loaded(fromMemory: value.cacheType == .memory))
                 case .failure(let error):
-                    guard !error.isTaskCancelled else { return }
+                    guard !error.isTaskCancelled, !error.isNotCurrentTask else { return }
                     onStateChange(.failed)
                 }
             }
@@ -287,13 +293,23 @@ enum UIKitCoverPipeline {
         activeRequest: inout CoverRequest?,
         placeholderImage: UIImage? = nil
     ) {
-        imageView.kf.cancelDownloadTask()
-        imageView.image = placeholderImage
+        replaceImage(on: imageView, with: placeholderImage)
         activeRequest = nil
     }
 
+    @MainActor
+    private static func replaceImage(on imageView: UIImageView, with image: UIImage?) {
+        if imageView.kf.taskIdentifier != nil {
+            // A disk-cache hit can already have a main-thread completion queued. Retire its
+            // identifier as well as the download so it cannot overwrite a reused cell.
+            imageView.kf.cancelDownloadTask()
+            imageView.kf.setImage(with: nil as URL?)
+        }
+        imageView.image = image
+    }
+
     private static func makeRequest(_ spec: RequestSpec) -> CoverRequest {
-        let safeScale = spec.scale > 0 ? spec.scale : 1
+        let safeScale = validScale(spec.scale)
         let whole = CGSize(
             width: spec.drawnBox.width.rounded(),
             height: spec.drawnBox.height.rounded()

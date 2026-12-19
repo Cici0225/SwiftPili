@@ -50,6 +50,7 @@ final class VideoEpisodeCollectionViewController: UIViewController,
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
         collectionView.alwaysBounceVertical = true
         collectionView.keyboardDismissMode = .onDrag
+        collectionView.registerUnavailableCell()
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.translatesAutoresizingMaskIntoConstraints = false
@@ -278,13 +279,17 @@ final class VideoEpisodeCollectionViewController: UIViewController,
         _ collectionView: UICollectionView,
         cellForItemAt indexPath: IndexPath
     ) -> UICollectionViewCell {
+        guard items.indices.contains(indexPath.item) else {
+            return collectionView.dequeueUnavailableCell(at: indexPath)
+        }
         let item = items[indexPath.item]
         switch (displayMode, item.kind) {
         case (.list, .part(let badge, let title, _, _, let durationText)):
-            guard let cell = collectionView.dequeueReusableCell(
+            let dequeued = collectionView.dequeueReusableCell(
                 withReuseIdentifier: PartListEpisodeCell.reuseIdentifier,
                 for: indexPath
-            ) as? PartListEpisodeCell else { return UICollectionViewCell() }
+            )
+            guard let cell = dequeued as? PartListEpisodeCell else { return dequeued }
             cell.configure(
                 badge: badge,
                 title: title,
@@ -294,10 +299,11 @@ final class VideoEpisodeCollectionViewController: UIViewController,
             return cell
 
         case (.grid, .part(let badge, _, let subtitle, let showsGridSubtitle, let durationText)):
-            guard let cell = collectionView.dequeueReusableCell(
+            let dequeued = collectionView.dequeueReusableCell(
                 withReuseIdentifier: PartGridEpisodeCell.reuseIdentifier,
                 for: indexPath
-            ) as? PartGridEpisodeCell else { return UICollectionViewCell() }
+            )
+            guard let cell = dequeued as? PartGridEpisodeCell else { return dequeued }
             cell.configure(
                 badge: badge,
                 subtitle: subtitle,
@@ -308,10 +314,11 @@ final class VideoEpisodeCollectionViewController: UIViewController,
             return cell
 
         case (.list, .seasonEpisode(let badge, let title, let metaText, let coverURL, let durationText)):
-            guard let cell = collectionView.dequeueReusableCell(
+            let dequeued = collectionView.dequeueReusableCell(
                 withReuseIdentifier: SeasonListEpisodeCell.reuseIdentifier,
                 for: indexPath
-            ) as? SeasonListEpisodeCell else { return UICollectionViewCell() }
+            )
+            guard let cell = dequeued as? SeasonListEpisodeCell else { return dequeued }
             cell.configure(
                 badge: badge,
                 title: title,
@@ -323,10 +330,11 @@ final class VideoEpisodeCollectionViewController: UIViewController,
             return cell
 
         case (.grid, .seasonEpisode(let badge, let title, _, _, let durationText)):
-            guard let cell = collectionView.dequeueReusableCell(
+            let dequeued = collectionView.dequeueReusableCell(
                 withReuseIdentifier: SeasonGridEpisodeCell.reuseIdentifier,
                 for: indexPath
-            ) as? SeasonGridEpisodeCell else { return UICollectionViewCell() }
+            )
+            guard let cell = dequeued as? SeasonGridEpisodeCell else { return dequeued }
             cell.configure(
                 badge: badge,
                 title: title,
@@ -631,8 +639,7 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
     private let thumbContainer = UIView()
     private let thumbImageView = UIImageView()
     private let fallbackBadgeLabel = UILabel()
-    private let durationPill = UIView()
-    private let durationLabel = UILabel()
+    private let durationPill = UIKitDurationBadge()
     private let titleLabel = UILabel()
     private let metaLabel = UILabel()
     private let waveformIcon = UIImageView()
@@ -656,19 +663,8 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
         fallbackBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
         thumbContainer.addSubview(fallbackBadgeLabel)
 
-        durationPill.backgroundColor = UIColor.black.withAlphaComponent(0.72)
-        durationPill.layer.cornerRadius = 4
-        durationPill.layer.cornerCurve = .continuous
         durationPill.translatesAutoresizingMaskIntoConstraints = false
         thumbContainer.addSubview(durationPill)
-
-        durationLabel.font = UIFont.monospacedDigitSystemFont(
-            ofSize: UIFont.preferredFont(forTextStyle: .caption2).pointSize,
-            weight: .semibold
-        )
-        durationLabel.textColor = .white
-        durationLabel.translatesAutoresizingMaskIntoConstraints = false
-        durationPill.addSubview(durationLabel)
 
         NSLayoutConstraint.activate([
             thumbContainer.widthAnchor.constraint(equalToConstant: 104),
@@ -684,10 +680,6 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
 
             durationPill.trailingAnchor.constraint(equalTo: thumbContainer.trailingAnchor, constant: -4),
             durationPill.bottomAnchor.constraint(equalTo: thumbContainer.bottomAnchor, constant: -4),
-            durationLabel.topAnchor.constraint(equalTo: durationPill.topAnchor, constant: 2),
-            durationLabel.bottomAnchor.constraint(equalTo: durationPill.bottomAnchor, constant: -2),
-            durationLabel.leadingAnchor.constraint(equalTo: durationPill.leadingAnchor, constant: 5),
-            durationLabel.trailingAnchor.constraint(equalTo: durationPill.trailingAnchor, constant: -5),
         ])
 
         titleLabel.numberOfLines = 2
@@ -786,8 +778,7 @@ private final class SeasonListEpisodeCell: UICollectionViewCell {
             fallbackBadgeLabel.text = badge
         }
 
-        durationLabel.text = durationText
-        durationPill.isHidden = (durationText ?? "").isEmpty
+        durationPill.configure(text: durationText, traits: traitCollection)
 
         let subSize = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection).pointSize
         titleLabel.font = .systemFont(ofSize: subSize, weight: isCurrent ? .semibold : .medium)

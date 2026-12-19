@@ -15,6 +15,7 @@ final class BangumiScheduleCollectionController: UIViewController,
     private var isSelected = true
     private var desiredBottomSafeAreaInset: CGFloat = 0
     private var accentToken: ScheduleAccentToken?
+    private var badgeRevision: UInt64 = 0
     var onSelectEpisode: ((TimelineEpisode) -> Void)?
     var onRefresh: (() -> Void)?
     private var lastColumns = 1
@@ -34,6 +35,7 @@ final class BangumiScheduleCollectionController: UIViewController,
         collectionView.backgroundColor = .clear
         collectionView.alwaysBounceVertical = true
         collectionView.scrollsToTop = isSelected
+        collectionView.registerUnavailableCell()
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.prefetchDataSource = self
@@ -88,7 +90,7 @@ final class BangumiScheduleCollectionController: UIViewController,
         syncAdditionalSafeAreaInsets()
         let safe = collectionView.safeAreaInsets
         let width = collectionView.bounds.width - safe.left - safe.right
-        let padding = max(AppSpacing.m, (width - 1040) * 0.5)
+        let padding = FeedColumnPolicy.scheduleMargin(for: width, divided: collectionView.activeVerticalDivision != nil)
         let next = HomeFeedMargins(in: collectionView, width: width - 2 * padding, inset: padding)
         let cols = Self.scheduleColumns(width: width, margins: next)
         if cols != lastColumns || margins != next {
@@ -124,10 +126,8 @@ final class BangumiScheduleCollectionController: UIViewController,
         self.followedIDs = followedIDs
         self.accentToken = accentToken
 
-        if dayChanged || groupsChanged || followedChanged || accentChanged {
-            if dayChanged || groupsChanged {
-                prefetchCoordinator.cancelAll()
-            }
+        if dayChanged || groupsChanged {
+            prefetchCoordinator.cancelAll()
             if dayChanged && !UIAccessibility.isReduceMotionEnabled, let collectionView {
                 let transition = CATransition()
                 transition.type = .fade
@@ -140,7 +140,36 @@ final class BangumiScheduleCollectionController: UIViewController,
                 let topY = -(collectionView.safeAreaInsets.top + collectionView.contentInset.top)
                 collectionView.setContentOffset(CGPoint(x: -collectionView.adjustedContentInset.left, y: topY), animated: false)
             }
+        } else if followedChanged || accentChanged {
+            refreshVisibleBadges(includingHeaders: accentChanged)
         }
+    }
+
+    // Follow state and accent only change badges and tints, never a row's height,
+    // so the views on screen are updated in place instead of reloading the list.
+    private func refreshVisibleBadges(includingHeaders: Bool) {
+        guard let collectionView else { return }
+        badgeRevision &+= 1
+        for case let cell as BangumiScheduleEpisodeCell in collectionView.visibleCells {
+            guard let indexPath = collectionView.indexPath(for: cell) else { continue }
+            configure(cell, at: indexPath)
+        }
+        guard includingHeaders else { return }
+        let kind = UICollectionView.elementKindSectionHeader
+        for indexPath in collectionView.indexPathsForVisibleSupplementaryElements(ofKind: kind) {
+            guard groups.indices.contains(indexPath.section),
+                  let header = collectionView.supplementaryView(forElementKind: kind, at: indexPath)
+                      as? BangumiScheduleTimeHeaderView else { continue }
+            header.configure(pubTime: groups[indexPath.section].pubTime)
+        }
+    }
+
+    private func configure(_ cell: BangumiScheduleEpisodeCell, at indexPath: IndexPath) {
+        guard groups.indices.contains(indexPath.section),
+              groups[indexPath.section].episodes.indices.contains(indexPath.item) else { return }
+        let episode = groups[indexPath.section].episodes[indexPath.item]
+        cell.configure(episode: episode, isFollowed: followedIDs.contains(episode.seasonId))
+        cell.badgeRevision = badgeRevision
     }
 
     private func syncAdditionalSafeAreaInsets() {
@@ -186,17 +215,19 @@ final class BangumiScheduleCollectionController: UIViewController,
             let containerWidth = env.container.effectiveContentSize.width
             let columns = Self.scheduleColumns(width: containerWidth, margins: margins)
             let rtl = env.traitCollection.layoutDirection == .rightToLeft
-            let horizontalPadding = max(AppSpacing.m, (containerWidth - 1040) * 0.5)
+            let horizontalPadding = FeedColumnPolicy.scheduleMargin(for: containerWidth, divided: collectionView.activeVerticalDivision != nil)
 
+            // A one-line title leaves the 68 pt cover and its padding as the row height.
+            let estimatedHeight = 68 + 2 * AppSpacing.m
             let itemSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0 / CGFloat(columns)),
-                heightDimension: .estimated(104)
+                heightDimension: .estimated(estimatedHeight)
             )
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
 
             let groupSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0),
-                heightDimension: .estimated(104)
+                heightDimension: .estimated(estimatedHeight)
             )
             let group = NSCollectionLayoutGroup.horizontal(
                 layoutSize: groupSize,
@@ -206,7 +237,7 @@ final class BangumiScheduleCollectionController: UIViewController,
             group.interItemSpacing = .fixed(margins.divided ? margins.spacing : AppSpacing.m)
 
             let section = NSCollectionLayoutSection(group: group)
-            section.interGroupSpacing = AppSpacing.m
+            section.interGroupSpacing = AppSpacing.compactRow
             section.contentInsets = NSDirectionalEdgeInsets(
                 top: AppSpacing.xs,
                 leading: horizontalPadding + (rtl ? margins.right : margins.left),
@@ -243,28 +274,47 @@ final class BangumiScheduleCollectionController: UIViewController,
         viewForSupplementaryElementOfKind kind: String,
         at indexPath: IndexPath
     ) -> UICollectionReusableView {
-        guard kind == UICollectionView.elementKindSectionHeader,
-              let header = collectionView.dequeueReusableSupplementaryView(
-                  ofKind: kind,
-                  withReuseIdentifier: BangumiScheduleTimeHeaderView.reuseIdentifier,
-                  for: indexPath
-              ) as? BangumiScheduleTimeHeaderView else {
-            return UICollectionReusableView()
-        }
+        let dequeued = collectionView.dequeueReusableSupplementaryView(
+            ofKind: kind, withReuseIdentifier: BangumiScheduleTimeHeaderView.reuseIdentifier, for: indexPath
+        )
+        guard let header = dequeued as? BangumiScheduleTimeHeaderView,
+              groups.indices.contains(indexPath.section) else { return dequeued }
         header.configure(pubTime: groups[indexPath.section].pubTime)
         return header
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        guard let cell = collectionView.dequeueReusableCell(
+        guard groups.indices.contains(indexPath.section),
+              groups[indexPath.section].episodes.indices.contains(indexPath.item) else {
+            return collectionView.dequeueUnavailableCell(at: indexPath)
+        }
+        let dequeued = collectionView.dequeueReusableCell(
             withReuseIdentifier: BangumiScheduleEpisodeCell.reuseIdentifier,
             for: indexPath
-        ) as? BangumiScheduleEpisodeCell else {
-            return UICollectionViewCell()
-        }
-        let episode = groups[indexPath.section].episodes[indexPath.item]
-        cell.configure(episode: episode, isFollowed: followedIDs.contains(episode.seasonId))
+        )
+        guard let cell = dequeued as? BangumiScheduleEpisodeCell else { return dequeued }
+        configure(cell, at: indexPath)
         return cell
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        willDisplay cell: UICollectionViewCell,
+        forItemAt indexPath: IndexPath
+    ) {
+        // A cell prepared ahead of display misses in-place badge updates made before it appears.
+        guard let cell = cell as? BangumiScheduleEpisodeCell, cell.badgeRevision != badgeRevision else { return }
+        configure(cell, at: indexPath)
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        willDisplaySupplementaryView view: UICollectionReusableView,
+        forElementKind elementKind: String,
+        at indexPath: IndexPath
+    ) {
+        guard let header = view as? BangumiScheduleTimeHeaderView, groups.indices.contains(indexPath.section) else { return }
+        header.configure(pubTime: groups[indexPath.section].pubTime)
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -363,6 +413,7 @@ private final class BangumiScheduleEpisodeCell: UICollectionViewCell {
 
     private var baseCardAlpha: CGFloat = 1.0
     private var activeCoverRequest: UIKitCoverPipeline.CoverRequest?
+    var badgeRevision: UInt64 = 0
 
     static func coverRequest(
         for episode: TimelineEpisode,

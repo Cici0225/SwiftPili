@@ -196,6 +196,7 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
     private var danmaku: OfflineDanmakuHostView?
     private let attachment = UUID()
     private let session: OfflinePlayerSession
+    private let exportSheet = DownloadExportSheet()
     private var retired = false
     private weak var lastScene: UIWindowScene?
     private var sceneActive: Bool {
@@ -213,6 +214,21 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
         self.session = session
         self.target = target ?? PlayerViewportTarget()
         super.init(nibName: nil, bundle: nil)
+        session.onRequestExport = { [weak self] file, title in
+            self?.presentOfflineExport(file: file, title: title)
+        }
+    }
+
+    private func presentOfflineExport(file: DownloadFileSnapshot, title: String) {
+        guard !retired, presentedViewController == nil else { return }
+        let exports = DownloadExportCoordinator.shared
+        guard !exports.hasActiveOperation else { return }
+        do {
+            let source = try exports.source(snapshot: file, title: title)
+            exportSheet.present(source, file: file, from: self)
+        } catch {
+            present(downloadExportErrorAlert(error.localizedDescription), animated: true)
+        }
     }
 
     convenience init(pagingContext: OfflinePortraitPagingContext, routePosition: PlayerRoutePosition? = nil,
@@ -293,6 +309,12 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
             _ = session.presentationContext
             _ = session.player.isFullscreenPresentationActive
             _ = session.player.isFullscreen
+            _ = session.player.sleepTimerOption
+            _ = session.player.sleepTimerMenuBadge
+            _ = session.offlineHasDanmaku
+            _ = session.offlineHasSubtitles
+            _ = session.deleteAfterWatchingIDs
+            _ = DownloadExportCoordinator.shared.hasActiveOperation
             return Stage(session, danmakuEnabled: PlayerStagePreferences.shared.snapshot.danmaku)
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -405,11 +427,12 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
         let region = view.activeDivision
         let canvas = VideoDetailLayoutMetrics.Canvas(safeArea: view.safeAreaInsets,
             rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft,
-            singlePane: VideoDetailLayoutMetrics.singlePane(in: view, division: region))
+            singlePane: VideoDetailLayoutMetrics.singlePane(in: view, division: region),
+            folding: view.usesFoldingDetailLayout, panelClearance: VideoDetailLayoutMetrics.panelClearance(in: view))
         let division = OfflinePlayerLayout.Division(
             bounds: view.bounds, safeArea: view.safeAreaInsets, division: region,
             regular: traitCollection.horizontalSizeClass == .regular,
-            rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft, folding: canvas.folding
         )
         let hover = VideoDetailLayoutMetrics.HoverSplit(bounds: view.bounds, safeArea: view.safeAreaInsets, division: region)
         guard lastLayoutSize != view.bounds.size || lastDivision != division ||
@@ -730,14 +753,26 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         guard isMovingFromParent || navigationController?.topViewController !== self else { return }
-        if session.isAttached(attachment),
-           !(session.isActiveOfflineRoute && session.player.isFullscreenPresentationActive) {
-            playbackRevision &+= 1
-            session.freezeDeparture(attachment)
-            view.isUserInteractionEnabled = false
-            view.accessibilityElementsHidden = true
+        if let transition = navigationController?.transitionCoordinator,
+           transition.initiallyInteractive, transition.viewController(forKey: .from) === self {
+            // A pop preview still owns the player until the user commits the gesture.
+            transition.notifyWhenInteractionChanges { [weak self] context in
+                guard !context.isCancelled else { return }
+                self?.freezePlaybackForDeparture()
+            }
+        } else {
+            freezePlaybackForDeparture()
         }
         restoreOfflineChrome(animated: animated)
+    }
+
+    private func freezePlaybackForDeparture() {
+        guard !retired, session.isAttached(attachment),
+              !(session.isActiveOfflineRoute && session.player.isFullscreenPresentationActive) else { return }
+        playbackRevision &+= 1
+        session.freezeDeparture(attachment)
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
     }
 
     private func restoreOfflineChrome(animated: Bool) {
@@ -787,6 +822,8 @@ final class OfflinePlayerSessionController: UIViewController, UIKitCollectionCon
     func tearDown() {
         guard !retired else { return }
         retired = true
+        session.onRequestExport = nil
+        exportSheet.dismiss()
         catalog = nil
         modelContext = nil
         if navigationController?.topViewController === self {

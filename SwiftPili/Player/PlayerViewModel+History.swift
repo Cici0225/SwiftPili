@@ -159,7 +159,7 @@ extension PlayerViewModel {
         guard mode == .vod, let aid = currentAid, let cid = currentCid else { return }
         guard historyPassIsOpen else { return }
         guard !completionMarkerReported else { return }
-        let progress = Int(mediaTime)
+        guard let progress = Int(exactly: mediaTime.rounded(.towardZero)), progress >= 0 else { return }
         guard progress != lastReportedProgress else { return }
         lastReportedProgress = progress
         let now = CACurrentMediaTime()

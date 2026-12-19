@@ -51,6 +51,7 @@ final class FavoritesViewModel {
     private var searchPage = 1
     private var searchGeneration: UInt64 = 0
     @ObservationIgnored private var folderGeneration: UInt64 = 0
+    @ObservationIgnored private var collectedGeneration: UInt64 = 0
     @ObservationIgnored private var previewTasks: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var authManager: AuthManager
@@ -167,6 +168,8 @@ final class FavoritesViewModel {
 
     func stopLoading() {
         folderGeneration &+= 1
+        collectedGeneration &+= 1
+        isLoadingCollected = false
         searchGeneration &+= 1
         searchTask?.cancel()
         searchTask = nil
@@ -200,7 +203,7 @@ final class FavoritesViewModel {
             let result = try await fetch(mid)
             guard !Task.isCancelled, folderGeneration == generation, accountManager.identityRevision == revision else { return }
             needsLogin = false
-            folders = result
+            folders = FeedCollectionPolicy.replaceDeduplicated(result, id: \.id)
             prunePreviewCaches()
         } catch {
             guard !Task.isCancelled, folderGeneration == generation,
@@ -214,58 +217,53 @@ final class FavoritesViewModel {
     }
 
     func reloadCollected() async {
-        let revision = accountManager.identityRevision
-        isLoadingCollected = true
-        collectedLoadError = nil
-        defer { isLoadingCollected = false }
-        do {
-            let mid = try await resolveOwner()
-            guard !Task.isCancelled, accountManager.identityRevision == revision else { return }
-            let result = try await UserAPI.getCollectedFavoriteFolders(upMid: mid, pn: 1, ps: 20)
-            guard !Task.isCancelled, accountManager.identityRevision == revision else { return }
-            needsLogin = false
-            collectedFolders = result.list ?? []
-            collectedPage = 1
-            collectedHasMore = result.hasMore ?? false
-            hasLoadedCollected = true
-            prunePreviewCaches()
-        } catch {
-            guard !Task.isCancelled,
-                  accountManager.identityRevision == revision,
-                  !BiliAPIRetryPolicy.isCancellation(error) else { return }
-            needsLogin = LibraryReadSession.requiresLogin(error)
-            if needsLogin { return }
-            collectedLoadError = error.localizedDescription
-            PlayerLog.log("[FavoritesView] collected failed: \(error)")
-        }
+        await loadCollectedPage(replacing: true)
     }
 
     func loadMoreCollectedIfNeeded() async {
-        guard selectedTab == .collected,
-              collectedHasMore,
-              !isLoadingCollected else { return }
+        await loadCollectedPage(replacing: false)
+    }
+
+    func loadCollectedPage(
+        replacing: Bool,
+        fetch: (Int, Int) async throws -> FavoriteFolderResult = {
+            try await UserAPI.getCollectedFavoriteFolders(upMid: $0, pn: $1, ps: 20)
+        }
+    ) async {
+        guard replacing || (selectedTab == .collected && collectedHasMore && !isLoadingCollected) else { return }
+        collectedGeneration &+= 1
+        let generation = collectedGeneration
         let revision = accountManager.identityRevision
-        let nextPage = collectedPage + 1
+        let nextPage = replacing ? 1 : collectedPage + 1
         isLoadingCollected = true
-        defer { isLoadingCollected = false }
+        if replacing { collectedLoadError = nil }
+        defer {
+            if collectedGeneration == generation { isLoadingCollected = false }
+        }
         do {
             let mid = try await resolveOwner()
-            guard !Task.isCancelled, accountManager.identityRevision == revision else { return }
-            let result = try await UserAPI.getCollectedFavoriteFolders(upMid: mid, pn: nextPage, ps: 20)
-            guard !Task.isCancelled, accountManager.identityRevision == revision else { return }
+            guard !Task.isCancelled, collectedGeneration == generation, accountManager.identityRevision == revision else { return }
+            let result = try await fetch(mid, nextPage)
+            guard !Task.isCancelled, collectedGeneration == generation, accountManager.identityRevision == revision else { return }
+            needsLogin = false
             let incoming = result.list ?? []
+            let previousCount = replacing ? 0 : collectedFolders.count
             collectedFolders = FeedCollectionPolicy.appendDeduplicated(
-                existing: collectedFolders,
+                existing: replacing ? [] : collectedFolders,
                 incoming: incoming,
                 id: \.id
             )
             collectedPage = nextPage
-            collectedHasMore = (result.hasMore ?? false) && !incoming.isEmpty
+            collectedHasMore = (result.hasMore ?? false) && collectedFolders.count > previousCount
+            hasLoadedCollected = true
+            if replacing { prunePreviewCaches() }
         } catch {
-            guard !Task.isCancelled,
+            guard !Task.isCancelled, collectedGeneration == generation,
                   accountManager.identityRevision == revision,
                   !BiliAPIRetryPolicy.isCancellation(error) else { return }
-            if LibraryReadSession.requiresLogin(error) { needsLogin = true; return }
+            needsLogin = LibraryReadSession.requiresLogin(error)
+            if needsLogin { return }
+            if replacing { collectedLoadError = error.localizedDescription }
             PlayerLog.log("[FavoritesView] collected page \(nextPage) failed: \(error)")
         }
     }
@@ -424,6 +422,8 @@ final class FavoritesViewModel {
                     try await UserAPI.uncollectFavoriteFolder(mediaId: folder.id)
                 }
                 guard accountManager.identityRevision == revision else { return }
+                collectedGeneration &+= 1
+                isLoadingCollected = false
                 collectedFolders.removeAll { $0.id == folder.id }
                 removeCachedPreview(for: folder.id)
                 notice = ToastMessage(text: String(localized: "Unsubscribed"), style: .success)
@@ -579,7 +579,7 @@ final class FavoritesViewModel {
                   accountManager.identityRevision == revision,
                   searchGeneration == generation else { return }
             let incoming = result.medias ?? []
-            searchResults = incoming
+            searchResults = FeedCollectionPolicy.replaceDeduplicated(incoming, id: \.resourceKey)
             searchPage = 1
             searchHasMore = (result.hasMore ?? false) && !incoming.isEmpty
             hasCompletedSearch = true

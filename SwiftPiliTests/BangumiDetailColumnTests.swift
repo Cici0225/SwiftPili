@@ -27,9 +27,10 @@ struct BangumiDetailColumnTests {
         #expect(flat.columnWidth == 542)
         #expect(flat.panelWidth == 340)
         let horizontal = CGRect(x: 0, y: 310, width: 950, height: 24)
-        state.hoverSplit = try #require(VideoDetailLayoutMetrics.HoverSplit(
+        state.hoverSplit = VideoDetailLayoutMetrics.HoverSplit(
             bounds: bounds, safeArea: .zero, division: horizontal
-        ))
+        )
+        try #require(state.hoverSplit != nil)
         #expect(!state.usesWideLayout(regular: true))
         let stacked = BangumiRouteLifecycle.Host.pageLayout(state, wide: false)
         #expect(stacked.size.height == 310)
@@ -44,9 +45,10 @@ struct BangumiDetailColumnTests {
         let gap = CGRect(x: 460, y: 0, width: 30, height: 669)
         state.stageController.transition(to: .stage, isWideLayout: true, motion: .current)
         for rtl in [false, true] {
-            state.dividedStage = try #require(VideoDetailLayoutMetrics.DividedViewport(
+            state.dividedStage = VideoDetailLayoutMetrics.DividedViewport(
                 bounds: bounds, safeArea: safe, division: gap, regularWidth: true, rtl: rtl
-            ))
+            )
+            try #require(state.dividedStage != nil)
             #expect(state.usesWideLayout(regular: true))
             #expect(!state.usesWideLayout(regular: false))
             let geometry = BangumiRouteLifecycle.Host.pageLayout(state, wide: true).viewport.geometry
@@ -644,6 +646,89 @@ struct BangumiDetailColumnTests {
         open.sendActions(for: .touchUpInside)
         toggle.sendActions(for: .touchUpInside)
         #expect(taps == ["follow", "toggle", "download", "episodes"])
+    }
+
+    @Test func headerKeepsItsTreeForFollowAndTextChanges() throws {
+        let model = try fixture()
+        let column = BangumiDetailColumnView(frame: CGRect(x: 0, y: 0, width: 375, height: 600))
+        let layout = BangumiDetailColumn.Layout(top: 12, bottom: 24, inset: 16)
+        var taps: [String] = []
+        let callbacks = actions { taps.append($0) }
+        func render(signedIn: Bool = true) {
+            column.update(state(model, signedIn: signedIn), layout: layout, actions: callbacks,
+                          cinematic: true, reduced: false, animated: false)
+            column.layoutIfNeeded()
+        }
+        render()
+        let header = try #require(find(BangumiDetailColumnHeader.self, in: column))
+        let title = try #require(find(UILabel.self, in: header, id: "bangumi.title"))
+        let share = try #require(find(UIButton.self, in: header, id: "bangumi.share"))
+        let follow = try #require(find(UIButton.self, in: header, id: "bangumi.followButton"))
+        let frame = header.frame
+
+        model.isUpdatingFollow = true
+        render()
+        #expect(find(UIButton.self, in: header, id: "bangumi.followButton") === follow)
+        #expect(!follow.isEnabled && header.frame == frame)
+
+        model.isFollowed = true
+        model.followStatus = .watching
+        model.isUpdatingFollow = false
+        render()
+        let menu = try #require(find(UIButton.self, in: header, id: "bangumi.followMenu"))
+        #expect(follow.superview == nil && menu.isEnabled && menu.showsMenuAsPrimaryAction)
+        #expect(find(UIButton.self, in: header, id: "bangumi.followButton") == nil)
+        #expect(find(UILabel.self, in: header, id: "bangumi.title") === title)
+        #expect(find(UIButton.self, in: header, id: "bangumi.share") === share)
+        #expect(header.frame.height == frame.height)
+        follow.sendActions(for: .touchUpInside)
+        #expect(taps.isEmpty)
+
+        model.selectedEpisodeId = 11
+        let episode = try #require(state(model).header?.episode)
+        #expect(episode != "Trailer")
+        render()
+        #expect(find(UILabel.self, in: header, id: "bangumi.title") === title)
+        #expect(find(UIButton.self, in: header, id: "bangumi.followMenu") === menu)
+        #expect(labels(in: header).contains(episode) && !labels(in: header).contains("Trailer"))
+
+        render(signedIn: false)
+        #expect(find(UIButton.self, in: header, id: "bangumi.followMenu") == nil)
+        #expect(find(UILabel.self, in: header, id: "bangumi.title") !== title)
+    }
+
+    @Test func columnReusesRowHeightsUntilStateOrWidthChanges() throws {
+        let model = try fixture()
+        let column = BangumiDetailColumnView(frame: CGRect(x: 0, y: 0, width: 375, height: 600))
+        let callbacks = actions { _ in }
+        func render(_ top: CGFloat, inset: CGFloat = 16, expanded: Bool = false) {
+            column.update(state(model, expanded: expanded), layout: .init(top: top, bottom: 24, inset: inset),
+                          actions: callbacks, cinematic: true, reduced: false, animated: false)
+            column.layoutIfNeeded()
+        }
+        render(12)
+        let header = try #require(find(BangumiDetailColumnHeader.self, in: column))
+        let summary = try #require(find(UILabel.self, in: column, id: "bangumi.synopsis"))
+        let preview = try #require(find(HotCommentsCardView.self, in: column))
+        let rows: [UIView] = [header, summary, preview]
+        let frames = rows.map(\.frame)
+        for top in [40, 80, 12] as [CGFloat] {
+            render(top)
+            column.setNeedsLayout()
+            column.layoutIfNeeded()
+            #expect(rows.map(\.frame) == frames)
+        }
+        render(12, expanded: true)
+        #expect(summary.frame.height > frames[1].height && preview.frame.minY > frames[2].minY)
+        render(12, inset: 100)
+        #expect(header.frame.width == 175 && summary.frame.width == 175)
+        #expect(summary.frame.height == ceil(summary.sizeThatFits(CGSize(width: 175, height: CGFloat.greatestFiniteMagnitude)).height))
+    }
+
+    private func labels(in root: UIView) -> [String] {
+        var result = root.subviews.flatMap { labels(in: $0) }
+        if let text = (root as? UILabel)?.text { result.append(text) }
+        return result
     }
 
     @Test func bangumiViewportReusesChildAndProtectsReplacement() throws {

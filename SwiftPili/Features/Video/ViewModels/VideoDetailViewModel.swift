@@ -1407,7 +1407,12 @@ final class VideoDetailViewModel {
         lease: PlayerOwnerLease? = nil,
         accountSession: UUID
     ) async {
-        guard accountSession == AuthManager.shared.sessionGeneration else { return }
+        guard !Task.isCancelled, accountSession == AuthManager.shared.sessionGeneration else { return }
+        let previousFollow = isFollowingUp
+        let previousLike = isLiked
+        let previousCoinCount = coinCount
+        let previousFavorite = isFavorited
+        let previousWatchLater = isInWatchLater
         let resolvedOwnerMid = ownerMid ?? videoInfo?.owner.mid
         let targetFollowMid: Int? = if let mid = resolvedOwnerMid,
                                        String(mid) != AuthManager.shared.dedeUserID {
@@ -1424,13 +1429,13 @@ final class VideoDetailViewModel {
         async let watchLater = try? UserAPI.getWatchLater(ps: 100)
 
         let relationValue = await relation
-        guard accountSession == AuthManager.shared.sessionGeneration, videoInfo?.aid == aid,
+        guard !Task.isCancelled, accountSession == AuthManager.shared.sessionGeneration, videoInfo?.aid == aid,
               request.map({ loadAdmission.admits($0) }) ?? true,
               lease.map(PlayerViewModel.shared.isCurrentOwner) ?? true
         else { return }
         if targetFollowMid != nil {
             let nextFollowing = relationValue?.isFollowing
-            if isFollowingUp != nextFollowing {
+            if let nextFollowing, isFollowingUp == previousFollow, isFollowingUp != nextFollowing {
                 isFollowingUp = nextFollowing
             }
             seededInteractionAid = aid
@@ -1438,23 +1443,24 @@ final class VideoDetailViewModel {
             cacheCompletedScreenData()
         }
 
-        let likedValue = await liked ?? 0
-        let coinValue = await coined ?? 0
-        let favoriteValue = await favoured ?? false
+        let likedValue = await liked
+        let coinValue = await coined
+        let favoriteValue = await favoured
         let folderValue = await folder
         let watchLaterValue = await watchLater
-        guard accountSession == AuthManager.shared.sessionGeneration, videoInfo?.aid == aid,
+        guard !Task.isCancelled, accountSession == AuthManager.shared.sessionGeneration, videoInfo?.aid == aid,
               request.map({ loadAdmission.admits($0) }) ?? true,
               lease.map(PlayerViewModel.shared.isCurrentOwner) ?? true
         else { return }
 
-        let nextLiked = likedValue == 1
-        let nextWatchLater = watchLaterValue?.list?.contains { $0.aid == aid } ?? false
-        if isLiked != nextLiked { isLiked = nextLiked }
-        if coinCount != coinValue { coinCount = coinValue }
-        if isFavorited != favoriteValue { isFavorited = favoriteValue }
-        if defaultFolderId != folderValue { defaultFolderId = folderValue }
-        if isInWatchLater != nextWatchLater { isInWatchLater = nextWatchLater }
+        // A slow initial fetch can finish after the user has already changed these controls.
+        if let likedValue, isLiked == previousLike { isLiked = likedValue == 1 }
+        if let coinValue, coinCount == previousCoinCount { coinCount = min(maxCoins, max(0, coinValue)) }
+        if let favoriteValue, isFavorited == previousFavorite { isFavorited = favoriteValue }
+        if let folderValue, defaultFolderId != folderValue { defaultFolderId = folderValue }
+        if let list = watchLaterValue?.list, isInWatchLater == previousWatchLater {
+            isInWatchLater = list.contains { $0.aid == aid }
+        }
         if let request {
             interactionStateReceipt = InteractionStateReceipt(
                 dataRequest: request, aid: aid, accountSession: accountSession
@@ -1465,15 +1471,19 @@ final class VideoDetailViewModel {
     }
 
     func toggleFollowUp() async {
-        guard let mid = videoInfo?.owner.mid, let following = isFollowingUp else { return }
+        guard let info = videoInfo, let following = isFollowingUp else { return }
+        let mid = info.owner.mid
+        let current = actionStillCurrent(aid: info.aid)
         do {
             if following {
                 try await UserAPI.unfollow(mid: mid)
             } else {
                 try await UserAPI.follow(mid: mid)
             }
+            guard current(), videoInfo?.owner.mid == mid else { return }
             isFollowingUp = !following
         } catch {
+            guard current(), !error.isCancellation else { return }
             PlayerLog.log("[VideoDetailVM] follow toggle failed: \(error)")
             if case let .apiError(code, message) = error {
                 showToast(String(localized: "Follow failed (\(code)): \(message)"), style: .error)
@@ -1485,14 +1495,16 @@ final class VideoDetailViewModel {
 
     func toggleLike() async {
         guard let aid = videoInfo?.aid else { return }
+        let current = actionStillCurrent(aid: aid)
+        let requestedLike = !isLiked
         do {
-            _ = try await VideoAPI.like(aid: aid, like: !isLiked)
-            isLiked.toggle()
-            let likes = videoInfo?.stat.like ?? 0
-            videoInfo?.stat.like = isLiked ? likes + 1 : max(0, likes - 1)
+            _ = try await VideoAPI.like(aid: aid, like: requestedLike)
+            guard current(), isLiked != requestedLike else { return }
+            isLiked = requestedLike
+            videoInfo?.stat.adjust(\.like, by: requestedLike ? 1 : -1)
         } catch {
             PlayerLog.log("[VideoDetailVM] like failed: \(error)")
-            guard !Task.isCancelled, !error.isCancellation else { return }
+            guard current(), !error.isCancellation else { return }
             if case let .apiError(code, message) = error {
                 showToast(String(localized: "Like failed (\(code)): \(message)"), style: .error)
             } else {
@@ -1503,16 +1515,19 @@ final class VideoDetailViewModel {
 
     func addCoin(multiply: Int = 1) async {
         guard let aid = videoInfo?.aid else { return }
-        guard coinCount + multiply <= maxCoins else {
+        let current = actionStillCurrent(aid: aid)
+        guard (1...maxCoins).contains(multiply), coinCount >= 0, coinCount <= maxCoins - multiply else {
             showToast(maxCoins == 1 ? String(localized: "Reposts accept 1 coin max") : String(localized: "Already gave the maximum coins"), style: .warning)
             return
         }
         do {
             _ = try await VideoAPI.addCoin(aid: aid, multiply: multiply)
-            coinCount += multiply
-            videoInfo?.stat.coin += multiply
+            guard current() else { return }
+            coinCount = min(maxCoins - multiply, max(0, coinCount)) + multiply
+            videoInfo?.stat.adjust(\.coin, by: multiply)
             showToast(multiply == 2 ? String(localized: "2 coins added") : String(localized: "Coin added"), style: .success)
         } catch {
+            guard current(), !error.isCancellation else { return }
             PlayerLog.log("[VideoDetailVM] coin failed: \(error)")
             if case let .apiError(code, message) = error {
                 showToast(String(localized: "Coin failed (\(code)): \(message)"), style: .error)
@@ -1535,11 +1550,12 @@ final class VideoDetailViewModel {
         return try? await UserAPI.getFavorites(mid: mid).list
     }
 
-    private func actionStillCurrent(aid: Int) -> @MainActor () -> Bool {
+    func actionStillCurrent(aid: Int) -> @MainActor () -> Bool {
         let session = AuthManager.shared.sessionGeneration
         let account = AccountManager.shared.identityRevision
+        let request = loadAdmission.currentRequest
         return { [weak self] in
-            !Task.isCancelled && self?.videoInfo?.aid == aid &&
+            !Task.isCancelled && self?.loadAdmission.admits(request) == true && self?.videoInfo?.aid == aid &&
                 session == AuthManager.shared.sessionGeneration && account == AccountManager.shared.identityRevision
         }
     }
@@ -1561,7 +1577,7 @@ final class VideoDetailViewModel {
             PlayerLog.log("[VideoDetailVM] load fav folders failed: \(error)")
         }
         if let metaList = await metadataTask, current() {
-            let mapped = Dictionary(uniqueKeysWithValues: metaList.map { ($0.id, $0) })
+            let mapped = VideoActionSheetFolders.metadataByID(metaList)
             favFolderMetadataByID = mapped
             Self.lastLoadedFavFolderMetadata = mapped
         }
@@ -1580,14 +1596,33 @@ final class VideoDetailViewModel {
             guard stillCurrent() else { return }
             let wasFavorited = isFavorited
             isFavorited = !selectedIds.isEmpty
-            let favorites = videoInfo?.stat.favorite ?? 0
             if !wasFavorited, isFavorited {
-                videoInfo?.stat.favorite = favorites + 1
+                videoInfo?.stat.adjust(\.favorite, by: 1)
             } else if wasFavorited, !isFavorited {
-                videoInfo?.stat.favorite = max(0, favorites - 1)
+                videoInfo?.stat.adjust(\.favorite, by: -1)
             }
         } catch {
             PlayerLog.log("[VideoDetailVM] favorite deal failed: \(error)")
+        }
+    }
+
+    @discardableResult
+    func quickFavoriteToDefaultFolder(_ folder: DefaultFavoriteFolder) async -> Bool {
+        guard let aid = videoInfo?.aid else { return false }
+        let stillCurrent = actionStillCurrent(aid: aid)
+        do {
+            _ = try await VideoAPI.dealFavorite(aid: aid, addIds: [folder.id], delIds: [])
+            guard stillCurrent() else { return false }
+            let wasFavorited = isFavorited
+            isFavorited = true
+            if !wasFavorited {
+                videoInfo?.stat.adjust(\.favorite, by: 1)
+            }
+            showToast(String(format: String(localized: "Saved to “%@”"), folder.title), style: .success)
+            return true
+        } catch {
+            PlayerLog.log("[VideoDetailVM] quick favorite to default folder \(folder.id) failed: \(error)")
+            return false
         }
     }
 
@@ -1597,7 +1632,7 @@ final class VideoDetailViewModel {
         do {
             _ = try await VideoAPI.share(aid: aid)
             guard current() else { return }
-            videoInfo?.stat.share += 1
+            videoInfo?.stat.adjust(\.share, by: 1)
             hasShared = true
         } catch {
             PlayerLog.log("[VideoDetailVM] share failed: \(error)")
@@ -1608,22 +1643,33 @@ final class VideoDetailViewModel {
 
     func toggleWatchLater() async {
         guard let aid = videoInfo?.aid else { return }
+        let current = actionStillCurrent(aid: aid)
         do {
             if isInWatchLater {
                 _ = try await UserAPI.removeFromWatchLater(aid: aid)
+                guard current() else { return }
                 isInWatchLater = false
                 showToast(String(localized: "Removed from Watch Later"), style: .success)
             } else {
                 _ = try await UserAPI.addToWatchLater(aid: aid)
+                guard current() else { return }
                 isInWatchLater = true
                 showToast(String(localized: "Added to Watch Later"), style: .success)
             }
         } catch {
+            guard current(), !error.isCancellation else { return }
             PlayerLog.log("[VideoDetailVM] watch later toggle failed: \(error)")
             showToast(
                 String(format: String(localized: "Watch Later failed: %@"), error.localizedDescription),
                 style: .error
             )
         }
+    }
+}
+
+extension VideoInfo.VideoStat {
+    mutating func adjust(_ field: WritableKeyPath<Self, Int>, by delta: Int) {
+        let (value, overflow) = max(0, self[keyPath: field]).addingReportingOverflow(delta)
+        self[keyPath: field] = overflow ? Int.max : max(0, value)
     }
 }

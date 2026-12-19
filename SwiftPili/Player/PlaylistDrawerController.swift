@@ -1,6 +1,16 @@
 import Observation
 import UIKit
 
+extension PlaybackQueueContext {
+    func reorderAction(isEditing: Bool) -> (title: String, symbol: String) {
+        if isOfflineQueue {
+            return isEditing ? (String(localized: "Done"), "checkmark")
+                : (String(localized: "Reorder Queue"), "line.3.horizontal")
+        }
+        return (isEditing ? String(localized: "Done Reordering") : String(localized: "Reorder"), "arrow.up.arrow.down")
+    }
+}
+
 @MainActor
 final class PlaylistDrawerController: UITableViewController {
     private let player: PlayerViewModel
@@ -149,10 +159,15 @@ final class PlaylistDrawerController: UITableViewController {
             exit.accessibilityIdentifier = "playlistDrawer.exit"
             header.addArrangedSubview(exit)
         }
-        let finish = UIButton(type: .system)
-        finish.setTitle(String(localized: "Done"), for: .normal)
-        finish.titleLabel?.font = font
-        finish.titleLabel?.adjustsFontForContentSizeCategory = true
+        let finish = ContentActionButton(type: .custom)
+        if isEditing {
+            finish.setTitle(String(localized: "Done"), for: .normal)
+            finish.setTitleColor(.biliAccent, for: .normal)
+            finish.titleLabel?.font = font
+            finish.titleLabel?.adjustsFontForContentSizeCategory = true
+        } else {
+            NavigationButtonStyle.configureClose(finish, overlay: true)
+        }
         finish.addTarget(self, action: #selector(done), for: .touchUpInside)
         header.addArrangedSubview(finish)
         for case let button as UIButton in header.arrangedSubviews {
@@ -179,7 +194,7 @@ final class PlaylistDrawerController: UITableViewController {
     private func updateNavigation() {
         defer { if let overlayHeader { updateOverlayHeader(overlayHeader) } }
         title = queue.map { "\($0.drawerTitle) (\($0.displayIndex)/\($0.totalCount))" } ?? String(localized: "Episodes")
-        let done = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(done))
+        let done = UIBarButtonItem(barButtonSystemItem: isEditing ? .done : .close, target: self, action: #selector(done))
         navigationItem.leftBarButtonItem = nil
         navigationItem.rightBarButtonItems = [done]
         guard let queue, queue.isMutableQueue else { return }
@@ -205,8 +220,8 @@ final class PlaylistDrawerController: UITableViewController {
             action.accessibilityIdentifier = "playlistDrawer.mode.\(mode.rawValue)"
             return action
         }
-        let reorder = UIAction(title: isEditing ? String(localized: "Done Reordering") : String(localized: "Reorder"),
-                               image: UIImage(systemName: "arrow.up.arrow.down")) { [weak self] _ in
+        let action = queue.reorderAction(isEditing: isEditing)
+        let reorder = UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { [weak self] _ in
             guard let self, !self.closed, identity.matches(self.currentQueue) else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             self.setEditing(!self.isEditing, animated: true)

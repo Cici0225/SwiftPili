@@ -65,11 +65,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
     private let editorialNoteLabel = UILabel()
     private let narrowMetaRow = UIStackView()
     private let metaLineView = UIKitMetaLineView()
-    private let topDurationBadge = UIKitDurationBadge(
-        isCapsule: true,
-        horizontalPadding: 7,
-        verticalPadding: 3
-    )
+    private let topDurationBadge = UIKitDurationBadge(style: .hero)
     private let playCueView = HomeHeroPlayCueView()
     private var narrowCoverHeightConstraint: NSLayoutConstraint?
     private var narrowConstraints: [NSLayoutConstraint] = []
@@ -341,13 +337,7 @@ final class HomeHeroFeedCell: UICollectionViewCell {
     }
 
     private func configureDuration(duration: Int, isWide: Bool, traits: UITraitCollection) {
-        let badgeFont = UIKitFeedFont.font(
-            for: .overlayBadge,
-            weight: .semibold,
-            monospacedDigit: true,
-            traitCollection: traits
-        )
-        topDurationBadge.configure(duration: duration, font: badgeFont)
+        topDurationBadge.configure(duration: duration, traits: traits)
     }
 
     private func updateAccessibility(item: HomeFeedItemData, badgeText: String) {

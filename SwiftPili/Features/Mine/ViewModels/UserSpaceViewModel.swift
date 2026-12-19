@@ -94,29 +94,10 @@ enum UserSpaceSeedCache {
 
     static func store(_ snapshot: ScreenSnapshot) {
         prune()
-        let trimmed = ScreenSnapshot(
-            mid: snapshot.mid,
-            userInfo: snapshot.userInfo,
-            relationStat: snapshot.relationStat,
-            upStat: snapshot.upStat,
-            userVideos: Array(snapshot.userVideos.prefix(24)),
-            totalVideoCount: snapshot.totalVideoCount,
-            videosHaveMore: snapshot.videosHaveMore,
-            userDynamics: Array(snapshot.userDynamics.prefix(16)),
-            dynamicOffset: snapshot.dynamicOffset,
-            dynamicsHasMore: snapshot.dynamicsHasMore,
-            userFavorites: Array(snapshot.userFavorites.prefix(12)),
-            hiddenTabs: snapshot.hiddenTabs,
-            loadedCoins: snapshot.loadedCoins,
-            loadedLikes: snapshot.loadedLikes,
-            loadedBangumi: snapshot.loadedBangumi,
-            userCoins: Array(snapshot.userCoins.prefix(12)),
-            userLikes: Array(snapshot.userLikes.prefix(12)),
-            userBangumi: Array(snapshot.userBangumi.prefix(12)),
-            fetchedAt: snapshot.fetchedAt
-        )
+        // Retain complete pages. Truncating the last page while preserving the server
+        // cursor would skip its remaining rows when the profile is opened again.
         let now = ContinuousClock.now
-        snapshotEntries[snapshot.mid] = SnapshotEntry(snapshot: trimmed, lastAccess: now)
+        snapshotEntries[snapshot.mid] = SnapshotEntry(snapshot: snapshot, lastAccess: now)
         seedProfile(mid: snapshot.mid, name: snapshot.userInfo.name, face: snapshot.userInfo.face)
         while snapshotEntries.count > maxSnapshots,
               let oldest = snapshotEntries.min(by: { $0.value.lastAccess < $1.value.lastAccess })?.key {
@@ -300,6 +281,7 @@ final class UserSpaceViewModel {
 
     @ObservationIgnored private var loadedStats = false
     @ObservationIgnored var videoPage = 1
+    @ObservationIgnored var videoRequestID: UInt64 = 0
     @ObservationIgnored var dynamicOffset = ""
     @ObservationIgnored var articlePage = 1
     @ObservationIgnored private var activeIdentity: LoadIdentity?
@@ -376,7 +358,7 @@ final class UserSpaceViewModel {
         loadingIdentity = identity
         let generation = loadGeneration
         defer {
-            if loadingIdentity == identity { loadingIdentity = nil }
+            if generation == loadGeneration, loadingIdentity == identity { loadingIdentity = nil }
         }
 
         await runInitialLoad(mid: identity.mid, generation: generation)
@@ -413,11 +395,12 @@ final class UserSpaceViewModel {
             isLoadingDynamics = false
             isLoadingFavorites = false
             isLoadingArticles = false
+            isLoadingCollections = false
         }
         let generation = loadGeneration
         loadingIdentity = identity
         defer {
-            if loadingIdentity == identity { loadingIdentity = nil }
+            if generation == loadGeneration, loadingIdentity == identity { loadingIdentity = nil }
         }
 
         let includesArticles = attemptedArticles || showsArticles
@@ -502,6 +485,7 @@ private extension UserSpaceViewModel {
         activeIdentity = identity
         settledIdentity = nil
         loadingIdentity = nil
+        isLoadingCollections = false
 
         if !sameCreator {
             selectedTab = .home
@@ -511,7 +495,6 @@ private extension UserSpaceViewModel {
             submittedVideoQuery = ""
             userCollections = []
             attemptedCollections = false
-            isLoadingCollections = false
             userInfo = nil
             seedProfile = UserSpaceSeedCache.profileSeed(for: identity.mid)
             hydratedSnapshotFetchedAt = nil
@@ -612,7 +595,11 @@ private extension UserSpaceViewModel {
     }
 
     func storeCurrentSnapshot(for mid: Int) {
-        guard let userInfo, userInfo.mid == mid else { return }
+        // Profiles reopen on the default query, with video pagination continuing at page 2.
+        guard let userInfo, userInfo.mid == mid, activeIdentity == LoadIdentity.capture(mid: mid),
+              submittedVideoQuery.isEmpty, videoOrder == .pubdate, videoPage <= 2,
+              !isLoadingVideos, !isLoadingDynamics, !isLoadingFavorites,
+              !videosLoadFailed, !dynamicsLoadFailed, !favoritesLoadFailed else { return }
         UserSpaceSeedCache.store(UserSpaceSeedCache.ScreenSnapshot(
             mid: mid,
             userInfo: userInfo,

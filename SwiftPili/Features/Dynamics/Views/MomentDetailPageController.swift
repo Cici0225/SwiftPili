@@ -3,6 +3,11 @@ import UIKit
 
 @MainActor
 final class MomentDetailPageController: UIViewController, CommentPresentationController, UIKitCollectionControllable {
+    #if canImport(UIKit, _version: 9127.0.85)
+    @available(iOS 27.1, *)
+    override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+    #endif
+
     let dynamicId: String
     let model: MomentDetailViewModel
     let composer = MomentCommentComposerState()
@@ -17,9 +22,10 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
     private let trailing = PageTrailingButton()
     private let detailLinks = ContentLinkLifetime()
     private let principal = MomentPrincipalTitleUIView()
+    private let snapshotCache = MomentDetailSnapshotCache()
     private weak var titleOwner: UIViewController?
     private var showsAuthor = false
-    private let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: []))
+    private let more = UIBarButtonItem(image: UIImage(systemName: NavigationButtonStyle.more), menu: UIMenu(children: []))
     private var menuState: MenuState?
     private weak var prompt: UIViewController?
     private var deletion: Task<Void, Never>?
@@ -45,7 +51,7 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
         self.supportsPadSplit = supportsPadSplit
         model = MomentDetailViewModel(initialDynamicId: dynamicId)
         super.init(nibName: nil, bundle: nil)
-        more.accessibilityLabel = String(localized: "More Actions")
+        more.accessibilityLabel = NavigationButtonStyle.moreLabel
         more.tintColor = .label
     }
 
@@ -98,9 +104,12 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
         guard isCurrent, environment.coordinator != nil, view.bounds.width > 0, view.bounds.height > 0 else { return }
         let safe = view.bounds.inset(by: view.safeAreaInsets)
         let sizeClass = view.window == nil ? environment.snapshot.horizontalSizeClass : traitCollection.horizontalSizeClass
+        let verticalClass = view.window == nil ? .regular : traitCollection.verticalSizeClass
         let panes = DetailSplitPolicy.panes(in: safe, division: view.activeVerticalDivision, rtl: false)
         let wide = supportsPadSplit && (panes != nil || DetailSplitPolicy.usesSplit(
-            isRegularWidth: sizeClass == .regular, containerSize: safe.size
+            isRegularWidth: sizeClass == .regular && verticalClass != .compact,
+            supportsPadSplit: supportsPadSplit,
+            containerSize: safe.size
         ))
         let frame = wide ? safe : view.bounds
         let installed: UIViewController? = wide ? split : single
@@ -149,7 +158,8 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
         let (content, menu) = withObservationTracking {
             let builder = MomentDetailContent(page: self, viewModel: model, dynamicId: dynamicId,
                                               composerState: composer, coordinator: coordinator, section: section,
-                                              usesSplit: split != nil, traits: environment.snapshot, reduceMotion: reduceMotion)
+                                              usesSplit: split != nil, traits: environment.snapshot, reduceMotion: reduceMotion,
+                                              snapshotCache: snapshotCache)
             return (builder.collection(), MenuState(body: model.copyableBodyText, mid: model.authorMid,
                                                     own: model.isOwnMoment, deleting: deletion != nil))
         } onChange: { [weak self] in
@@ -240,7 +250,7 @@ final class MomentDetailPageController: UIViewController, CommentPresentationCon
             AppNoticeCenter.shared.show(String(localized: "Copied"), style: .success)
         }
         if let url = MomentDetailViewModel.shareURL(for: dynamicId) {
-            actions.append(UIAction(title: String(localized: "Share Link"), image: UIImage(systemName: "square.and.arrow.up")) {
+            actions.append(UIAction(title: String(localized: "Share Link"), image: UIImage(systemName: ContentActionKind.share.symbol())) {
                 [weak self] _ in self?.presentPrompt(UIActivityViewController(activityItems: [url], applicationActivities: nil))
             })
             actions.append(UIAction(title: String(localized: "Copy Dynamic Link"), image: UIImage(systemName: "link")) {

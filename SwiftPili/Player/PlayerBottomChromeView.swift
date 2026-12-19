@@ -194,7 +194,7 @@ final class PlayerBottomChromeView: UIView {
         seekBar.frame = CGRect(x: layout.horizontal, y: readout.frame.maxY, width: width, height: layout.seekHeight)
         guard let preview else { return }
         preview.isHidden = width <= 0
-        let size = preview.sizeThatFits(CGSize(width: 192, height: CGFloat.greatestFiniteMagnitude))
+        let size = preview.sizeThatFits(CGSize(width: min(192, width), height: CGFloat.greatestFiniteMagnitude))
         let edge = min(100, width / 2)
         let center = min(max(previewFraction * width, edge), width - edge)
         let travel = previewClearance.map { min(54, max(28, $0 - layout.previewBottomInset - size.height)) } ?? 54

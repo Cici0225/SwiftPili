@@ -43,7 +43,6 @@ final class DownloadsZoomSession {
 
 @MainActor
 struct DownloadsPageModel {
-    let downloads: [DownloadedVideo]
     let modelContext: ModelContext
     let coordinator: AppCoordinator
     let currentMode: DownloadBrowseMode
@@ -57,6 +56,7 @@ struct DownloadsPageModel {
 
     private var manager: DownloadManager { .shared }
     private var exports: DownloadExportCoordinator { .shared }
+    private var downloads: [DownloadedVideo] { DownloadCatalog.shared(for: modelContext).items }
 
     func bind(_ page: DownloadsPageController) {
         guard page.acceptsActions else { return }
@@ -70,7 +70,13 @@ struct DownloadsPageModel {
             return try? context.fetch(descriptor).first
         }
         if let file = page.exportSheet.file, !files.contains(file) { page.exportSheet.dismiss() }
+        page.liveTasks = tasks
         page.bindSelection(ids: library.map(\.id)) { page in
+            // Selection and search can render synchronously between save() and
+            // the observation callback. Never reuse deleted SwiftData models.
+            let library = downloads
+            // Progress ticks refresh these numbers without binding the page again.
+            let tasks = page.liveTasks
             let missing = page.brokenIDs
             let metrics = page.storageMetrics(for: library, hasTasks: !tasks.isEmpty)
             let query = page.query
@@ -88,7 +94,8 @@ struct DownloadsPageModel {
                 selecting: isSelectionMode, canSelect: !list.selectableIDs.isEmpty,
                 allSelected: batchSelection.allSelected(in: list.selectableIDs), canPlay: !list.playable.isEmpty,
                 sort: library.isEmpty ? nil : currentSort, hasMissing: !missing.isEmpty,
-                canPause: tasks.contains { !$0.phase.isResumable }, canResume: tasks.contains { $0.phase.isResumable }
+                canPause: tasks.contains { !$0.phase.isResumable }, canResume: tasks.contains { $0.phase.isResumable },
+                canManageStorage: !library.isEmpty, storageSubtitle: metrics?.storageSubtitle
             )
             let summary = isSelectionMode ? DownloadsBatchSummary(
                 selectedCount: batchSelection.count,
@@ -104,14 +111,29 @@ struct DownloadsPageModel {
                 guard page?.acceptsActions == true else { return }
                 UserDefaults.standard.set(mode.rawValue, forKey: DownloadBrowseMode.storageKey)
             }
+            page.libraryBar.onPlayAll = { [weak page] in
+                guard let page, page.acceptsActions else { return }
+                perform(.play, list: list, page: page)
+            }
+            page.libraryBar.onSelectSort = { [weak page] option in
+                guard let page, page.acceptsActions else { return }
+                perform(.sort(option), list: list, page: page)
+            }
+            page.active.onBatchAction = { [weak page] batchAction in
+                guard let page, page.acceptsActions else { return }
+                switch batchAction {
+                case .pauseAll: perform(.pauseAll, list: list, page: page)
+                case .resumeAll: perform(.resumeAll, list: list, page: page)
+                }
+            }
             page.active.onAction = { [weak page] id, action in
-                guard let page, page.acceptsActions, let task = active.first(where: { $0.id == id }),
+                guard let page, page.acceptsActions, active.contains(where: { $0.id == id }),
                       let latest = manager.active.first(where: { $0.id == id }),
                       latest.downloadsActions.contains(action) else { return }
                 switch action {
                 case .pause: manager.pause(id: id)
                 case .resume, .retry: manager.retry(id: id)
-                case .details(let message): page.showFailure(message, task: task)
+                case .details(let message): page.showFailure(message, task: latest)
                 case .cancel: manager.cancel(id: id)
                 }
             }
@@ -137,7 +159,8 @@ struct DownloadsPageModel {
                 page.confirm(.init(scope: .selected, files: selected.map(\.fileSnapshot), title: title,
                                    action: String(localized: "Delete Selected")), source: page.batch.frame)
             }
-            page.configure(list: list, tasks: active, metrics: metrics, browseMode: currentMode, exports: progress,
+            page.configure(list: list, tasks: active, metrics: metrics, browseMode: currentMode,
+                           sort: currentSort, exports: progress,
                            summary: summary, notice: nil, bottomClearance: clearance,
                            presentation: presentation, accent: .biliAccent)
         }
@@ -162,7 +185,7 @@ struct DownloadsPageModel {
     private func perform(_ action: DownloadsToolbarAction, list: DownloadsCompletedList, page: DownloadsPageController) {
         switch action {
         case .play:
-            if let first = list.playable.first {
+            if let first = list.playable.first(where: { $0.modelContext === modelContext && !$0.isDeleted }) {
                 open(first, in: list.playable, page: page, queueTitle: String(localized: "Downloads"))
             }
         case .select: page.select(.begin)
@@ -177,7 +200,27 @@ struct DownloadsPageModel {
             let files = downloads.filter { page.brokenIDs.contains($0.id) }.map(\.fileSnapshot)
             let title = String(format: String(localized: "Remove %d downloads with missing files?"), files.count)
             page.confirm(.init(scope: .missing, files: files, title: title, action: String(localized: "Clean Missing")))
+        case .manageStorage:
+            presentCleanup(page: page)
         }
+    }
+
+    private func presentCleanup(page: DownloadsPageController) {
+        let context = modelContext
+        page.presentStorageCleanup(
+            provider: { [weak page] in
+                let latest = (try? context.fetch(FetchDescriptor<DownloadedVideo>())) ?? []
+                return DownloadsStorageCleanupPlan(
+                    library: latest,
+                    brokenIDs: page?.brokenIDs ?? [],
+                    availableBytes: page?.availableCapacityBytes
+                )
+            },
+            onDelete: { [weak page] request in
+                guard let page, page.acceptsActions else { return }
+                deleteConfirmed(request, page: page)
+            }
+        )
     }
 
     private func perform(_ action: DownloadsRowAction, row: DownloadsCompletedRow, frame: CGRect,
@@ -186,7 +229,9 @@ struct DownloadsPageModel {
         case .archive: UserDefaults.standard.set(DownloadBrowseMode.series.rawValue, forKey: DownloadBrowseMode.storageKey)
         case .video(let file, let parent):
             let shown = parent.flatMap { list.groups[$0] } ?? list.completed
-            guard let item = shown.first(where: { $0.fileSnapshot == file }) else { return }
+            guard let item = shown.first(where: {
+                $0.modelContext === modelContext && !$0.isDeleted && $0.fileSnapshot == file
+            }) else { return }
             if page.selection != nil {
                 if action == .select { page.select(.toggle(file.id)) }
                 return
@@ -224,8 +269,16 @@ struct DownloadsPageModel {
             case .space:
                 if let mid = row.mid { page.openUploader(mid, coordinator: coordinator) }
             case .queue:
-                let playable = list.groups[key]?.filter { !page.brokenIDs.contains($0.id) } ?? []
-                if let first = playable.first { open(first, in: playable, page: page, queueTitle: row.title) }
+                let playable = list.groups[key]?.filter {
+                    $0.modelContext === modelContext && !$0.isDeleted && !page.brokenIDs.contains($0.id)
+                } ?? []
+                let target: DownloadedVideo?
+                if case .series = key {
+                    target = Self.preferredSeriesResumeEpisode(in: playable) ?? playable.first
+                } else {
+                    target = playable.first
+                }
+                if let target { open(target, in: playable, page: page, queueTitle: row.title) }
             case .deleteGroup:
                 let title: String
                 switch key {
@@ -260,6 +313,8 @@ struct DownloadsPageModel {
             text = String(format: String(localized: "Removed %lld downloads"), removed)
         case .missing:
             text = String(format: String(localized: "Removed %d missing downloads"), removed)
+        case .watched:
+            text = String(format: String(localized: "Removed %lld watched downloads"), removed)
         case .group(let key):
             switch key {
             case .uploader(let id): page.updateExpansion(.uploader(id), collapse: true)
@@ -268,6 +323,17 @@ struct DownloadsPageModel {
             text = String(localized: "Removed")
         }
         if removed > 0 { page.showNotice(ToastMessage(text: text, style: .success)) }
+    }
+
+    static func preferredSeriesResumeEpisode(in playable: [DownloadedVideo]) -> DownloadedVideo? {
+        if let inProgress = playable.last(where: { $0.resumePositionSeconds > 0 && ($0.watchedFraction ?? 0) < 0.95 }) {
+            return inProgress
+        }
+        if let lastFinishedIndex = playable.lastIndex(where: { ($0.watchedFraction ?? 0) >= 0.95 }),
+           lastFinishedIndex + 1 < playable.count {
+            return playable[lastFinishedIndex + 1]
+        }
+        return playable.first
     }
 
     // MARK: - Actions & Navigation
@@ -311,6 +377,8 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
                 DownloadSortOption(rawValue: defaults.string(forKey: DownloadSortOption.storageKey) ?? "") ?? .recentlyAdded)
     }
     private var renderedPreferences: (mode: DownloadBrowseMode, sort: DownloadSortOption)?
+    private var renderedStructure: [DownloadManager.ActiveDownload]?
+    var liveTasks: [DownloadManager.ActiveDownload] = []
 
     func observeRoute(_ input: NativeRouteInput) {
         guard acceptsActions else { return }
@@ -329,7 +397,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         }
     }
 
-    func currentRouteModel() -> DownloadsPageModel? {
+    func currentRouteModel(tasks: [DownloadManager.ActiveDownload]? = nil) -> DownloadsPageModel? {
         guard acceptsActions, let input = routeInput, case .downloads(let state) = input.destination else { return nil }
         let context = input.environment.modelContext
         let regular = viewIfLoaded.map { $0.traitCollection.horizontalSizeClass == .regular }
@@ -342,8 +410,8 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         let exports = DownloadExportCoordinator.shared
         let zoom = !input.motion.reducesGeometry
         return DownloadsPageModel(
-            downloads: DownloadCatalog.shared(for: context).items, modelContext: context, coordinator: input.coordinator,
-            currentMode: options.mode, currentSort: options.sort, tasks: DownloadManager.shared.active,
+            modelContext: context, coordinator: input.coordinator,
+            currentMode: options.mode, currentSort: options.sort, tasks: tasks ?? DownloadManager.shared.active,
             progress: .current(exports), exporting: exports.hasActiveOperation,
             presentation: CoverPresentationStore.shared.presentation,
             clearance: sidebar ? 0 : SettingsScaffoldingMetrics.floatingTabBarClearance,
@@ -355,11 +423,15 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         guard acceptsActions, routeInput != nil else { return }
         routeGeneration &+= 1
         let generation = routeGeneration
+        // Active tasks are observed on their own so a progress tick does not bind the whole page.
+        let tasks = observeActiveTasks(generation)
+        renderedStructure = nil
         withObservationTracking {
-            guard let model = currentRouteModel() else { return }
+            guard let model = currentRouteModel(tasks: tasks) else { return }
             renderedPreferences = (model.currentMode, model.currentSort)
             // Binding also reads individual SwiftData fields when membership is unchanged.
             model.bind(self)
+            renderedStructure = tasks.map(\.downloadsStructure)
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, routeGeneration == generation else { return }
@@ -368,9 +440,41 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         }
     }
 
+    @discardableResult
+    private func observeActiveTasks(_ generation: Int) -> [DownloadManager.ActiveDownload] {
+        withObservationTracking {
+            DownloadManager.shared.active
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, routeGeneration == generation else { return }
+                activeTasksChanged(generation)
+            }
+        }
+    }
+
+    private func activeTasksChanged(_ generation: Int) {
+        let tasks = DownloadManager.shared.active
+        guard acceptsActions, isViewLoaded, let renderedStructure,
+              DownloadsPageController.isProgressOnly(tasks, since: renderedStructure) else {
+            renderRoute()
+            return
+        }
+        observeActiveTasks(generation)
+        liveTasks = tasks
+        let text = query
+        if active.updateProgress(tasks.filter { $0.matchesDownloadsQuery(text) }) { view.setNeedsLayout() }
+    }
+
+    /// Only the transfer numbers moved: same tasks, order, phases and metadata as the rendered page.
+    static func isProgressOnly(_ tasks: [DownloadManager.ActiveDownload],
+                               since rendered: [DownloadManager.ActiveDownload]) -> Bool {
+        tasks.count == rendered.count && !zip(tasks, rendered).contains { $0.downloadsStructure != $1 }
+    }
+
     let toolbar = DownloadsToolbar()
     let batch = DownloadsBatchView()
     let mode = DownloadsModeControl()
+    let libraryBar = DownloadsLibraryHeaderBar()
     let active = DownloadsActiveSection()
     let exportProgress = DownloadExportPageProgress(saveToFiles: { _ in })
     let identity = DownloadsIdentity.current
@@ -458,12 +562,10 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         brokenIDs.remove(id)
     }
     private let header = UIView()
-    private let storage = DownloadsOverviewView()
     private let exporting = UILabel()
-    private let downloaded = UILabel()
     private let empty = UIContentUnavailableView(configuration: UIContentUnavailableConfiguration.empty())
     private var headerSections: [UIView] {
-        [storage, active, exporting, exportProgress.view, downloaded, mode, empty]
+        [active, exporting, exportProgress.view, mode, libraryBar, empty]
     }
     private let toast = NativeToastView()
     private let refresh = UIRefreshControl()
@@ -614,7 +716,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
     override func viewDidLoad() {
         super.viewDidLoad()
         view.trackDivisionLayout()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         table.backgroundColor = .clear
         table.separatorStyle = .none
         table.allowsSelection = false
@@ -627,15 +729,17 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         refresh.addAction(UIAction { [weak self] _ in self?.refreshPage() }, for: .valueChanged)
         for child in [table, batch, toast] { view.addSubview(child) }
         addChild(exportProgress)
+        active.collapsesMultipleTasks = true
+        active.onToggleExpanded = { [weak self] in
+            self?.view.setNeedsLayout()
+        }
         for child in headerSections { header.addSubview(child) }
         exportProgress.didMove(toParent: self)
         exporting.text = String(localized: "Export")
-        downloaded.text = String(localized: "Downloaded")
-        for label in [exporting, downloaded] {
-            label.accessibilityTraits.insert(.header)
-            label.textColor = .label
-            label.numberOfLines = 0
-        }
+        exporting.accessibilityTraits.insert(.header)
+        exporting.textColor = .label
+        exporting.numberOfLines = 0
+        libraryBar.isHidden = true
         empty.isHidden = true
         batch.isHidden = true
         toast.isHidden = true
@@ -661,7 +765,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 
     func openOffline(_ item: DownloadedVideo, in shown: [DownloadedVideo],
                      coordinator: AppCoordinator, queueTitle: String?, zoom: RouteZoomSource) {
-        guard acceptsActions else { return }
+        guard acceptsActions, item.modelContext != nil, !item.isDeleted else { return }
         guard item.fileSnapshot.filesExist else {
             setMissing(true, id: item.id)
             showUnavailable(item.fileSnapshot)
@@ -669,7 +773,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         }
         setMissing(false, id: item.id)
         let sequence = shown.compactMap { candidate -> OfflinePortraitPagingItem? in
-            guard !brokenIDs.contains(candidate.id) else { return nil }
+            guard candidate.modelContext != nil, !candidate.isDeleted, !brokenIDs.contains(candidate.id) else { return nil }
             return OfflinePortraitPagingItem(
                 downloadID: candidate.id,
                 preview: .init(
@@ -732,6 +836,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 
     func configure(list: DownloadsCompletedList, tasks: [DownloadManager.ActiveDownload],
                    metrics: OfflineStorageOverviewMetrics?, browseMode: DownloadBrowseMode,
+                   sort: DownloadSortOption = .recentlyAdded,
                    exports: DownloadExportPageProgress.Snapshot, summary: DownloadsBatchSummary?,
                    notice: ToastMessage?, bottomClearance: CGFloat, presentation: CoverPresentation, accent: UIColor) {
         loadViewIfNeeded()
@@ -746,16 +851,19 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         }
         self.bottomClearance = bottomClearance
         view.tintColor = accent
-        storage.isHidden = metrics == nil
-        if let metrics { storage.configure(metrics, accent: accent) }
         active.configure(tasks, presentation: presentation, accent: accent)
-        mode.isHidden = (metrics?.completedCount ?? 0) == 0
+        let hasCompletedLibrary = (metrics?.completedCount ?? 0) > 0
+        mode.isHidden = !hasCompletedLibrary
         mode.select(browseMode)
         let hasExports = exports.status != nil || !exports.artifacts.isEmpty
         exporting.isHidden = !hasExports
         exportProgress.view.isHidden = !hasExports
         exportProgress.render(exports)
-        downloaded.isHidden = list.completed.isEmpty || (!hasExports && tasks.isEmpty)
+        libraryBar.isHidden = list.completed.isEmpty
+        if !list.completed.isEmpty {
+            libraryBar.configure(count: list.completed.count, canPlayAll: !list.playable.isEmpty && summary == nil,
+                                 sort: sort, accent: accent)
+        }
         if emptyState != list.empty { configureEmpty(list.empty) }
         batch.isHidden = summary == nil
         if let summary { batch.configure(summary, accent: accent) }
@@ -797,10 +905,8 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let safe = view.safeAreaLayoutGuide.layoutFrame
-        let width = min(safe.width, LibraryRowMetrics.maximumContentWidth)
-        guard width > 0 else { return }
-        let margin = FeedColumnPolicy.horizontalMargin(for: safe.width)
-        let rowsLayout = LibraryRowDivision.resolve(safe: safe, contentWidth: max(1, width - margin * 2),
+        guard safe.width > 0 else { return }
+        let rowsLayout = LibraryRowDivision.resolve(safe: safe, contentWidth: LibraryRowMetrics.contentWidth(for: safe.width),
                                                    division: view.activeVerticalDivision, gap: DownloadsView.gridHorizontalHalfGap * 2,
                                                    minimumCard: traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 320 : 240)
         let rowFrame = rowsLayout.frame
@@ -816,7 +922,8 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         table.frame = CGRect(x: rowFrame.minX, y: safe.minY, width: content,
                              height: max(0, view.bounds.maxY - safe.minY))
         let controls = rowsLayout.controlsFrame(rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
-        layoutHeader(width: content, controls: controls.offsetBy(dx: -rowFrame.minX, dy: 0))
+        let controlsInTable = controls.offsetBy(dx: -rowFrame.minX, dy: 0)
+        layoutHeader(width: content, controls: controlsInTable)
         if resized || needsReload || needsReconfigure {
             let next = DownloadsCompletedList.lines(rows, columns: count)
             let reload = resized || needsReload || next.count != lines.count || next.indices.contains { i in
@@ -862,11 +969,9 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 
     private func layoutHeader(width: CGFloat, controls: CGRect) {
         var y = AppSpacing.m
-        for label in [exporting, downloaded] {
-            label.font = UIKitFeedFont.font(for: .libraryRowTitle, weight: .semibold, traitCollection: traitCollection)
-        }
+        exporting.font = UIKitFeedFont.font(for: .libraryRowTitle, weight: .semibold, traitCollection: traitCollection)
         for child in headerSections where !child.isHidden {
-            let fullWidth = child === active
+            let fullWidth = child === active || child === libraryBar
             let childWidth = fullWidth ? width : controls.width
             let proposed = CGSize(width: childWidth, height: .greatestFiniteMagnitude)
             let height: CGFloat
@@ -879,7 +984,18 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
                 height = ceil(child.sizeThatFits(proposed).height)
             }
             child.frame = CGRect(x: fullWidth ? 0 : controls.minX, y: y, width: childWidth, height: height)
-            let gap = child is UILabel ? AppSpacing.s : child === active ? AppSpacing.xl : AppSpacing.l
+            let gap: CGFloat
+            if child is UILabel {
+                gap = AppSpacing.s
+            } else if child === mode {
+                gap = AppSpacing.m
+            } else if child === libraryBar {
+                gap = AppSpacing.s
+            } else if child === active {
+                gap = AppSpacing.l
+            } else {
+                gap = AppSpacing.l
+            }
             y += height + gap
         }
         // The first table line already includes the grid's vertical gap.
@@ -890,6 +1006,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
             table.tableHeaderView = header
         }
     }
+
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { lines.count }
 
@@ -907,7 +1024,8 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: DownloadsLineCell.reuseID, for: indexPath) as! DownloadsLineCell
+        let dequeued = tableView.dequeueReusableCell(withIdentifier: DownloadsLineCell.reuseID, for: indexPath)
+        guard let cell = dequeued as? DownloadsLineCell, lines.indices.contains(indexPath.row) else { return dequeued }
         let line = lines[indexPath.row]
         cell.columnGap = active.columnGap
         // A single expanded row stays in the leading pane when the fold is active.
@@ -929,6 +1047,8 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         }
         routeInput = nil
         renderedPreferences = nil
+        renderedStructure = nil
+        liveTasks = []
         renderPage = nil
         selection = nil
         resolveDownload = nil
@@ -949,6 +1069,8 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         batch.onPlay = nil
         batch.onDelete = nil
         mode.onChange = nil
+        libraryBar.onPlayAll = nil
+        libraryBar.onSelectSort = nil
         active.detach()
         exportProgress.saveToFiles = { _ in }
         exportProgress.willMove(toParent: nil)

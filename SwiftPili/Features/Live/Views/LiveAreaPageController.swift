@@ -11,8 +11,8 @@ final class LiveAreaPageController: UIViewController, UISearchResultsUpdating {
     private let results = LiveAreaSearchTableViewController()
     private lazy var pillHeight = pills.heightAnchor.constraint(equalToConstant: 0)
     private lazy var sidebarWidth = sidebar.view.widthAnchor.constraint(equalToConstant: 212)
-    private lazy var dividerHeight = divider.heightAnchor.constraint(equalToConstant: 0.5)
-    private lazy var dividerWidth = divider.widthAnchor.constraint(equalToConstant: 0.5)
+    private lazy var dividerHeight = AppDivider.constraint(for: divider)
+    private lazy var dividerWidth = AppDivider.constraint(for: divider, vertical: true)
 
     private var areas: [LiveParentArea] = []
     private var focusedParentID: Int?
@@ -46,7 +46,7 @@ final class LiveAreaPageController: UIViewController, UISearchResultsUpdating {
         view.backgroundColor = .systemBackground
         title = String(localized: "All Tags")
         navigationItem.largeTitleDisplayMode = .never
-        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.search.isActive = false
             self?.onDone?()
         })
@@ -64,7 +64,7 @@ final class LiveAreaPageController: UIViewController, UISearchResultsUpdating {
         addChild(sidebar)
         browser.addArrangedSubview(sidebar.view)
         sidebar.didMove(toParent: self)
-        divider.backgroundColor = UIColor.separator.withAlphaComponent(0.4)
+        divider.backgroundColor = AppDivider.standard.color
         browser.addArrangedSubview(divider)
         addChild(grid)
         browser.addArrangedSubview(grid.view)

@@ -4,14 +4,19 @@ import Observation
 @MainActor
 @Observable
 final class MessageCenterViewModel {
-    var unread: MessageUnreadCount?
+    let unreadCenter: MessageUnreadCenter
+    var unread: MessageUnreadCount? { unreadCenter.categories }
+
+    init(unreadCenter: MessageUnreadCenter = .shared) {
+        self.unreadCenter = unreadCenter
+    }
     var replyItems: [ReplyMessageResult.ReplyMsgItem] = []
     var atItems: [AtMessageResult.AtMsgItem] = []
     var likeItems: [LikeMessageResult.LikeMsgItem] = []
     var systemItems: [SystemNotifyResult.SystemNotifyItem] = []
     var sessions: [SessionListResult.SessionItem] = [] {
         didSet {
-            chatSessions = sessions.filter(\.appearsInInbox)
+            chatSessions = SessionListResult.SessionItem.inboxSessions(sessions)
         }
     }
     private(set) var chatSessions: [SessionListResult.SessionItem] = []
@@ -110,19 +115,7 @@ final class MessageCenterViewModel {
 
     private func loadUnread(for request: InitialRequest) async {
         guard isCurrentInitialRequest(request) else { return }
-        do {
-            let result = try await MessageAPI.getUnreadCount()
-            guard isCurrentInitialRequest(request) else { return }
-            unread = result
-            MessageUnreadCenter.shared.apply(feedUnread: result, sessions: nil)
-            PlayerLog.log(
-                "[MsgVM] unread: reply=\(result.reply ?? 0), at=\(result.at ?? 0), "
-                    + "like=\(result.like ?? 0), sys=\(result.sysMsg ?? 0)"
-            )
-        } catch {
-            guard isCurrentInitialRequest(request), !error.isCancellation else { return }
-            PlayerLog.log("[MsgVM] unread failed: \(error)")
-        }
+        await unreadCenter.refreshCategories()
     }
 
     private func loadSessions(for request: InitialRequest) async {
@@ -132,7 +125,7 @@ final class MessageCenterViewModel {
             guard isCurrentInitialRequest(request) else { return }
             let fetchedSessions = result.sessionList ?? []
             sessions = fetchedSessions
-            MessageUnreadCenter.shared.apply(feedUnread: nil, sessions: fetchedSessions)
+            unreadCenter.apply(feedUnread: nil, sessions: fetchedSessions)
             sessionsLoaded = true
             isLoadingSessions = false
             if PlayerLog.isCapturing {
@@ -142,7 +135,7 @@ final class MessageCenterViewModel {
                 }
                 PlayerLog.log("[MsgVM] sessions: \(fetchedSessions.count) — \(details)")
             }
-            await loadSessionUsers(for: fetchedSessions, request: request)
+            await loadSessionUsers(for: chatSessions, request: request)
         } catch {
             guard isCurrentInitialRequest(request), !error.isCancellation else { return }
             sessionLoadError = error.localizedDescription
@@ -157,14 +150,14 @@ final class MessageCenterViewModel {
     ) async {
         guard isCurrentInitialRequest(request) else { return }
         let uids = sessions
-            .filter { ($0.sessionType ?? 1) == 1 && $0.talkerId < (1 << 40) }
+            .filter { ($0.sessionType ?? 1) == 1 }
             .map(\.talkerId)
         guard !uids.isEmpty else { return }
 
         do {
             let infos = try await MessageAPI.getSessionUserInfos(uids: uids)
             guard isCurrentInitialRequest(request) else { return }
-            sessionUsers = Dictionary(uniqueKeysWithValues: infos.map { ($0.mid, $0) })
+            sessionUsers = Self.sessionUsersByMID(infos)
             if PlayerLog.isCapturing {
                 let details = infos.prefix(3).map { info in
                     "\(info.mid):\(info.name ?? "?") face=\(info.face != nil)"
@@ -175,6 +168,14 @@ final class MessageCenterViewModel {
             guard isCurrentInitialRequest(request), !error.isCancellation else { return }
             PlayerLog.log("[MsgVM] session user infos failed: \(error)")
         }
+    }
+
+    static func sessionUsersByMID(_ infos: [IMUserInfo]) -> [Int: IMUserInfo] {
+        var indexed: [Int: IMUserInfo] = [:]
+        for info in infos where info.mid > 0 && indexed[info.mid] == nil {
+            indexed[info.mid] = info
+        }
+        return indexed
     }
 
     struct PageFailure: Identifiable, Equatable {
@@ -361,7 +362,6 @@ extension MessageCenterViewModel {
         initialRequest = nil
         sessions = []
         sessionUsers = [:]
-        unread = nil
         sessionsLoaded = false
         isLoadingSessions = false
         sessionLoadError = nil
@@ -478,6 +478,9 @@ extension MessageCenterViewModel {
             case .system:
                 let result = try await MessageAPI.getSystemNotifications(cursor: request.cursor.id)
                 acceptSystemPage(result, for: request)
+            }
+            if isCurrentPage(request), request.cursor == PageCursor(id: 0, time: 0) {
+                await unreadCenter.refreshCategories()
             }
         } catch {
             recordPageFailure(error, for: request)

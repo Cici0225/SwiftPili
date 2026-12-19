@@ -194,6 +194,9 @@
 "Reposts accept 1 coin max" = "转载视频最多投1枚硬币";
 "Resume Last Position" = "从上次位置继续播放";
 "Retry" = "重试";
+"Unlock your device to open SwiftPili." = "请解锁设备以打开 SwiftPili。";
+"Could not open local data." = "无法打开本地数据。";
+"Local storage is unavailable. Downloads are disabled and search history will not be saved. Reopen SwiftPili to try again." = "本地存储暂不可用，已暂停下载，搜索历史不会保存。请重新启动 SwiftPili 后再试。";
 "SMS" = "短信";
 "SMS Login" = "短信登录";
 "Say something... (optional)" = "说点什么…（可选）";
@@ -674,7 +677,7 @@
 "No playable stream is available for this video." = "没有可播放的视频流。";
 "This account cannot watch this video." = "当前账号无法观看该视频。";
 
-"ROUND" = "轮播";
+"ROUND" = "轮播中";
 "Round play — no stream available" = "轮播中 — 暂无可播放的流";
 "The streamer is away and this room's carousel is not available to play." = "主播不在，该房间的轮播内容当前无法播放。";
 
@@ -1600,6 +1603,7 @@
 "Exit Playlist" = "退出连播";
 "Playback Order" = "播放顺序";
 "Reorder" = "排序";
+"Reorder Queue" = "调整顺序";
 "Done Reordering" = "完成排序";
 "Playlist (%lld/%lld)" = "连播列表 (%lld/%lld)";
 "Rewind 10 seconds" = "快退 10 秒";
@@ -1945,12 +1949,11 @@
 "Action" = "执行动作";
 "Add %lld Items to Watch Later" = "将 %lld 个视频加入稍后再看";
 "All Matches" = "全部命中";
-"All Settings" = "全部分类设置";
+"All Settings" = "分类";
 "All Videos" = "全部视频";
 "Any Duration" = "不限时长";
-"Appearance, Layout & Sharing" = "外观、布局与分享";
 "Audio & Video Enhancement" = "音效与画质增强";
-"Audio, Video Enhancement & Haptics" = "音效、画质增强与震感";
+"Media & Haptics" = "音画与触感";
 "Auto-Split Over 1,000 Items" = "超出 1,000 条自动分卷新建";
 "Background & Windows" = "后台与小窗";
 "Batch %lld / %lld" = "第 %lld / %lld 批";
@@ -1960,7 +1963,7 @@
 "Cellular" = "蜂窝";
 "Comments & Community" = "评论与社区";
 "Completed %lld / %lld before error" = "出错前已完成 %lld / %lld 项";
-"Content Filter, Community & Privacy" = "内容过滤、社区与隐私";
+"Filters & Privacy" = "过滤与隐私";
 "Content Filtering" = "内容过滤";
 "Copy %lld Items" = "复制 %lld 个视频";
 "Create & Use" = "新建并使用";
@@ -1968,12 +1971,11 @@
 "Creates numbered folders with the same privacy when full" = "目标夹容量满时自动按编号新建相同公开/私密属性的收藏夹";
 "Current folder: %@ (%lld items)" = "当前收藏夹：%@（共 %lld 项）";
 "Custom Count" = "自定义条数";
-"Danmaku, Subtitles & SponsorBlock" = "弹幕、字幕与空降助手";
+"Danmaku & Subtitles" = "弹幕与字幕";
 "Default Quality" = "默认画质与音质";
 "Default Video Quality" = "默认视频画质";
 "Destination & Capacity" = "目标位置与容量规划";
 "Diagnostics & Content" = "诊断与内容管理";
-"Diagnostics, Experiments & About" = "诊断、实验功能与关于";
 "Existing Folder" = "已有收藏夹";
 "Experiments & Setup" = "实验与向导";
 "Fast ID Channel" = "极速 ID 快照";
@@ -1997,7 +1999,7 @@
 "Min" = "下限";
 "Minutes" = "分钟区间";
 "Move %lld Items" = "移动 %lld 个视频";
-"Network, Decoding & Storage" = "网络、解码与存储";
+"Network & Storage" = "网络与存储";
 "New Destination Folder" = "新建目标收藏夹";
 "No Matching Videos" = "没有符合条件的视频";
 "No other folders available. Switch to New Folder above." = "暂无其他收藏夹，请在上方切换到「新建收藏夹」。";
@@ -2012,7 +2014,6 @@
 "Pause live preview" = "定格暂停预览";
 "Play live preview" = "播放实时预览";
 "Playable Only" = "仅有效可播";
-"Playback & Interface" = "播放与界面";
 "Playback Behavior" = "播放行为";
 "Player Interface" = "播放器界面";
 "Preview & Fine-Tune Matches" = "预览与手动微调命中列表";
@@ -2020,7 +2021,7 @@
 "Privacy & Safety" = "隐私与安全";
 "Processed %lld / %lld" = "已处理 %lld / %lld";
 "Quick Actions" = "快捷功能";
-"Quick Settings" = "高频快捷设置";
+"Quick Settings" = "常用";
 "Range" = "指定区间";
 "Recently Added First" = "最新收藏优先";
 "Remove %lld Items" = "移除 %lld 个视频";
@@ -2365,3 +2366,64 @@
 "Checking comment visibility…" = "正在检测评论可见性…";
 "Visibility check failed" = "可见性检测失败";
 "Reply posted, couldn't refresh list" = "回复已发送，列表刷新失败";
+
+"Downloading %lld videos" = "正在下载 %lld 个视频";
+"%lld downloads failed" = "%lld 个下载失败";
+"Paused %lld downloads" = "已暂停 %lld 个下载";
+"Queued %lld downloads" = "等待下载 %lld 个视频";
+"%lld failed" = "%lld 失败";
+"Tap to inspect or retry" = "轻点查看详情或重试";
+"Tap to view queue" = "轻点展开下载队列";
+"About %ds left" = "预计还需 %d 秒";
+"About %d min left" = "预计还需 %d 分钟";
+"About %dh left" = "预计还需 %d 小时";
+"About %dh %dm left" = "预计还需 %d 小时 %d 分";
+"Collapse active downloads" = "收起下载队列";
+"Expand active downloads" = "展开下载队列";
+"Clean Up" = "清理";
+"Manage downloaded storage" = "管理离线存储空间";
+"Downloaded %lld" = "已下载 %lld";
+"Storage Cleanup" = "存储清理";
+"Quick Cleanup" = "快捷清理";
+"Largest Downloads" = "按体积排序";
+"Clean Watched (%lld)" = "清理已看完（%lld）";
+"Free %@" = "可释放 %@";
+"Clean Missing (%lld)" = "清理文件缺失项（%lld）";
+"Remove records whose local files are missing" = "移除本地文件已丢失的离线记录";
+"Delete %lld watched videos (%@)?" = "删除 %lld 个已看完的视频（%@）？";
+"Clean Watched" = "清理已看完";
+"Removed %lld watched downloads" = "已清理 %lld 个已看完的下载";
+"Resume P%d" = "续播 P%d";
+"Next P%d" = "接下来 P%d";
+"Local Danmaku" = "本地弹幕";
+"Local Subtitles" = "本地字幕";
+"Original Bangumi" = "原番剧";
+"Original Video" = "原视频";
+"Delete After" = "播完删";
+"Delete After: On" = "已设播完删";
+"Playback Queue %d / %d" = "播放队列 %d / %d";
+"More Offline Videos" = "其他已下载";
+
+"Saved to “%@”" = "已收藏到「%@」";
+"Quick save is set to “%@”. Tapping Favorite on an unsaved video adds it directly; long-press Favorite to choose folders." = "已将「%@」设为默认收藏夹。未收藏视频点收藏将直接存入，长按收藏或已收藏时可手动选夹。";
+"Swipe or touch and hold a folder to set it as your default quick-save folder." = "左滑或长按任意收藏夹可设为默认，未收藏视频点一下收藏即可直接存入。";
+"Clear Default" = "取消默认";
+"Set Default" = "设为默认";
+"Clear Default Save Folder" = "取消默认收藏夹";
+"Set as Default Save Folder" = "设为默认收藏夹";
+"Quick Save" = "默认存入";
+
+/* Feed grid */
+"Grid Columns" = "网格列数";
+"%lld columns" = "%lld 列";
+"Preview (%lld columns)" = "布局预览（%lld 列）";
+"Pinch to Adjust Columns" = "双指捏合调整列数";
+"iPad Portrait" = "iPad 竖屏";
+"iPad Landscape" = "iPad 横屏";
+"iPhone Portrait" = "iPhone 竖屏";
+"iPhone Landscape" = "iPhone 横屏";
+"Duo Folded" = "Duo 折叠";
+"Duo Unfolded" = "Duo 展开";
+"Home and Live share this setting. Narrow windows may show fewer columns. Accessibility text sizes use automatic layout." = "首页和直播共用此设置。窗口较窄时会自动减少列数。使用辅助功能大字号时，列数自动调整。";
+"On iPad and unfolded Duo, pinch in for more columns or spread for fewer." = "在 iPad 或展开的 Duo 上，双指向内捏合增加列数，向外张开减少列数。";
+"Reset All Grid Layouts" = "所有屏幕形态恢复自动列数";

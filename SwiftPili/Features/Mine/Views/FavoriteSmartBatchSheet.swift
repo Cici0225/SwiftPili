@@ -708,8 +708,9 @@ final class FavoriteSmartBatchPreviewController: UITableViewController {
         super.viewDidLoad()
         title = String(localized: "Preview Matches")
         navigationItem.largeTitleDisplayMode = .never
+        navigationItem.hidesBackButton = true
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
-            self?.dismiss(animated: true)
+            self?.finishFolderPage()
         })
         restore.primaryAction = UIAction(title: String(localized: "Restore All")) { [weak self] _ in
             guard let self, organizer.isCurrentAccount else { return }
@@ -765,7 +766,8 @@ final class FavoriteSmartBatchPreviewController: UITableViewController {
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "match", for: indexPath) as! FavoriteBatchPreviewCell
+        let dequeued = tableView.dequeueReusableCell(withIdentifier: "match", for: indexPath)
+        guard let cell = dequeued as? FavoriteBatchPreviewCell, items.indices.contains(indexPath.row) else { return dequeued }
         let item = items[indexPath.row]
         cell.configure(item, included: !organizer.excludedResourceKeys.contains(item.resourceKey))
         return cell

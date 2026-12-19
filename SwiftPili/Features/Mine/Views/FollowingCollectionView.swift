@@ -62,15 +62,21 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
     private var onFollowTap: (Int) -> Void = { _ in }
     private var geometryTask: Task<Void, Never>?
 
+    static func rowLayout(safe: CGRect, traits: UITraitCollection, division: CGRect?) -> LibraryRowDivision {
+        let gap = UIKitFeedLayoutMetrics.gridColumnSpacing
+        let wide = division == nil && PadColumnLayout.allowsColumns(in: safe.size, traits: traits, minimumWidth: 820)
+        let limit = wide || division != nil ? LibraryRowMetrics.maximumContentWidth : ReadableWidth.feed
+        let rows = LibraryRowDivision.resolve(safe: safe, contentWidth: min(safe.width, limit),
+            division: division, gap: gap, minimumCard: traits.preferredContentSizeCategory.isAccessibilityCategory ? 400 : 312)
+        return wide ? LibraryRowDivision(frame: rows.frame, gap: gap, columns: 2) : rows
+    }
+
     override func makeCollectionLayout() -> UICollectionViewLayout {
         UICollectionViewCompositionalLayout { [weak self] sectionIndex, layoutEnvironment in
             guard let self else { return nil }
             let effectiveWidth = layoutEnvironment.container.effectiveContentSize.width
             let safe = CGRect(x: 0, y: 0, width: effectiveWidth, height: collectionView.bounds.height)
-            let rows = LibraryRowDivision.resolve(safe: safe,
-                contentWidth: min(effectiveWidth, divisionSpan == nil ? ReadableWidth.feed : LibraryRowMetrics.maximumContentWidth),
-                division: divisionSpan, gap: UIKitFeedLayoutMetrics.gridColumnSpacing,
-                minimumCard: layoutEnvironment.traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 400 : 312)
+            let rows = Self.rowLayout(safe: safe, traits: layoutEnvironment.traitCollection, division: divisionSpan)
             let section: NSCollectionLayoutSection
             if rows.columns == 2 {
                 let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(72))

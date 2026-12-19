@@ -27,6 +27,8 @@ final class BangumiStageOverlayView: UIView {
     private lazy var panelWidth = panel.widthAnchor.constraint(equalToConstant: 0)
     private lazy var panelTop = panel.topAnchor.constraint(
         equalTo: safeAreaLayoutGuide.topAnchor, constant: DetailStageLayout.outerMargin)
+    private lazy var panelTrailing = panel.trailingAnchor.constraint(
+        equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -DetailStageLayout.outerMargin)
     private lazy var panelBottom = panel.bottomAnchor.constraint(
         equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -DetailStageLayout.outerMargin)
     private lazy var keyboardBottom = panel.bottomAnchor.constraint(
@@ -52,7 +54,6 @@ final class BangumiStageOverlayView: UIView {
         panel.translatesAutoresizingMaskIntoConstraints = false
         toast.translatesAutoresizingMaskIntoConstraints = false
         toast.alpha = 0
-        let margin = DetailStageLayout.outerMargin
         panelTop.priority = UILayoutPriority(999)
         panelBottom.priority = UILayoutPriority(999.75)
         keyboardBottom.priority = UILayoutPriority(999.75)
@@ -62,7 +63,7 @@ final class BangumiStageOverlayView: UIView {
         NSLayoutConstraint.activate([
             panelWidth, panelBottom, minimum,
             panel.topAnchor.constraint(greaterThanOrEqualTo: safeAreaLayoutGuide.topAnchor),
-            panel.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -margin),
+            panelTrailing,
             panelTop,
             panel.heightAnchor.constraint(greaterThanOrEqualToConstant: 0),
             toast.centerXAnchor.constraint(equalTo: safeAreaLayoutGuide.centerXAnchor),
@@ -150,6 +151,7 @@ final class BangumiStageOverlayView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        VideoDetailLayoutMetrics.positionPanel(in: self, top: panelTop, trailing: panelTrailing)
         shield.frame = bounds
         let area = column ?? bounds
         let width = max(0, area.width - 32)

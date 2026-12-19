@@ -21,6 +21,9 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
     private var interactiveOrigin: AppSceneSession.DetailCover?
     private var moving = false
     private var scheduled = false
+    private var retry: Task<Void, Never>?
+    var blocksRootInteraction: Bool { active != nil }
+    var onPresentationStateChanged: (() -> Void)?
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -72,9 +75,12 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
         guard let stack = desired, stack.cover.isCurrentPresentation,
               let root = window?.rootViewController, let route = stack.path.first?.route else { return }
         if let other = root.presentedViewController {
-            if other.transitionCoordinator?.animate(alongsideTransition: nil, completion: { _ in self.schedule() }) != true {
-                Task { @MainActor [weak self] in
+            if other.transitionCoordinator?.animate(alongsideTransition: nil, completion: { _ in self.schedule() }) != true,
+               retry == nil {
+                // Every shell refresh reconciles again. Keep a single pending retry.
+                retry = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(200))
+                    self?.retry = nil
                     self?.schedule()
                 }
             }
@@ -92,6 +98,7 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
         identity = stack.identity
         origin = stack.cover
         moving = true
+        onPresentationStateChanged?()
         navigation.presentationController?.delegate = self
         root.present(navigation, animated: animated) {
             self.moving = false
@@ -128,6 +135,7 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
         active = nil
         interactiveOrigin = nil
         moving = false
+        onPresentationStateChanged?()
         origin?.dismissed()
         origin = nil
         schedule()
@@ -142,7 +150,7 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
         let page: NativeRoutePage
 
         var controller: UIViewController { page.controller }
-        var hidesBar: Bool { PlayerScreenRoute(route: occurrence.route) != nil }
+        var hidesBar: Bool { NativeRouteChrome.isPlayer(occurrence.route) }
     }
 
     private var entries: [Entry] = []
@@ -303,17 +311,7 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
 
     private func configure(_ controller: UIViewController, route: Route, motion: AppMotionPreferences) {
         controller.navigationItem.largeTitleDisplayMode = .never
-        switch route {
-        case .search: controller.title = String(localized: "Search")
-        case .messages: controller.title = String(localized: "Messages")
-        case .downloads: controller.title = String(localized: "Downloads")
-        case .musicInfo: controller.title = String(localized: "Music")
-        case .chat(_, let name, _): controller.title = name
-        case .momentDetail: controller.title = String(localized: "Moment")
-        case .commentThread: controller.title = String(localized: "Thread")
-        case .articleReader: controller.title = String(localized: "Article")
-        default: break
-        }
+        if let title = NativeRouteChrome.title(for: route) { controller.title = title }
         if !motion.reducesGeometry, let id = route.zoomSourceID,
            let source = entries.last?.controller as? DownloadsPageController,
            source.nativeZoomSource(for: id) != nil {
@@ -385,6 +383,18 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
             }
         }
         handoff.update(target, on: top.controller)
+    }
+
+    func navigationController(_ navigationController: UINavigationController,
+                              animationControllerFor operation: UINavigationController.Operation,
+                              from fromVC: UIViewController, to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
+        ShellPopAnimator.make(in: navigationController, operation: operation, from: fromVC, to: toVC)
+    }
+
+    func navigationController(_ navigationController: UINavigationController,
+                              interactionControllerFor animationController: any UIViewControllerAnimatedTransitioning)
+        -> (any UIViewControllerInteractiveTransitioning)? {
+        (animationController as? ShellPopAnimator)?.interactionController()
     }
 
     func navigationController(_ navigationController: UINavigationController, willShow controller: UIViewController,

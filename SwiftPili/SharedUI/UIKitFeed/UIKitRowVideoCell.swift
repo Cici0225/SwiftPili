@@ -2,42 +2,9 @@ import UIKit
 
 @MainActor
 final class UIKitRowVideoCell: UICollectionViewListCell {
-    private enum LayoutMode: Equatable {
-        case horizontal
-        case libraryVertical
-    }
-
-    var contextMenuPreviewView: UIView { coverBox }
-    var contextMenuPreviewCornerRadius: CGFloat { coverBox.layer.cornerRadius }
-
-    private let coverBox = UIKitCoverBoxView()
-    private let rankBadge = UIKitRankBadgeView()
-    private let statusBadgeView = UIKitMediaBadgeView(horizontalPadding: 6, verticalPadding: 2)
-    private let progressBar = UIKitWatchProgressBar()
-    private let durationBadge = UIKitDurationBadge(
-        isCapsule: false,
-        horizontalPadding: 5,
-        verticalPadding: 2
-    )
-    private let titleLabel = UILabel()
-    private let textStack = UIStackView()
-    private let metaLineView = UIKitMetaLineView()
-    private let subtitleLabel = UILabel()
-    private let footerLabel = UILabel()
-    private let footerStatsView = UIKitRowFooterStatsView()
-    private let menuButton = UIButton(type: .system)
-
-    private var coverWidthConstraint: NSLayoutConstraint?
-    private var coverHeightConstraint: NSLayoutConstraint?
-    private var rowMinHeightConstraint: NSLayoutConstraint?
-    private var horizontalTitleTrailingConstraint: NSLayoutConstraint?
-    private var lastAppliedCoverSize: CGSize = .zero
-
-    private var horizontalConstraints: [NSLayoutConstraint] = []
-    private var libraryVerticalConstraints: [NSLayoutConstraint] = []
-
-    private var activeStyle: RowStyle?
-    private var activeLayoutMode: LayoutMode?
+    private lazy var row = UIKitVideoRowLayout(in: contentView)
+    var contextMenuPreviewView: UIView { row.contextMenuPreviewView }
+    var contextMenuPreviewCornerRadius: CGFloat { row.contextMenuPreviewCornerRadius }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -60,6 +27,108 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         isAccessibilityElement = true
         accessibilityTraits = .button
 
+        _ = row
+    }
+
+    func configure(_ model: Model) {
+        row.configure(model)
+        isAccessibilityElement = model.trailingMenu == nil
+        updateAccessibility(model)
+    }
+
+    private func updateAccessibility(_ model: Model) {
+        guard model.trailingMenu == nil else {
+            accessibilityLabel = nil
+            return
+        }
+        var parts: [String] = []
+        if let rank = model.rank { parts.append("#\(rank)") }
+        if let statusBadge = model.statusBadge, !statusBadge.isEmpty { parts.append(statusBadge) }
+        parts.append(model.title)
+        switch model.subtitle {
+        case .metaLine(let ownerName, let viewCount, _):
+            if !ownerName.isEmpty { parts.append(ownerName) }
+            parts.append(FormatUtils.viewCount(viewCount))
+        case .text(let text):
+            if let text, !text.isEmpty { parts.append(text) }
+        }
+        if let durationText = model.durationText, !durationText.isEmpty {
+            parts.append(durationText)
+        } else if model.duration > 0 {
+            parts.append(FormatUtils.duration(model.duration))
+        }
+        if let watched = UIKitWatchProgressBar.spokenProgress(model.watchProgress) { parts.append(watched) }
+        accessibilityLabel = parts.joined(separator: ", ")
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            let targetAlpha: CGFloat = isHighlighted ? 0.82 : 1.0
+            if UIAccessibility.isReduceMotionEnabled {
+                contentView.alpha = targetAlpha
+                return
+            }
+            UIView.animate(
+                withDuration: isHighlighted ? 0.08 : 0.18,
+                delay: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.contentView.alpha = targetAlpha
+            }
+        }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        contentView.layer.removeAllAnimations()
+        contentView.alpha = 1.0
+        row.reset()
+    }
+}
+
+/// Installs the same title, cover and metadata constraints in list cells and offline rows.
+@MainActor
+final class UIKitVideoRowLayout {
+    typealias Model = UIKitRowVideoCell.Model
+    private typealias RowStyle = UIKitRowVideoCell.RowStyle
+    private unowned let contentView: UIView
+    private var traitCollection: UITraitCollection { contentView.traitCollection }
+
+    private enum LayoutMode: Equatable {
+        case horizontal
+        case libraryVertical
+    }
+
+    var contextMenuPreviewView: UIView { coverBox }
+    var contextMenuPreviewCornerRadius: CGFloat { coverBox.layer.cornerRadius }
+
+    private let coverBox = UIKitCoverBoxView()
+    private let rankBadge = UIKitRankBadgeView()
+    private let statusBadgeView = UIKitMediaBadgeView()
+    private let progressBar = UIKitWatchProgressBar()
+    private let durationBadge = UIKitDurationBadge()
+    private let titleLabel = UILabel()
+    private let textStack = UIStackView()
+    private let metaLineView = UIKitMetaLineView()
+    private let subtitleLabel = UILabel()
+    private let footerLabel = UILabel()
+    private let footerStatsView = UIKitRowFooterStatsView()
+    private let menuButton = ContentActionButton(type: .custom)
+
+    private var coverWidthConstraint: NSLayoutConstraint?
+    private var coverHeightConstraint: NSLayoutConstraint?
+    private var rowMinHeightConstraint: NSLayoutConstraint?
+    private var horizontalTitleTrailingConstraint: NSLayoutConstraint?
+    private var lastAppliedCoverSize: CGSize = .zero
+
+    private var horizontalConstraints: [NSLayoutConstraint] = []
+    private var libraryVerticalConstraints: [NSLayoutConstraint] = []
+
+    private var activeStyle: RowStyle?
+    private var activeLayoutMode: LayoutMode?
+
+    init(in view: UIView) {
+        contentView = view
         setupCover()
         setupTextAndMenu()
         activateConstraints()
@@ -103,17 +172,7 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         menuButton.tintColor = .secondaryLabel
         menuButton.showsMenuAsPrimaryAction = true
         menuButton.isHidden = true
-        var buttonConfig = UIButton.Configuration.plain()
-        buttonConfig.image = UIImage(systemName: "ellipsis")
-        buttonConfig.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
-            font: UIKitFeedFont.systemFont(
-                textStyle: .footnote,
-                weight: .semibold,
-                traitCollection: traitCollection
-            )
-        )
-        buttonConfig.contentInsets = .zero
-        menuButton.configuration = buttonConfig
+        menuButton.setImage(NavigationButtonStyle.moreImage, for: .normal)
         contentView.addSubview(menuButton)
 
         textStack.translatesAutoresizingMaskIntoConstraints = false
@@ -160,7 +219,7 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
             progressBar.leadingAnchor.constraint(equalTo: coverBox.leadingAnchor),
             progressBar.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor),
             progressBar.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor),
-            progressBar.heightAnchor.constraint(equalToConstant: 3),
+            progressBar.heightAnchor.constraint(equalToConstant: UIKitWatchProgressBar.height),
             durationBadge.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -6),
             durationBadge.bottomAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: -6),
             menuButton.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -245,13 +304,12 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         configureSubtitleAndFooter(model, traits: traits)
         configureTrailingMenu(model, mode: desiredMode)
         applyAvailabilityPresentation(isUnavailable: model.isUnavailable)
-        updateAccessibility(model)
     }
 
     private func applyStyleIfNeeded(_ style: RowStyle) {
         guard activeStyle != style else { return }
         activeStyle = style
-        let radius = style == .feed ? VideoCardMetrics.cornerRadius : AppRadius.control
+        let radius = style.coverRadius
         coverBox.configureStyle(cornerRadius: radius, scrim: .cardBottom, showsBorder: true)
         contentView.backgroundColor = .clear
         contentView.layer.cornerRadius = 0
@@ -290,7 +348,7 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
             rankBadge.isHidden = true
             if let badge = model.statusBadge, !badge.isEmpty {
                 let bgColor: UIColor = switch model.statusBadgeStyle {
-                case .neutral, .accent: UIColor.black.withAlphaComponent(0.68)
+                case .neutral, .accent: MediaBadgeStyle.fill
                 case .warning: UIColor.systemRed.withAlphaComponent(0.84)
                 }
                 statusBadgeView.configurePill(
@@ -307,16 +365,10 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
         }
         progressBar.configure(progress: model.watchProgress)
 
-        let badgeFont = UIKitFeedFont.font(
-            for: .overlayBadge,
-            weight: .medium,
-            monospacedDigit: true,
-            traitCollection: traits
-        )
         if let durationText = model.durationText, !durationText.isEmpty {
-            durationBadge.configure(text: durationText, font: badgeFont)
+            durationBadge.configure(text: durationText, traits: traits)
         } else {
-            durationBadge.configure(duration: model.duration, font: badgeFont)
+            durationBadge.configure(duration: model.duration, traits: traits)
         }
     }
 
@@ -344,6 +396,7 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
             subtitleLabel.font = metaFont
         }
 
+        footerLabel.textColor = model.footerColor
         let footerFont = UIKitFeedFont.font(for: .libraryRowFooter, traitCollection: traits)
         switch model.footer {
         case .none:
@@ -366,66 +419,20 @@ final class UIKitRowVideoCell: UICollectionViewListCell {
             menuButton.isHidden = false
             menuButton.menu = menu
             menuButton.isEnabled = model.isTrailingMenuEnabled
-            menuButton.accessibilityLabel = model.trailingMenuAccessibilityLabel ?? String(localized: "More")
+            menuButton.accessibilityLabel = model.trailingMenuAccessibilityLabel ?? NavigationButtonStyle.moreLabel
             if mode == .horizontal {
                 horizontalTitleTrailingConstraint?.constant = -44
             }
-            isAccessibilityElement = false
         } else {
             menuButton.isHidden = true
             menuButton.menu = nil
             if mode == .horizontal {
-                horizontalTitleTrailingConstraint?.constant = -8
-            }
-            isAccessibilityElement = true
-        }
-    }
-
-    private func updateAccessibility(_ model: Model) {
-        guard model.trailingMenu == nil else {
-            accessibilityLabel = nil
-            return
-        }
-        var parts: [String] = []
-        if let rank = model.rank { parts.append("#\(rank)") }
-        if let statusBadge = model.statusBadge, !statusBadge.isEmpty { parts.append(statusBadge) }
-        parts.append(model.title)
-        switch model.subtitle {
-        case .metaLine(let ownerName, let viewCount, _):
-            if !ownerName.isEmpty { parts.append(ownerName) }
-            parts.append(FormatUtils.viewCount(viewCount))
-        case .text(let text):
-            if let text, !text.isEmpty { parts.append(text) }
-        }
-        if let durationText = model.durationText, !durationText.isEmpty {
-            parts.append(durationText)
-        } else if model.duration > 0 {
-            parts.append(FormatUtils.duration(model.duration))
-        }
-        accessibilityLabel = parts.joined(separator: ", ")
-    }
-
-    override var isHighlighted: Bool {
-        didSet {
-            let targetAlpha: CGFloat = isHighlighted ? 0.82 : 1.0
-            if UIAccessibility.isReduceMotionEnabled {
-                contentView.alpha = targetAlpha
-                return
-            }
-            UIView.animate(
-                withDuration: isHighlighted ? 0.08 : 0.18,
-                delay: 0,
-                options: [.beginFromCurrentState, .allowUserInteraction]
-            ) {
-                self.contentView.alpha = targetAlpha
+                horizontalTitleTrailingConstraint?.constant = model.reservesMenuSpace ? -44 : -8
             }
         }
     }
 
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        contentView.layer.removeAllAnimations()
-        contentView.alpha = 1.0
+    func reset() {
         coverBox.resetCover()
         if coverBox.imageView.alpha != 1.0 {
             coverBox.imageView.alpha = 1.0
@@ -444,6 +451,10 @@ extension UIKitRowVideoCell {
     enum RowStyle: Equatable, Sendable {
         case feed
         case library
+
+        var coverRadius: CGFloat {
+            self == .feed ? VideoCardMetrics.cornerRadius : AppRadius.thumbnail
+        }
     }
 
     enum StatusBadgeStyle: Equatable, Sendable {
@@ -471,11 +482,13 @@ extension UIKitRowVideoCell {
         var durationText: String?
         let subtitle: SubtitleMode
         var footer: FooterMode = .none
+        var footerColor: UIColor = .tertiaryLabel
         var rank: Int?
         var watchProgress: Double?
         var isUnavailable: Bool = false
         var statusBadge: String?
         var statusBadgeStyle: StatusBadgeStyle = .neutral
+        var reservesMenuSpace = false
         var trailingMenu: UIMenu?
         var trailingMenuAccessibilityLabel: String?
         var isTrailingMenuEnabled: Bool = true

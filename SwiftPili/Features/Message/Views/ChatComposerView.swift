@@ -104,6 +104,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
         editor.delegate = self
         editor.backgroundColor = .clear
         editor.isScrollEnabled = false
+        editor.contentInsetAdjustmentBehavior = .never
         editor.textContainerInset = .zero
         editor.textContainer.lineFragmentPadding = 0
         editor.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -201,9 +202,13 @@ final class ChatComposerView: UIView, UITextViewDelegate {
         lastWidth = editor.bounds.width
         let line = ceil(editor.font?.lineHeight ?? 20)
         let minimum = UnifiedComposerMetrics.barMinHeight - 2 * UnifiedComposerMetrics.fieldVerticalPadding
+        let inset = max(0, (minimum - line) / 2)
+        if editor.textContainerInset.top != inset {
+            editor.textContainerInset = UIEdgeInsets(top: inset, left: 0, bottom: inset, right: 0)
+        }
         let size = CGSize(width: lastWidth, height: .greatestFiniteMagnitude)
         let fit = lastWidth > 0 ? ceil(editor.sizeThatFits(size).height) : line
-        let height = max(minimum, line, min(fit, line * 4))
+        let height = max(minimum, line, min(fit, line * 4 + 2 * inset))
         barHeight.constant = height + 2 * UnifiedComposerMetrics.fieldVerticalPadding
         editor.isScrollEnabled = fit > height
     }

@@ -111,6 +111,8 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
         let coordinator = input.coordinator
         let dismiss = input.nativeDismiss ?? { coordinator.goBack() }
         let player = PlayerViewModel.shared
+        // Read fast-changing portrait controls outside the route's observation scope.
+        let controls = LiveRoomPortraitController.Playback(player)
         let (resolved, active, context, source, handoffTarget, fullscreen, covered) = withObservationTracking {
             var route = LiveNativeRoute(roomID: roomID, routePosition: position, viewModel: model,
                 stageState: state, viewportTarget: target, playbackSession: session,
@@ -140,7 +142,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
             previousImmersive = ready ? immersive : nil
             previousAspect = resolved.2
             if animate { stage.view.layoutIfNeeded() }
-            stage.updateRoom(binding, environment: env, coordinator: coordinator,
+            stage.updateRoom(binding, controls: controls, environment: env, coordinator: coordinator,
                              dismiss: dismiss)
             stage.applyPlayback(binding.playback, target: target) { viewport, configuration in
                 viewport.apply(configuration, environment: env, animated: animate,
@@ -152,8 +154,10 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
                     self.stage.view.layoutIfNeeded()
                 }
             }
-            return (resolved, active, context, source, activity, player.isFullscreen,
-                    player.isFullscreenPresentationActive)
+            let ownsScene = player.matchesScene(env.appSceneID)
+            return (resolved, active, context, source, activity,
+                    ownsScene && player.isFullscreen,
+                    ownsScene && player.isFullscreenPresentationActive)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, self.revision == token else { return }
@@ -162,6 +166,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
         }
         let (binding, _, _) = resolved
         let immersive = binding.outer.standard == nil
+        if immersive { stage.portrait?.observePlayback(player) }
         if let flags = input.liveFlags {
             let ownsTouch = binding.playback?.ownsTouch == true
             Task { @MainActor [weak self] in
@@ -226,7 +231,7 @@ struct LiveNativeRoute {
     }
 
     private var roomAvailability: LiveRoomAvailability {
-        LiveRoomAvailability.resolve(liveStatus: viewModel.roomInfo?.liveStatus)
+        viewModel.roomAvailability
     }
 
     private var isRoomOffline: Bool { roomAvailability.isOffline }

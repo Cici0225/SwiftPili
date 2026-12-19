@@ -662,7 +662,7 @@ final class LiveRoomStageController: UIViewController, UIScrollViewDelegate {
             && PlayerDetailSurfacePolicy.hasUsableInlineExitChrome(
                 player: player, lease: model.playerOwnerLease, expectedMode: .live)
         surface.navigation.configure(actions: standard ? navigation : nil, hasExitChrome: hasExit,
-                                      controlsVisible: player.showControls || player.playbackEnded)
+                                      controlsVisible: standard && (player.showControls || player.playbackEnded))
         let radius = outer.standard?.wide == true ? DetailStageLayout.playerCornerRadius : 0
         surface.navigation.layer.cornerRadius = radius
         let config: UIContentUnavailableConfiguration?

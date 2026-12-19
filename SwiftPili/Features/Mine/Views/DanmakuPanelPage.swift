@@ -10,7 +10,7 @@ final class DanmakuPanelPage: UIScrollView {
     private let insets: UIEdgeInsets
     private let stack = UIStackView()
     private let reset = UIButton(type: .custom)
-    private let close = UIButton(type: .custom)
+    private let close = ContentActionButton(type: .custom)
     private let opacity: DanmakuPanelStepper
     private let font: DanmakuPanelStepper
     private var toggles: [Toggle: DanmakuPanelPill] = [:]
@@ -153,14 +153,7 @@ final class DanmakuPanelPage: UIScrollView {
         reset.automaticallyUpdatesConfiguration = false
         bind(reset) { $0.state.reset(in: $0.defaults) }
 
-        close.accessibilityLabel = String(localized: "Close")
-        close.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(font:
-            UIKitFeedFont.systemFont(textStyle: .caption, weight: .bold, traitCollection: traitCollection))), for: .normal)
-        close.tintColor = overlay ? .white.withAlphaComponent(0.85) : .secondaryLabel
-        close.backgroundColor = overlay ? .white.withAlphaComponent(0.12) : .tertiarySystemFill
-        close.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        close.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        close.layer.cornerRadius = 14
+        NavigationButtonStyle.configureClose(close, overlay: overlay)
         close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
         return Controls.row([title, reset, close], spacing: 10)
     }

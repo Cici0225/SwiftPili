@@ -325,12 +325,12 @@ struct SteinEdgeInfo: Decodable, Sendable, Equatable {
 
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            if let dbl = try? container.decode(Double.self, forKey: .value) {
+            if let dbl = try? container.decode(Double.self, forKey: .value), dbl.isFinite {
                 value = dbl
             } else if let intVal = try? container.decode(Int.self, forKey: .value) {
                 value = Double(intVal)
             } else if let str = try? container.decode(String.self, forKey: .value),
-                      let parsed = Double(str.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                      let parsed = Double(str.trimmingCharacters(in: .whitespacesAndNewlines)), parsed.isFinite {
                 value = parsed
             } else {
                 value = 0
@@ -352,7 +352,7 @@ struct SteinEdgeInfo: Decodable, Sendable, Equatable {
             return value
         }
         if let value = try? container.decodeIfPresent(Double.self, forKey: key), value.isFinite {
-            return Int(value.rounded())
+            return Int(exactly: value.rounded())
         }
         if let value = try? container.decodeIfPresent(String.self, forKey: key),
            let parsed = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)) {

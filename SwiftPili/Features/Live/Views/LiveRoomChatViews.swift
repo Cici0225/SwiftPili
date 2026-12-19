@@ -48,8 +48,7 @@ final class LiveRoomChatPanelController: UIViewController {
         header.spacing = AppSpacing.s
         [icon, label, spinner, reconnecting].forEach { header.addArrangedSubview($0) }
         header.setCustomSpacing(4, after: spinner)
-        divider.backgroundColor = .separator
-        divider.alpha = 0.24
+        divider.backgroundColor = AppDivider.subtle.color
         [header, divider, strip].forEach { view.addSubview($0) }
         strip.onHeightChange = { [weak self] in
             guard let view = self?.viewIfLoaded else { return }
@@ -126,7 +125,7 @@ final class LiveRoomChatPanelController: UIViewController {
             header.frame = CGRect(x: inset, y: wide ? AppSpacing.l : AppSpacing.m,
                                   width: max(0, width - inset * 2), height: ceil(height))
             divider.frame = CGRect(x: 0, y: header.frame.maxY + (wide ? AppSpacing.m : AppSpacing.s),
-                                   width: width, height: AppStroke.hairlineWidth)
+                                   width: width, height: AppDivider.thickness(traitCollection))
             top = divider.frame.maxY
         }
         let available = max(0, view.bounds.height - top)

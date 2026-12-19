@@ -35,7 +35,12 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
     private var mode: LiveChatMode
     private weak var source: LiveRoomViewModel?
     private var observationID: UInt64 = 0
+    /// Minimum spacing between message-driven table updates. Internal (not private) so tests can read it.
+    static let messageFlushInterval: Duration = .milliseconds(100)
+    private var pendingFlush: Task<Void, Never>?
+    private var lastFlush: ContinuousClock.Instant?
     private var messages: [ChatMessage] = []
+    private var rowHeights: [UUID: CGFloat] = [:]
     private var onSelectUser: ((Int) -> Void)?
 
     private var isPinnedToBottom = true
@@ -95,6 +100,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
             UITraitPreferredContentSizeCategory.self,
             UITraitUserInterfaceStyle.self,
         ]) { (self: Self, _) in
+            self.rowHeights.removeAll(keepingCapacity: true)
             self.emptyStateView.refreshFonts()
             UIView.performWithoutAnimation {
                 self.tableView.reloadData()
@@ -123,6 +129,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         }
 
         if boundsWidthChanged, !messages.isEmpty {
+            rowHeights.removeAll(keepingCapacity: true)
             UIView.performWithoutAnimation {
                 tableView.reloadData()
                 if isPinnedToBottom {
@@ -152,22 +159,53 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         }
         source = model
         observationID &+= 1
+        cancelPendingFlush()
         observeMessages(mode: mode, id: observationID)
     }
 
     func unbind() {
         observationID &+= 1
+        cancelPendingFlush()
         source = nil
         onSelectUser = nil
     }
 
-    private func observeMessages(mode: LiveChatMode, id: UInt64) {
+    private func cancelPendingFlush() {
+        pendingFlush?.cancel()
+        pendingFlush = nil
+    }
+
+    private func observeMessages(mode: LiveChatMode, id: UInt64, coalesce: Bool = false) {
         guard id == observationID, let source else { return }
+        // Always re-arm first so no change is missed while a flush is pending.
         let messages = withObservationTracking {
             source.chatMessages
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observeMessages(mode: mode, id: id) }
+            Task { @MainActor in self?.observeMessages(mode: mode, id: id, coalesce: true) }
         }
+        if coalesce, let last = lastFlush {
+            let elapsed = ContinuousClock.now - last
+            if elapsed < Self.messageFlushInterval {
+                guard pendingFlush == nil else { return }
+                let delay = Self.messageFlushInterval - elapsed
+                pendingFlush = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: delay) } catch { return }
+                    guard !Task.isCancelled, let self, id == self.observationID else { return }
+                    self.pendingFlush = nil
+                    guard let source = self.source else { return }
+                    self.lastFlush = .now
+                    self.render(source.chatMessages, mode: mode)
+                }
+                return
+            }
+        }
+        cancelPendingFlush()
+        // Binding is not a burst. The first message after it renders at once.
+        lastFlush = coalesce ? .now : nil
+        render(messages, mode: mode)
+    }
+
+    private func render(_ messages: [ChatMessage], mode: LiveChatMode) {
         let visible = mode == .immersive ? LiveChatRenderPolicy.immersiveVisibleMessages(from: messages)
             : LiveChatRenderPolicy.standardVisibleMessages(from: messages)
         update(messages: Array(visible), mode: mode)
@@ -177,6 +215,7 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         let modeChanged = self.mode != mode
         self.mode = mode
         if modeChanged {
+            rowHeights.removeAll(keepingCapacity: true)
             applyModeStyling()
         }
 
@@ -196,6 +235,10 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
             return (self.messages[topIndex.row].id, rowRect.minY - tableView.contentOffset.y)
         }()
 
+        if rowHeights.count > max(128, messages.count * 2) {
+            let retained = Set(messages.map(\.id))
+            rowHeights = rowHeights.filter { retained.contains($0.key) }
+        }
         let oldMessages = self.messages
         self.lastSignature = newSignature
 
@@ -417,6 +460,40 @@ final class LiveChatTableViewController: UIViewController, UITableViewDataSource
         messages.count
     }
 
+    func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
+        guard messages.indices.contains(indexPath.row), tableView.bounds.width > 1 else { return 32 }
+        let message = messages[indexPath.row]
+        if let height = rowHeights[message.id] { return height }
+        let height = Self.estimatedHeight(message, mode: mode, width: tableView.bounds.width)
+        rowHeights[message.id] = height
+        return height
+    }
+
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        guard messages.indices.contains(indexPath.row), cell.bounds.height > 0 else { return }
+        rowHeights[messages[indexPath.row].id] = cell.bounds.height
+    }
+
+    static func estimatedHeight(_ message: ChatMessage, mode: LiveChatMode, width: CGFloat) -> CGFloat {
+        let immersive = mode == .immersive
+        let wide = mode == .standard(isWide: true)
+        let horizontal: CGFloat = immersive ? 24 : (wide ? 36 : 28)
+        let vertical: CGFloat = immersive ? 6 : (wide ? 10 : 8)
+        let font = message.isSystem ? LiveChatTypography.footnoteItalicFont() : LiveChatTypography.messageFont()
+        let superChat = (message.superChatPrice ?? 0) > 0
+        let separateHeader = superChat && !immersive
+        let sender = message.isSystem || separateHeader || message.uname.isEmpty ? "" : message.uname + ": "
+        let badge = message.isSystem ? "◉  " : (message.medalName != nil || superChat ? "▰▰▰ " : "")
+        let spacing: CGFloat = immersive ? 2 : 2.5
+        let paragraph = LiveChatTypography.paragraphStyle(lineSpacing: spacing)
+        let size = CGSize(width: max(1, width - horizontal), height: .greatestFiniteMagnitude)
+        let text = (badge + sender + message.text) as NSString
+        var body = ceil(text.boundingRect(with: size, options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                          attributes: [.font: font, .paragraphStyle: paragraph], context: nil).height)
+        if immersive && !message.isSystem && !superChat { body = min(body, ceil(3 * font.lineHeight + 2 * spacing)) }
+        return vertical + max(ceil(font.lineHeight), body) + (separateHeader ? ceil(font.lineHeight) + 8 : 0)
+    }
+
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let message = messages[indexPath.row]
         if let price = message.superChatPrice, price > 0 {
@@ -467,33 +544,69 @@ private enum LiveChatTypography {
         return UIFont.systemFont(ofSize: base.pointSize, weight: weight)
     }
 
+    private enum FontRole: Hashable {
+        case message, sender, footnoteItalic, superChatBadge, medalName, medalLevel
+    }
+
+    // Fonts are cached per system content-size category and Bold Text setting,
+    // the two inputs the trait-less UIFont APIs below resolve against.
+    private static var fontCacheCategory: UIContentSizeCategory?
+    private static var fontCacheIsBold = false
+    private static var fontCache: [FontRole: UIFont] = [:]
+
+    private static func cachedFont(_ role: FontRole, make: () -> UIFont) -> UIFont {
+        let category = UIApplication.shared.preferredContentSizeCategory
+        let isBold = UIAccessibility.isBoldTextEnabled
+        if fontCacheCategory != category || fontCacheIsBold != isBold {
+            fontCacheCategory = category
+            fontCacheIsBold = isBold
+            fontCache.removeAll(keepingCapacity: true)
+        }
+        if let font = fontCache[role] { return font }
+        let font = make()
+        fontCache[role] = font
+        return font
+    }
+
     static func messageFont() -> UIFont {
-        UIFont.preferredFont(forTextStyle: .subheadline)
+        cachedFont(.message) {
+            UIFont.preferredFont(forTextStyle: .subheadline)
+        }
     }
 
     static func senderFont() -> UIFont {
-        scaledSystemFont(textStyle: .subheadline, weight: .semibold)
+        cachedFont(.sender) {
+            scaledSystemFont(textStyle: .subheadline, weight: .semibold)
+        }
     }
 
     static func footnoteItalicFont() -> UIFont {
-        let base = UIFont.preferredFont(forTextStyle: .footnote)
-        if let descriptor = base.fontDescriptor.withSymbolicTraits(.traitItalic) {
-            return UIFont(descriptor: descriptor, size: base.pointSize)
+        cachedFont(.footnoteItalic) {
+            let base = UIFont.preferredFont(forTextStyle: .footnote)
+            if let descriptor = base.fontDescriptor.withSymbolicTraits(.traitItalic) {
+                return UIFont(descriptor: descriptor, size: base.pointSize)
+            }
+            return base
         }
-        return base
     }
 
     static func superChatBadgeFont() -> UIFont {
-        let base = UIFont.preferredFont(forTextStyle: .caption2)
-        return UIFont.monospacedDigitSystemFont(ofSize: base.pointSize, weight: .bold)
+        cachedFont(.superChatBadge) {
+            let base = UIFont.preferredFont(forTextStyle: .caption2)
+            return UIFont.monospacedDigitSystemFont(ofSize: base.pointSize, weight: .bold)
+        }
     }
 
     static func medalNameFont() -> UIFont {
-        UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 10, weight: .medium))
+        cachedFont(.medalName) {
+            UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 10, weight: .medium))
+        }
     }
 
     static func medalLevelFont() -> UIFont {
-        UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 10, weight: .bold))
+        cachedFont(.medalLevel) {
+            UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 10, weight: .bold))
+        }
     }
 
     static func paragraphStyle(lineSpacing: CGFloat = 2.5) -> NSParagraphStyle {

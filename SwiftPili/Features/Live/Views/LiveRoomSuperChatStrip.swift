@@ -35,8 +35,7 @@ final class LiveRoomSuperChatStrip: UIView {
         scroll.contentInsetAdjustmentBehavior = .never
         row.spacing = 8
         scroll.addSubview(row)
-        divider.backgroundColor = .separator
-        divider.alpha = 0.18
+        divider.backgroundColor = AppDivider.subtle.color
         card.close.addTarget(self, action: #selector(collapse), for: .touchUpInside)
         card.user.addTarget(self, action: #selector(openUser), for: .touchUpInside)
         [scroll, card, divider].forEach { addSubview($0) }
@@ -155,7 +154,7 @@ final class LiveRoomSuperChatStrip: UIView {
         onSelectUser?(event.uid)
     }
 
-    private var bottom: CGFloat { mode == .immersive ? 6 : AppStroke.hairlineWidth }
+    private var bottom: CGFloat { mode == .immersive ? 6 : AppDivider.thickness(traitCollection) }
 
     override func sizeThatFits(_ size: CGSize) -> CGSize {
         guard !events.isEmpty else { return .zero }

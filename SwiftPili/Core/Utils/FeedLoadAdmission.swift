@@ -127,7 +127,7 @@ enum FeedCollectionPolicy {
         var accepted: [Element] = []
         for item in incoming {
             try Task.checkCancellation()
-            if !retainedIDs.contains(id(item)) { accepted.append(item) }
+            if retainedIDs.insert(id(item)).inserted { accepted.append(item) }
         }
         var prepared = existing
         prepared.append(contentsOf: accepted)

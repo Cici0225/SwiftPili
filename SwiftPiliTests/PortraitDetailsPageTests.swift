@@ -62,6 +62,39 @@ struct PortraitDetailsPageTests {
         #expect(State.seasonBar(season, aid: 42, cid: 99)?.progressBadge == "1/2")
     }
 
+    @Test func portraitCardsKeepIndependentActionsAndReconfigure() throws {
+        let model = try fixture()
+        let info = try #require(model.videoInfo)
+        let page = PortraitDetailsPageController()
+        defer { page.tearDown() }
+        page.view.frame = CGRect(x: 0, y: 0, width: 375, height: 1600)
+        var taps: [String] = []
+        for cid in [10, 20] {
+            let state = State(info: info, model: model, chapters: [], summaryCount: nil,
+                              followPending: false, pickedCid: cid)
+            page.update(state: state, toast: nil, accent: .systemPink, animated: false) {
+                if case .parts = $0 { taps.append("parts") }
+                if case .season = $0 { taps.append("season") }
+            }
+            page.view.layoutIfNeeded()
+            let list = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+            list.layoutIfNeeded()
+            for kind in [State.Row.parts, .season] {
+                let index = try #require(state.rows.firstIndex(of: kind))
+                let path = IndexPath(item: 0, section: index)
+                let cell = try #require(list.cellForItem(at: path) as? VideoEpisodeCardCell)
+                let button = try #require(cell.contentView.subviews.compactMap { $0 as? UIButton }.first)
+                let bar = try #require(kind == .parts ? state.parts : state.season)
+                #expect(bar.iconName == (kind == .parts ? "list.number" : "rectangle.stack.fill"))
+                let texts = descendants(button).compactMap { ($0 as? UILabel)?.text }
+                #expect(texts.contains(bar.progressBadge) && texts.contains(bar.currentItemTitle))
+                #expect(texts.contains(String(localized: "All")))
+                button.sendActions(for: .touchUpInside)
+            }
+        }
+        #expect(taps == ["parts", "season", "parts", "season"])
+    }
+
     @Test func chapterLeaseAndPlaybackHighlight() throws {
         let owner = PlayerOwnerLease(owner: "video", generation: 1)
         let replaced = PlayerOwnerLease(owner: "video", generation: 2)
@@ -148,7 +181,7 @@ struct PortraitDetailsPageTests {
             if case .standardView = $0 { collapses += 1 }
         }
         #expect(!spinner.isAnimating)
-        let standard = try #require(page.navigationItem.leftBarButtonItem?.customView as? UIButton)
+        let standard = try #require(page.navigationItem.rightBarButtonItem?.customView as? UIButton)
         #expect(standard.accessibilityIdentifier == "portrait.details.standardView")
         standard.sendActions(for: .touchUpInside)
         #expect(grid.numberOfSections == state.rows.count + 1)
@@ -161,6 +194,113 @@ struct PortraitDetailsPageTests {
         page.collectionView(grid, didSelectItemAt: video)
         #expect(collapses == 1)
         #expect(picks == [55])
+    }
+
+    private func hosted(height: CGFloat) throws -> (window: UIWindow, page: PortraitDetailsPageController, list: UICollectionView) {
+        let window = UIWindow(windowScene: try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        let page = PortraitDetailsPageController()
+        page.view.frame = CGRect(x: 0, y: 0, width: 375, height: height)
+        window.addSubview(page.view)
+        window.isHidden = false
+        let list = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+        return (window, page, list)
+    }
+
+    @Test func lateRelatedVideosKeepMeasuredRowsAndCells() throws {
+        let model = try fixture()
+        let info = try #require(model.videoInfo)
+        let related = model.relatedVideos
+        let host = try hosted(height: 2400)
+        defer { host.page.tearDown(); host.window.isHidden = true }
+        let list = host.list
+        func apply() -> State {
+            let state = State(info: info, model: model, chapters: chapters, summaryCount: nil, followPending: false, pickedCid: nil)
+            host.page.update(state: state, toast: nil, accent: .systemPink, animated: false) { _ in }
+            host.page.view.layoutIfNeeded()
+            list.layoutIfNeeded()
+            return state
+        }
+        func frames(_ count: Int) -> [CGRect] {
+            (0..<count).compactMap { list.layoutAttributesForItem(at: IndexPath(item: 0, section: $0))?.frame }
+        }
+
+        model.relatedVideos = []
+        let early = apply()
+        #expect(early.rows.last == .tags && list.numberOfSections == early.rows.count)
+        let before = frames(early.rows.count)
+        let cells = early.rows.indices.compactMap { list.cellForItem(at: IndexPath(item: 0, section: $0)) }
+        try #require(before.count == early.rows.count && cells.count == early.rows.count)
+
+        model.relatedVideos = related
+        let late = apply()
+        #expect(late.rows == early.rows + [.related])
+        #expect(list.numberOfSections == late.rows.count + 1)
+        #expect(list.numberOfItems(inSection: late.rows.count) == 1)
+        #expect(frames(early.rows.count) == before)
+        for (index, cell) in cells.enumerated() {
+            #expect(list.cellForItem(at: IndexPath(item: 0, section: index)) === cell)
+        }
+        list.setNeedsLayout()
+        list.layoutIfNeeded()
+        #expect(frames(early.rows.count) == before)
+
+        let extra = VideoCard(aid: 56, bvid: "BV3test", title: "Another", pic: "", cover43: nil,
+                              duration: 30, dimension: nil, owner: info.owner, stat: info.stat)
+        model.relatedVideos = related + [extra]
+        let more = apply()
+        #expect(list.numberOfSections == more.rows.count + 1)
+        #expect(list.numberOfItems(inSection: more.rows.count) == 2)
+        #expect(frames(early.rows.count) == before)
+
+        model.relatedVideos = []
+        let gone = apply()
+        #expect(list.numberOfSections == gone.rows.count && gone.rows == early.rows)
+        #expect(frames(early.rows.count) == before)
+    }
+
+    @Test func rowArrivingAboveScrolledViewportKeepsVisibleContentInPlace() throws {
+        let model = try fixture()
+        let info = try #require(model.videoInfo)
+        let host = try hosted(height: 320)
+        defer { host.page.tearDown(); host.window.isHidden = true }
+        let list = host.list
+        func apply(_ chapters: [VideoChapter]) -> State {
+            let state = State(info: info, model: model, chapters: chapters, summaryCount: nil, followPending: false, pickedCid: nil)
+            host.page.update(state: state, toast: nil, accent: .systemPink, animated: false) { _ in }
+            host.page.view.layoutIfNeeded()
+            list.layoutIfNeeded()
+            return state
+        }
+        func top(_ row: State.Row, in state: State) throws -> CGFloat {
+            let section = try #require(state.rows.firstIndex(of: row))
+            let frame = try #require(list.layoutAttributesForItem(at: IndexPath(item: 0, section: section))?.frame)
+            return frame.minY - list.contentOffset.y
+        }
+
+        let early = apply([])
+        #expect(!early.rows.contains(.chapters))
+        let parts = try #require(early.rows.firstIndex(of: .parts))
+        let frame = try #require(list.layoutAttributesForItem(at: IndexPath(item: 0, section: parts))?.frame)
+        let offset = frame.minY - list.adjustedContentInset.top + 4
+        try #require(offset > 0 && offset <= list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
+        list.contentOffset.y = offset
+        list.layoutIfNeeded()
+        let before = try top(.parts, in: early)
+
+        let late = apply(chapters)
+        #expect(late.rows.firstIndex(of: .chapters) == parts)
+        #expect(list.numberOfSections == late.rows.count + 1)
+        let moved = try top(.parts, in: late)
+        #expect(abs(moved - before) < 1)
+        list.setNeedsLayout()
+        list.layoutIfNeeded()
+        let settled = try top(.parts, in: late)
+        #expect(abs(settled - before) < 1)
+
+        let removed = apply([])
+        #expect(list.numberOfSections == removed.rows.count + 1)
+        let restored = try top(.parts, in: removed)
+        #expect(abs(restored - before) < 1)
     }
 
     private func descendants(_ view: UIView) -> [UIView] {

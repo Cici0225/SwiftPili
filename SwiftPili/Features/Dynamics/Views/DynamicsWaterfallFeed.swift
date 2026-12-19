@@ -3,8 +3,8 @@ import UIKit
 
 // MARK: - Waterfall Summary Extraction
 
-struct DynamicsWaterfallSummary: Sendable {
-    enum PrimaryTarget: Sendable {
+struct DynamicsWaterfallSummary: Equatable, Sendable {
+    enum PrimaryTarget: Equatable, Sendable {
         case video(VideoRouteTarget)
         case liveRoom(Int)
         case article(Int)
@@ -34,6 +34,15 @@ struct DynamicsWaterfallSummary: Sendable {
     let fallbackLikeCount: Int
     let fallbackLiked: Bool
     let commentCount: Int
+
+    func hasSameLayout(as other: Self) -> Bool {
+        (coverURL != nil) == (other.coverURL != nil)
+            && coverAspectRatio == other.coverAspectRatio
+            && repostHeader == other.repostHeader
+            && headlineText == other.headlineText
+            && bodyText == other.bodyText
+            && pollTitle == other.pollTitle
+    }
 
     static func clampAspectRatio(width: Int?, height: Int?, fallback: CGFloat = 1.0) -> CGFloat {
         guard let w = width, let h = height, w > 0, h > 0 else { return fallback }
@@ -213,7 +222,7 @@ struct DynamicsWaterfallSummary: Sendable {
         } else if let pgc = major.pgc {
             result.coverURL = clean(pgc.cover)?.httpsURL
             result.aspectRatio = 9.0 / 16.0
-            result.topBadge = .label(String(localized: "Anime"), isAccent: true)
+            result.topBadge = .label(String(localized: "Anime"), isAccent: false)
             result.headline = clean(pgc.title)
             if !isRepost, let url = pgc.resolvedURL {
                 result.target = .url(url)
@@ -222,7 +231,7 @@ struct DynamicsWaterfallSummary: Sendable {
             let parsed = liveRcmd.parsed
             result.coverURL = clean(parsed.cover)?.httpsURL
             result.aspectRatio = 9.0 / 16.0
-            result.topBadge = .label(String(localized: "Live"), isAccent: true)
+            result.topBadge = .label(String(localized: "Live"), isAccent: false)
             result.headline = clean(parsed.title) ?? parsed.areaName
             if !isRepost, let roomID = parsed.roomID, roomID > 0 {
                 result.target = .liveRoom(roomID)
@@ -273,16 +282,16 @@ struct DynamicsWaterfallSummary: Sendable {
 
 @MainActor
 enum DynamicsWaterfallMetrics {
-    nonisolated static let horizontalPadding: CGFloat = 11
-    nonisolated static let topTextPaddingWithCover: CGFloat = 10
-    nonisolated static let topTextPaddingWithoutCover: CGFloat = 13
-    nonisolated static let bottomPadding: CGFloat = 11
-    nonisolated static let textSpacing: CGFloat = 5
-    nonisolated static let footerTopSpacing: CGFloat = 10
-    nonisolated static let footerHeight: CGFloat = 22
+    nonisolated static func railWidth(for width: CGFloat) -> CGFloat {
+        width >= 320 ? 74 : 62
+    }
+    nonisolated static let horizontalPadding: CGFloat = 0
+    nonisolated static let topTextPaddingWithCover: CGFloat = 8
+    nonisolated static let bottomPadding: CGFloat = 18
+    nonisolated static let textSpacing: CGFloat = AppSpacing.tight
+    nonisolated static let authorHeight: CGFloat = 48
     nonisolated static let pollPillHeight: CGFloat = 24
-    nonisolated static let avatarSize: CGFloat = 20
-    nonisolated static let cardCornerRadius: CGFloat = 14
+    nonisolated static let avatarSize: CGFloat = 32
 
     struct LayoutFrames: Sendable {
         let totalHeight: CGFloat
@@ -291,7 +300,7 @@ enum DynamicsWaterfallMetrics {
         let headlineFrame: CGRect
         let bodyFrame: CGRect
         let pollFrame: CGRect
-        let footerFrame: CGRect
+        let authorFrame: CGRect
         let headlineLines: Int
         let bodyLines: Int
     }
@@ -349,13 +358,14 @@ enum DynamicsWaterfallMetrics {
         summary: DynamicsWaterfallSummary,
         metrics: FontMetrics
     ) -> LayoutFrames {
-        let width = max(60, metrics.columnWidth)
+        let width = max(60, metrics.columnWidth - railWidth(for: metrics.columnWidth))
         let innerWidth = max(20, width - horizontalPadding * 2)
         let hasCover = summary.coverURL != nil
         let coverHeight = hasCover ? (width * summary.coverAspectRatio).rounded() : 0
-        let coverFrame = CGRect(x: 0, y: 0, width: width, height: coverHeight)
+        let authorFrame = CGRect(x: 0, y: 0, width: width, height: authorHeight)
+        let coverFrame = CGRect(x: 0, y: authorFrame.maxY, width: width, height: coverHeight)
 
-        var y = hasCover ? coverHeight + topTextPaddingWithCover : topTextPaddingWithoutCover
+        var y = coverFrame.maxY + (hasCover ? topTextPaddingWithCover : 0)
         var addedTextBlock = false
 
         var repostFrame: CGRect = .zero
@@ -363,7 +373,6 @@ enum DynamicsWaterfallMetrics {
             let h = ceil(metrics.repostFont.lineHeight)
             repostFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: h)
             y += h + 4
-            addedTextBlock = true
         }
 
         let headlineLines = 2
@@ -406,9 +415,7 @@ enum DynamicsWaterfallMetrics {
             addedTextBlock = true
         }
 
-        y += addedTextBlock ? footerTopSpacing : 2
-        let footerFrame = CGRect(x: horizontalPadding, y: y, width: innerWidth, height: footerHeight)
-        let totalHeight = ceil(footerFrame.maxY + bottomPadding)
+        let totalHeight = ceil(y + bottomPadding)
 
         return LayoutFrames(
             totalHeight: totalHeight,
@@ -417,7 +424,7 @@ enum DynamicsWaterfallMetrics {
             headlineFrame: headlineFrame,
             bodyFrame: bodyFrame,
             pollFrame: pollFrame,
-            footerFrame: footerFrame,
+            authorFrame: authorFrame,
             headlineLines: headlineLines,
             bodyLines: bodyLines
         )
@@ -443,15 +450,16 @@ enum DynamicsWaterfallMetrics {
 @MainActor
 enum DynamicsWaterfallPrewarmCache {
     struct FrameKey: Hashable, Sendable {
-        let id: String
+        let revision: UUID
         let widthBucket: Int
         let sizeCategory: UIContentSizeCategory
     }
 
     private static let maxSummaries = 240
     private static let maxFrames = 240
-    private static var summaries: [String: DynamicsWaterfallSummary] = [:]
-    private static var summaryOrder: [String] = []
+    // A post ID is stable across edits and accounts. Only reuse work from the same decoded payload.
+    private static var summaries: [UUID: DynamicsWaterfallSummary] = [:]
+    private static var summaryOrder: [UUID] = []
     private static var frames: [FrameKey: DynamicsWaterfallMetrics.LayoutFrames] = [:]
     private static var frameOrder: [FrameKey] = []
     private static var activeMetrics: DynamicsWaterfallMetrics.FontMetrics?
@@ -467,27 +475,26 @@ enum DynamicsWaterfallPrewarmCache {
         activeMetrics = DynamicsWaterfallMetrics.captureFontMetrics(columnWidth: columnWidth, traits: traits)
     }
 
-    static func summary(for id: String) -> DynamicsWaterfallSummary? {
-        summaries[id]
+    static func summary(for revision: UUID) -> DynamicsWaterfallSummary? {
+        summaries[revision]
     }
 
     static func frames(
-        for id: String,
+        for revision: UUID,
         widthBucket: Int,
         sizeCategory: UIContentSizeCategory
     ) -> DynamicsWaterfallMetrics.LayoutFrames? {
-        frames[FrameKey(id: id, widthBucket: widthBucket, sizeCategory: sizeCategory)]
+        frames[FrameKey(revision: revision, widthBucket: widthBucket, sizeCategory: sizeCategory)]
     }
 
     static func prewarm(_ items: [DynamicFeedResult.DynamicItem]) async {
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, !Task.isCancelled else { return }
         let metrics = activeMetrics
-        let existingKeys = Set(summaries.keys)
-        let missing = items.filter { !existingKeys.contains(DynamicsViewModel.stableItemID($0)) }
+        let missing = items.filter { summaries[$0.payloadRevision] == nil }
         guard !missing.isEmpty else { return }
 
         let computed = await Task.detached(priority: .userInitiated) {
-            var newSummaries: [(String, DynamicsWaterfallSummary)] = []
+            var newSummaries: [(UUID, DynamicsWaterfallSummary)] = []
             var newFrames: [(FrameKey, DynamicsWaterfallMetrics.LayoutFrames)] = []
             newSummaries.reserveCapacity(missing.count)
             if metrics != nil { newFrames.reserveCapacity(missing.count) }
@@ -496,15 +503,17 @@ enum DynamicsWaterfallPrewarmCache {
                 let id = DynamicsViewModel.stableItemID(item)
                 guard seen.insert(id).inserted else { continue }
                 let summary = DynamicsWaterfallSummary.extract(from: item)
-                newSummaries.append((id, summary))
+                newSummaries.append((item.payloadRevision, summary))
                 if let metrics {
-                    let key = FrameKey(id: id, widthBucket: metrics.widthBucket, sizeCategory: metrics.sizeCategory)
+                    let key = FrameKey(revision: item.payloadRevision, widthBucket: metrics.widthBucket,
+                                       sizeCategory: metrics.sizeCategory)
                     newFrames.append((key, DynamicsWaterfallMetrics.computeLayout(summary: summary, metrics: metrics)))
                 }
             }
             return (newSummaries, newFrames)
         }.value
 
+        guard !Task.isCancelled else { return }
         for (id, summary) in computed.0 {
             if summaries[id] == nil {
                 summaryOrder.append(id)
@@ -539,10 +548,14 @@ enum DynamicsWaterfallPrewarmCache {
 
 @MainActor
 private final class WaterfallLikeControl: UIControl {
+    override var isHighlighted: Bool {
+        didSet { alpha = ContentActionStyle.opacity(enabled: isEnabled, highlighted: isHighlighted) }
+    }
+
     private static let symbolConfig = UIImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
-    private static let heartOutlineImage = UIImage(systemName: "heart", withConfiguration: symbolConfig)?
+    private static let likeOutlineImage = UIImage(systemName: ContentActionKind.like.symbol(), withConfiguration: symbolConfig)?
         .withRenderingMode(.alwaysTemplate)
-    private static let heartFilledImage = UIImage(systemName: "heart.fill", withConfiguration: symbolConfig)?
+    private static let likeFilledImage = UIImage(systemName: ContentActionKind.like.symbol(active: true), withConfiguration: symbolConfig)?
         .withRenderingMode(.alwaysTemplate)
     private static let regularFont = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     private static let semiboldFont = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
@@ -570,7 +583,9 @@ private final class WaterfallLikeControl: UIControl {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(liked: Bool, count: Int, color: UIColor) {
-        iconView.image = liked ? Self.heartFilledImage : Self.heartOutlineImage
+        accessibilityTraits = liked ? [.button, .selected] : .button
+        accessibilityValue = FormatUtils.viewCount(count)
+        iconView.image = liked ? Self.likeFilledImage : Self.likeOutlineImage
         iconView.tintColor = color
         if count > 0 {
             let text = FormatUtils.viewCount(count)
@@ -626,13 +641,15 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     }
 
     private let platter = UIView()
+    private let rail = UIView()
+    private let node = UIView()
+    private let clockLabel = UILabel()
+    private let dayLabel = UILabel()
     private let coverImageView = UIImageView()
     private var coverScrimLayer: CAGradientLayer?
-    private let topBadgeView = UIView()
-    private let topBadgeIcon = UIImageView()
-    private let topBadgeLabel = UILabel()
+    private let topBadgeView = UIKitMediaBadgeView()
     private let directPlayButton = UIButton(type: .custom)
-    private let durationBadge = UIKitDurationBadge(isCapsule: false, horizontalPadding: 5, verticalPadding: 2)
+    private let durationBadge = UIKitDurationBadge()
 
     private let repostLabel = UILabel()
     private let headlineLabel = UILabel()
@@ -660,13 +677,10 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         let accentScope: AccentScope
     }
 
-    private static let durationFont = UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-    private static let topBadgeFont = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
     private static let playSymbolImage = UIImage(
         systemName: "play.fill",
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
     )
-    private static let photoStackImage = UIImage(systemName: "photo.on.rectangle")
     private static let pollChartImage = UIImage(systemName: "chart.bar.xaxis")
     private static let avatarPlaceholderImage = UIImage(systemName: "person.crop.circle.fill")
 
@@ -680,7 +694,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
     private var lastSurfaceStyleKey: SurfaceStyleKey?
     private var lastRenderedLikeState: LikeRenderKey?
     private var durationBadgeSize: CGSize = .zero
-    private var topBadgeTextWidth: CGFloat = 0
+    private var topBadgeSize: CGSize = .zero
     private var actions = Actions()
 
     override init(frame: CGRect) {
@@ -696,11 +710,25 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         contentView.clipsToBounds = false
         clipsToBounds = false
 
-        platter.layer.cornerRadius = DynamicsWaterfallMetrics.cardCornerRadius
-        platter.layer.cornerCurve = .continuous
+        coverImageView.layer.cornerRadius = AppRadius.thumbnail
+        coverImageView.layer.cornerCurve = .continuous
         platter.layer.allowsGroupOpacity = false
         platter.clipsToBounds = true
         contentView.addSubview(platter)
+        rail.backgroundColor = AppDivider.standard.color
+        node.layer.cornerRadius = 4
+        clockLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+        dayLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        dayLabel.textColor = .secondaryLabel
+        for label in [clockLabel, dayLabel] {
+            label.textAlignment = .right
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.8
+        }
+        for view in [rail, node, clockLabel, dayLabel] {
+            view.isUserInteractionEnabled = false
+            contentView.addSubview(view)
+        }
 
         let cardTap = UITapGestureRecognizer(target: self, action: #selector(handleCardTap))
         cardTap.delegate = self
@@ -712,20 +740,8 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         coverImageView.backgroundColor = .secondarySystemFill
         platter.addSubview(coverImageView)
 
-        topBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.62)
-        topBadgeView.layer.cornerRadius = 6
-        topBadgeView.layer.cornerCurve = .continuous
-        topBadgeView.isUserInteractionEnabled = false
         topBadgeView.isHidden = true
         platter.addSubview(topBadgeView)
-
-        topBadgeIcon.tintColor = .white
-        topBadgeIcon.contentMode = .scaleAspectFit
-        topBadgeView.addSubview(topBadgeIcon)
-
-        topBadgeLabel.textColor = .white
-        topBadgeLabel.font = Self.topBadgeFont
-        topBadgeView.addSubview(topBadgeLabel)
 
         directPlayButton.backgroundColor = UIColor.black.withAlphaComponent(0.58)
         directPlayButton.layer.cornerRadius = 14
@@ -780,7 +796,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         avatarView.isUserInteractionEnabled = false
         authorControl.addSubview(avatarView)
 
-        authorNameLabel.textColor = .secondaryLabel
+        authorNameLabel.textColor = .label
         authorNameLabel.numberOfLines = 1
         authorNameLabel.lineBreakMode = .byTruncatingTail
         authorNameLabel.isUserInteractionEnabled = false
@@ -797,6 +813,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
             if let summary = self.currentSummary {
                 self.currentFrames = nil
                 self.applyTypography(summary: summary)
+                self.configureBadges(summary)
                 self.refreshLikeAppearance()
                 self.setNeedsLayout()
             }
@@ -822,6 +839,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         applySurfaceColors()
         applyTypography(summary: summary)
         configureCoverAndBadges(summary: summary, coverSize: frames.coverFrame.size)
+        configureTimestamp(item)
         configureAuthor(summary: summary)
         refreshLikeAppearance()
         setNeedsLayout()
@@ -852,10 +870,18 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        platter.frame = contentView.bounds
+        let width = contentView.bounds.width
+        let gutter = DynamicsWaterfallMetrics.railWidth(for: width)
+        let center = DynamicsWaterfallMetrics.authorHeight / 2
+        let axis = gutter - 14
+        let lineWidth = AppDivider.thickness(traitCollection)
+        rail.frame = CGRect(x: axis, y: 0, width: lineWidth,
+                            height: contentView.bounds.height + DynamicsWaterfallCollectionLayout.rowSpacing)
+        node.frame = CGRect(x: axis - 4, y: center - 4, width: 8, height: 8)
+        clockLabel.frame = CGRect(x: 0, y: center - (dayLabel.text == nil ? 9 : 16), width: axis - 10, height: 18)
+        dayLabel.frame = CGRect(x: 0, y: center + 3, width: axis - 10, height: 14)
+        platter.frame = CGRect(x: gutter, y: 0, width: max(0, width - gutter), height: contentView.bounds.height)
         guard let summary = currentSummary else { return }
-
-        let width = platter.bounds.width
         let frames: DynamicsWaterfallMetrics.LayoutFrames
         if let cached = currentFrames, abs(width - lastAppliedWidth) < 0.5 {
             frames = cached
@@ -889,21 +915,21 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
             )
         }
 
-        let footer = frames.footerFrame
-        let likeWidth = likeButton.requiredWidth
+        let header = frames.authorFrame
+        let likeWidth = max(44, likeButton.requiredWidth)
         likeButton.frame = CGRect(
-            x: footer.maxX - likeWidth,
-            y: footer.midY - 16,
+            x: header.maxX - likeWidth,
+            y: header.midY - 22,
             width: likeWidth,
-            height: 32
+            height: 44
         )
 
-        let authorWidth = max(24, likeButton.frame.minX - footer.minX - 6)
+        let authorWidth = max(24, likeButton.frame.minX - header.minX - 6)
         authorControl.frame = CGRect(
-            x: footer.minX,
-            y: footer.midY - 16,
+            x: header.minX,
+            y: header.midY - 22,
             width: authorWidth,
-            height: 32
+            height: 44
         )
         let avatarY = (authorControl.bounds.height - DynamicsWaterfallMetrics.avatarSize) / 2
         avatarView.frame = CGRect(
@@ -966,20 +992,9 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         guard lastSurfaceStyleKey != styleKey else { return }
         lastSurfaceStyleKey = styleKey
 
-        let isDark = styleKey.style == .dark
-        contentView.layer.shadowOpacity = 0
-        contentView.layer.shadowPath = nil
-        if isDark {
-            platter.backgroundColor = UIColor(white: 0.12, alpha: 1.0)
-            platter.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
-            platter.layer.borderColor = UIColor.white.withAlphaComponent(0.08).cgColor
-        } else {
-            platter.backgroundColor = .systemBackground
-            platter.layer.borderWidth = UIKitFeedLayoutMetrics.hairlineWidth
-            platter.layer.borderColor = UIColor.black.withAlphaComponent(0.065).cgColor
-        }
         avatarView.layer.borderColor = UIColor.separator.withAlphaComponent(0.30).cgColor
         let accent = UIColor.biliAccent
+        node.backgroundColor = accent
         repostLabel.textColor = accent
         pollIcon.tintColor = accent
     }
@@ -1008,8 +1023,8 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         pollLabel.text = summary.pollTitle
 
         authorNameLabel.font = UIKitFeedFont.systemFont(
-            textStyle: .caption,
-            weight: .regular,
+            textStyle: .subheadline,
+            weight: .semibold,
             traitCollection: traits
         )
     }
@@ -1032,61 +1047,32 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
             coverImageView.isHidden = true
         }
 
-        if coverImageView.isHidden {
-            topBadgeView.isHidden = true
-            directPlayButton.isHidden = true
-            durationBadge.isHidden = true
+        configureBadges(summary)
+    }
+
+    private func configureBadges(_ summary: DynamicsWaterfallSummary) {
+        directPlayButton.isHidden = true
+        topBadgeView.isHidden = true
+        durationBadge.isHidden = true
+        guard !coverImageView.isHidden else { return }
+
+        durationBadge.configure(text: summary.bottomDuration, traits: traitCollection)
+        if !durationBadge.isHidden {
+            durationBadgeSize = durationBadge.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        }
+        guard let badge = summary.topBadge else { return }
+        switch badge {
+        case .videoPlay:
+            directPlayButton.isHidden = actions.onDirectMediaPlay == nil
             return
+        case .photoCount(let count):
+            topBadgeView.configurePill(text: String(count), backgroundColor: MediaBadgeStyle.fill,
+                                       symbol: "photo.on.rectangle", traitCollection: traitCollection)
+        case .label(let text, let isAccent):
+            topBadgeView.configurePill(text: text, backgroundColor: isAccent ? .biliAccent : MediaBadgeStyle.fill,
+                                       traitCollection: traitCollection)
         }
-
-        if let duration = summary.bottomDuration, !duration.isEmpty {
-            durationBadge.isHidden = false
-            durationBadge.configure(
-                text: duration,
-                font: Self.durationFont
-            )
-            let textSize = (duration as NSString).size(withAttributes: [.font: Self.durationFont])
-            durationBadgeSize = CGSize(
-                width: ceil(textSize.width) + 10,
-                height: ceil(textSize.height) + 4
-            )
-        } else {
-            durationBadge.isHidden = true
-            durationBadgeSize = .zero
-        }
-
-        if let badge = summary.topBadge {
-            switch badge {
-            case .videoPlay:
-                topBadgeView.isHidden = true
-                topBadgeTextWidth = 0
-                directPlayButton.isHidden = actions.onDirectMediaPlay == nil
-            case .photoCount(let count):
-                directPlayButton.isHidden = true
-                topBadgeView.isHidden = false
-                topBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.62)
-                topBadgeIcon.isHidden = false
-                topBadgeIcon.image = Self.photoStackImage
-                topBadgeLabel.isHidden = false
-                let text = "\(count)"
-                topBadgeLabel.text = text
-                topBadgeTextWidth = ceil((text as NSString).size(withAttributes: [.font: Self.topBadgeFont]).width)
-            case .label(let text, let isAccent):
-                directPlayButton.isHidden = true
-                topBadgeView.isHidden = false
-                topBadgeView.backgroundColor = isAccent
-                    ? UIColor.biliAccent.withAlphaComponent(0.90)
-                    : UIColor.black.withAlphaComponent(0.62)
-                topBadgeIcon.isHidden = true
-                topBadgeLabel.isHidden = false
-                topBadgeLabel.text = text
-                topBadgeTextWidth = ceil((text as NSString).size(withAttributes: [.font: Self.topBadgeFont]).width)
-            }
-        } else {
-            topBadgeView.isHidden = true
-            topBadgeTextWidth = 0
-            directPlayButton.isHidden = true
-        }
+        topBadgeSize = topBadgeView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
     }
 
     private func layoutBadgesOnCover(coverFrame: CGRect) {
@@ -1104,28 +1090,30 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         if !directPlayButton.isHidden {
             directPlayButton.frame = CGRect(
                 x: coverFrame.maxX - 34,
-                y: 6,
+                y: coverFrame.minY + 6,
                 width: 28,
                 height: 28
             )
         }
 
         if !topBadgeView.isHidden {
-            if topBadgeIcon.isHidden {
-                let textW = topBadgeTextWidth > 0 ? topBadgeTextWidth : 18
-                let badgeW = textW + 10
-                topBadgeView.layer.cornerRadius = 5
-                topBadgeView.frame = CGRect(x: coverFrame.maxX - badgeW - 6, y: 6, width: badgeW, height: 18)
-                topBadgeLabel.frame = CGRect(x: 5, y: 0, width: textW, height: 18)
-            } else {
-                let textW = topBadgeTextWidth > 0 ? topBadgeTextWidth : 12
-                let badgeW = 18 + textW + 7
-                topBadgeView.layer.cornerRadius = 6
-                topBadgeView.frame = CGRect(x: coverFrame.maxX - badgeW - 6, y: 6, width: badgeW, height: 19)
-                topBadgeIcon.frame = CGRect(x: 5, y: 4, width: 11, height: 11)
-                topBadgeLabel.frame = CGRect(x: 18, y: 0, width: textW, height: 19)
-            }
+            topBadgeView.frame = CGRect(x: coverFrame.maxX - topBadgeSize.width - 6, y: coverFrame.minY + 6,
+                                        width: topBadgeSize.width, height: topBadgeSize.height)
         }
+    }
+
+    private func configureTimestamp(_ item: DynamicFeedResult.DynamicItem) {
+        let author = item.modules?.moduleAuthor
+        guard let stamp = author?.pubTs, stamp > 0 else {
+            clockLabel.text = author?.pubTime ?? "—"
+            dayLabel.text = nil
+            return
+        }
+        let date = Date(timeIntervalSince1970: TimeInterval(stamp))
+        let calendar = Calendar.autoupdatingCurrent
+        let parts = calendar.dateComponents([.hour, .minute], from: date)
+        clockLabel.text = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+        dayLabel.text = date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
     }
 
     private func configureAuthor(summary: DynamicsWaterfallSummary) {
@@ -1176,7 +1164,7 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
         let accent = UIColor.biliAccent
         let color: UIColor = state.liked ? accent : .secondaryLabel
         likeButton.configure(liked: state.liked, count: state.count, color: color)
-        likeButton.accessibilityLabel = String(localized: "Like")
+        likeButton.accessibilityLabel = ContentActionKind.like.title
         return true
     }
 
@@ -1240,8 +1228,8 @@ final class UIKitDynamicWaterfallCardCell: UICollectionViewCell,
             }
             if let onRepost = self.actions.onRepost {
                 children.append(UIAction(
-                    title: String(localized: "Repost"),
-                    image: UIImage(systemName: "arrow.2.squarepath")
+                    title: ContentActionKind.repost.title,
+                    image: UIImage(systemName: ContentActionKind.repost.symbol())
                 ) { _ in onRepost() })
             }
             if let mid = summary.authorMID, let onOpenProfile = self.actions.onOpenProfile {
@@ -1278,10 +1266,8 @@ final class UIKitDynamicWaterfallSkeletonCell: UICollectionViewCell {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
 
-        platter.backgroundColor = .secondarySystemBackground
-        platter.layer.cornerRadius = VideoCardMetrics.cornerRadius
-        platter.layer.cornerCurve = .continuous
-        platter.clipsToBounds = true
+        coverBlock.layer.cornerRadius = AppRadius.thumbnail
+        coverBlock.layer.cornerCurve = .continuous
         contentView.addSubview(platter)
 
         for block in [coverBlock, titleLine1, titleLine2, avatarCircle, authorLine] {
@@ -1303,15 +1289,18 @@ final class UIKitDynamicWaterfallSkeletonCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        platter.frame = contentView.bounds
+        let gutter = DynamicsWaterfallMetrics.railWidth(for: contentView.bounds.width)
+        platter.frame = CGRect(x: gutter, y: 0, width: max(0, contentView.bounds.width - gutter), height: contentView.bounds.height)
         let w = platter.bounds.width
         let h = platter.bounds.height
-        let coverH = max(80, h - 78)
-        coverBlock.frame = CGRect(x: 0, y: 0, width: w, height: coverH)
-        titleLine1.frame = CGRect(x: 10, y: coverH + 10, width: max(20, w - 24), height: 12)
-        titleLine2.frame = CGRect(x: 10, y: coverH + 27, width: max(20, (w - 24) * 0.65), height: 12)
-        avatarCircle.frame = CGRect(x: 10, y: h - 28, width: 20, height: 20)
-        authorLine.frame = CGRect(x: 36, y: h - 23, width: min(72, max(20, w - 56)), height: 10)
+        let header = DynamicsWaterfallMetrics.authorHeight
+        let avatar = DynamicsWaterfallMetrics.avatarSize
+        avatarCircle.layer.cornerRadius = avatar / 2
+        avatarCircle.frame = CGRect(x: 0, y: (header - avatar) / 2, width: avatar, height: avatar)
+        authorLine.frame = CGRect(x: avatar + 6, y: header / 2 - 5, width: min(72, max(20, w - 56)), height: 10)
+        coverBlock.frame = CGRect(x: 0, y: header, width: w, height: max(0, h - header - 48))
+        titleLine1.frame = CGRect(x: 0, y: coverBlock.frame.maxY + 8, width: w, height: 12)
+        titleLine2.frame = CGRect(x: 0, y: titleLine1.frame.maxY + 5, width: w * 0.65, height: 12)
     }
 }
 
@@ -1320,11 +1309,34 @@ final class UIKitDynamicWaterfallSkeletonCell: UICollectionViewCell {
 @MainActor
 final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
     struct MetricsProvider {
+        struct ItemsIdentity {
+            let ids: [String]
+            let heightEpoch: UInt64
+        }
+
         let sectionIdentifier: (Int) -> String?
         let peopleHeaderHeight: () -> CGFloat
         let itemHeight: (IndexPath, CGFloat) -> CGFloat
+        // Identifiers of the "items" section in display order. While `heightEpoch` is unchanged, an
+        // identifier's height for a given column width and content size category must never change.
+        let itemsIdentity: () -> ItemsIdentity?
+        let itemHeightForID: (String, CGFloat) -> CGFloat
         let skeletonHeight: (Int, CGFloat) -> CGFloat
         let feedbackHeight: (CGFloat) -> CGFloat
+    }
+
+    // Everything the frames of the "items" section depend on, so a later pass can prove they are still valid.
+    private struct PreparedItems {
+        let containerWidth: CGFloat
+        let columns: Columns
+        let sizeCategory: UIContentSizeCategory
+        let section: Int
+        let originY: CGFloat
+        let leadingCount: Int
+        let ids: [String]
+        let heightEpoch: UInt64
+        let columnHeights: [CGFloat]
+        let trailing: [UICollectionViewLayoutAttributes]
     }
 
     var provider: MetricsProvider?
@@ -1336,15 +1348,19 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
     private var stripeBuckets: [Int: [UICollectionViewLayoutAttributes]] = [:]
     private var contentHeight: CGFloat = 0
     private var lastPreparedWidth: CGFloat = 0
+    private var preparedItems: PreparedItems?
+    /// Whether the last `prepare()` kept the prepared items and laid out only an appended tail.
+    private(set) var lastPrepareWasIncremental = false
 
-    static let horizontalInset: CGFloat = 10
-    static let columnSpacing: CGFloat = 8
+    static let columnSpacing: CGFloat = 24
+    private static let minimumColumnWidth: CGFloat = 300
     static let rowSpacing: CGFloat = 8
 
     static func columnCount(for availableWidth: CGFloat, isAccessibilityCategory: Bool) -> Int {
-        guard availableWidth.isFinite, availableWidth > 0 else { return 2 }
-        if isAccessibilityCategory { return availableWidth < 620 ? 1 : 2 }
-        return FeedColumnPolicy.columnCount(.videoGrid, availableWidth: availableWidth)
+        guard availableWidth.isFinite, availableWidth > 0 else { return 1 }
+        let minimum = isAccessibilityCategory ? 440 : minimumColumnWidth
+        let usable = availableWidth - 2 * FeedColumnPolicy.horizontalMargin(for: availableWidth)
+        return max(1, Int((usable + columnSpacing) / (minimum + columnSpacing)))
     }
 
     struct Columns: Equatable {
@@ -1353,15 +1369,16 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
     }
 
     static func columns(width: CGFloat, division: CGRect?, accessibility: Bool) -> Columns {
-        let inset = horizontalInset
+        let inset = FeedColumnPolicy.horizontalMargin(for: width)
         let gap = columnSpacing
         if let division, division.midX > 0, division.midX < width {
-            let inset: CGFloat = 12
-            let left = division.minX - 6
-            let right = division.maxX + 6
+            let inset = AppSpacing.m
+            let left = division.minX - AppSpacing.tight
+            let right = division.maxX + AppSpacing.tight
             let side = min(left, width - right) - inset
-            if side >= 140 {
-                let count = !accessibility && side >= 320 + gap ? 2 : 1
+            let widest = max(left, width - right) - inset
+            if side >= minimumColumnWidth || (side >= 240 && widest < minimumColumnWidth) {
+                let count = !accessibility && side >= 2 * minimumColumnWidth + gap ? 2 : 1
                 let card = floor((side - CGFloat(count - 1) * gap) / CGFloat(count))
                 let span = CGFloat(count) * card + CGFloat(count - 1) * gap
                 let offsets = (0..<count).map { CGFloat($0) * (card + gap) }
@@ -1372,7 +1389,7 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
             let origin = useLeft ? inset : right
             let available = (useLeft ? left : width - right) - inset
             if available > 0 {
-                let count = !accessibility && available >= 320 + gap ? 2 : 1
+                let count = !accessibility && available >= 2 * minimumColumnWidth + gap ? 2 : 1
                 let card = floor((available - CGFloat(count - 1) * gap) / CGFloat(count))
                 return Columns(origins: (0..<count).map { origin + CGFloat($0) * (card + gap) }, width: max(1, card))
             }
@@ -1391,85 +1408,239 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
                 accessibility: view.traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
     }
 
+    private static func stripes(for frame: CGRect) -> ClosedRange<Int> {
+        let minStripe = Int(floor(frame.minY / stripeHeight))
+        let maxStripe = Int(floor(max(frame.minY, frame.maxY) / stripeHeight))
+        return minStripe...maxStripe
+    }
+
     private func indexAttribute(_ attr: UICollectionViewLayoutAttributes) {
         cachedAttributes[attr.indexPath] = attr
         orderedAttributes.append(attr)
-        let minStripe = Int(floor(attr.frame.minY / Self.stripeHeight))
-        let maxStripe = Int(floor(max(attr.frame.minY, attr.frame.maxY) / Self.stripeHeight))
-        for stripe in minStripe...maxStripe {
+        for stripe in Self.stripes(for: attr.frame) {
             stripeBuckets[stripe, default: []].append(attr)
         }
     }
 
+    private func removeTrailingAttributes(_ attributes: [UICollectionViewLayoutAttributes]) {
+        for attr in attributes {
+            cachedAttributes[attr.indexPath] = nil
+            for stripe in Self.stripes(for: attr.frame) {
+                stripeBuckets[stripe]?.removeAll { $0 === attr }
+            }
+        }
+        orderedAttributes.removeLast(attributes.count)
+    }
+
+    private func placeWaterfallItem(
+        at indexPath: IndexPath, height: CGFloat, columns: Columns, columnHeights: inout [CGFloat]
+    ) {
+        let targetCol = columnHeights.enumerated().min(by: { $0.element < $1.element })?.offset ?? 0
+        let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
+        attr.frame = CGRect(
+            x: columns.origins[targetCol], y: columnHeights[targetCol], width: columns.width, height: height
+        )
+        indexAttribute(attr)
+        columnHeights[targetCol] = attr.frame.maxY + Self.rowSpacing
+    }
+
+    private static func fullWidthFrame(
+        kind: String, y: CGFloat, fullWidth: CGFloat, horizontalInset: CGFloat, provider: MetricsProvider
+    ) -> (frame: CGRect, nextY: CGFloat) {
+        switch kind {
+        case "peopleHeader":
+            let frame = CGRect(x: horizontalInset, y: y, width: fullWidth, height: provider.peopleHeaderHeight())
+            return (frame, frame.maxY + 8)
+        case "feedback":
+            let frame = CGRect(x: horizontalInset, y: y + 12, width: fullWidth,
+                               height: provider.feedbackHeight(fullWidth))
+            return (frame, frame.maxY + 12)
+        default:
+            let frame = CGRect(x: horizontalInset, y: y, width: fullWidth, height: 64)
+            return (frame, frame.maxY)
+        }
+    }
+
+    private func placeFullWidthSection(
+        _ section: Int, kind: String, y: CGFloat, fullWidth: CGFloat, horizontalInset: CGFloat, provider: MetricsProvider
+    ) -> CGFloat {
+        let placed = Self.fullWidthFrame(kind: kind, y: y, fullWidth: fullWidth, horizontalInset: horizontalInset, provider: provider)
+        let attr = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: section))
+        attr.frame = placed.frame
+        indexAttribute(attr)
+        return placed.nextY
+    }
+
     override func prepare() {
         super.prepare()
-        cachedAttributes.removeAll(keepingCapacity: true)
-        orderedAttributes.removeAll(keepingCapacity: true)
-        stripeBuckets.removeAll(keepingCapacity: true)
-        contentHeight = 0
-
-        guard let collectionView, let provider else { return }
+        lastPrepareWasIncremental = false
+        guard let collectionView, let provider, collectionView.bounds.width > 1 else {
+            resetPreparedLayout()
+            return
+        }
         let containerWidth = collectionView.bounds.width
-        guard containerWidth > 1 else { return }
         lastPreparedWidth = containerWidth
 
         let columns = Self.columns(in: collectionView)
-        let cols = columns.origins.count
+        let identity = provider.itemsIdentity()
+        if let identity,
+           appendToPreparedItems(
+               identity, in: collectionView, provider: provider, columns: columns, containerWidth: containerWidth
+           ) {
+            lastPrepareWasIncremental = true
+            return
+        }
+        resetPreparedLayout()
+
         let colWidth = columns.width
-        let fullWidth = max(1, containerWidth - Self.horizontalInset * 2)
+        let horizontalInset = FeedColumnPolicy.feedMargin(for: containerWidth, divided: collectionView.activeVerticalDivision != nil)
+        let fullWidth = max(1, containerWidth - horizontalInset * 2)
 
         var currentY: CGFloat = 6
-        let sectionCount = collectionView.numberOfSections
+        var canAppendLater = identity != nil
+        var record: (section: Int, originY: CGFloat, leadingCount: Int, columnHeights: [CGFloat], endCount: Int)?
 
-        for section in 0..<sectionCount {
+        for section in 0..<collectionView.numberOfSections {
             let itemCount = collectionView.numberOfItems(inSection: section)
             guard itemCount > 0 else { continue }
             let kind = provider.sectionIdentifier(section) ?? ""
 
             switch kind {
-            case "peopleHeader":
-                let indexPath = IndexPath(item: 0, section: section)
-                let h = provider.peopleHeaderHeight()
-                let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
-                attr.frame = CGRect(x: Self.horizontalInset, y: currentY, width: fullWidth, height: h)
-                indexAttribute(attr)
-                currentY = attr.frame.maxY + 8
-
             case "items", "skeletons":
-                var colHeights = Array(repeating: currentY, count: max(1, cols))
+                // Heights come from the recorded identifiers, so the record stays true to these frames.
+                let ids = kind == "items" && record == nil && identity?.ids.count == itemCount ? identity?.ids : nil
+                let leadingCount = orderedAttributes.count
+                var colHeights = Array(repeating: currentY, count: max(1, columns.origins.count))
                 for item in 0..<itemCount {
                     let indexPath = IndexPath(item: item, section: section)
-                    let targetCol = colHeights.enumerated().min(by: { $0.element < $1.element })?.offset ?? 0
-                    let x = columns.origins[targetCol]
-                    let y = colHeights[targetCol]
-                    let h = kind == "items"
-                        ? provider.itemHeight(indexPath, colWidth)
-                        : provider.skeletonHeight(item, colWidth)
-                    let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
-                    attr.frame = CGRect(x: x, y: y, width: colWidth, height: h)
-                    indexAttribute(attr)
-                    colHeights[targetCol] = attr.frame.maxY + Self.rowSpacing
+                    let h: CGFloat = if let ids {
+                        provider.itemHeightForID(ids[item], colWidth)
+                    } else if kind == "items" {
+                        provider.itemHeight(indexPath, colWidth)
+                    } else {
+                        provider.skeletonHeight(item, colWidth)
+                    }
+                    placeWaterfallItem(at: indexPath, height: h, columns: columns, columnHeights: &colHeights)
+                }
+                if ids != nil {
+                    record = (section, currentY, leadingCount, colHeights, orderedAttributes.count)
+                } else {
+                    canAppendLater = false
                 }
                 currentY = (colHeights.max() ?? currentY) + 4
 
-            case "feedback":
-                let indexPath = IndexPath(item: 0, section: section)
-                let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
-                attr.frame = CGRect(x: Self.horizontalInset, y: currentY + 12, width: fullWidth,
-                                    height: provider.feedbackHeight(fullWidth))
-                indexAttribute(attr)
-                currentY = attr.frame.maxY + 12
-
             default:
-                let indexPath = IndexPath(item: 0, section: section)
-                let attr = UICollectionViewLayoutAttributes(forCellWith: indexPath)
-                attr.frame = CGRect(x: Self.horizontalInset, y: currentY, width: fullWidth, height: 64)
-                indexAttribute(attr)
-                currentY = attr.frame.maxY
+                currentY = placeFullWidthSection(
+                    section, kind: kind, y: currentY, fullWidth: fullWidth, horizontalInset: horizontalInset, provider: provider
+                )
             }
         }
 
         contentHeight = currentY + 16
+        if canAppendLater, let identity, let record {
+            preparedItems = PreparedItems(
+                containerWidth: containerWidth,
+                columns: columns,
+                sizeCategory: collectionView.traitCollection.preferredContentSizeCategory,
+                section: record.section,
+                originY: record.originY,
+                leadingCount: record.leadingCount,
+                ids: identity.ids,
+                heightEpoch: identity.heightEpoch,
+                columnHeights: record.columnHeights,
+                trailing: Array(orderedAttributes[record.endCount...])
+            )
+        }
+    }
+
+    private func resetPreparedLayout() {
+        cachedAttributes.removeAll(keepingCapacity: true)
+        orderedAttributes.removeAll(keepingCapacity: true)
+        stripeBuckets.removeAll(keepingCapacity: true)
+        contentHeight = 0
+        preparedItems = nil
+    }
+
+    /// Keeps the prepared frames and lays out only the appended tail. Returns false, leaving every
+    /// cache untouched, unless the prepared items are provably an unchanged prefix of the current ones.
+    private func appendToPreparedItems(
+        _ identity: MetricsProvider.ItemsIdentity,
+        in collectionView: UICollectionView,
+        provider: MetricsProvider,
+        columns: Columns,
+        containerWidth: CGFloat
+    ) -> Bool {
+        let sectionCount = collectionView.numberOfSections
+        guard let prepared = preparedItems,
+              prepared.containerWidth == containerWidth,
+              prepared.columns == columns,
+              prepared.sizeCategory == collectionView.traitCollection.preferredContentSizeCategory,
+              prepared.heightEpoch == identity.heightEpoch,
+              prepared.section < sectionCount,
+              provider.sectionIdentifier(prepared.section) == "items",
+              collectionView.numberOfItems(inSection: prepared.section) == identity.ids.count,
+              identity.ids.count >= prepared.ids.count,
+              identity.ids.starts(with: prepared.ids) else { return false }
+
+        let horizontalInset = FeedColumnPolicy.feedMargin(for: containerWidth, divided: collectionView.activeVerticalDivision != nil)
+        let fullWidth = max(1, containerWidth - horizontalInset * 2)
+        var currentY: CGFloat = 6
+        var leadingCount = 0
+        for section in 0..<prepared.section {
+            guard collectionView.numberOfItems(inSection: section) > 0 else { continue }
+            let kind = provider.sectionIdentifier(section) ?? ""
+            guard kind != "items", kind != "skeletons" else { return false }
+            let placed = Self.fullWidthFrame(kind: kind, y: currentY, fullWidth: fullWidth, horizontalInset: horizontalInset, provider: provider)
+            guard cachedAttributes[IndexPath(item: 0, section: section)]?.frame == placed.frame else { return false }
+            currentY = placed.nextY
+            leadingCount += 1
+        }
+        guard currentY == prepared.originY, leadingCount == prepared.leadingCount else { return false }
+
+        var trailingSections: [(section: Int, kind: String)] = []
+        for section in (prepared.section + 1)..<sectionCount {
+            guard collectionView.numberOfItems(inSection: section) > 0 else { continue }
+            let kind = provider.sectionIdentifier(section) ?? ""
+            guard kind != "items", kind != "skeletons" else { return false }
+            trailingSections.append((section, kind))
+        }
+
+        // UIKit can invalidate the entire layout for a batch update. Only reuse
+        // the verified prefix when items or a trailing loading section changed.
+        guard identity.ids.count > prepared.ids.count ||
+                trailingSections.count != prepared.trailing.count else { return false }
+        removeTrailingAttributes(prepared.trailing)
+        var colHeights = prepared.columnHeights
+        for item in prepared.ids.count..<identity.ids.count {
+            placeWaterfallItem(
+                at: IndexPath(item: item, section: prepared.section),
+                height: provider.itemHeightForID(identity.ids[item], columns.width),
+                columns: columns,
+                columnHeights: &colHeights
+            )
+        }
+        let trailingStart = orderedAttributes.count
+        currentY = (colHeights.max() ?? prepared.originY) + 4
+        for trailing in trailingSections {
+            currentY = placeFullWidthSection(
+                trailing.section, kind: trailing.kind, y: currentY, fullWidth: fullWidth, horizontalInset: horizontalInset, provider: provider
+            )
+        }
+
+        contentHeight = currentY + 16
+        preparedItems = PreparedItems(
+            containerWidth: containerWidth,
+            columns: columns,
+            sizeCategory: prepared.sizeCategory,
+            section: prepared.section,
+            originY: prepared.originY,
+            leadingCount: prepared.leadingCount,
+            ids: identity.ids,
+            heightEpoch: identity.heightEpoch,
+            columnHeights: colHeights,
+            trailing: Array(orderedAttributes[trailingStart...])
+        )
+        return true
     }
 
     override var collectionViewContentSize: CGSize {
@@ -1479,8 +1650,12 @@ final class DynamicsWaterfallCollectionLayout: UICollectionViewLayout {
 
     override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
         guard !orderedAttributes.isEmpty, rect.height > 0, rect.width > 0 else { return [] }
-        let minStripe = Int(floor(rect.minY / Self.stripeHeight))
-        let maxStripe = Int(floor(rect.maxY / Self.stripeHeight))
+        // Layout clients can request all items with CGRect.infinite. Bound the scan to actual content
+        // before converting to integer stripe indexes, even for off-screen and overscrolled queries.
+        let visible = rect.intersection(CGRect(origin: .zero, size: collectionViewContentSize))
+        guard !visible.isEmpty, visible.minY.isFinite, visible.maxY.isFinite else { return [] }
+        let minStripe = Int(floor(visible.minY / Self.stripeHeight))
+        let maxStripe = Int(floor(visible.maxY / Self.stripeHeight))
         if minStripe == maxStripe {
             guard let bucket = stripeBuckets[minStripe] else { return [] }
             return bucket.filter { $0.frame.intersects(rect) }

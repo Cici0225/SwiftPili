@@ -6,7 +6,7 @@ struct DownloadByteRange: Codable, Equatable, Hashable, Sendable {
     let start: Int64
     let end: Int64
 
-    var length: Int64 { max(0, end - start) }
+    var length: Int64 { start >= 0 && end > start ? end - start : 0 }
     var isEmpty: Bool { end <= start }
     var range: Range<Int64> {
         let lower = max(0, start)
@@ -320,7 +320,9 @@ struct DownloadManifest: Codable, Equatable, Sendable {
         var total: Int64 = 0
         for stage in required {
             guard let value = expected(stage) else { return nil }
-            total += value
+            let (sum, overflow) = total.addingReportingOverflow(value)
+            guard !overflow else { return nil }
+            total = sum
         }
         return total
     }
@@ -496,7 +498,9 @@ enum DownloadCompletenessPolicy {
         for stage in stages {
             let onDisk = bytesOnDisk[stage] ?? 0
             guard onDisk > 0 else { return .missing(stage: stage) }
-            total += onDisk
+            let (sum, overflow) = total.addingReportingOverflow(onDisk)
+            guard !overflow else { return .unverifiable(stage: stage, onDisk: onDisk) }
+            total = sum
             guard let expectedBytes = expected[stage], expectedBytes > 0 else {
                 if unverifiable == nil {
                     unverifiable = .unverifiable(stage: stage, onDisk: onDisk)
@@ -516,7 +520,11 @@ enum DownloadCompletenessPolicy {
 enum DownloadStagingIdentity {
     static func folderName(contentID: String) -> String { contentID }
 
+    static func isValidComponent(_ name: String) -> Bool {
+        !name.isEmpty && !name.hasPrefix(".") && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
+    }
+
     static func matches(folderName: String, contentID: String) -> Bool {
-        folderName == contentID
+        isValidComponent(contentID) && folderName == contentID
     }
 }

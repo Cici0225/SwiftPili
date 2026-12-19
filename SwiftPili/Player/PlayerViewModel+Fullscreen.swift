@@ -305,6 +305,8 @@ extension PlayerViewModel {
         isFullscreen = false
         if DeviceCapability.supportsOrientationLock {
             applyOrientation(.portrait)
+        } else if AppOrientation.shared.mask != .portrait {
+            AppOrientation.shared.set(.portrait)
         }
         fullscreenPresentation?.reconcile()
         settleFullscreenPresentation()
@@ -337,7 +339,7 @@ extension PlayerViewModel {
         AppOrientation.shared.set(mask)
         let window = AppWindowMetrics.current
         window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+        window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: []))
     }
 
     private static func orientationMaskLabel(

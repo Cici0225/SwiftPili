@@ -249,11 +249,12 @@ struct PortraitChromeLayoutTests {
 
     @Test func portraitShareRechecksAdmission() async throws {
         let sheets = PortraitChromeSheetCoordinator()
-        var allowed = true
-        let task = sheets.recordShare(admit: { allowed }) {
+        @MainActor final class Admission { var allowed = true }
+        let admission = Admission()
+        let task = sheets.recordShare(admit: { admission.allowed }) {
             Issue.record("Recorded a stale share")
         }
-        allowed = false
+        admission.allowed = false
         let pending = try #require(task)
         await pending.value
     }

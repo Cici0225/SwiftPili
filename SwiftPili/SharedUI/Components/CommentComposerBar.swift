@@ -266,7 +266,7 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
         }, for: .touchUpInside)
         cancelReplyButton.translatesAutoresizingMaskIntoConstraints = false
 
-        replyDivider.backgroundColor = UIColor.separator.withAlphaComponent(0.35)
+        replyDivider.backgroundColor = AppDivider.subtle.color
         replyDivider.translatesAutoresizingMaskIntoConstraints = false
 
         [replyIcon, replyLabel, cancelReplyButton, replyDivider].forEach(replyContainer.addSubview)
@@ -291,7 +291,7 @@ final class CommentComposerPanelView: UIView, UITextViewDelegate, UIGestureRecog
             replyDivider.leadingAnchor.constraint(equalTo: replyContainer.leadingAnchor, constant: AppSpacing.l),
             replyDivider.trailingAnchor.constraint(equalTo: replyContainer.trailingAnchor, constant: -AppSpacing.l),
             replyDivider.bottomAnchor.constraint(equalTo: replyContainer.bottomAnchor),
-            replyDivider.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth),
+            AppDivider.constraint(for: replyDivider),
         ])
     }
 

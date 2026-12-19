@@ -9,14 +9,17 @@ final class NativeTabAccessoryDriver {
     private var animated = false
     private var container: RootBottomContainer?
     private var bottom: NSLayoutConstraint?
+    private var overlayPadding: CGFloat = 0
     private var revision: UInt64 = 0
+    private let allowsNativeAccessory: Bool
     private let active: () -> [DownloadManager.ActiveDownload]
 
     convenience init() {
         self.init(active: { DownloadManager.shared.active })
     }
 
-    init(active: @escaping () -> [DownloadManager.ActiveDownload]) {
+    init(allowsNativeAccessory: Bool = true, active: @escaping () -> [DownloadManager.ActiveDownload]) {
+        self.allowsNativeAccessory = allowsNativeAccessory
         self.active = active
     }
 
@@ -43,7 +46,7 @@ final class NativeTabAccessoryDriver {
         guard let container else { return }
         self.container = nil
         bottom = nil
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), allowsNativeAccessory {
             if tabs?.bottomAccessory?.contentView === container {
                 tabs?.bottomAccessory = nil
             }
@@ -66,7 +69,7 @@ final class NativeTabAccessoryDriver {
             let handle = session.accessoryHandler(account: account, suggestion: suggestion)
             let native: Bool
             let inline: Bool
-            if #available(iOS 26.0, *) {
+            if #available(iOS 26.0, *), allowsNativeAccessory {
                 native = true
                 inline = view.traitCollection.tabAccessoryEnvironment == .inline
             } else {
@@ -79,7 +82,7 @@ final class NativeTabAccessoryDriver {
                            openClipboard: { handle(.openClipboard) },
                            dismissClipboard: { handle(.dismissClipboard) },
                            openDownloads: { handle(.downloads) })
-            if #available(iOS 26.0, *) {
+            if #available(iOS 26.0, *), allowsNativeAccessory {
                 if tabs.bottomAccessory?.contentView !== view {
                     tabs.bottomAccessory = UITabAccessory(contentView: view)
                 }
@@ -99,7 +102,7 @@ final class NativeTabAccessoryDriver {
         let view = RootBottomContainer()
         container = view
         var traits: [UITrait] = [UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]
-        if #available(iOS 26.0, *) { traits.append(UITraitTabAccessoryEnvironment.self) }
+        if #available(iOS 26.0, *), allowsNativeAccessory { traits.append(UITraitTabAccessoryEnvironment.self) }
         view.registerForTraitChanges(traits) { [weak self] (view: RootBottomContainer, _: UITraitCollection) in
             guard self?.container === view else { return }
             self?.refresh()
@@ -108,20 +111,45 @@ final class NativeTabAccessoryDriver {
     }
 
     private func mountOverlay(_ view: RootBottomContainer, on tabs: UITabBarController, padding: CGFloat) {
-        if let bottom {
-            bottom.constant = -padding
+        overlayPadding = padding
+        if bottom != nil {
+            layoutOverlay()
             return
         }
         view.translatesAutoresizingMaskIntoConstraints = false
-        tabs.view.addSubview(view)
         let guide = tabs.view.safeAreaLayoutGuide
         let edge = view.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -padding)
+        // Adding a view can synchronously deliver its initial trait changes.
+        // Reserve this edge before refresh can re-enter mountOverlay.
         bottom = edge
+        tabs.view.addSubview(view)
+        guard bottom === edge, container === view else { return }
         NSLayoutConstraint.activate([
             view.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
             view.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
             edge
         ])
+        layoutOverlay()
+    }
+
+    // iOS 18 has no UITabAccessory. The tab bar can be shorter in landscape,
+    // hidden on push, or at the top of an iPad window.
+    func layoutOverlay() {
+        guard let bottom, let tabs, let host = tabs.viewIfLoaded, host.window != nil else { return }
+        let bar = tabs.tabBar
+        let frame = tabs.isTabBarHidden || bar.isHidden || bar.alpha <= 0 || !bar.isDescendant(of: host)
+            ? CGRect.null : bar.convert(bar.bounds, to: host)
+        let padding = Self.overlayInset(safe: host.safeAreaLayoutGuide.layoutFrame,
+                                        bar: frame, fallback: overlayPadding)
+        if abs(bottom.constant + padding) > 0.5 { bottom.constant = -padding }
+    }
+
+    static func overlayInset(safe: CGRect, bar: CGRect, fallback: CGFloat) -> CGFloat {
+        guard !safe.isEmpty else { return fallback }
+        guard !bar.isNull, !bar.isEmpty, bar.minY >= safe.midY,
+              bar.maxY >= safe.maxY - 1, bar.minY <= safe.maxY,
+              bar.maxX > safe.minX, bar.minX < safe.maxX else { return min(16, fallback) }
+        return max(0, safe.maxY - bar.minY) + 9
     }
 }
 

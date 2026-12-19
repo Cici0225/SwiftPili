@@ -180,19 +180,23 @@ struct PlayerSurfaceGestureTests {
         #expect(session.tapTask == nil)
     }
 
-    @Test func sameOwnerNewLoadStartsFreshTapInsteadOfDouble() async {
+    @MainActor private final class Load {
         var generation = 1
-        let session = Session(loadGeneration: { generation })
+    }
+
+    @Test func sameOwnerNewLoadStartsFreshTapInsteadOfDouble() async {
+        let load = Load()
+        let session = Session(loadGeneration: { load.generation })
         var hits = 0
         var singles: [Int] = []
         func tap() {
             session.tap(portrait: true, candidate: { hits += 1; return nil },
-                        single: { [generation] _ in singles.append(generation) },
+                        single: { [generation = load.generation] _ in singles.append(generation) },
                         double: { Issue.record("Double tap crossed a video load") })
         }
         tap()
         let first = session.tapTask
-        generation += 1
+        load.generation += 1
         tap()
         #expect(first?.isCancelled == true)
         await session.tapTask?.value
@@ -200,12 +204,12 @@ struct PlayerSurfaceGestureTests {
     }
 
     @Test func sameOwnerNewLoadDropsDelayedSingleWithoutSecondTap() async {
-        var generation = 1
-        let session = Session(loadGeneration: { generation })
+        let load = Load()
+        let session = Session(loadGeneration: { load.generation })
         session.tap(portrait: true, candidate: { nil },
                     single: { _ in Issue.record("Stale single tap fired") },
                     double: { Issue.record("Unexpected double tap") })
-        generation += 1
+        load.generation += 1
         await session.tapTask?.value
         #expect(session.tapTask == nil)
     }

@@ -314,7 +314,7 @@ final class CommentPhotoPreviewController: UIViewController {
         navigationItem.title = String(localized: "Image preview")
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.leftBarButtonItem = UIBarButtonItem(
-            systemItem: .done,
+            systemItem: .close,
             primaryAction: UIAction { [weak self] _ in self?.onClose() }
         )
         let removeItem = UIBarButtonItem(
@@ -437,7 +437,8 @@ enum CommentUploadImage {
         }
     }
 
-    nonisolated private static func encode(_ data: Data) throws -> Prepared {
+    nonisolated static func thumbnail(_ data: Data, maximumPixelDimension: Int) throws -> CGImage {
+        try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithData(
             data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary
         ), let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -457,6 +458,11 @@ enum CommentUploadImage {
             throw PreparationError.unreadable
         }
         try Task.checkCancellation()
+        return image
+    }
+
+    nonisolated private static func encode(_ data: Data) throws -> Prepared {
+        let image = try thumbnail(data, maximumPixelDimension: maximumPixelDimension)
         let encoded = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
             encoded, UTType.jpeg.identifier as CFString, 1, nil

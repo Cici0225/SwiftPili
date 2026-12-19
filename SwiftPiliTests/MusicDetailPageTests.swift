@@ -159,13 +159,13 @@ struct MusicDetailPageTests {
         #expect(videos.last?.videoID == .bvid("BV1CcgrzFEMQ"))
         #expect(videos.last?.preview == PortraitPagingPreview(title: "Live", coverURL: "https://i2.hdslb.com/bfs/archive/sample.jpg",
                                                             ownerName: "Owner"))
-        let menu = try #require(page.navigationItem.leftBarButtonItem?.menu)
+        let menu = try #require(page.navigationItem.rightBarButtonItem?.menu)
         #expect(!menu.children.contains { $0.title == String(localized: "Open Source Video") })
         let web = try #require(menu.children.first { $0.title == String(localized: "Open Official Page") } as? UIAction)
         UIButton().sendAction(web)
         #expect(events.suffix(2) == ["away", "route"])
         #expect(routes == [.inAppWeb(dest.officialURL)])
-        let done = try #require(page.navigationItem.rightBarButtonItem?.primaryAction)
+        let done = try #require(page.navigationItem.leftBarButtonItem?.primaryAction)
         UIButton().sendAction(done)
         #expect(events.last == "done")
     }
@@ -257,8 +257,8 @@ struct MusicDetailPageTests {
         let updated = MusicDestination(reference: dest.reference)
         page.update(destination: updated, covers: covers, onNavigateAway: { events.append("away") },
                     dismiss: { events.append("old") })
-        #expect(page.navigationItem.leftBarButtonItem === item)
-        let done = try #require(page.navigationItem.rightBarButtonItem?.primaryAction)
+        #expect(page.navigationItem.rightBarButtonItem === item)
+        let done = try #require(page.navigationItem.leftBarButtonItem?.primaryAction)
         page.update(destination: updated, covers: covers, onNavigateAway: { events.append("away") },
                     dismiss: { events.append("done") })
         for action in [source, official, done] { UIButton().sendAction(action) }

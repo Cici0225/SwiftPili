@@ -75,7 +75,9 @@ final class FavoriteFolderHeading: UIStackView {
         lock.preferredSymbolConfiguration = .init(textStyle: .caption1)
         lock.setContentCompressionResistancePriority(.required, for: .horizontal)
         let heading = UIStackView(arrangedSubviews: [name, lock, UIView()])
-        heading.alignment = .firstBaseline
+        // A symbol image can invalidate its own baseline as the list sizes the row.
+        // Keep the lock out of baseline constraints so layout can settle.
+        heading.alignment = .center
         heading.spacing = 6
         addArrangedSubview(heading)
         addArrangedSubview(metadata)
@@ -122,6 +124,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
     private static let compactStatusHeight: CGFloat = 44
 
     private let headerButton = UIButton(type: .custom)
+    var actionAnchor: UIView { headerButton }
     private let folderIcon = UIKitFolderIconView(size: 36)
     private let heading = FavoriteFolderHeading(frame: .zero)
     private let divider = UIView()
@@ -147,6 +150,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         view.showsHorizontalScrollIndicator = false
         view.alwaysBounceHorizontal = true
         view.clipsToBounds = true
+        view.registerUnavailableCell()
         view.dataSource = self
         view.delegate = self
         view.prefetchDataSource = self
@@ -191,14 +195,14 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         backgroundConfiguration = background
 
         setupHeader()
-        divider.backgroundColor = .separator
+        divider.backgroundColor = AppDivider.standard.color
         divider.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(divider)
         NSLayoutConstraint.activate([
             divider.leadingAnchor.constraint(equalTo: headerButton.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             divider.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            divider.heightAnchor.constraint(equalToConstant: 0.5),
+            AppDivider.constraint(for: divider),
         ])
         setupShelf()
         registerShelfCells()
@@ -346,8 +350,8 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
 
             statusLeading,
             statusTrailing,
-            statusContainer.topAnchor.constraint(equalTo: shelfCollectionView.topAnchor),
-            statusContainer.bottomAnchor.constraint(equalTo: shelfCollectionView.bottomAnchor),
+            statusContainer.centerYAnchor.constraint(equalTo: shelfCollectionView.centerYAnchor),
+            statusContainer.heightAnchor.constraint(equalToConstant: Self.compactStatusHeight),
         ])
     }
 
@@ -359,7 +363,8 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         showsCollectionLabel: Bool = true,
         onOpenFolder: @escaping () -> Void,
         onSelectVideo: @escaping (VideoRouteTarget) -> Void,
-        onRetryPreview: (() -> Void)? = nil
+        onRetryPreview: (() -> Void)? = nil,
+        reservesShelfHeight: Bool = false
     ) {
         self.onOpenFolder = onOpenFolder
         self.onSelectVideo = onSelectVideo
@@ -389,7 +394,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         cardHeight = coverPresentation.height(forWidth: cardWidth)
 
         configureHeaderLabels(traits: traits)
-        configureShelfItems(row: row, traits: traits)
+        configureShelfItems(row: row, traits: traits, reservesHeight: reservesShelfHeight)
 
         let nextRenderKey = ShelfRenderKey(
             itemIDs: shelfItems.map { item in
@@ -428,11 +433,15 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
         retryButton.tintColor = UIColor(AccentStore.shared.semanticAccent)
     }
 
-    private func configureShelfItems(row: FavoriteFolderRowData, traits: UITraitCollection) {
+    private func configureShelfItems(row: FavoriteFolderRowData, traits: UITraitCollection, reservesHeight: Bool) {
         let titleFont = UIKitFeedFont.font(for: .shelfCardTitle, weight: .medium, traitCollection: traits)
         let metaFont = UIKitFeedFont.font(for: .cardMeta, traitCollection: traits)
         let cardTotalHeight = cardHeight + FavoriteShelfPreviewCell.titleGap
             + ceil(titleFont.lineHeight * 2) + FavoriteShelfPreviewCell.metaGap + ceil(metaFont.lineHeight) + 2
+        // A list that loads previews row by row keeps one height per folder, so a late failure or an
+        // empty result cannot move the rows below. A folder known to be empty is compact from the start.
+        let knownEmpty = reservesHeight && row.folder.mediaCount == 0
+        let statusHeight = reservesHeight && !knownEmpty ? cardTotalHeight : Self.compactStatusHeight
 
         if row.isPreviewFailed && row.previews.isEmpty {
             statusContainer.isHidden = false
@@ -442,9 +451,9 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
             statusLabel.textColor = .secondaryLabel
             retryButton.isHidden = onRetryPreview == nil
             shelfCollectionView.isHidden = true
-            shelfHeightConstraint?.constant = Self.compactStatusHeight
+            shelfHeightConstraint?.constant = statusHeight
             shelfItems = []
-        } else if !row.isPreviewLoaded {
+        } else if !row.isPreviewLoaded && !knownEmpty {
             statusContainer.isHidden = true
             shelfCollectionView.isHidden = false
             shelfCollectionView.isUserInteractionEnabled = false
@@ -458,7 +467,7 @@ final class FavoriteFolderShelfCell: UICollectionViewListCell {
             statusLabel.textColor = .tertiaryLabel
             retryButton.isHidden = true
             shelfCollectionView.isHidden = true
-            shelfHeightConstraint?.constant = Self.compactStatusHeight
+            shelfHeightConstraint?.constant = statusHeight
             shelfItems = []
         } else {
             statusContainer.isHidden = true
@@ -521,15 +530,18 @@ extension FavoriteFolderShelfCell: UICollectionViewDataSource,
         _ collectionView: UICollectionView,
         cellForItemAt indexPath: IndexPath
     ) -> UICollectionViewCell {
+        guard shelfItems.indices.contains(indexPath.item) else {
+            return collectionView.dequeueUnavailableCell(at: indexPath)
+        }
         switch shelfItems[indexPath.item] {
         case .skeleton(let index):
-            guard let reg = skeletonRegistration else { return UICollectionViewCell() }
+            guard let reg = skeletonRegistration else { return collectionView.dequeueUnavailableCell(at: indexPath) }
             return collectionView.dequeueConfiguredReusableCell(using: reg, for: indexPath, item: index)
         case .media(let media):
-            guard let reg = previewRegistration else { return UICollectionViewCell() }
+            guard let reg = previewRegistration else { return collectionView.dequeueUnavailableCell(at: indexPath) }
             return collectionView.dequeueConfiguredReusableCell(using: reg, for: indexPath, item: media)
         case .seeMore:
-            guard let reg = seeMoreRegistration else { return UICollectionViewCell() }
+            guard let reg = seeMoreRegistration else { return collectionView.dequeueUnavailableCell(at: indexPath) }
             let tileWidth = (cardWidth * 2 / 3).rounded()
             return collectionView.dequeueConfiguredReusableCell(
                 using: reg,

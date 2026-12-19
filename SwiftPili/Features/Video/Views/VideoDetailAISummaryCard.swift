@@ -17,7 +17,7 @@ struct VideoConclusionResponse: Decodable, Equatable, Sendable {
             let partOutline: [PartOutline]
 
             var id: String {
-                "\(Int(timestamp.rounded()))-\(title)"
+                "\(Int(exactly: timestamp.rounded()) ?? 0)-\(title)"
             }
 
             enum CodingKeys: String, CodingKey {
@@ -45,7 +45,7 @@ struct VideoConclusionResponse: Decodable, Equatable, Sendable {
             let content: String
 
             var id: String {
-                "\(Int(timestamp.rounded()))-\(content)"
+                "\(Int(exactly: timestamp.rounded()) ?? 0)-\(content)"
             }
 
             enum CodingKeys: String, CodingKey {
@@ -156,14 +156,11 @@ struct VideoConclusionResponse: Decodable, Equatable, Sendable {
         forKey key: Key
     ) -> TimeInterval {
         if let doubleValue = try? container.decodeIfPresent(Double.self, forKey: key),
-           doubleValue.isFinite, doubleValue >= 0 {
+           doubleValue >= 0, Int(exactly: doubleValue.rounded()) != nil {
             return doubleValue
         }
-        if let intValue = try? container.decodeIfPresent(Int.self, forKey: key), intValue >= 0 {
-            return TimeInterval(intValue)
-        }
         if let stringValue = try? container.decodeIfPresent(String.self, forKey: key),
-           let parsed = Double(stringValue), parsed.isFinite, parsed >= 0 {
+           let parsed = Double(stringValue), parsed >= 0, Int(exactly: parsed.rounded()) != nil {
             return parsed
         }
         return 0

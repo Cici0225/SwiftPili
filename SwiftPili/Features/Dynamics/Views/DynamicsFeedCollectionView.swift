@@ -157,10 +157,21 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
         let lastID: String?
     }
 
-    private struct LayoutCacheKey: Hashable {
-        let id: String
+    private struct LayoutCacheKey: Equatable {
         let widthBucket: Int
         let sizeCategory: UIContentSizeCategory
+    }
+
+    fileprivate struct ReadingAnchor {
+        let id: String
+        let distanceFromTop: CGFloat
+    }
+
+    private struct FeedbackHeightKey: Equatable {
+        let state: DynamicsEmptyFeedbackState
+        let width: CGFloat
+        let sizeCategory: UIContentSizeCategory
+        let legibilityWeight: UILegibilityWeight
     }
 
     private let waterfallLayout = DynamicsWaterfallCollectionLayout()
@@ -173,9 +184,15 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
     private var fingerprintByID: [String: DynamicsItemFingerprint] = [:]
     private var itemByID: [String: DynamicFeedResult.DynamicItem] = [:]
     private var summaryByID: [String: DynamicsWaterfallSummary] = [:]
-    private var framesCache: [LayoutCacheKey: DynamicsWaterfallMetrics.LayoutFrames] = [:]
+    private var frameGeometry: LayoutCacheKey?
+    private var framesCache: [String: DynamicsWaterfallMetrics.LayoutFrames] = [:]
     private var itemIndexByID: [String: Int] = [:]
     private var orderedItemIDs: [String] = []
+    // The identifiers last handed to the data source, which is what the layout is asked to measure.
+    private var appliedItemIDs: [String] = []
+    // Bumped whenever a cached summary or frame is dropped, since its height may differ once recomputed.
+    private var itemHeightEpoch: UInt64 = 0
+    private var feedbackHeightCache: (key: FeedbackHeightKey, height: CGFloat)?
     private var interactionStore: MomentInteractionStore?
     private var likeObserverToken: UUID?
     private var peopleHeader: DynamicsPeopleHeaderState?
@@ -185,7 +202,7 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
     private var onOpenURL: ((URL) -> Void)?
     private var actions: DynamicsFeedCollectionActions?
 
-    override var layoutHorizontalInset: CGFloat { DynamicsWaterfallCollectionLayout.horizontalInset }
+    override var layoutHorizontalInset: CGFloat { adaptiveFeedInset }
     override var allowsSelectionHighlight: Bool { false }
 
     override func makeCollectionLayout() -> UICollectionViewLayout {
@@ -211,13 +228,21 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
                 }
                 return resolvedFrames(id: id, summary: summary, columnWidth: columnWidth).totalHeight
             },
+            itemsIdentity: { [weak self] in
+                guard let self else { return nil }
+                return .init(ids: appliedItemIDs, heightEpoch: itemHeightEpoch)
+            },
+            itemHeightForID: { [weak self] id, columnWidth in
+                guard let self, let summary = summaryByID[id] else { return 220 }
+                return resolvedFrames(id: id, summary: summary, columnWidth: columnWidth).totalHeight
+            },
             skeletonHeight: { index, _ in
                 let heights: [CGFloat] = [212, 258, 236, 198, 250, 224]
                 return heights[index % heights.count]
             },
             feedbackHeight: { [weak self] width in
                 guard let self else { return 0 }
-                return feedback.inlineHeight(for: width, traits: traitCollection)
+                return resolvedFeedbackHeight(for: width)
             }
         )
         return waterfallLayout
@@ -262,6 +287,7 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 
     override func traitsDidChange() {
         framesCache.removeAll(keepingCapacity: true)
+        itemHeightEpoch &+= 1
         DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
         if peopleHeader != nil {
             applySnapshot(reconfigureKeys: [.peopleHeader])
@@ -281,15 +307,15 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
               let cellKey = dataSource?.itemIdentifier(for: indexPath),
               case .item(let id) = cellKey,
               let index = itemIndexByID[id] else { return }
-        if items.count >= 8,
+        if orderedItemIDs.count >= 8,
            !collectionView.isDragging,
            !collectionView.isDecelerating,
            collectionView.contentOffset.y <= restingTopContentOffsetY + 24 {
             return
         }
-        let key = PaginationKey(count: items.count, lastID: orderedItemIDs.last)
+        let key = PaginationKey(count: orderedItemIDs.count, lastID: orderedItemIDs.last)
         triggerNearEndPaginationIfNeeded(
-            index: index, totalCount: items.count, key: key, thresholdOffset: 4,
+            index: index, totalCount: orderedItemIDs.count, key: key, thresholdOffset: 4,
             action: { [weak self] in self?.actions?.onNearEndAppear() }
         )
     }
@@ -318,7 +344,8 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
             }
         }
 
-        let itemsChanged = snapshot.itemsRevision != lastItemsRevision && snapshot.fingerprints != fingerprints
+        let itemsChanged = snapshot.itemsRevision != lastItemsRevision
+            && !items.elementsEqual(snapshot.items, by: { $0.payloadRevision == $1.payloadRevision })
         lastItemsRevision = snapshot.itemsRevision
         let peopleChanged = snapshot.peopleHeader != peopleHeader
         let feedbackChanged = snapshot.feedback != feedback
@@ -329,7 +356,7 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
         let previousCount = items.count
         let previousLastID = orderedItemIDs.last
         let previousFirstID = orderedItemIDs.first
-        let previousFingerprints = fingerprintByID
+        let previousOrderedIDs = orderedItemIDs
         let previousPeopleHeader = peopleHeader
         let previousHeaderHeight = resolvedPeopleHeaderHeight(for: previousPeopleHeader)
 
@@ -345,8 +372,9 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
         let newHeaderHeight = resolvedPeopleHeaderHeight(for: peopleHeader)
         let headerHeightChanged = abs(previousHeaderHeight - newHeaderHeight) > 0.5
 
+        var reconfigure = Set<DynamicsCellKey>()
         if itemsChanged {
-            rebuildItemCaches()
+            rebuildItemCaches(reconfiguring: &reconfigure)
             if items.count != previousCount || orderedItemIDs.last != previousLastID { resetPaginationGate() }
         }
         guard isViewLoaded else { return }
@@ -364,23 +392,35 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
             return
         }
 
-        var reconfigure = Set<DynamicsCellKey>()
         if peopleChanged, peopleHeader != nil { reconfigure.insert(.peopleHeader) }
-        if itemsChanged {
-            for fingerprint in fingerprints {
-                if let previous = previousFingerprints[fingerprint.stableID], previous != fingerprint {
-                    reconfigure.insert(.item(fingerprint.stableID))
-                }
-            }
-        }
         let switchedFeedDataset = itemsChanged && orderedItemIDs.first != previousFirstID && previousCount > 0
+        let selectionChanged = previousPeopleHeader?.selectedMID != peopleHeader?.selectedMID
+            || (previousPeopleHeader == nil) != (peopleHeader == nil)
+        // New posts above an otherwise unchanged list keep the reader in place. Every other first-item change
+        // is a different dataset: the snapshot carries no group filter, so it can only be told apart by shape.
+        let anchor = switchedFeedDataset && !selectionChanged
+            ? readingAnchor(afterPrependingTo: previousOrderedIDs) : nil
         applySnapshot(reconfigureKeys: reconfigure)
         if headerHeightChanged {
             waterfallLayout.invalidateLayout()
         }
+        if let anchor, restoreReadingPosition(anchor) { return }
         if switchedFeedDataset, collectionView.contentOffset.y > restingTopContentOffsetY + 40 {
             scrollToTop(animated: false)
         }
+    }
+
+    /// Number of identifiers inserted above a list that otherwise only lost items, or nil for any other change.
+    static func prependedCount(from old: [String], to new: [String]) -> Int? {
+        guard let oldFirst = old.first, let count = new.firstIndex(of: oldFirst), count > 0 else { return nil }
+        let known = Set(old)
+        guard !new[..<count].contains(where: { known.contains($0) }) else { return nil }
+        var cursor = old.startIndex
+        for id in new[count...] {
+            guard let match = old[cursor...].firstIndex(of: id) else { return nil }
+            cursor = match + 1
+        }
+        return count
     }
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
@@ -434,6 +474,48 @@ private extension DynamicsFeedCollectionViewController {
         )
     }
 
+    func resolvedFeedbackHeight(for width: CGFloat) -> CGFloat {
+        let key = FeedbackHeightKey(
+            state: feedback, width: width,
+            sizeCategory: traitCollection.preferredContentSizeCategory,
+            legibilityWeight: traitCollection.legibilityWeight
+        )
+        if let cached = feedbackHeightCache, cached.key == key { return cached.height }
+        let height = feedback.inlineHeight(for: width, traits: traitCollection)
+        feedbackHeightCache = (key, height)
+        return height
+    }
+
+    /// The earliest visible card that survives the update. Call before the new snapshot is applied.
+    func readingAnchor(afterPrependingTo previousIDs: [String]) -> ReadingAnchor? {
+        let offsetY = collectionView.contentOffset.y
+        guard offsetY > restingTopContentOffsetY + 40,
+              Self.prependedCount(from: previousIDs, to: orderedItemIDs) != nil,
+              let visible = waterfallLayout.layoutAttributesForElements(in: collectionView.bounds) else { return nil }
+        var anchor: (item: Int, id: String, minY: CGFloat)?
+        for attr in visible {
+            guard let cellKey = dataSource?.itemIdentifier(for: attr.indexPath),
+                  case .item(let id) = cellKey,
+                  itemIndexByID[id] != nil,
+                  attr.indexPath.item < (anchor?.item ?? .max) else { continue }
+            anchor = (attr.indexPath.item, id, attr.frame.minY)
+        }
+        return anchor.map { ReadingAnchor(id: $0.id, distanceFromTop: $0.minY - offsetY) }
+    }
+
+    func restoreReadingPosition(_ anchor: ReadingAnchor) -> Bool {
+        collectionView.layoutIfNeeded()
+        guard let indexPath = dataSource?.indexPath(for: .item(anchor.id)),
+              let frame = waterfallLayout.layoutAttributesForItem(at: indexPath)?.frame else { return false }
+        let top = restingTopContentOffsetY
+        let bottom = collectionView.contentSize.height + collectionView.adjustedContentInset.bottom
+            - collectionView.bounds.height
+        let targetY = max(top, min(bottom, frame.minY - anchor.distanceFromTop))
+        // Plain assignment: setContentOffset(_:animated:) would cancel an in-flight deceleration.
+        if abs(collectionView.contentOffset.y - targetY) > 0.5 { collectionView.contentOffset.y = targetY }
+        return true
+    }
+
     func resolvedFrames(
         id: String,
         summary: DynamicsWaterfallSummary,
@@ -441,20 +523,21 @@ private extension DynamicsFeedCollectionViewController {
     ) -> DynamicsWaterfallMetrics.LayoutFrames {
         let widthBucket = Int((columnWidth * 2).rounded())
         let sizeCategory = traitCollection.preferredContentSizeCategory
-        let key = LayoutCacheKey(
-            id: id,
-            widthBucket: widthBucket,
-            sizeCategory: sizeCategory
-        )
-        if let cached = framesCache[key] {
+        let geometry = LayoutCacheKey(widthBucket: widthBucket, sizeCategory: sizeCategory)
+        // All columns use the same width. Interactive window resizing can produce hundreds of widths.
+        if frameGeometry != geometry {
+            framesCache.removeAll(keepingCapacity: true)
+            frameGeometry = geometry
+        }
+        if let cached = framesCache[id] {
             return cached
         }
-        if let prewarmed = DynamicsWaterfallPrewarmCache.frames(
-            for: id,
+        if let item = itemByID[id], let prewarmed = DynamicsWaterfallPrewarmCache.frames(
+            for: item.payloadRevision,
             widthBucket: widthBucket,
             sizeCategory: sizeCategory
         ) {
-            framesCache[key] = prewarmed
+            framesCache[id] = prewarmed
             return prewarmed
         }
         let computed = DynamicsWaterfallMetrics.computeLayout(
@@ -462,16 +545,17 @@ private extension DynamicsFeedCollectionViewController {
             columnWidth: columnWidth,
             traits: traitCollection
         )
-        framesCache[key] = computed
+        framesCache[id] = computed
         return computed
     }
 
-    func rebuildItemCaches() {
+    func rebuildItemCaches(reconfiguring changed: inout Set<DynamicsCellKey>) {
         var ids: [String] = []
         var itemsMap: [String: DynamicFeedResult.DynamicItem] = [:]
         var summariesMap: [String: DynamicsWaterfallSummary] = [:]
         var indexMap: [String: Int] = [:]
         var fingerprintMap: [String: DynamicsItemFingerprint] = [:]
+        var changedLayout = Set<String>()
         ids.reserveCapacity(items.count)
         itemsMap.reserveCapacity(items.count)
         summariesMap.reserveCapacity(items.count)
@@ -481,17 +565,31 @@ private extension DynamicsFeedCollectionViewController {
         for (offset, item) in items.enumerated() {
             let id = fingerprints[offset].stableID
             guard itemsMap[id] == nil else { continue }
+            indexMap[id] = ids.count
             ids.append(id)
             itemsMap[id] = item
-            summariesMap[id] = summaryByID[id]
-                ?? DynamicsWaterfallPrewarmCache.summary(for: id)
-                ?? DynamicsWaterfallSummary.extract(from: item)
-            indexMap[id] = offset
             fingerprintMap[id] = fingerprints[offset]
+            if itemByID[id]?.payloadRevision == item.payloadRevision, let previous = summaryByID[id] {
+                summariesMap[id] = previous
+                continue
+            }
+            let summary = DynamicsWaterfallPrewarmCache.summary(for: item.payloadRevision)
+                ?? DynamicsWaterfallSummary.extract(from: item)
+            summariesMap[id] = summary
+            if let previous = summaryByID[id] {
+                if previous != summary || fingerprintByID[id] != fingerprints[offset]
+                    || itemByID[id]?.modules?.moduleAuthor?.pubTs != item.modules?.moduleAuthor?.pubTs {
+                    changed.insert(.item(id))
+                }
+                if !summary.hasSameLayout(as: previous) { changedLayout.insert(id) }
+            }
         }
 
-        let validSet = Set(ids)
-        framesCache = framesCache.filter { validSet.contains($0.key.id) }
+        if !changedLayout.isEmpty || summaryByID.keys.contains(where: { itemsMap[$0] == nil }) {
+            itemHeightEpoch &+= 1
+            framesCache = framesCache.filter { itemsMap[$0.key] != nil && !changedLayout.contains($0.key) }
+            waterfallLayout.invalidateLayout()
+        }
         orderedItemIDs = ids
         itemByID = itemsMap
         summaryByID = summariesMap
@@ -643,6 +741,7 @@ private extension DynamicsFeedCollectionViewController {
         }
         lastReconfiguredWidth = currentContentWidth
         currentSections = snapshot.sectionIdentifiers
+        appliedItemIDs = orderedItemIDs
         dataSource.apply(snapshot, animatingDifferences: false)
     }
 

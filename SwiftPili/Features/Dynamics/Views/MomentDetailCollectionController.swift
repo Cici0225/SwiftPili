@@ -4,6 +4,10 @@ import UIKit
 final class MomentDetailCollectionViewController: UIViewController,
     UICollectionViewDelegate,
     UICollectionViewDataSourcePrefetching {
+    #if canImport(UIKit, _version: 9127.0.85)
+    @available(iOS 27.1, *)
+    override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+    #endif
     private let splitPrimary: Bool
     private let dock = MomentDockMount()
     private var pendingDock: MomentDockConfiguration?
@@ -94,10 +98,14 @@ final class MomentDetailCollectionViewController: UIViewController,
         edgesForExtendedLayout = .all
         extendedLayoutIncludesOpaqueBars = true
         view.backgroundColor = .systemBackground
+        // Keep the pinned tabs out of the navigation bar's scroll-edge material.
+        if #available(iOS 26.0, *), !splitPrimary {
+            collectionView.topEdgeEffect.isHidden = true
+        }
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(collectionView)
         NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
+            collectionView.topAnchor.constraint(equalTo: splitPrimary ? view.topAnchor : view.safeAreaLayoutGuide.topAnchor),
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -404,18 +412,18 @@ private extension MomentDetailCollectionViewController {
             )
         case .card:
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: AppSpacing.xs, leading: sideInset, bottom: AppSpacing.m, trailing: sideInset
+                top: AppSpacing.xs, leading: sideInset, bottom: AppSpacing.xs, trailing: sideInset
             )
         case .interactions:
             section.supplementaryContentInsetsReference = .none
             section.interGroupSpacing = 0
             section.contentInsets = NSDirectionalEdgeInsets(
-                top: 12, leading: sideInset, bottom: AppSpacing.l + clearance, trailing: sideInset
+                top: 4, leading: sideInset, bottom: AppSpacing.l + clearance, trailing: sideInset
             )
             let isA11y = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
             let headerSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1),
-                heightDimension: isA11y ? .estimated(52) : .absolute(46)
+                heightDimension: isA11y ? .estimated(headerHeight) : .absolute(headerHeight)
             )
             let header = NSCollectionLayoutBoundarySupplementaryItem(
                 layoutSize: headerSize,
@@ -445,7 +453,6 @@ private extension MomentDetailCollectionViewController {
                     expanded: true,
                     showsCardBackground: false,
                     usesFlushHorizontalInsets: !splitPrimary,
-                    showsDetailMetaFooter: true,
                     actions: makeCardActions()
                 ))
             }
@@ -572,9 +579,8 @@ private extension MomentDetailCollectionViewController {
         stack.directionalLayoutMargins = .init(top: first ? 0 : 9, leading: 0, bottom: 0, trailing: 0)
         if !last {
             let divider = UIView()
-            divider.backgroundColor = .separator
-            divider.alpha = 0.42
-            divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+            divider.backgroundColor = AppDivider.standard.color
+            AppDivider.constraint(for: divider).isActive = true
             let line = UIStackView(arrangedSubviews: [divider])
             line.isLayoutMarginsRelativeArrangement = true
             line.directionalLayoutMargins = .init(top: 9, leading: 46, bottom: 0, trailing: 0)
@@ -714,10 +720,12 @@ private extension MomentDetailCollectionViewController {
             if case .commentSkeleton = $0 { return true }
             return false
         }
-        let usesFullReload = isInitialLayout || resetCommentsToHeader || (hadSkeletons != hasSkeletons)
+        // Skeletons resolving into rows is a plain diff below the card, so the card cell stays alive.
+        let usesFullReload = isInitialLayout || resetCommentsToHeader || (hasSkeletons && !hadSkeletons)
         let shouldAnchorHeader = resetCommentsToHeader
             && !refreshControl.isRefreshing
             && !collectionView.isTracking
+        let cardBottom = reloadCard && !usesFullReload && !shouldAnchorHeader ? cardMaxYIfScrolledIntoCard() : nil
         performWithoutLayoutAnimations {
             if shouldAnchorHeader {
                 anchorScrollToInteractionsHeaderIfScrolledPast()
@@ -727,6 +735,9 @@ private extension MomentDetailCollectionViewController {
                 dataSource.applySnapshotUsingReloadData(snapshot)
             } else {
                 dataSource.apply(snapshot, animatingDifferences: false)
+            }
+            if let cardBottom {
+                keepContentBelowCard(previousMaxY: cardBottom)
             }
             if isInitialLayout {
                 collectionView.layoutIfNeeded()
@@ -744,10 +755,14 @@ private extension MomentDetailCollectionViewController {
 }
 
 extension MomentDetailCollectionViewController {
+    private var headerHeight: CGFloat {
+        traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 60 : 54
+    }
+
     private var pinnedHeaderHeight: CGFloat {
         guard !splitPrimary else { return 0 }
         return collectionView.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader)
-            .first?.bounds.height ?? (traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 52 : 46)
+            .first?.bounds.height ?? headerHeight
     }
 
     func captureDetailAnchor() -> DetailReadingAnchor? {
@@ -787,7 +802,30 @@ private extension MomentDetailCollectionViewController {
         guard let item,
               let cardPath = dataSource?.indexPath(for: .card(item.id)),
               let cardAttrs = collectionView.layoutAttributesForItem(at: cardPath) else { return nil }
-        return cardAttrs.frame.maxY + AppSpacing.s
+        return cardAttrs.frame.maxY + AppSpacing.xs
+    }
+
+    func cardFrame() -> CGRect? {
+        guard let item, let path = dataSource?.indexPath(for: .card(item.id)) else { return nil }
+        return collectionView.layoutAttributesForItem(at: path)?.frame
+    }
+
+    func cardMaxYIfScrolledIntoCard() -> CGFloat? {
+        guard let frame = cardFrame() else { return nil }
+        let visibleTop = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
+        return frame.minY < visibleTop - 0.5 ? frame.maxY : nil
+    }
+
+    // A resized card must not push the rows the reader is looking at.
+    func keepContentBelowCard(previousMaxY: CGFloat) {
+        collectionView.layoutIfNeeded()
+        guard let frame = cardFrame() else { return }
+        let delta = frame.maxY - previousMaxY
+        guard abs(delta) > 0.5 else { return }
+        let inset = collectionView.adjustedContentInset
+        let maxY = max(-inset.top, collectionView.contentSize.height + inset.bottom - collectionView.bounds.height)
+        let target = min(maxY, max(-inset.top, collectionView.contentOffset.y + delta))
+        collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: target), animated: false)
     }
 
     func anchorScrollToInteractionsHeaderIfScrolledPast() {

@@ -111,6 +111,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
     private var rows: [[Row]] = []
     private var secondaryRows: [[Row]] = []
     private var divided = false
+    private var separateHistory = false
     let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let secondary = UITableView(frame: .zero, style: .insetGrouped)
     var refreshControl: UIRefreshControl? { tableView.refreshControl }
@@ -165,6 +166,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
             table.rowHeight = UITableView.automaticDimension
             table.estimatedRowHeight = 58
             table.register(MineHistoryCell.self, forCellReuseIdentifier: "history")
+            table.register(UITableViewCell.self, forCellReuseIdentifier: "unavailable")
             view.addSubview(table)
         }
         let control = UIRefreshControl()
@@ -195,7 +197,10 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
             dismissPresentations()
             if appeared { reload() }
         }
-        if changed && isViewLoaded { render() }
+        if changed && isViewLoaded {
+            render()
+            view.setNeedsLayout()
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -232,8 +237,12 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 
     func layoutTables(division: CGRect?) {
         let safe = view.bounds.inset(by: view.safeAreaInsets)
-        let panes = Self.panes(safe: safe, division: division,
-                               rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+        let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let padPanes = signedIn && division == nil ? PadColumnLayout.panes(
+            in: safe, traits: traitCollection, rtl: rtl, minimumWidth: 820,
+            primaryRange: 360...480, fraction: 0.44, maximumWidth: 1160
+        ) : nil
+        let panes = padPanes ?? Self.panes(safe: safe, division: division, rtl: rtl)
         if let panes {
             tableView.frame = CGRect(x: panes.primary.minX, y: view.bounds.minY,
                                      width: panes.primary.width, height: view.bounds.height)
@@ -243,8 +252,9 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
             let width = min(safe.width, ReadableWidth.form)
             tableView.frame = CGRect(x: safe.midX - width / 2, y: view.bounds.minY, width: width, height: view.bounds.height)
         }
-        if divided != (panes != nil) {
+        if divided != (panes != nil) || separateHistory != (padPanes != nil) {
             divided = panes != nil
+            separateHistory = padPanes != nil
             secondary.isHidden = !divided
             render()
         }
@@ -340,9 +350,14 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
         historyAccount = model.historyAccount
         let all = Self.sections(signedIn: signedIn, hasAccounts: hasAccounts, sidebar: sidebar,
                              accessible: traitCollection.preferredContentSizeCategory.isAccessibilityCategory, historyCount: history.count)
-        let split = divided ? Self.splitIndex(all) : all.count
-        rows = Array(all.prefix(split))
-        secondaryRows = Array(all.dropFirst(split))
+        if separateHistory, signedIn {
+            rows = all
+            secondaryRows = [rows.remove(at: Self.splitIndex(all))]
+        } else {
+            let split = divided ? Self.splitIndex(all) : all.count
+            rows = Array(all.prefix(split))
+            secondaryRows = Array(all.dropFirst(split))
+        }
         tableView.reloadData()
         secondary.reloadData()
     }
@@ -356,11 +371,15 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
     }
 
     func numberOfSections(in tableView: UITableView) -> Int { sections(for: tableView).count }
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { sections(for: tableView)[section].count }
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        let rows = sections(for: tableView)
+        return rows.indices.contains(section) ? rows[section].count : 0
+    }
 
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         let rows = sections(for: tableView)
-        guard rows[section].first == .emptyHistory || rows[section].first == .history(0) else { return nil }
+        guard rows.indices.contains(section),
+              rows[section].first == .emptyHistory || rows[section].first == .history(0) else { return nil }
         let title = UILabel()
         title.text = String(localized: "Recent History")
         title.font = .preferredFont(forTextStyle: .headline)
@@ -386,9 +405,14 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
-        let row = sections(for: tableView)[path.section][path.row]
+        let rows = sections(for: tableView)
+        guard rows.indices.contains(path.section), rows[path.section].indices.contains(path.row) else {
+            return tableView.dequeueReusableCell(withIdentifier: "unavailable", for: path)
+        }
+        let row = rows[path.section][path.row]
         if case .history(let index) = row {
-            let cell = tableView.dequeueReusableCell(withIdentifier: "history", for: path) as! MineHistoryCell
+            let dequeued = tableView.dequeueReusableCell(withIdentifier: "history", for: path)
+            guard let cell = dequeued as? MineHistoryCell, history.indices.contains(index) else { return dequeued }
             cell.configure(history[index])
             return cell
         }
@@ -496,6 +520,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
             else { push(destination) }
         case .logout: confirmLogout(at: path)
         case .history(let index):
+            guard history.indices.contains(index) else { return }
             let item = history[index]
             guard let destination = HistoryItemRouting.destination(for: item) else { return }
             let cell = tableView.cellForRow(at: path) as? MineHistoryCell
@@ -576,11 +601,28 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
     }
 }
 
-private final class MinePageSettingsContainer: UIViewController {
-    private let hub: SettingsHubPageController
-    private let detailNav = UINavigationController()
+final class MinePageSettingsContainer: UIViewController, UINavigationControllerDelegate {
+    let hub: SettingsHubPageController
+    let detailNav = UINavigationController()
+    private weak var collapsedTabs: UITabBarController?
+    private let detailHeading = UILabel()
+    private let divider = UIView()
     private var selectedDestination: SettingsHubDestination = .category(.appearanceLayout)
-    private var split = false
+    private var openedDetail = false
+    private(set) var split = false
+
+    static func splitPanes(
+        in safe: CGRect,
+        division: CGRect?,
+        traitCollection: UITraitCollection,
+        rtl: Bool
+    ) -> DetailSplitPolicy.Panes? {
+        if let panes = DetailSplitPolicy.panes(in: safe, division: division, rtl: rtl) {
+            return panes
+        }
+        return PadColumnLayout.panes(in: safe, traits: traitCollection, rtl: rtl,
+                                     minimumWidth: 760, primaryRange: 288...340, fraction: 0.335)
+    }
 
     init(_ hub: SettingsHubPageController) {
         self.hub = hub
@@ -594,58 +636,157 @@ private final class MinePageSettingsContainer: UIViewController {
         super.viewDidLoad()
         view.trackDivisionLayout()
         view.backgroundColor = .systemGroupedBackground
+        view.clipsToBounds = true
         view.tintColor = .biliAccent
         addChild(hub)
         view.addSubview(hub.view)
-        hub.additionalSafeAreaInsets.bottom = SettingsScaffoldingMetrics.floatingTabBarClearance
+        hub.additionalSafeAreaInsets.bottom = SettingsScaffoldingMetrics.bottomClearance(for: traitCollection)
         hub.didMove(toParent: self)
 
         detailNav.view.backgroundColor = .systemGroupedBackground
+        if traitCollection.userInterfaceIdiom == .pad {
+            detailNav.setNavigationBarHidden(true, animated: false)
+            detailNav.delegate = self
+        }
         detailNav.view.tintColor = .biliAccent
         detailNav.view.isHidden = true
         addChild(detailNav)
         view.addSubview(detailNav.view)
         detailNav.didMove(toParent: self)
 
+        detailHeading.font = .preferredFont(forTextStyle: .title2)
+        detailHeading.adjustsFontForContentSizeCategory = true
+        detailHeading.numberOfLines = 0
+        detailHeading.accessibilityTraits = .header
+        detailHeading.isHidden = true
+        view.addSubview(detailHeading)
+
+        divider.backgroundColor = .separator
+        divider.isHidden = true
+        view.addSubview(divider)
+
         hub.onNavigate = { [weak self] destination in
             guard let self else { return }
-            if self.split {
+            if self.split || self.traitCollection.userInterfaceIdiom == .pad {
+                guard self.detailNav.transitionCoordinator == nil else { return }
+                self.openedDetail = self.traitCollection.userInterfaceIdiom == .pad
                 self.selectedDestination = destination
                 self.showDetail(destination)
+                self.view.setNeedsLayout()
             } else {
                 self.hub.open(destination)
             }
         }
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        guard traitCollection.userInterfaceIdiom == .pad, let tabs = tabBarController,
+              tabs.mode == .tabSidebar, !tabs.sidebar.isHidden else { return }
+        collapsedTabs = tabs
+        tabs.sidebar.isHidden = true
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        collapsedTabs?.sidebar.isHidden = false
+        collapsedTabs = nil
+    }
+
     private func showDetail(_ destination: SettingsHubDestination) {
         let page = hub.makeCategoryPage(destination)
         detailNav.setViewControllers([page], animated: false)
+        hub.highlightDetail(split ? destination : nil)
+        updateHeader(page)
+    }
+
+    func navigationController(_ navigationController: UINavigationController, didShow page: UIViewController,
+                              animated: Bool) {
+        if navigationController.viewControllers.count > 1 { openedDetail = true }
+        updateHeader(page)
+    }
+
+    private func updateHeader(_ page: UIViewController?) {
+        guard traitCollection.userInterfaceIdiom == .pad else { return }
+        title = split ? String(localized: "Settings") : page?.title ?? String(localized: "Settings")
+        detailHeading.text = page?.title
+        view.setNeedsLayout()
+        navigationItem.rightBarButtonItems = page?.navigationItem.rightBarButtonItems
+        let nested = detailNav.viewControllers.count > 1
+        guard page != nil, nested || !split else {
+            navigationItem.leftBarButtonItem = nil
+            return
+        }
+        let back = UIBarButtonItem(primaryAction: UIAction(image: UIImage(systemName: NavigationButtonStyle.back)) { [weak self] _ in
+            guard let self, self.detailNav.transitionCoordinator == nil else { return }
+            if self.detailNav.viewControllers.count > 1 {
+                self.detailNav.popViewController(animated: !UIAccessibility.isReduceMotionEnabled)
+            } else {
+                self.openedDetail = false
+                self.updateHeader(nil)
+                self.view.setNeedsLayout()
+            }
+        })
+        back.accessibilityLabel = String(localized: "Back")
+        back.accessibilityIdentifier = "settings.detail.back"
+        navigationItem.leftBarButtonItem = back
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        let bottomClearance = SettingsScaffoldingMetrics.bottomClearance(for: traitCollection)
+        if hub.additionalSafeAreaInsets.bottom != bottomClearance {
+            hub.additionalSafeAreaInsets.bottom = bottomClearance
+        }
         let safe = view.safeAreaLayoutGuide.layoutFrame
         let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
-        if let panes = DetailSplitPolicy.panes(in: safe, division: view.activeVerticalDivision, rtl: rtl) {
+        let division = view.activeVerticalDivision
+        if let panes = Self.splitPanes(in: safe, division: division, traitCollection: traitCollection, rtl: rtl) {
             if !split {
                 split = true
+                hub.view.isHidden = false
                 detailNav.view.isHidden = false
                 if detailNav.viewControllers.isEmpty {
                     showDetail(selectedDestination)
+                } else {
+                    hub.highlightDetail(selectedDestination)
+                    updateHeader(detailNav.topViewController)
                 }
             }
             hub.view.frame = CGRect(x: panes.primary.minX, y: view.bounds.minY,
                                     width: panes.primary.width, height: view.bounds.height)
-            detailNav.view.frame = CGRect(x: panes.companion.minX, y: view.bounds.minY,
-                                          width: panes.companion.width, height: view.bounds.height)
+            detailHeading.isHidden = traitCollection.userInterfaceIdiom != .pad
+            let headingWidth = panes.companion.width - 40
+            let height = detailHeading.sizeThatFits(CGSize(width: headingWidth, height: .greatestFiniteMagnitude)).height
+            detailHeading.frame = CGRect(x: panes.companion.minX + 20, y: safe.minY + 12,
+                                         width: headingWidth, height: ceil(height))
+            let detailTop = detailHeading.isHidden ? view.bounds.minY : detailHeading.frame.maxY
+            detailNav.view.frame = CGRect(x: panes.companion.minX, y: detailTop,
+                                          width: panes.companion.width, height: view.bounds.maxY - detailTop)
+            let showHairline = division == nil
+            divider.isHidden = !showHairline
+            if showHairline {
+                let hairline = 1 / max(traitCollection.displayScale, 1)
+                let dividerX = rtl ? panes.primary.minX : panes.primary.maxX
+                divider.frame = CGRect(x: dividerX - hairline / 2, y: view.bounds.minY,
+                                       width: hairline, height: view.bounds.height)
+            }
         } else {
             if split {
                 split = false
-                detailNav.view.isHidden = true
+                hub.highlightDetail(nil)
+                updateHeader(openedDetail ? detailNav.topViewController : nil)
             }
-            let margin = max(0, (view.bounds.width - ReadableWidth.form) / 2)
-            hub.view.frame = view.bounds.insetBy(dx: margin, dy: 0)
+            detailHeading.isHidden = true
+            detailNav.view.isHidden = !openedDetail
+            hub.view.isHidden = openedDetail
+            if openedDetail {
+                detailNav.view.frame = CGRect(x: safe.minX, y: view.bounds.minY, width: safe.width, height: view.bounds.height)
+            }
+            divider.isHidden = true
+            let width = min(safe.width, ReadableWidth.form)
+            hub.view.frame = CGRect(x: safe.midX - width / 2, y: view.bounds.minY,
+                                    width: width, height: view.bounds.height)
         }
     }
 
@@ -789,7 +930,7 @@ extension MinePageController: UIAdaptivePresentationControllerDelegate {
             self?.finishDialog(alert)
         })
         // The row may be recycled while the action sheet is up.
-        let tableView = divided ? secondary : self.tableView
+        let tableView = divided && !separateHistory ? secondary : self.tableView
         alert.popoverPresentationController?.sourceView = tableView
         alert.popoverPresentationController?.sourceRect = tableView.rectForRow(at: path)
         return alert

@@ -24,7 +24,7 @@ final class GIFStudioController: UIViewController {
         super.viewDidLoad()
         title = String(localized: "GIF Studio")
         navigationItem.largeTitleDisplayMode = .never
-        navigationItem.leftBarButtonItem = UIBarButtonItem(primaryAction: UIAction(title: String(localized: "Close")) { [weak self] _ in
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.close?()
         })
         view.backgroundColor = .systemGroupedBackground

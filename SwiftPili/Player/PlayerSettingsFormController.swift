@@ -123,11 +123,11 @@ class PlayerSettingsFormController: UITableViewController {
     func installNavigation(title: String, showsCancel: Bool) {
         self.title = title
         navigationItem.largeTitleDisplayMode = .never
+        let item = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
         if showsCancel {
-            navigationItem.leftBarButtonItem = UIBarButtonItem(title: String(localized: "Close"), style: .plain,
-                                                               target: self, action: #selector(close))
+            navigationItem.leftBarButtonItem = item
         } else {
-            navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
+            navigationItem.rightBarButtonItem = item
         }
     }
 
@@ -140,14 +140,8 @@ class PlayerSettingsFormController: UITableViewController {
         label.font = .preferredFont(forTextStyle: .headline)
         label.adjustsFontForContentSizeCategory = true
         label.accessibilityTraits.insert(.header)
-        let done = PlayerDrawerDoneButton(type: .system)
-        done.setTitle(String(localized: "Done"), for: .normal)
-        done.tintColor = .biliAccent
-        done.titleLabel?.font = UIFontMetrics(forTextStyle: .subheadline)
-            .scaledFont(for: .systemFont(ofSize: 15, weight: .semibold))
-        done.titleLabel?.adjustsFontForContentSizeCategory = true
-        done.setContentHuggingPriority(.required, for: .horizontal)
-        done.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let done = ContentActionButton(type: .custom)
+        NavigationButtonStyle.configureClose(done, overlay: true)
         done.addTarget(self, action: #selector(close), for: .touchUpInside)
         let header = UIStackView(arrangedSubviews: [label, done])
         header.alignment = .center
@@ -163,7 +157,7 @@ class PlayerSettingsFormController: UITableViewController {
             divider.leadingAnchor.constraint(equalTo: header.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             divider.bottomAnchor.constraint(equalTo: header.bottomAnchor),
-            divider.heightAnchor.constraint(equalToConstant: AppStroke.hairlineWidth)
+            AppDivider.constraint(for: divider)
         ])
         return header
     }
@@ -436,17 +430,6 @@ final class PlayerMoreFormController: UINavigationController, UIAdaptivePresenta
         (viewControllers.first as? PlayerSettingsFormController)?.detach()
         (viewControllers.first as? GIFStudioController)?.tearDown()
         finished()
-    }
-}
-
-private final class PlayerDrawerDoneButton: UIButton {
-    override var intrinsicContentSize: CGSize {
-        titleLabel?.intrinsicContentSize ?? super.intrinsicContentSize
-    }
-
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: min(0, (bounds.width - 44) / 2),
-                       dy: min(0, (bounds.height - 44) / 2)).contains(point)
     }
 }
 

@@ -5,6 +5,17 @@ import SwiftData
 @MainActor
 @Observable
 final class SearchViewModel {
+    struct LoadFailure: Equatable {
+        let id = UUID()
+        let message: String
+        let firstPage: Bool
+    }
+
+    enum ResultsPage: Sendable {
+        case mixed(SearchAllResult)
+        case typed(SearchResult)
+    }
+
     struct CacheKey: Hashable, Sendable {
         let term: String
         let type: SearchType
@@ -46,6 +57,7 @@ final class SearchViewModel {
     private(set) var preparedBuckets: [SearchAllBucketData] = []
     private(set) var preparedItems: [SearchResultItemData] = []
     private(set) var snapshotRevision: UInt64 = 0
+    private(set) var loadFailure: LoadFailure?
     var isSearching = false
     private(set) var selectedType: SearchType
     private(set) var videoOrder: SearchVideoOrder = .totalrank
@@ -238,7 +250,8 @@ final class SearchViewModel {
     }
 
     func prepareLoadMore(generation: UInt64) -> PreparedRequest? {
-        guard isCurrentResult(generation: generation), let submittedQuery, !isSearching, !reachedEnd else { return nil }
+        guard isCurrentResult(generation: generation), let submittedQuery, !isSearching, !reachedEnd,
+              loadFailure == nil, page > 1 else { return nil }
         let requestedPage = page
         guard let token = admission.admit(kind: .pagination, cursor: "page:\(requestedPage)") else {
             FeedPerformanceSignposts.duplicateSuppressed(
@@ -251,10 +264,18 @@ final class SearchViewModel {
         return PreparedRequest(query: submittedQuery, token: token, page: requestedPage, initialHadContent: nil)
     }
 
+    func prepareRetry(_ failure: LoadFailure) -> PreparedRequest? {
+        guard loadFailure == failure, let submittedQuery, !isSearching else { return nil }
+        loadFailure = nil
+        if failure.firstPage { return prepareInitial(query: submittedQuery) }
+        return prepareLoadMore(generation: resultGeneration)
+    }
+
     func isCurrentResult(generation: UInt64) -> Bool { submittedQuery != nil && generation == admission.generation }
 
     func clearSearch() {
         admission.supersede()
+        loadFailure = nil
         resultGeneration = admission.generation
         clearSuggestions()
         submittedQuery = nil; keyword = ""; allBuckets = []; rawResults = []; results = []
@@ -318,16 +339,9 @@ extension SearchViewModel {
         nonisolated let id: String
         var displayTitle: String { item.cleanTitle }
         var displayDesc: String { item.cleanDesc }
-        private(set) lazy var durationSeconds = Self.parseDuration(item.duration)
+        private(set) lazy var durationSeconds = FormatUtils.parseDurationSeconds(item.duration)
 
         fileprivate init(item: SearchResult.SearchResultItem) { self.item = item; id = item.id }
-
-        private static func parseDuration(_ duration: String?) -> Int {
-            guard let duration else { return 0 }
-            let parts = duration.split(separator: ":").compactMap { Int($0) }
-            guard !parts.isEmpty else { return 0 }
-            return parts.reduce(0) { $0 * 60 + $1 }
-        }
     }
 
     enum AllBucketKind: String, Sendable, Hashable, CaseIterable {
@@ -371,7 +385,8 @@ extension SearchViewModel {
         return String(year)
     }
 
-    func perform(_ request: PreparedRequest) async {
+    func perform(_ request: PreparedRequest,
+                 fetch: (@MainActor (SubmittedQuery, Int) async throws -> ResultsPage)? = nil) async {
         let token = request.token
         let signpostID = FeedPerformanceSignposts.begin(
             screen: .search, kind: token.kind, generation: token.generation, page: request.page
@@ -386,29 +401,31 @@ extension SearchViewModel {
             )
             if isCurrent(request) { isSearching = false }
         }
-        outcome = await executeRequest(request)
+        outcome = await executeRequest(request, fetch: fetch ?? fetchResults)
     }
 
-    private func executeRequest(_ request: PreparedRequest) async -> FeedLoadOutcome {
+    private func fetchResults(_ query: SubmittedQuery, page: Int) async throws -> ResultsPage {
+        if query.usesAllMixedEndpoint {
+            return .mixed(try await SearchAPI.searchAll(keyword: query.term, page: page))
+        }
+        let params = searchParams(for: query)
+        return .typed(try await SearchAPI.search(
+            keyword: query.term, type: query.type == .all ? .video : query.type, page: page,
+            order: params.order, duration: params.duration, tids: params.tids, publishTime: params.publishTime
+        ))
+    }
+
+    private func executeRequest(_ request: PreparedRequest,
+                                fetch: @MainActor (SubmittedQuery, Int) async throws -> ResultsPage) async -> FeedLoadOutcome {
         do {
             guard isCurrent(request) else { return .superseded }
             try Task.checkCancellation()
-            if request.query.usesAllMixedEndpoint {
-                let allResult = try await SearchAPI.searchAll(keyword: request.query.term, page: request.page)
-                guard isCurrent(request) else { return .superseded }
-                try Task.checkCancellation()
-                publishAll(allResult, for: request)
-            } else {
-                let params = searchParams(for: request.query)
-                let apiType: SearchType = request.query.type == .all ? .video : request.query.type
-                let result = try await SearchAPI.search(
-                    keyword: request.query.term, type: apiType, page: request.page,
-                    order: params.order, duration: params.duration,
-                    tids: params.tids, publishTime: params.publishTime
-                )
-                guard isCurrent(request) else { return .superseded }
-                try Task.checkCancellation()
-                publish(result, for: request)
+            let result = try await fetch(request.query, request.page)
+            guard isCurrent(request) else { return .superseded }
+            try Task.checkCancellation()
+            switch result {
+            case .mixed(let page): publishAll(page, for: request)
+            case .typed(let page): publish(page, for: request)
             }
             storeCache(for: request.query)
             return .success
@@ -416,7 +433,10 @@ extension SearchViewModel {
             guard isCurrent(request) else { return .superseded }
             let isCancelled = Task.isCancelled || error is CancellationError
                 || (error as? BiliError)?.isCancellation == true
-            if !isCancelled { logFailure(error, for: request) }
+            if !isCancelled {
+                loadFailure = LoadFailure(message: error.localizedDescription, firstPage: request.page == 1)
+                logFailure(error, for: request)
+            }
             return isCancelled ? .cancelled : .failed
         }
     }
@@ -437,6 +457,7 @@ private extension SearchViewModel {
         let key = CacheKey(query: query)
         if let cached = touchCache(for: key) {
             admission.supersede()
+            loadFailure = nil
             resultGeneration = admission.generation
             let hadContent = hasResults
             submittedQuery = query
@@ -467,6 +488,7 @@ private extension SearchViewModel {
 
     func prepareInitial(query: SubmittedQuery) -> PreparedRequest {
         let token = admission.supersedeAndAdmit(kind: .initial, cursor: "page:1")
+        loadFailure = nil
         resultGeneration = admission.generation
         let hadContent = hasResults
         submittedQuery = query

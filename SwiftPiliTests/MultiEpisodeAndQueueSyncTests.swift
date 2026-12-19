@@ -136,11 +136,12 @@ struct MultiEpisodeAndQueueSyncTests {
         #expect(order.showsMenuAsPrimaryAction && order.menu != nil)
         #expect(order.accessibilityValue == queue.playlistOrderMode.label)
         #expect(items[2].accessibilityIdentifier == "playlistDrawer.exit")
-        #expect((items[3] as? UIButton)?.currentTitle == String(localized: "Done"))
+        #expect((items[3] as? UIButton)?.accessibilityLabel == String(localized: "Close"))
 
         drawer.setEditing(true, animated: false)
         #expect(drawer.isEditing)
         let finishEditing = try #require(header.arrangedSubviews.last as? UIButton)
+        #expect(finishEditing.currentTitle == String(localized: "Done"))
         finishEditing.sendActions(for: .touchUpInside)
         #expect(!drawer.isEditing && !drawer.tableView.isEditing && closes == 0)
         let close = try #require(header.arrangedSubviews.last as? UIButton)

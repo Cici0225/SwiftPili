@@ -66,7 +66,7 @@ extension PlayerControlsDisplay {
         let resolvedMotion = AppMotionPreferences(
             reduceMotion: env.effectiveReduceMotion || motion.reduceMotion,
             prefersCrossFade: motion.prefersCrossFade)
-        self.init(sceneID: env.appSceneID, active: env.scenePhase == .active, scale: env.displayScale,
+        self.init(sceneID: env.appSceneID, active: env.isSceneActive, scale: env.displayScale,
                   accent: env.resolve(Color.biliAccent), motion: resolvedMotion,
                   accessibilityEnabled: env.accessibilityEnabled, localeIdentifier: env.locale.identifier,
                   enabled: env.isEnabled)

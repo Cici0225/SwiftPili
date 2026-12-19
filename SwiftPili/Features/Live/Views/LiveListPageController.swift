@@ -39,7 +39,7 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         let stack = UIStackView(arrangedSubviews: [header, container])
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false

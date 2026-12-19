@@ -3,7 +3,7 @@ import UIKit
 
 enum SettingsDetail: Hashable {
     case quality(QualityPreference)
-    case colors, channels, equalizer, enhancement, danmaku, subtitles, sponsorBlock
+    case gridLayout, colors, channels, equalizer, enhancement, danmaku, subtitles, sponsorBlock
     case localFilter, aiFilter, commentCheck, blocked, cdn, reports, experiments, wizard, backup, about
 }
 
@@ -112,7 +112,7 @@ final class SettingsCategoryController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = screen.title
-        tableView.backgroundColor = .clear
+        tableView.backgroundColor = .systemGroupedBackground
         tableView.cellLayoutMarginsFollowReadableWidth = true
         SettingsHubMenuCell.register(in: tableView)
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged),

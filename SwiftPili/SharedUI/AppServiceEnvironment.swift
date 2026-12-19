@@ -17,7 +17,7 @@ struct AppServiceEnvironment {
     var appSurface: AppSurface = .standard
     var openURL = OpenURLAction { _ in .systemAction }
     var isEnabled = true
-    var scenePhase: ScenePhase = .active
+    var isSceneActive = true
     var locale = Locale.current
     var colorScheme: ColorScheme = .light
     var displayScale: CGFloat = 1

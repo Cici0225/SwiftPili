@@ -31,6 +31,9 @@ final class AppSceneSession {
     private weak var activeProbe: AppSceneWindowView?
     private var hasResolvedShell = false
     private var usesDetailCover = false
+    var onActivityChanged: (() -> Void)?
+    /// A window that has not attached its probe yet counts as active.
+    var isSceneActive: Bool { !attached || active }
 
     init(coordinator: AppCoordinator = AppCoordinator(), intents: AppIntentNavigationBridge = .shared,
          login: FullscreenLoginHandoff = .shared,
@@ -295,6 +298,7 @@ final class AppSceneSession {
     func setActivity(active: Bool, key: Bool, probe: AppSceneWindowView? = nil) {
         guard attached, activeProbe === probe else { return }
         let wasForeground = self.active && self.key
+        let wasActive = self.active
         self.active = active
         self.key = key
         // A window can activate before the account observation task runs.
@@ -304,6 +308,7 @@ final class AppSceneSession {
             refreshForeground()
         }
         dispatchRequests()
+        if wasActive != active { onActivityChanged?() }
     }
 
     private func refreshForeground() {

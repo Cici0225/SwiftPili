@@ -464,7 +464,8 @@ final class PGCIndexFilterBar: UIStackView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        spacing = 14
+        trackDivisionLayout()
+        spacing = AppSpacing.block
         isLayoutMarginsRelativeArrangement = true
         let inset = UIKitFeedLayoutMetrics.horizontalInset
         directionalLayoutMargins = .init(top: 0, leading: inset, bottom: 0, trailing: inset)
@@ -482,6 +483,11 @@ final class PGCIndexFilterBar: UIStackView {
     }
 
     required init(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        setFeedMargins(FeedColumnPolicy.feedMargin(for: bounds.width, divided: activeVerticalDivision != nil))
+        super.layoutSubviews()
+    }
 
     func configure(condition: PGCIndexConditionResult?, selection: PGCIndexFilterSelection) {
         let available = condition?.hasOptions == true

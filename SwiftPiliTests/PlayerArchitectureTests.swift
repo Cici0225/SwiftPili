@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreVideo
 import Foundation
 import Metal
@@ -11,6 +12,35 @@ import Vision
 #if targetEnvironment(simulator)
 @MainActor
 struct ReverseMediaTests {
+    @Test func consecutiveReverseSegmentsContainDecodedAudio() async throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+        let source = MediaOpenRequest(videoURL: dir.appendingPathComponent("reverse-video.mp4"),
+                                      audioURL: dir.appendingPathComponent("reverse-audio.mp4"),
+                                      headers: [:], startPosition: 0, preferredRate: 1,
+                                      packetQueueHighWater: 5, preferHardwareVideo: true, liveSource: nil)
+        let reader = ReverseFrameReader(source: source, store: nil)
+        do {
+            for upper in [4.6, 3.6] {
+                let segment = try await reader.segment(from: upper - 1, to: upper)
+                let pcm = try #require(segment.audio)
+                try #require(pcm.format.channelCount == 2 && !pcm.format.isInterleaved)
+                try #require(Int(pcm.frameLength) == Int(ReversePCM.rate))
+                try withExtendedLifetime(pcm) {
+                    let channels = try #require(pcm.floatChannelData)
+                    for channel in 0..<2 {
+                        let samples = UnsafeBufferPointer(start: channels[channel], count: Int(pcm.frameLength))
+                        let peak = samples.reduce(Float.zero) { max($0, abs($1)) }
+                        #expect(peak.isFinite && peak > 0.0001, "Silent or invalid channel \(channel) ending at \(upper)s")
+                    }
+                }
+            }
+        } catch {
+            await reader.close()
+            throw error
+        }
+        await reader.close()
+    }
+
     // The H.264 fixture increases luma linearly for eight seconds. Read back the displayed pixels.
     @Test(arguments: [0.0, 4.6]) func reverseWithRealVideo(origin: Double) async throws {
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
@@ -106,6 +136,56 @@ struct ReverseMediaTests {
     }
 }
 #endif
+
+@Suite(.serialized)
+@MainActor
+struct FullscreenRotationTests {
+    @Test(arguments: [false, true])
+    func firstResizeDuringEntryWithoutOrientationRequest(cancelled: Bool) async throws {
+        let window = UIWindow(windowScene: try await activeMessageTestScene(needsKeyWindow: true))
+        let navigation = AppCoordinator(playbackHookProvider: { nil })
+        let id = VideoID.bvid("BV1resize")
+        let route = Route.videoDetail(id)
+        navigation.navigate(to: route)
+        let position = try #require(navigation.playerRoutePosition(for: route))
+        let player = PlayerViewModel.shared
+        let portrait = player.isPortraitContent
+        let lease = player.claimOwnerLease(owner: UUID().uuidString)
+        let context = PlayerScreenPresentationContext(screenID: UUID(), ownerLease: lease,
+            route: .video(id), position: position, source: nil)
+        let presenter = PlayerFullscreenHostCoordinator(context: context, navigation: navigation,
+                                                        liveRoom: nil, sceneID: nil)
+        defer {
+            player.isFullscreen = false
+            presenter.tearDown()
+            window.isHidden = true
+            _ = player.endOwnerPlayback(lease: lease)
+            player.isPortraitContent = portrait
+        }
+        window.rootViewController = presenter
+        window.isHidden = false
+        // Avoid a forced landscape request on compact phones as well.
+        player.isPortraitContent = true
+        let receipt = try #require(player.fullscreenPresentationReceipt)
+        try #require(presenter.reserveHost(receipt: receipt, transitionCover: nil))
+        player.isFullscreen = true
+        presenter.reconcile()
+        let host = try #require(presenter.presentedViewController as? PlayerFullscreenHostController)
+        let plan = presenter.hostRotationWillBegin(host, to: CGSize(width: 950, height: 668))
+        try #require(plan.mode.kind == .entering)
+        host.cancelActiveTransition()
+        #expect(presenter.acceptsRotationPinning(host, generation: plan.generation))
+        #expect(!presenter.acceptsRotationPinning(host, generation: 0))
+        presenter.hostDidCompleteRotation(host, completedMode: plan.mode.kind,
+                                          generation: plan.generation, cancelled: cancelled)
+        let transition = PlayerFullscreenTransitionState.shared
+        for _ in 0..<60 where transition.phase == .entering {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(transition.phase == .fullscreen)
+        #expect(transition.activeHostID == host.identity)
+    }
+}
 
 @Suite("PlayerArchitecture")
 @MainActor
@@ -408,6 +488,33 @@ struct PlayerArchitectureTests {
         }
     }
 
+    @Test func rapidBookHoverAndFlatChangesKeepFullscreenLayersTogether() throws {
+        let host = PlayerViewportController()
+        defer { host.detach() }
+        let media = host.stage.media
+        let book = CGRect(x: 0, y: 0, width: 951, height: 669)
+        let hover = CGRect(x: 0, y: 0, width: 669, height: 951)
+        let left = CGRect(x: 0, y: 0, width: 450, height: 669)
+        let upper = CGRect(x: 0, y: 0, width: 669, height: 450)
+        let vertical = CGRect(x: 450, y: 0, width: 51, height: 669)
+        let horizontal = CGRect(x: 0, y: 450, width: 669, height: 51)
+        let sequence: [(CGRect, CGRect?, CGRect)] = [
+            (book, vertical, left), (hover, horizontal, upper), (hover, nil, hover),
+            (book, nil, book), (book, vertical, left), (book, nil, book)
+        ]
+        for (bounds, division, expected) in sequence {
+            host.view.frame = bounds
+            host.fullscreenPanes = DetailSplitPolicy.panes(in: bounds, division: division, rtl: false)
+                ?? DetailSplitPolicy.horizontalPanes(in: bounds, division: division)
+            host.view.layoutIfNeeded()
+            host.stage.view.layoutIfNeeded()
+            #expect(host.stage.media === media)
+            #expect(media.frame == expected)
+            #expect(host.accessories.frame == expected)
+            #expect(host.interaction.view.frame == expected)
+        }
+    }
+
     @Test func fullscreenHoverRelayoutsWithoutReplacingMedia() {
         let host = PlayerViewportController()
         let bounds = CGRect(x: 0, y: 0, width: 668, height: 836)
@@ -687,8 +794,8 @@ struct PlayerArchitectureTests {
         let inline = UUID(), fullscreen = UUID()
         routes.mount(inline, owner: owner, role: .inline)
         _ = routes.surfaceAuthority.claim(ownerLease: owner, role: .inline)
-        let handedOff = routes.surfaceAuthority.handoff(ownerLease: owner, to: .fullscreen)
-        routes.activeSurfaceLease = try #require(handedOff)
+        routes.activeSurfaceLease = routes.surfaceAuthority.handoff(ownerLease: owner, to: .fullscreen)
+        try #require(routes.activeSurfaceLease?.role == .fullscreen)
         routes.mount(fullscreen, owner: owner, role: .fullscreen)
         #expect(routes.unmount(inline) == nil)
         let replacement = routes.claimOwnership(owner: "vod").lease

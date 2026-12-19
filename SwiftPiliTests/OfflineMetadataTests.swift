@@ -16,6 +16,36 @@ func mountOfflineTestPage(_ page: UIViewController, size: CGSize) throws -> UIWi
     return window
 }
 
+// Exercise duration and progress contrast over light and dark artwork without network requests.
+@MainActor
+func installOfflineSampleCovers(in root: UIView, offset: Int = 0) {
+    let colors: [(UIColor, UIColor)] = [(.systemCyan, .systemTeal), (.systemOrange, .systemIndigo), (.white, .systemBlue)]
+    var index = offset
+    func visit(_ view: UIView) {
+        guard !view.isHidden else { return }
+        if let cover = view as? UIKitCoverBoxView {
+            let pair = colors[index % colors.count]
+            index += 1
+            let size = CGSize(width: 240, height: 135)
+            cover.imageView.image = UIGraphicsImageRenderer(size: size).image { context in
+                let layer = CAGradientLayer()
+                layer.colors = [pair.0.cgColor, pair.1.cgColor]
+                layer.frame = CGRect(origin: .zero, size: size)
+                layer.render(in: context.cgContext)
+                UIColor.white.withAlphaComponent(0.8).setFill()
+                UIBezierPath(ovalIn: CGRect(x: 142, y: 22, width: 41, height: 41)).fill()
+                for i in 0..<3 {
+                    UIColor.black.withAlphaComponent(0.21).setFill()
+                    UIBezierPath(ovalIn: CGRect(x: -120 + i * 115, y: 70 + (i % 2) * 16, width: 300, height: 170)).fill()
+                }
+            }
+            return
+        }
+        view.subviews.forEach { visit($0) }
+    }
+    visit(root)
+}
+
 @MainActor
 @Suite("Offline metadata and queue")
 struct OfflineMetadataTests {
@@ -25,6 +55,18 @@ struct OfflineMetadataTests {
                 originRoute: .offlinePlayer("item\(index)"), originScreenRoute: .offline(.single("item\(index)")))
         }
         return PlaybackQueueContext(kind: .offline(name: "Offline"), items: items)
+    }
+
+    @Test("Only the offline queue uses the drag handle and completion checkmark")
+    func reorderActions() {
+        var current = queue(3)
+        #expect(current.reorderAction(isEditing: false).symbol == "line.3.horizontal")
+        #expect(current.reorderAction(isEditing: true).symbol == "checkmark")
+        current.kind = .playlist(name: "Playlist")
+        let online = current.reorderAction(isEditing: false)
+        #expect(online.title == String(localized: "Reorder"))
+        #expect(online.symbol == "arrow.up.arrow.down")
+        #expect(current.reorderAction(isEditing: true).title == String(localized: "Done Reordering"))
     }
 
     @Test("Downward reorders use the queue insertion offset and stale callbacks cannot mutate the next queue")
@@ -43,7 +85,12 @@ struct OfflineMetadataTests {
         page.update(data)
         let first = IndexPath(row: 0, section: 0), last = IndexPath(row: 2, section: 0)
         page.tableView(page.tableView, didSelectRowAt: first)
-        page.setEditing(true, animated: false)
+        let reorderTitle = page.edit.configuration?.attributedTitle.map { String($0.characters) }
+        #expect(reorderTitle == String(localized: "Reorder Queue"))
+        page.edit.sendActions(for: .touchUpInside)
+        #expect(page.isEditing)
+        let doneTitle = page.edit.configuration?.attributedTitle.map { String($0.characters) }
+        #expect(doneTitle == String(localized: "Done"))
         page.tableView(page.tableView, didSelectRowAt: last)
         page.tableView(page.tableView, moveRowAt: first, to: last)
         #expect(offsets == [3])
@@ -76,5 +123,97 @@ struct OfflineMetadataTests {
         page.view.layoutIfNeeded()
         #expect((page.tableView.tableHeaderView?.frame.height ?? 0) > 0)
         page.tearDown()
+    }
+
+    @Test("Action strip, pauseAtEnd order option, and single-video discovery rows wire cleanly")
+    func actionsAndDiscovery() throws {
+        #expect(OfflinePlaylistOrderOption.current(playbackOrder: .pauseAtEnd, playlistOrderMode: .sequential) == .pauseAtEnd)
+        #expect(OfflinePlaylistOrderOption.pauseAtEnd.playlistOrderMode == nil)
+
+        let page = OfflineMetadataController()
+        let window = try mountOfflineTestPage(page, size: CGSize(width: 390, height: 640))
+        defer { window.isHidden = true }
+
+        var exported = 0
+        var toggledDelete = 0
+        var selectedOther: [String] = []
+        var playedAll = 0
+        let other = OfflineDiscoveryItem(
+            id: "other-1", title: "Next Offline Clip", subtitle: "UP",
+            durationSeconds: 120, fileSizeBytes: 2_000_000, coverURL: ""
+        )
+        var data = OfflineMetadata(
+            title: "Main Clip", ownerName: "UP", qualityLabel: "1080P", fileSizeBytes: 4_000_000,
+            hasOfflineDanmaku: true, hasOfflineSubtitles: true,
+            canExport: true, onExport: { exported += 1 },
+            sleepTimerOption: .minutes(15), sleepTimerBadge: "15:00",
+            onSelectSleepTimer: { _ in },
+            deleteAfterWatching: false, onToggleDeleteAfterWatching: { toggledDelete += 1 },
+            playlistQueue: queue(1),
+            otherDownloads: [other],
+            onSelectOtherDownload: { selectedOther.append($0) },
+            onPlayAllDownloads: { playedAll += 1 }
+        )
+        page.update(data)
+        page.view.layoutIfNeeded()
+        #expect(!page.exportButton.isHidden && page.exportButton.isEnabled)
+        #expect(!page.sleepTimerButton.isHidden && page.sleepTimerButton.menu != nil)
+        #expect(!page.deleteAfterButton.isHidden)
+        #expect(page.tableView.numberOfRows(inSection: 0) == 1)
+
+        page.exportButton.sendActions(for: .touchUpInside)
+        page.deleteAfterButton.sendActions(for: .touchUpInside)
+        page.playAllButton.sendActions(for: .touchUpInside)
+        page.tableView(page.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+        #expect(exported == 1 && toggledDelete == 1 && playedAll == 1 && selectedOther == ["other-1"])
+
+        data.playlistQueue = queue(3)
+        page.update(data)
+        let orderActions = try #require(page.orderMenuButton.menu?.children as? [UIAction])
+        #expect(orderActions.count == OfflinePlaylistOrderOption.allCases.count)
+        page.tearDown()
+    }
+
+    @Test(arguments: [320, 390])
+    func detailLayout(width: Int) throws {
+        let page = OfflineMetadataController()
+        let window = try mountOfflineTestPage(page, size: CGSize(width: width, height: 550))
+        defer { page.tearDown(); window.isHidden = true }
+        page.view.overrideUserInterfaceStyle = .dark
+        page.view.backgroundColor = .black
+        page.tableView.contentInsetAdjustmentBehavior = .never
+        let videos = ["调色课 02｜怎样拍出清透自然的日常影像", "在京都等一场雪"].enumerated().map { index, title in
+            OfflineDiscoveryItem(id: String(index), title: title, subtitle: index == 0 ? "光影研究所" : "冬日手记",
+                                 durationSeconds: 823, fileSizeBytes: 452_000_000, coverURL: "", quality: "1080P")
+        }
+        var data = OfflineMetadata(title: "从东京到镰仓，沿着海岸线坐一趟江之电", ownerName: "沿途放映室",
+            qualityLabel: "1080P", fileSizeBytes: 530_000_000, hasOfflineDanmaku: true, hasOfflineSubtitles: true,
+            onOpenOriginal: {}, canExport: true, onExport: {}, onSelectSleepTimer: { _ in },
+            deleteAfterWatching: width == 320, onToggleDeleteAfterWatching: {}, otherDownloads: videos, onPlayAllDownloads: {})
+        for mode in ["Discovery", "Queue"] {
+            if mode == "Queue" { data.playlistQueue = queue(3) }
+            page.update(data)
+            page.view.layoutIfNeeded()
+            let header = try #require(page.tableView.tableHeaderView)
+            header.layoutIfNeeded()
+            if mode == "Queue" {
+                let order = page.orderMenuButton.convert(page.orderMenuButton.bounds, to: header)
+                let edit = page.edit.convert(page.edit.bounds, to: header)
+                #expect(header.bounds.contains(order) && header.bounds.contains(edit))
+                #expect(!order.isEmpty && !edit.isEmpty && !order.intersects(edit))
+            }
+            for button in [page.originalButton, page.exportButton, page.sleepTimerButton, page.deleteAfterButton] {
+                let frame = button.convert(button.bounds, to: header)
+                #expect(header.bounds.contains(frame))
+                #expect(frame.height >= 44 && frame.width >= 44)
+            }
+            installOfflineSampleCovers(in: page.view, offset: 1)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: page.view.bounds, format: format).pngData {
+                page.view.layer.render(in: $0.cgContext)
+            }
+            Attachment.record(image, named: "Offline-\(mode)-\(width).png")
+        }
     }
 }

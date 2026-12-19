@@ -5,6 +5,53 @@ import UIKit
 
 @Suite("Track 3: Local Content Filter, Cloud Import & Undo Toast")
 struct Track3ContentFilterTests {
+    @Test func commentResultsDeduplicatePinnedAndPagedReplies() async throws {
+        func comment(_ id: Int) throws -> CommentResult.CommentItem {
+            try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
+            {"rpid":\(id),"oid":123,"mid":8888,"rcount":1,"like":0,"ctime":1700000000,
+             "member":{"mid":"8888","uname":"Author","avatar":""},"content":{"message":"Body"}}
+            """.utf8))
+        }
+        let first = try comment(1)
+        let second = try comment(2)
+        let third = try comment(3)
+        let initial = CommentResult(replies: [first, second, first], topReplies: [second, second]).repliesWithPinned
+        #expect(initial.map(\.rpid) == [2, 1])
+        #expect(initial.map(\.isPinned) == [true, false])
+        let page = try await FeedCollectionPolicy.appendingAgainstRetainedIDs(
+            existing: initial, incoming: [first, third, second, third], id: { $0.rpid }
+        )
+        #expect(page.rows.map(\.rpid) == [2, 1, 3])
+        #expect(page.accepted.map(\.rpid) == [3])
+    }
+
+    @Test func malformedVideoMetadataNeverOverflows() throws {
+        let cover = "https://i0.hdslb.com/image.jpg"
+        #expect(cover.biliResized(toPixel: CGSize(width: CGFloat.infinity, height: 90)) == cover)
+        #expect(cover.biliResized(toPixel: CGSize(width: 160, height: CGFloat.greatestFiniteMagnitude)) == cover)
+        #expect(cover.biliResized(toPixel: CGSize(width: 160, height: 90)) == cover + "@160w_90h.webp")
+        let hidden = try JSONDecoder().decode(SteinEdgeInfo.HiddenVar.self, from: Data("""
+        {"value":"Infinity","type":1e100}
+        """.utf8))
+        #expect(hidden.value == 0 && hidden.type == nil)
+        #expect(FormatUtils.parseDurationSeconds("1:02:03") == 3723)
+        #expect(FormatUtils.parseDurationSeconds("\(Int.max)") == Int.max)
+        #expect(FormatUtils.parseDurationSeconds("\(Int.max):0") == 0)
+        #expect(FormatUtils.parseDurationSeconds("\(Int.max):0:0") == 0)
+        #expect(FormatUtils.parseDurationSeconds("1:\(Int.max)") == 0)
+        #expect(FormatUtils.timeAgo(from: .min) == "—")
+        let malformed = try JSONDecoder().decode(SearchRepresentativeVideo.self, from: Data("""
+        {"duration":"\(Int.max):59","play":"1e309万"}
+        """.utf8))
+        #expect(malformed.durationSeconds == 0)
+        #expect(malformed.play == nil)
+        let video = try JSONDecoder().decode(SearchRepresentativeVideo.self, from: Data("""
+        {"duration":"2:30","play":"1.25万"}
+        """.utf8))
+        #expect(video.durationSeconds == 150)
+        #expect(video.play == 12500)
+    }
+
     private struct IsolatedStoreEnv {
         let store: LocalContentFilterStore
         let url: URL

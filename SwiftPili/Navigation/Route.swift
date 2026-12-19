@@ -293,14 +293,6 @@ enum SidebarSelection: Hashable, Sendable {
 
 @MainActor
 enum NativeTabCatalog {
-    static func select(_ target: UITab, on controller: UITabBarController) {
-        // A group otherwise restores its last child when the profile header is tapped.
-        if let group = target as? UITabGroup, group.selectedChild != nil {
-            group.selectedChild = nil
-        }
-        if controller.selectedTab !== target { controller.selectedTab = target }
-    }
-
     static func make(
         sidebar: Bool,
         controller: @escaping (SidebarSelection) -> UIViewController
@@ -321,28 +313,15 @@ enum NativeTabCatalog {
                     image: UIImage(systemName: row.systemImage),
                     identifier: row.id
                 ) { _ in controller(.row(row)) }
-                tab.preferredPlacement = .optional
+                tab.preferredPlacement = .sidebarOnly
                 return tab
             }
-            if #available(iOS 26.0, *) {
-                // Every root tab, including a sidebar-only group, needs a controller.
-                let group = UITabGroup(
-                    title: String(localized: "My Content"),
-                    image: UIImage(systemName: AppTab.mine.systemImage),
-                    identifier: AppTab.mine.sidebarCustomizationID,
-                    children: children,
-                    viewControllerProvider: { _ in controller(.tab(.mine)) }
-                )
-                group.sidebarAppearance = .rootSection
-                group.isSidebarDestination = true
-                group.preferredPlacement = .sidebarOnly
-                group.allowsReordering = true
-                tabs.append(group)
-            } else {
-                for child in children { child.preferredPlacement = .sidebarOnly }
-                tabs.append(contentsOf: children)
-                tabs.append(root(.mine))
-            }
+            // Each row owns its navigation controller. A selectable group can
+            // keep showing the profile controller after UIKit selects its child.
+            tabs.append(contentsOf: children)
+            let mine = root(.mine)
+            mine.preferredPlacement = .sidebarOnly
+            tabs.append(mine)
         } else {
             tabs.append(root(.mine))
         }
@@ -363,12 +342,6 @@ enum NativeTabCatalog {
     }
 
     static func tab(for selection: SidebarSelection, in tabs: [UITab]) -> UITab? {
-        for item in tabs {
-            if self.selection(for: item) == selection { return item }
-            if let group = item as? UITabGroup {
-                if let child = tab(for: selection, in: group.children) { return child }
-            }
-        }
-        return nil
+        tabs.first { self.selection(for: $0) == selection }
     }
 }

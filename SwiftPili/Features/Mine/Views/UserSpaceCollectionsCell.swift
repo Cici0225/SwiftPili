@@ -23,7 +23,7 @@ final class UserSpaceCollectionsCell: UITableViewCell {
         backgroundColor = .clear
         isAccessibilityElement = true
         accessibilityTraits = .button
-        cover.configureStyle(cornerRadius: 8, scrim: .none, showsBorder: false)
+        cover.configureStyle(cornerRadius: AppRadius.thumbnail, scrim: .none, showsBorder: false)
         cover.backgroundColor = .clear
         cover.imageView.tintColor = .secondaryLabel
         cover.imageView.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.15)
@@ -145,9 +145,7 @@ final class UserSpaceCollectionsCell: UITableViewCell {
         setCover(item.pic)
         nameLabel.text = item.title
         let time = item.duration.flatMap { $0 > 0 ? FormatUtils.duration($0) : nil }
-        duration.configure(text: time, font: UIKitFeedFont.systemFont(
-            textStyle: .caption2, weight: .semibold, monospacedDigit: true, traitCollection: traitCollection
-        ))
+        duration.configure(text: time, traits: traitCollection)
         count.text = (item.stat?.view).map { FormatUtils.viewCount($0) }
         playIcon.isHidden = count.text == nil
         count.isHidden = playIcon.isHidden

@@ -170,6 +170,39 @@ struct BangumiSchedulePageTests {
         #expect(try showsBadge() == false)
     }
 
+    @Test("A follow list arriving after the schedule updates badges in place without reloading or moving rows")
+    func lateFollowedIDsKeepCells() async throws {
+        let days = [day(1, episodes: (1...6).map { episode($0, season: $0) })]
+        let page = Page(fetch: { _ in days }, loadFollowed: { _ in }) { _ in }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+        window.rootViewController = page
+        window.isHidden = false
+        defer { page.tearDown(); window.isHidden = true }
+        await page.loadTask?.value
+        window.layoutIfNeeded()
+        let collection = try #require(descendants(UICollectionView.self, in: page.view).first)
+        collection.layoutIfNeeded()
+        let paths = collection.indexPathsForVisibleItems.sorted()
+        #expect(!paths.isEmpty)
+        let cells = paths.map { collection.cellForItem(at: $0) }
+        let frames = cells.map { $0?.frame }
+        let offset = collection.contentOffset
+        let accent = ScheduleAccentToken(theme: AccentStore.shared.theme, scope: AccentStore.shared.scope)
+        page.update(followedIDs: [2], accent: accent)
+        // A reload would drop the visible cells until the next layout pass.
+        for (path, cell) in zip(paths, cells) {
+            let current = try #require(collection.cellForItem(at: path))
+            #expect(current === cell)
+            #expect(current.accessibilityLabel?.contains(String(localized: "Followed")) == (path.item == 1))
+        }
+        window.layoutIfNeeded()
+        collection.layoutIfNeeded()
+        #expect(paths.map { collection.cellForItem(at: $0)?.frame } == frames)
+        #expect(collection.contentOffset == offset)
+    }
+
     @Test("Only released episodes set a jump before navigation; invalid seasons do nothing")
     func routing() async throws {
         let items = [episode(12, season: 0), episode(9), episode(10, published: 0), episode(11, delay: 1), episode(0)]

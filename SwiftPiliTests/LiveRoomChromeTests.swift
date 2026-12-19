@@ -6,6 +6,28 @@ import UIKit
 @MainActor
 @Suite("Live room header and playback chrome")
 struct LiveRoomChromeTests {
+    @Test func unknownStatusClearsReusedLiveBadges() throws {
+        let badge = UIKitMediaBadgeView()
+        let traits = UITraitCollection(preferredContentSizeCategory: .large)
+        for status in [1, 2, 0] {
+            let state = LiveRoomStatusPolicy.state(liveStatus: status)
+            badge.configureLiveState(state, traitCollection: traits)
+            #expect(!badge.isHidden)
+            #expect(state.listBadgeText == LiveRoomAvailability.resolve(liveStatus: status).statusText)
+            badge.configureLiveState(.unknown(99), traitCollection: traits)
+            #expect(badge.isHidden)
+        }
+        let view = LiveRoomHeaderView()
+        let info = try room()
+        configure(view, mode: .standard(wide: false), info: info, availability: .live, hasQuality: false)
+        for status in [nil, 99] as [Int?] {
+            let availability = LiveRoomAvailability.resolve(liveStatus: status)
+            #expect(availability.statusText == nil)
+            configure(view, mode: .standard(wide: false), info: info, availability: availability, hasQuality: false)
+            #expect(view.host.status.isHidden && view.fallback.isHidden)
+        }
+    }
+
     private func room(uid: Int = 42, title: String = "Today's broadcast") throws -> LiveRoomInfo {
         let data = try JSONSerialization.data(withJSONObject: [
             "room_id": 100, "uid": uid, "title": title, "online": 123,

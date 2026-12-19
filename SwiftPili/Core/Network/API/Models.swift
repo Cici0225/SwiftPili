@@ -2167,28 +2167,20 @@ struct SearchRepresentativeVideo: Decodable, Sendable, Identifiable, Equatable {
         let trimmed = strVal.trimmingCharacters(in: .whitespacesAndNewlines)
         if let exact = Int(trimmed) { return exact }
         if trimmed.hasSuffix("万"), let num = Double(trimmed.dropLast()) {
-            return Int(num * 10_000)
+            return Int(exactly: (num * 10_000).rounded(.towardZero))
         }
         if trimmed.hasSuffix("亿"), let num = Double(trimmed.dropLast()) {
-            return Int(num * 100_000_000)
+            return Int(exactly: (num * 100_000_000).rounded(.towardZero))
         }
         return nil
     }
 
     private static func decodeDuration(_ container: KeyedDecodingContainer<CodingKeys>) -> (String?, Int) {
         if let str = try? container.decodeIfPresent(String.self, forKey: .duration) {
-            let parts = str.split(separator: ":").compactMap { Int($0) }
-            let secs = parts.isEmpty ? 0 : parts.reduce(0) { $0 * 60 + $1 }
-            return (str, secs)
+            return (str, FormatUtils.parseDurationSeconds(str))
         }
         if let secs = try? container.decodeIfPresent(Int.self, forKey: .duration), secs >= 0 {
-            let hours = secs / 3600
-            let mins = (secs % 3600) / 60
-            let rem = secs % 60
-            let formatted = hours > 0
-                ? String(format: "%d:%02d:%02d", hours, mins, rem)
-                : String(format: "%d:%02d", mins, rem)
-            return (formatted, secs)
+            return (FormatUtils.duration(secs), secs)
         }
         return (nil, 0)
     }
@@ -2806,6 +2798,8 @@ struct DynamicFeedResult: Decodable, Sendable {
     let hasMore: Bool?
 
     struct DynamicItem: Decodable, Sendable, Identifiable {
+        // Copies of a decoded post share a layout cache entry until its payload is refreshed.
+        let payloadRevision = UUID()
         let idStr: String?
         let type: String?
         let modules: DynamicModules?
@@ -3526,14 +3520,17 @@ struct CommentResult: Decodable, Sendable {
     }
 
     var repliesWithPinned: [CommentItem] {
-        let pinned = (topReplies ?? []).map { item in
-            var flagged = item
-            flagged.isPinned = true
-            return flagged
+        var seen: Set<Int> = []
+        var result: [CommentItem] = []
+        result.reserveCapacity((topReplies?.count ?? 0) + (replies?.count ?? 0))
+        for var item in topReplies ?? [] where seen.insert(item.rpid).inserted {
+            item.isPinned = true
+            result.append(item)
         }
-        guard !pinned.isEmpty else { return replies ?? [] }
-        let pinnedIDs = Set(pinned.map(\.rpid))
-        return pinned + (replies ?? []).filter { !pinnedIDs.contains($0.rpid) }
+        for item in replies ?? [] where seen.insert(item.rpid).inserted {
+            result.append(item)
+        }
+        return result
     }
 
     struct CommentItem: Decodable, Sendable, Identifiable {
@@ -4255,9 +4252,11 @@ extension String {
     func biliResized(toPixel px: CGSize, crop: Bool = false) -> String {
         let normalized = httpsURL
         guard normalized.contains("hdslb.com") || normalized.contains("biliimg.com"),
-              px.width >= 1, px.height >= 1 else { return normalized }
+              px.width >= 1, px.height >= 1,
+              let width = Int(exactly: px.width.rounded()),
+              let height = Int(exactly: px.height.rounded()) else { return normalized }
         let base = normalized.firstIndex(of: "@").map { String(normalized[..<$0]) } ?? normalized
-        let box = "\(Int(px.width.rounded()))w_\(Int(px.height.rounded()))h"
+        let box = "\(width)w_\(height)h"
         return "\(base)@\(box)\(crop ? "_1c" : "").webp"
     }
 }

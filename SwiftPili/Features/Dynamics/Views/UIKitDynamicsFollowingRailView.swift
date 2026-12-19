@@ -545,6 +545,7 @@ final class DynamicsFollowingRailView: UIView,
         collectionView.showsHorizontalScrollIndicator = false
         collectionView.showsVerticalScrollIndicator = false
         collectionView.contentInsetAdjustmentBehavior = .never
+        collectionView.registerUnavailableCell()
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.prefetchDataSource = self
@@ -801,36 +802,43 @@ final class DynamicsFollowingRailView: UIView,
         _ collectionView: UICollectionView,
         cellForItemAt indexPath: IndexPath
     ) -> UICollectionViewCell {
+        guard items.indices.contains(indexPath.item) else {
+            return collectionView.dequeueUnavailableCell(at: indexPath)
+        }
         let item = items[indexPath.item]
         switch item {
         case .person(_, let name, let face, let hasUpdate, let isSelected):
-            guard let cell = collectionView.dequeueReusableCell(
+            let dequeued = collectionView.dequeueReusableCell(
                 withReuseIdentifier: DynamicsFollowingPersonCell.reuseIdentifier,
                 for: indexPath
-            ) as? DynamicsFollowingPersonCell else { return UICollectionViewCell() }
+            )
+            guard let cell = dequeued as? DynamicsFollowingPersonCell else { return dequeued }
             cell.configure(name: name, face: face, hasUpdate: hasUpdate, isSelected: isSelected, animated: false)
             return cell
 
         case .skeleton:
-            guard let cell = collectionView.dequeueReusableCell(
+            let dequeued = collectionView.dequeueReusableCell(
                 withReuseIdentifier: DynamicsFollowingSkeletonCell.reuseIdentifier,
                 for: indexPath
-            ) as? DynamicsFollowingSkeletonCell else { return UICollectionViewCell() }
+            )
+            guard let cell = dequeued as? DynamicsFollowingSkeletonCell else { return dequeued }
             return cell
 
         case .spinner:
-            guard let cell = collectionView.dequeueReusableCell(
+            let dequeued = collectionView.dequeueReusableCell(
                 withReuseIdentifier: DynamicsFollowingStatusCell.reuseIdentifier,
                 for: indexPath
-            ) as? DynamicsFollowingStatusCell else { return UICollectionViewCell() }
+            )
+            guard let cell = dequeued as? DynamicsFollowingStatusCell else { return dequeued }
             cell.configureSpinner()
             return cell
 
         case .status(let text, let buttonTitle, let isRetry):
-            guard let cell = collectionView.dequeueReusableCell(
+            let dequeued = collectionView.dequeueReusableCell(
                 withReuseIdentifier: DynamicsFollowingStatusCell.reuseIdentifier,
                 for: indexPath
-            ) as? DynamicsFollowingStatusCell else { return UICollectionViewCell() }
+            )
+            guard let cell = dequeued as? DynamicsFollowingStatusCell else { return dequeued }
             cell.configureStatus(text: text, buttonTitle: buttonTitle) { [weak self] in
                 if isRetry { self?.onRetry?() } else { self?.onLoadMore?() }
             }

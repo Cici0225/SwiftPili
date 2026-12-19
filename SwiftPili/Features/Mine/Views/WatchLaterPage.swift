@@ -120,8 +120,8 @@ struct WatchLaterPage: LibraryPageSource {
 
         if !item.isUnavailable, let url = videoURL(for: item) {
             children.append(UIAction(
-                title: String(localized: "Share"),
-                image: UIImage(systemName: "square.and.arrow.up")
+                title: ContentActionKind.share.title,
+                image: UIImage(systemName: ContentActionKind.share.symbol())
             ) { [weak sourceView] _ in
                 let source = SwiftPiliLinkActivityItemSource(
                     url: url,
@@ -139,7 +139,7 @@ struct WatchLaterPage: LibraryPageSource {
             })
             children.append(UIAction(
                 title: String(localized: "Add to Favorites"),
-                image: UIImage(systemName: "star")
+                image: UIImage(systemName: ContentActionKind.favorite.symbol())
             ) { [weak page, model] _ in
                 guard let page, model.isCurrentSource, !model.isBusy,
                       let mid = AuthManager.shared.dedeUserID.flatMap(Int.init), mid > 0 else { return }

@@ -89,8 +89,10 @@ struct ComposeMomentTests {
         let large = try #require(ComposeMomentPhoto(image(4096, 40)))
         #expect(large.width == 2048 && large.height == 20)
         #expect(UIImage(data: large.jpegData)?.size == CGSize(width: 2048, height: 20))
+        #expect(large.image.size == CGSize(width: 512, height: 5))
         let small = try #require(ComposeMomentPhoto(image()))
         #expect(small.width == 12 && small.height == 8)
+        #expect(small.image.size == CGSize(width: 12, height: 8))
         #expect(small.jpegData.starts(with: [0xff, 0xd8]))
     }
 

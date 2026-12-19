@@ -45,6 +45,7 @@ struct MomentDetailSnapshotInput: Equatable {
         let commentCount: Int?
         let forwardCount: Int?
         let isFollowingAuthor: Bool?
+        let isFollowPending: Bool
         let isTogglingFollow: Bool
         let polls: [UIKitVoteCardView.Configuration]
     }
@@ -211,6 +212,9 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
         private let titleLabel = UILabel()
         private let countLabel = UILabel()
         private let stack = UIStackView()
+        private lazy var titleWidth = titleLabel.widthAnchor.constraint(equalToConstant: 40)
+        var indicatorCenter: CGFloat { titleLabel.convert(titleLabel.bounds, to: self).midX }
+        var idealWidth: CGFloat { titleWidth.constant + (countLabel.isHidden ? 0 : stack.spacing + ceil(countLabel.intrinsicContentSize.width)) }
 
         init(section: MomentDetailView.InteractionSection) {
             self.section = section
@@ -230,27 +234,21 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
             stack.addArrangedSubview(countLabel)
 
             NSLayoutConstraint.activate([
-                stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+                titleWidth,
+                stack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -2),
+                heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
                 stack.leadingAnchor.constraint(equalTo: leadingAnchor),
                 stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-                stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
             ])
             accessibilityTraits = .button
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-        func allowCompactTitle() {
-            titleLabel.adjustsFontSizeToFitWidth = true
-            titleLabel.minimumScaleFactor = 0.8
-            countLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            titleLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
-        }
-
         func configure(title: String, total: Int, isSelected: Bool, traits: UITraitCollection) {
             let titleFont = UIKitFeedFont.systemFont(
-                textStyle: .subheadline,
-                weight: isSelected ? .semibold : .medium,
+                textStyle: isSelected ? .title3 : .callout,
+                weight: isSelected ? .bold : .medium,
                 traitCollection: traits
             )
             let baseCount = UIKitFeedFont.systemFont(
@@ -263,6 +261,9 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
                 weight: isSelected ? .semibold : .regular
             )
             let color: UIColor = isSelected ? .label : .secondaryLabel
+            let activeFont = UIKitFeedFont.systemFont(textStyle: .title3, weight: .bold, traitCollection: traits)
+            titleWidth.constant = ceil((title as NSString).size(withAttributes: [.font: activeFont]).width)
+            titleLabel.textAlignment = .center
             titleLabel.font = titleFont
             titleLabel.textColor = color
             titleLabel.text = title
@@ -280,14 +281,12 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
         }
     }
 
-    private let solidBackdrop = UIView()
-    private let topHairline = UIView()
-    private let bottomHairline = UIView()
+    private let divider = UIView()
     private let contentContainer = UIView()
     private let tabsStack = UIStackView()
     private let tabButtons: [TabButton] = MomentDetailView.InteractionSection.allCases.map { TabButton(section: $0) }
     private let indicatorView = UIView()
-    private let sortControl = CommentSortControl()
+    private let sortControl = CommentSortControl(compactMenu: true)
     private let sectionMenu = UIButton(type: .system)
     private let selectionHaptic = UISelectionFeedbackGenerator()
 
@@ -298,6 +297,7 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
     private var menuToSort: NSLayoutConstraint!
     private var menuToEdge: NSLayoutConstraint!
     private let isCompanion: Bool
+    private var measuredWidth: CGFloat = -1
     private var lastAppliedInset: CGFloat = -1
     private var lastFingerprint: MomentDetailSnapshotInput.HeaderFingerprint?
     private var onSelectSection: ((MomentDetailView.InteractionSection) -> Void)?
@@ -317,17 +317,21 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
 
     private func setup() {
         backgroundColor = .clear
-
-        solidBackdrop.isHidden = isCompanion
-        topHairline.isHidden = isCompanion
-        solidBackdrop.translatesAutoresizingMaskIntoConstraints = false
-        solidBackdrop.backgroundColor = .systemBackground
-        addSubview(solidBackdrop)
-
-        topHairline.translatesAutoresizingMaskIntoConstraints = false
-        bottomHairline.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(topHairline)
-        addSubview(bottomHairline)
+        if !isCompanion {
+            let backdrop = UIView(frame: bounds)
+            backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            backdrop.isUserInteractionEnabled = false
+            backdrop.layer.backgroundColor = UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor
+            backdrop.registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitUserInterfaceLevel.self]) {
+                (view: UIView, _) in
+                view.layer.backgroundColor = UIColor.systemBackground.resolvedColor(with: view.traitCollection).cgColor
+            }
+            addSubview(backdrop)
+        }
+        divider.isUserInteractionEnabled = false
+        divider.isHidden = isCompanion
+        divider.backgroundColor = AppDivider.standard.color
+        addSubview(divider)
 
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.backgroundColor = .clear
@@ -335,12 +339,11 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
 
         tabsStack.axis = .horizontal
         tabsStack.alignment = .fill
-        tabsStack.spacing = 18
+        tabsStack.spacing = 22
         tabsStack.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.addSubview(tabsStack)
 
         for button in tabButtons {
-            if isCompanion { button.allowCompactTitle() }
             button.addTarget(self, action: #selector(handleTabTap(_:)), for: .touchUpInside)
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -363,7 +366,6 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
         sectionMenu.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.addSubview(sectionMenu)
 
-        let hairline = UIKitFeedLayoutMetrics.hairlineWidth
         leadingConstraint = contentContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: AppSpacing.l)
         trailingConstraint = contentContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -AppSpacing.l)
         tabsToSort = tabsStack.trailingAnchor.constraint(lessThanOrEqualTo: sortControl.leadingAnchor, constant: -8)
@@ -372,23 +374,10 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
         menuToEdge = sectionMenu.trailingAnchor.constraint(lessThanOrEqualTo: contentContainer.trailingAnchor)
 
         NSLayoutConstraint.activate([
-            solidBackdrop.topAnchor.constraint(equalTo: topAnchor),
-            solidBackdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
-            solidBackdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
-            solidBackdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
-            topHairline.topAnchor.constraint(equalTo: topAnchor),
-            topHairline.leadingAnchor.constraint(equalTo: leadingAnchor),
-            topHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
-            topHairline.heightAnchor.constraint(equalToConstant: hairline),
-            bottomHairline.bottomAnchor.constraint(equalTo: bottomAnchor),
-            bottomHairline.leadingAnchor.constraint(equalTo: leadingAnchor),
-            bottomHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bottomHairline.heightAnchor.constraint(equalToConstant: hairline),
-
             leadingConstraint,
             trailingConstraint,
-            contentContainer.topAnchor.constraint(equalTo: topAnchor, constant: isCompanion ? AppSpacing.m : 9),
-            contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: isCompanion ? -AppSpacing.xs : -6),
+            contentContainer.topAnchor.constraint(equalTo: topAnchor, constant: isCompanion ? AppSpacing.m : 5),
+            contentContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: isCompanion ? -AppSpacing.xs : -5),
 
             tabsStack.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
             tabsStack.topAnchor.constraint(equalTo: contentContainer.topAnchor),
@@ -402,12 +391,10 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
             sortControl.centerYAnchor.constraint(equalTo: contentContainer.centerYAnchor, constant: isCompanion ? 0 : -2),
         ])
 
-        applyBackdropStyle()
         registerForTraitChanges([
             UITraitUserInterfaceStyle.self,
             UITraitPreferredContentSizeCategory.self,
         ]) { (self: MomentDetailStickyHeaderView, _) in
-            self.applyBackdropStyle()
             if let fp = self.lastFingerprint {
                 self.renderTabs(fingerprint: fp, animated: false)
             }
@@ -421,7 +408,7 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
         let selectorHeight = isMenu ? max(44, sectionMenu.intrinsicContentSize.height)
             : tabsStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height
         let sortHeight = sortControl.isHidden ? 0 : sortControl.intrinsicContentSize.height
-        return AppSpacing.m + ceil(max(selectorHeight, sortHeight)) + AppSpacing.xs + UIKitFeedLayoutMetrics.hairlineWidth
+        return AppSpacing.m + ceil(max(selectorHeight, sortHeight)) + AppSpacing.xs + AppDivider.thickness(traitCollection)
     }
 
     func configure(
@@ -434,6 +421,7 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
         self.onSelectSection = onSelectSection
         self.onSelectCommentSort = onSelectCommentSort
         if abs(lastAppliedInset - horizontalInset) > 0.5 {
+            measuredWidth = -1
             lastAppliedInset = horizontalInset
             leadingConstraint.constant = horizontalInset
             trailingConstraint.constant = -horizontalInset
@@ -449,14 +437,18 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
                 self?.onSelectCommentSort?(sort)
             }
         }
-        applyBackdropStyle()
         if needsRender {
             renderTabs(fingerprint: fingerprint, animated: sectionChanged)
         }
     }
 
     override func layoutSubviews() {
+        if measuredWidth != bounds.width, let fingerprint = lastFingerprint {
+            renderTabs(fingerprint: fingerprint, animated: false)
+        }
         super.layoutSubviews()
+        let line = AppDivider.thickness(traitCollection)
+        divider.frame = CGRect(x: 0, y: bounds.height - line, width: bounds.width, height: line)
         positionIndicator(animated: false)
     }
 
@@ -475,31 +467,34 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
                 traits: traits
             )
         }
-        if isCompanion {
-            let menu = fingerprint.isAccessibilitySize || traits.preferredContentSizeCategory.isAccessibilityCategory
-            tabsStack.isHidden = menu
-            tabsStack.spacing = sortControl.isHidden ? 18 : AppSpacing.s
-            indicatorView.isHidden = menu
-            sectionMenu.isHidden = !menu
-            if menu {
-                var config = UIButton.Configuration.plain()
-                config.title = tabButtons.first { $0.section == fingerprint.section }?.accessibilityLabel
-                config.image = UIImage(systemName: "chevron.down")
-                config.imagePlacement = .trailing
-                config.imagePadding = AppSpacing.s
-                config.contentInsets = .zero
-                config.titleLineBreakMode = .byTruncatingTail
-                sectionMenu.configuration = config
-                sectionMenu.accessibilityLabel = String(localized: "Moment Interactions")
-                sectionMenu.accessibilityValue = config.title
-                sectionMenu.menu = UIMenu(children: tabButtons.map { button in
-                    let section = button.section
-                    return UIAction(title: button.accessibilityLabel ?? "",
-                                    state: section == fingerprint.section ? .on : .off) { [weak self] _ in
-                        self?.select(section)
-                    }
-                })
-            }
+        measuredWidth = bounds.width
+        let sortWidth = fingerprint.hasCommentSource ? sortControl.intrinsicContentSize.width + 8 : 0
+        let room = bounds.width - 2 * lastAppliedInset - sortWidth
+        let spare = room - tabButtons.reduce(CGFloat.zero) { $0 + $1.idealWidth }
+        let menu = fingerprint.isAccessibilitySize || traits.preferredContentSizeCategory.isAccessibilityCategory
+            || (bounds.width > 0 && spare < 16)
+        tabsStack.isHidden = menu
+        tabsStack.spacing = min(22, max(8, floor(spare / 2)))
+        indicatorView.isHidden = menu
+        sectionMenu.isHidden = !menu
+        if menu {
+            var config = UIButton.Configuration.plain()
+            config.title = tabButtons.first { $0.section == fingerprint.section }?.accessibilityLabel
+            config.image = UIImage(systemName: "chevron.down")
+            config.imagePlacement = .trailing
+            config.imagePadding = AppSpacing.s
+            config.contentInsets = .zero
+            config.titleLineBreakMode = .byTruncatingTail
+            sectionMenu.configuration = config
+            sectionMenu.accessibilityLabel = String(localized: "Moment Interactions")
+            sectionMenu.accessibilityValue = config.title
+            sectionMenu.menu = UIMenu(children: tabButtons.map { button in
+                let section = button.section
+                return UIAction(title: button.accessibilityLabel ?? "",
+                                state: section == fingerprint.section ? .on : .off) { [weak self] _ in
+                    self?.select(section)
+                }
+            })
         }
         tabsToSort.isActive = !tabsStack.isHidden && !sortControl.isHidden
         tabsToEdge.isActive = !tabsStack.isHidden && sortControl.isHidden
@@ -516,9 +511,9 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
               targetButton.bounds.width > 0 else { return }
         let frameInContainer = targetButton.convert(targetButton.bounds, to: contentContainer)
         let targetFrame = CGRect(
-            x: (frameInContainer.midX - 10).rounded(.toNearestOrAwayFromZero),
+            x: (frameInContainer.minX + targetButton.indicatorCenter - 11).rounded(.toNearestOrAwayFromZero),
             y: contentContainer.bounds.height - 2.5,
-            width: 20,
+            width: 22,
             height: 2.5
         )
         guard indicatorView.frame != targetFrame else { return }
@@ -547,11 +542,4 @@ final class MomentDetailStickyHeaderView: UICollectionReusableView {
         onSelectSection?(section)
     }
 
-    private func applyBackdropStyle() {
-        solidBackdrop.backgroundColor = .systemBackground
-        let sep = UIColor.separator.resolvedColor(with: traitCollection)
-        topHairline.backgroundColor = sep.withAlphaComponent(0.18)
-        bottomHairline.backgroundColor = isCompanion ? UIColor.separator.withAlphaComponent(0.35) : sep.withAlphaComponent(0.28)
-        indicatorView.backgroundColor = .biliAccent
-    }
 }

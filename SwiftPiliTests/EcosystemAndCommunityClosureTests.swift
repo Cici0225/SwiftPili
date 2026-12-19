@@ -6,6 +6,65 @@ import Testing
 struct EcosystemAndCommunityClosureTests {
     // MARK: - Live Reconnect, SC Parsing & Filtering
 
+    @Test func liveQualitiesKeepFirstUsableLabelAndMissingAcceptedLevels() {
+        let options = LiveQualityDescription.options(
+            accepted: [150, 400, 150, 777, 0],
+            advertised: [
+                .init(qn: 400, desc: ""), .init(qn: 400, desc: "Preferred"),
+                .init(qn: 80, desc: "Unsupported"), .init(qn: 400, desc: "Duplicate")
+            ]
+        )
+        #expect(options.map(\.qn) == [400, 150, 777])
+        #expect(options.map(\.desc) == ["Preferred", String(localized: "HD"), "777"])
+        #expect(LiveQualityDescription.options(
+            accepted: [], advertised: [.init(qn: -1, desc: ""), .init(qn: 80, desc: "SD")]
+        ).map(\.qn) == [80])
+    }
+
+    @Test func livePacketReaderChecksBoundariesAndStopsAtAnIncompleteTail() {
+        let frame = Data([0, 0, 0, 18, 0, 16, 0, 1, 0, 0, 0, 5, 0, 0, 0, 1, 65, 66])
+        var data = Data([1, 2, 3])
+        data.append(frame)
+        data.append(frame)
+        data.append(frame.dropLast())
+        var bodies: [Data] = []
+        LiveDanmakuPacket.forEach(in: data.dropFirst(3)) { packet in
+            #expect(packet.operation == 5)
+            #expect(packet.version == 1)
+            bodies.append(packet.body)
+            return true
+        }
+        #expect(bodies == [Data("AB".utf8), Data("AB".utf8)])
+
+        for (length, header) in [(0, 0), (1, 1), (16, 15), (16, 17), (99, 78), (99, 16)] {
+            var invalid = frame
+            invalid[3] = UInt8(length)
+            invalid[5] = UInt8(header)
+            LiveDanmakuPacket.forEach(in: invalid) { _ in
+                Issue.record("Accepted an invalid live frame")
+                return false
+            }
+        }
+    }
+
+    @Test func livePacketReaderSupportsLargeBatchesAndEarlyDisconnect() {
+        let header = Data([0, 0, 0, 16, 0, 16, 0, 1, 0, 0, 0, 3, 0, 0, 0, 1])
+        var data = Data()
+        for _ in 0..<10_000 { data.append(header) }
+        var visited = 0
+        LiveDanmakuPacket.forEach(in: data) { _ in
+            visited += 1
+            return true
+        }
+        #expect(visited == 10_000)
+        visited = 0
+        LiveDanmakuPacket.forEach(in: data) { _ in
+            visited += 1
+            return false
+        }
+        #expect(visited == 1)
+    }
+
     @Test("Live reconnect policy backoff, host rotation, and token refresh cadence")
     func liveReconnectPolicy() {
         #expect(LiveDanmakuReconnectPolicy.delaySeconds(forAttempt: 1) == 1)

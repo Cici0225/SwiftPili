@@ -184,6 +184,9 @@ private extension ArticleReaderPageController {
                     block: item.block, imageIndex: item.imageIndex, typography: typography,
                     source: capture.source, accent: accent
                 ),
+                estimatedHeight: { [block = item.block] width in
+                    ArticleBlockView.estimatedHeight(block, typography: typography, width: width)
+                },
                 nativeView: {
                     ArticleBlockView.makeNativeView(block: item.block, typography: typography, openURL: { url in
                         guard sourceIsCurrent(capture) else { return }
@@ -221,8 +224,8 @@ private extension ArticleReaderPageController {
     private static func inlineHeading(total: Int) -> UIKitCommentFeedItem {
         UIKitCommentFeedItem(id: "article-comments-header", fingerprint: total, nativeView: {
             let separator = UIView()
-            separator.backgroundColor = .separator
-            separator.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+            separator.backgroundColor = AppDivider.standard.color
+            AppDivider.constraint(for: separator).isActive = true
             let heading = CommentSectionHeading.makeView(total: total)
             heading.addArrangedSubview(UIView())
             let stack = UIStackView(arrangedSubviews: [separator, heading])
@@ -369,7 +372,7 @@ struct NativeArticleActions: Hashable, Sendable {
     func makeView(model: ArticleReaderViewModel) -> UIView {
         let scroll = ActionBar()
         let stack = scroll.stack
-        stack.spacing = 8
+        stack.spacing = AppSpacing.element
         scroll.showsHorizontalScrollIndicator = false
         scroll.scrollsToTop = false
         scroll.contentInsetAdjustmentBehavior = .never
@@ -402,11 +405,11 @@ struct NativeArticleActions: Hashable, Sendable {
         var state: NativeArticleActions?
     }
 
-    private final class ActionButton: UIButton {
+    private final class ActionButton: ContentActionButton {
         var count: Int?
         var invoke: ((UIButton) -> Void)?
-        override var isHighlighted: Bool {
-            didSet { alpha = isHighlighted ? 0.6 : 1 }
+        override var intrinsicContentSize: CGSize {
+            CGSize(width: super.intrinsicContentSize.width, height: ContentActionStyle.rowHeight)
         }
     }
 
@@ -415,20 +418,26 @@ struct NativeArticleActions: Hashable, Sendable {
         let stack = scroll.stack
         var index = 0
         func addButton(
-            _ label: String, symbol: String, active: Bool = false, count: Int? = nil, busy: Bool = false,
+            _ kind: ContentActionKind, active: Bool = false, count: Int? = nil, busy: Bool = false,
             action: @escaping @MainActor (UIButton) -> Void
         ) {
             var config = UIButton.Configuration.plain()
-            config.image = UIImage(systemName: active ? symbol + ".fill" : symbol)
-            config.imagePadding = 6
+            let label = kind.title
+            config.image = UIImage(systemName: kind.symbol(active: active))
+            config.imagePadding = ContentActionStyle.iconSpacing
             config.title = count.map(FormatUtils.viewCount) ?? label
-            config.contentInsets = .init(top: 9, leading: 14, bottom: 9, trailing: 14)
+            let inset = ContentActionStyle.horizontalInset
+            config.contentInsets = .init(top: 0, leading: inset, bottom: 0, trailing: inset)
+            let margin = (ContentActionStyle.rowHeight - ContentActionStyle.capsuleHeight) / 2
+            config.background.backgroundInsets = .init(top: margin, leading: 0, bottom: margin, trailing: 0)
             config.cornerStyle = .capsule
-            config.baseForegroundColor = active ? UIColor(accent) : .label
-            config.background.backgroundColor = active ? UIColor(accent).withAlphaComponent(0.14) : .tertiarySystemFill
-            let font = UIKitFeedFont.systemFont(textStyle: .subheadline, weight: .medium,
-                                                monospacedDigit: count != nil, traitCollection: scroll.traitCollection)
-            config.preferredSymbolConfigurationForImage = .init(font: font)
+            let tint = UIColor(accent)
+            config.baseForegroundColor = active ? tint : .label
+            config.background.backgroundColor = ContentActionStyle.fill(active: active, accent: tint)
+            config.background.strokeColor = ContentActionStyle.stroke(active: active, accent: tint)
+            config.background.strokeWidth = AppStroke.hairlineWidth
+            let font = ContentActionStyle.font(horizontal: true, active: active, traits: scroll.traitCollection)
+            config.preferredSymbolConfigurationForImage = .init(pointSize: 17, weight: active ? .semibold : .regular)
             config.titleTextAttributesTransformer = .init { incoming in
                 var result = incoming
                 result.font = font
@@ -467,12 +476,12 @@ struct NativeArticleActions: Hashable, Sendable {
             button.invoke = action
         }
 
-        addButton(String(localized: "Like"), symbol: "hand.thumbsup", active: liked,
+        addButton(.like, active: liked,
                   count: likeCount, busy: likeBusy) { _ in
             guard let source else { return }
             Task { await model.toggleLike(from: source) }
         }
-        addButton(String(localized: "Coin"), symbol: "b.circle", active: coined,
+        addButton(.coin, active: coined,
                   count: coinCount > 0 ? coinCount : nil, busy: mutating) { button in
             guard let source else { return }
             guard remainingCoins >= 2 else {
@@ -489,12 +498,12 @@ struct NativeArticleActions: Hashable, Sendable {
             alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
             Self.present(alert, from: button)
         }
-        addButton(String(localized: "Favorite"), symbol: "star", active: favorited,
+        addButton(.favorite, active: favorited,
                   count: favoriteCount > 0 ? favoriteCount : nil, busy: mutating) { _ in
             guard let source else { return }
             Task { await model.toggleFavorite(from: source) }
         }
-        addButton(String(localized: "Share"), symbol: "square.and.arrow.up") { button in
+        addButton(.share) { button in
             Self.present(UIActivityViewController(activityItems: [url], applicationActivities: nil), from: button)
         }
         scroll.state = self

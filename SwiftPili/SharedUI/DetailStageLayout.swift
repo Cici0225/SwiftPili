@@ -43,14 +43,16 @@ enum DetailStageLayout {
     static func geometry(
         for presentation: DetailStagePresentation,
         containerSize: CGSize,
-        heroReserve: CGFloat = 0
+        heroReserve: CGFloat = 0, folding: Bool = false
     ) -> Geometry {
         let width = containerSize.width.isFinite ? max(0, containerSize.width) : 0
         let height = containerSize.height.isFinite ? max(0, containerSize.height) : 0
-        let panel = panelWidth(containerWidth: width)
+        let margin = folding ? 12 : outerMargin
+        let gap = folding ? 12 : columnGap
+        let panel = folding ? min(440, max(300, floor(width * panelFraction))) : panelWidth(containerWidth: width)
         switch presentation {
         case .hero:
-            let fullWidth = max(0, width - outerMargin * 2)
+            let fullWidth = max(0, width - margin * 2)
             var playerWidth = fullWidth
             if heroReserve > 0, heroReserve.isFinite {
                 let heightCap = max(0, height - heroTopMargin - heroReserve)
@@ -66,13 +68,13 @@ enum DetailStageLayout {
                 panelWidth: panel
             )
         case .stage:
-            let available = width - outerMargin * 2 - columnGap - panel
+            let available = width - margin * 2 - gap - panel
             let player = videoBox(availableWidth: available, heightCap: height * stageHeightFraction)
             return Geometry(
                 playerSize: player,
-                playerOriginX: outerMargin,
+                playerOriginX: margin,
                 columnWidth: max(0, floor(available)),
-                columnOriginX: outerMargin,
+                columnOriginX: margin,
                 panelWidth: panel
             )
         }

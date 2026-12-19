@@ -345,7 +345,7 @@ final class PlayerHighEnergyStore {
         duration: TimeInterval
     ) {
         guard inFlightTasks[key] == nil, duration.isFinite, duration > 0 else { return }
-        let maxSegments = min(60, max(1, Int(ceil(duration / DanmakuSegmentWindow.segmentSeconds)) + 1))
+        let maxSegments = 1 + Int(min(59, ceil(duration / DanmakuSegmentWindow.segmentSeconds)))
         inFlightTasks[key] = Task { [weak self] in
             let decodedSegments = await Task.detached(priority: .utility) { () -> [Int: DanmakuTimeIndex] in
                 var result: [Int: DanmakuTimeIndex] = [:]

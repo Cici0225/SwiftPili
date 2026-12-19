@@ -213,6 +213,16 @@ struct Track5DetailAndSeekBarTests {
 
     // MARK: - PlayerV2Info ViewPoints & Chapters
 
+    @Test func chapterTimestampsRejectUnrepresentableNumericValues() {
+        let chapters = VideoChapter.from(viewPoints: [
+            .init(from: .greatestFiniteMagnitude, to: nil, imgURL: nil, content: "Overflow"),
+            .init(from: 10, to: .greatestFiniteMagnitude, imgURL: nil, content: "First"),
+            .init(from: 30.5, to: 90, imgURL: nil, content: "Second")
+        ])
+        #expect(chapters.map(\.title) == ["First", "Second"])
+        #expect(chapters.first?.to == 30.5)
+    }
+
     @Test("Decodes PlayerV2Info.ViewPoint content/title and resolves active VideoChapter & tick fractions")
     func viewPointChapterDecodingAndLookup() throws {
         let json = """

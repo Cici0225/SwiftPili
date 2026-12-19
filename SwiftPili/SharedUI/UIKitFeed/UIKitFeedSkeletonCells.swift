@@ -22,7 +22,7 @@ final class UIKitFeedSectionHeaderView: UICollectionReusableView {
         backgroundColor = .clear
 
         divider.translatesAutoresizingMaskIntoConstraints = false
-        divider.backgroundColor = UIColor.separator.withAlphaComponent(0.32)
+        divider.backgroundColor = AppDivider.standard.color
         addSubview(divider)
 
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -43,7 +43,7 @@ final class UIKitFeedSectionHeaderView: UICollectionReusableView {
             divTop,
             divider.leadingAnchor.constraint(equalTo: leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: trailingAnchor),
-            divider.heightAnchor.constraint(equalToConstant: UIKitFeedLayoutMetrics.hairlineWidth),
+            AppDivider.constraint(for: divider),
             topToDivider,
             label.leadingAnchor.constraint(equalTo: leadingAnchor),
             label.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -203,7 +203,7 @@ final class UIKitGridSkeletonCell: UICollectionViewCell {
     ) {
         let width = max(1, columnWidth)
         let height = max(1, (width * 4 / 3).rounded())
-        coverShape.layer.cornerRadius = AppRadius.thumbnail
+        coverShape.layer.cornerRadius = VideoCardMetrics.posterRadius
         coverHeightConstraint?.constant = height
         isAccessibilityElement = accessibilityLabel != nil
         self.accessibilityLabel = accessibilityLabel
@@ -288,7 +288,7 @@ final class UIKitRowSkeletonCell: UICollectionViewCell {
             ? RowCardMetrics.coverWidth(columnWidth: columnWidth, isRegularWidth: isRegularWidth)
             : LibraryRowMetrics.coverWidth(columnWidth: columnWidth, isRegularWidth: isRegularWidth)
         let size = coverPresentation.size(width: max(1, coverWidth))
-        coverShape.layer.cornerRadius = style == .feed ? VideoCardMetrics.cornerRadius : AppRadius.thumbnail
+        coverShape.layer.cornerRadius = style.coverRadius
         coverWidthConstraint?.constant = max(1, size.width)
         coverHeightConstraint?.constant = max(1, size.height)
         isAccessibilityElement = accessibilityLabel != nil

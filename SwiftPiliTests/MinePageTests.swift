@@ -5,6 +5,97 @@ import UIKit
 @MainActor
 @Suite("Native Mine page")
 struct MinePageTests {
+    @Test func settingsPreserveSidebarPreference() async throws {
+        let scene = try await activeMessageTestScene()
+        guard scene.traitCollection.userInterfaceIdiom == .pad else { return }
+        let window = UIWindow(windowScene: scene)
+        let tabs = UITabBarController()
+        tabs.mode = .tabSidebar
+        let nav = UINavigationController(rootViewController: UIViewController())
+        tabs.tabs = [UITab(title: String(localized: "Mine"), image: UIImage(systemName: "person.fill"),
+                           identifier: "mine") { _ in nav }]
+        window.rootViewController = tabs
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.layoutIfNeeded()
+        for hidden in [false, true] {
+            UIView.performWithoutAnimation { tabs.sidebar.isHidden = hidden }
+            let settings = MinePageSettingsContainer(SettingsHubPageController(style: .insetGrouped)
+                .searchable(placeholder: String(localized: "Search settings")))
+            UIView.performWithoutAnimation {
+                nav.pushViewController(settings, animated: false)
+                window.layoutIfNeeded()
+            }
+            await Task.yield()
+            window.layoutIfNeeded()
+            #expect(tabs.sidebar.isHidden)
+            if !hidden {
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let renderer = UIGraphicsImageRenderer(bounds: settings.view.bounds, format: format)
+                Attachment.record(renderer.pngData { _ in
+                    settings.view.drawHierarchy(in: settings.view.bounds, afterScreenUpdates: true)
+                }, named: "PadSettings.png")
+            }
+            UIView.performWithoutAnimation { _ = nav.popViewController(animated: false) }
+            window.layoutIfNeeded()
+            #expect(tabs.sidebar.isHidden == hidden)
+        }
+    }
+
+    @Test func padSettingsPreserveTheSelectedPageAcrossWidthChanges() throws {
+        let hub = SettingsHubPageController(style: .insetGrouped)
+        let settings = MinePageSettingsContainer(hub)
+        settings.traitOverrides.horizontalSizeClass = .regular
+        settings.traitOverrides.verticalSizeClass = .regular
+        guard settings.traitCollection.userInterfaceIdiom == .pad else { return }
+        func layout(_ width: CGFloat) {
+            settings.view.frame = CGRect(x: 0, y: 0, width: width, height: 1100)
+            settings.view.setNeedsLayout()
+            settings.view.layoutIfNeeded()
+        }
+        layout(834)
+        #expect(settings.split && settings.detailNav.isNavigationBarHidden)
+        hub.onNavigate?(.category(.playbackBehavior))
+        let page = try #require(settings.detailNav.topViewController)
+        #expect(settings.title == String(localized: "Settings"))
+        let heading = try #require(settings.view.subviews.compactMap { $0 as? UILabel }.first)
+        #expect(heading.text == SettingsCategory.playbackBehavior.localizedTitle)
+        #expect(heading.frame.minX >= settings.detailNav.view.frame.minX)
+        #expect(heading.frame.maxY <= settings.detailNav.view.frame.minY)
+        layout(560)
+        #expect(heading.isHidden && settings.title == SettingsCategory.playbackBehavior.localizedTitle)
+        #expect(!settings.split && hub.view.isHidden && !settings.detailNav.view.isHidden)
+        #expect(settings.navigationItem.leftBarButtonItem != nil)
+        #expect(settings.detailNav.topViewController === page)
+        layout(1024)
+        #expect(settings.split && !hub.view.isHidden)
+        #expect(settings.navigationItem.leftBarButtonItem == nil)
+        #expect(settings.detailNav.topViewController === page)
+    }
+
+    @Test func widePadSeparatesRecentHistoryAndRestoresCompactSections() throws {
+        let page = MinePageController(model: MineViewModel(), coordinator: AppCoordinator())
+        defer { page.tearDown() }
+        page.traitOverrides.horizontalSizeClass = .regular
+        page.traitOverrides.verticalSizeClass = .regular
+        guard page.traitCollection.userInterfaceIdiom == .pad else { return }
+        page.loadViewIfNeeded()
+        page.configure(signedIn: true, hasAccounts: true, sidebar: true)
+        let history = try #require(page.view.subviews.compactMap { $0 as? UITableView }.first { $0 !== page.tableView })
+        page.view.frame = CGRect(x: 0, y: 0, width: 1024, height: 1366)
+        page.layoutTables(division: nil)
+        #expect(!history.isHidden && history.numberOfSections == 1)
+        #expect(page.tableView.numberOfSections == 3)
+        page.view.frame.size.width = 560
+        page.layoutTables(division: nil)
+        #expect(history.isHidden && page.tableView.numberOfSections == 4)
+        page.configure(signedIn: false, hasAccounts: true, sidebar: true)
+        page.view.frame.size.width = 1024
+        page.layoutTables(division: nil)
+        #expect(history.isHidden && page.tableView.numberOfSections == 2)
+    }
+
     @Test func unfoldedTablesReturnToOneListWithoutLosingDestinations() throws {
         let page = MinePageController(model: MineViewModel(), coordinator: AppCoordinator())
         defer { page.tearDown() }
@@ -171,9 +262,41 @@ struct MinePageTests {
         accounts.onSwitch?()
         #expect(nav.topViewController === page)
         page.tableView(table, didSelectRowAt: .init(row: 1, section: 1))
-        let settings = try #require(nav.topViewController)
+        let settings = try #require(nav.topViewController as? MinePageSettingsContainer)
         settings.loadViewIfNeeded()
-        #expect(settings.children.first is SettingsHubPageController)
+        let hub = try #require(settings.children.first as? SettingsHubPageController)
+        settings.view.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        for left: CGFloat in [0, 280, 380, 0] {
+            settings.additionalSafeAreaInsets.left = left
+            settings.view.setNeedsLayout()
+            settings.view.layoutIfNeeded()
+            let safe = settings.view.safeAreaLayoutGuide.layoutFrame
+            if let panes = MinePageSettingsContainer.splitPanes(
+                in: safe, division: settings.view.activeVerticalDivision,
+                traitCollection: settings.traitCollection, rtl: false
+            ) {
+                #expect(settings.split)
+                #expect(!settings.detailNav.view.isHidden)
+                #expect(hub.view.frame.minX == panes.primary.minX)
+                #expect(hub.view.frame.width == panes.primary.width)
+                #expect(settings.detailNav.view.frame.minX == panes.companion.minX)
+                #expect(settings.detailNav.view.frame.width == panes.companion.width)
+            } else {
+                #expect(!settings.split)
+                #expect(hub.view.frame.midX == safe.midX)
+                #expect(hub.view.frame.width == min(safe.width, ReadableWidth.form))
+            }
+        }
+        settings.view.frame = CGRect(x: 0, y: 0, width: 600, height: 768)
+        settings.additionalSafeAreaInsets.left = 0
+        settings.view.setNeedsLayout()
+        settings.view.layoutIfNeeded()
+        let narrowSafe = settings.view.safeAreaLayoutGuide.layoutFrame
+        #expect(!settings.split)
+        #expect(hub.view.frame.midX == narrowSafe.midX)
+        #expect(hub.view.frame.width == min(narrowSafe.width, ReadableWidth.form))
+        #expect(settings.view.clipsToBounds)
+        #expect(hub.view.backgroundColor == UIColor.systemGroupedBackground)
     }
 
     @Test("Logout is destructive only inside a confirmation anchored to the table, not a reusable cell")

@@ -5,14 +5,83 @@ import UIKit
 enum DeviceCapability {
     // Window-level fallbacks for services without a presenting view. Layout code
     // should use its own safe bounds and traits, including in a resized scene.
+    //
+    // Note: Large phones (Plus / Pro Max) report horizontalSizeClass == .regular
+    // in landscape while verticalSizeClass == .compact. Only an iPad or an
+    // unfolded regular-height canvas (horizontal == .regular && vertical == .regular)
+    // qualifies as an expanded regular canvas.
+    static func isExpandedRegularCanvas(
+        horizontalSizeClass: UIUserInterfaceSizeClass,
+        verticalSizeClass: UIUserInterfaceSizeClass
+    ) -> Bool {
+        horizontalSizeClass == .regular && verticalSizeClass == .regular
+    }
+
+    static func supportsOrientationLock(
+        idiom: UIUserInterfaceIdiom,
+        horizontalSizeClass: UIUserInterfaceSizeClass,
+        verticalSizeClass: UIUserInterfaceSizeClass
+    ) -> Bool {
+        idiom == .phone && !isExpandedRegularCanvas(
+            horizontalSizeClass: horizontalSizeClass,
+            verticalSizeClass: verticalSizeClass
+        )
+    }
+
+    static func supportsPadDetailSplit(
+        idiom: UIUserInterfaceIdiom,
+        horizontalSizeClass: UIUserInterfaceSizeClass,
+        verticalSizeClass: UIUserInterfaceSizeClass
+    ) -> Bool {
+        idiom == .pad || isExpandedRegularCanvas(
+            horizontalSizeClass: horizontalSizeClass,
+            verticalSizeClass: verticalSizeClass
+        )
+    }
+
+    static func usesCompactPortraitVideoFraming(
+        idiom: UIUserInterfaceIdiom,
+        horizontalSizeClass: UIUserInterfaceSizeClass,
+        verticalSizeClass: UIUserInterfaceSizeClass
+    ) -> Bool {
+        idiom == .phone && !isExpandedRegularCanvas(
+            horizontalSizeClass: horizontalSizeClass,
+            verticalSizeClass: verticalSizeClass
+        )
+    }
+
+    private static func traits(for window: UIWindow? = nil) -> UITraitCollection? {
+        (window ?? AppWindowMetrics.current)?.traitCollection
+    }
+
+    private static func isRegularCanvas(for window: UIWindow? = nil) -> Bool {
+        guard let traits = traits(for: window) else { return false }
+        return isExpandedRegularCanvas(
+            horizontalSizeClass: traits.horizontalSizeClass,
+            verticalSizeClass: traits.verticalSizeClass
+        )
+    }
+
+    static func supportsOrientationLock(for window: UIWindow?) -> Bool {
+        let currentTraits = traits(for: window)
+        return supportsOrientationLock(
+            idiom: UIDevice.current.userInterfaceIdiom,
+            horizontalSizeClass: currentTraits?.horizontalSizeClass ?? .unspecified,
+            verticalSizeClass: currentTraits?.verticalSizeClass ?? .unspecified
+        )
+    }
+
     static var supportsOrientationLock: Bool {
-        UIDevice.current.userInterfaceIdiom == .phone &&
-            AppWindowMetrics.current?.traitCollection.horizontalSizeClass != .regular
+        supportsOrientationLock(for: nil)
     }
 
     static var supportsPadDetailSplit: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad ||
-            AppWindowMetrics.current?.traitCollection.horizontalSizeClass == .regular
+        let currentTraits = traits()
+        return supportsPadDetailSplit(
+            idiom: UIDevice.current.userInterfaceIdiom,
+            horizontalSizeClass: currentTraits?.horizontalSizeClass ?? .unspecified,
+            verticalSizeClass: currentTraits?.verticalSizeClass ?? .unspecified
+        )
     }
 
     /// Native UITabBarController `.tabSidebar` and `.sidebarOnly` UITabGroup are supported on iPad only.
@@ -20,15 +89,20 @@ enum DeviceCapability {
         UIDevice.current.userInterfaceIdiom == .pad
     }
 
-    /// Expanded canvases use form/page sheet presentation sizing in regular-width windows.
+    /// Expanded canvases use form/page sheet presentation sizing in regular-width, regular-height windows.
     static var supportsPadFormSheetPresentation: Bool {
-        AppWindowMetrics.current?.traitCollection.horizontalSizeClass == .regular
+        isRegularCanvas()
     }
 
-    /// Compact phones use 3:4 inline portrait-video framing; expanded canvases keep 16:9 widescreen framing.
+    /// Compact phones (including Plus / Pro Max in landscape) use 3:4 inline portrait-video framing;
+    /// iPads and unfolded regular-height canvases keep 16:9 widescreen framing.
     static var usesCompactPortraitVideoFraming: Bool {
-        UIDevice.current.userInterfaceIdiom == .phone &&
-            AppWindowMetrics.current?.traitCollection.horizontalSizeClass != .regular
+        let currentTraits = traits()
+        return usesCompactPortraitVideoFraming(
+            idiom: UIDevice.current.userInterfaceIdiom,
+            horizontalSizeClass: currentTraits?.horizontalSizeClass ?? .unspecified,
+            verticalSizeClass: currentTraits?.verticalSizeClass ?? .unspecified
+        )
     }
 
     /// Pad-class windows can omit SwiftUI top safe area propagation in fullscreen-capable detail hosts.
@@ -36,9 +110,9 @@ enum DeviceCapability {
         UIDevice.current.userInterfaceIdiom == .pad
     }
 
-    /// Expanded canvases support the floating keyboard composer dock in wide landscape windows.
+    /// Expanded canvases support the floating keyboard composer dock in wide regular-height windows.
     static var supportsPadKeyboardDock: Bool {
-        AppWindowMetrics.current?.traitCollection.horizontalSizeClass == .regular
+        isRegularCanvas()
     }
 }
 
@@ -129,8 +203,19 @@ extension UIView {
         return max(0, 16 - max(0, top - window.bounds.minY))
     }
 
-    // UIKit's default query excludes inactive regions. A flat display has
-    // one usable canvas even when it could be folded later.
+    var usesFoldingDetailLayout: Bool {
+        #if canImport(UIKit, _version: 9127.0.85)
+        if #available(iOS 27.1, *), let window, window.traitCollection.userInterfaceIdiom == .phone {
+            // The cover has a vertical bar, the inner display a division
+            // even when flat. Never infer a folding phone from width alone.
+            return window.traitCollection.shellUsesVerticalBar ||
+                !window.reservedRegions(kind: .division, options: .includeInactive).isEmpty
+        }
+        #endif
+        return false
+    }
+
+    // Inactive regions identify a folding display but never split content.
     var activeDivision: CGRect? {
         #if canImport(UIKit, _version: 9127.0.85)
         if #available(iOS 27.1, *) {
@@ -173,6 +258,15 @@ enum FeedColumnPolicy {
         if availableWidth < fourth { return 3 }
         if availableWidth < fifth { return 4 }
         return 5
+    }
+
+    static func homeGridColumns(width: CGFloat, divided: Bool, traits: UITraitCollection) -> Int {
+        let accessibility = traits.preferredContentSizeCategory.isAccessibilityCategory
+        if divided || accessibility {
+            return homeColumns(.videoGrid, width: width, divided: divided, accessibility: accessibility)
+        }
+        return homeGridColumns(width: width, regularWidth: traits.horizontalSizeClass == .regular,
+                               accessibility: accessibility)
     }
 
     static func homeGridColumns(width: CGFloat, regularWidth: Bool, accessibility: Bool) -> Int {
@@ -242,10 +336,17 @@ enum FeedColumnPolicy {
     }
 
     static func horizontalMargin(for containerWidth: CGFloat) -> CGFloat {
-        guard containerWidth.isFinite, containerWidth > 0 else { return 16 }
-        if containerWidth < 680 { return 16 }
-        if containerWidth < 1000 { return 20 }
-        return 24
+        guard containerWidth.isFinite, containerWidth >= 680 else { return AppSpacing.inset }
+        return containerWidth < 1000 ? AppSpacing.mediumInset : AppSpacing.wideInset
+    }
+
+    // A book layout budgets its hinge and asymmetric panes separately.
+    static func feedMargin(for width: CGFloat, divided: Bool) -> CGFloat {
+        divided ? AppSpacing.inset : horizontalMargin(for: width)
+    }
+
+    static func scheduleMargin(for width: CGFloat, divided: Bool) -> CGFloat {
+        max(divided ? AppSpacing.m : horizontalMargin(for: width), (width - 1040) / 2)
     }
 }
 
@@ -290,6 +391,11 @@ enum LibraryRowMetrics {
     static let coverFraction: CGFloat = 0.36
     static let maximumContentWidth: CGFloat = 1240
 
+    static func contentWidth(for safeWidth: CGFloat) -> CGFloat {
+        let margin = FeedColumnPolicy.horizontalMargin(for: safeWidth)
+        return min(maximumContentWidth, max(1, safeWidth - 2 * margin))
+    }
+
     static func coverWidth(columnWidth: CGFloat?, isRegularWidth: Bool) -> CGFloat {
         guard isRegularWidth else {
             if let columnWidth, columnWidth.isFinite, columnWidth > 0 {
@@ -328,24 +434,44 @@ enum ReadableWidth {
     }
 }
 
+/// List and settings columns follow the usable window, independent of video orientation.
+enum PadColumnLayout {
+    static func allowsColumns(in size: CGSize, traits: UITraitCollection, minimumWidth: CGFloat) -> Bool {
+        traits.userInterfaceIdiom == .pad && traits.horizontalSizeClass == .regular
+            && traits.verticalSizeClass != .compact && !traits.preferredContentSizeCategory.isAccessibilityCategory
+            && size.width.isFinite && size.height.isFinite && size.width >= minimumWidth && size.height >= 360
+    }
+
+    static func panes(in safe: CGRect, traits: UITraitCollection, rtl: Bool,
+                      minimumWidth: CGFloat, primaryRange: ClosedRange<CGFloat>,
+                      fraction: CGFloat, maximumWidth: CGFloat = .greatestFiniteMagnitude) -> DetailSplitPolicy.Panes? {
+        guard allowsColumns(in: safe.size, traits: traits, minimumWidth: minimumWidth) else { return nil }
+        let width = min(safe.width, maximumWidth)
+        let frame = safe.insetBy(dx: (safe.width - width) / 2, dy: 0)
+        let leading = min(primaryRange.upperBound, max(primaryRange.lowerBound, (width * fraction).rounded()))
+        let (primary, companion) = frame.divided(atDistance: leading, from: rtl ? .maxXEdge : .minXEdge)
+        return .init(primary: primary, companion: companion)
+    }
+}
+
 enum DetailSplitPolicy {
     struct Panes: Equatable {
         let primary: CGRect
         let companion: CGRect
     }
 
-    static func panes(in safe: CGRect, division: CGRect?, rtl: Bool) -> Panes? {
+    static func panes(in safe: CGRect, division: CGRect?, rtl: Bool, minimumWidth: CGFloat = companionMinimumWidth) -> Panes? {
         guard let division, division.height > division.width, safe.height >= 360,
-              division.maxY > safe.minY, division.minY < safe.maxY else { return nil }
+              safe.intersects(division), division.minX > safe.minX, division.maxX < safe.maxX else { return nil }
         let left = CGRect(x: safe.minX, y: safe.minY, width: division.minX - safe.minX, height: safe.height)
         let right = CGRect(x: division.maxX, y: safe.minY, width: safe.maxX - division.maxX, height: safe.height)
-        guard left.size.width >= companionMinimumWidth, right.size.width >= companionMinimumWidth else { return nil }
+        guard left.size.width >= minimumWidth, right.size.width >= minimumWidth else { return nil }
         return Panes(primary: rtl ? right : left, companion: rtl ? left : right)
     }
 
     static func horizontalPanes(in safe: CGRect, division: CGRect?, minimumHeight: CGFloat = 200) -> Panes? {
         guard let division, division.width > division.height, safe.width >= 320,
-              division.maxX > safe.minX, division.minX < safe.maxX else { return nil }
+              safe.intersects(division), division.minY > safe.minY, division.maxY < safe.maxY else { return nil }
         let top = CGRect(x: safe.minX, y: safe.minY, width: safe.width, height: division.minY - safe.minY)
         let bottom = CGRect(x: safe.minX, y: division.maxY, width: safe.width, height: safe.maxY - division.maxY)
         guard top.height >= minimumHeight, bottom.height >= minimumHeight else { return nil }
@@ -388,7 +514,7 @@ enum DetailSplitPolicy {
     ) -> Bool {
         usesSplit(
             isRegularWidth: isRegularWidth,
-            supportsPadSplit: true,
+            supportsPadSplit: DeviceCapability.supportsPadDetailSplit,
             containerSize: containerSize
         )
     }
@@ -572,5 +698,65 @@ enum DetailPlayerGeometry {
             ? (isCondensed ? 16.0 / 9.0 : 3.0 / 4.0)
             : 16.0 / 9.0
         return width / aspect
+    }
+}
+
+enum FeedGridProfile: String, CaseIterable {
+    case phonePortrait, phoneLandscape, padPortrait, padLandscape, cover, unfolded
+
+    @MainActor static func current(_ view: UIView) -> Self {
+        let window = view.window
+        let size = window?.bounds.size ?? view.bounds.size
+        let landscape = size.width > size.height
+        if view.traitCollection.userInterfaceIdiom == .pad {
+            return landscape ? .padLandscape : .padPortrait
+        }
+        if view.usesFoldingDetailLayout {
+            return window?.traitCollection.shellUsesVerticalBar == true ? .cover : .unfolded
+        }
+        return landscape ? .phoneLandscape : .phonePortrait
+    }
+
+    var supportsPinch: Bool { self == .padPortrait || self == .padLandscape || self == .unfolded }
+    var choices: [Int] {
+        switch self {
+        case .phonePortrait, .cover: [2, 3]
+        case .phoneLandscape: Array(2...5)
+        case .padPortrait: Array(2...6)
+        case .padLandscape: Array(2...8)
+        case .unfolded: [2, 4, 6, 8]
+        }
+    }
+
+    var key: String { "feed.grid.columns." + rawValue }
+    static let pinchKey = "feed.grid.pinch"
+    static let changed = Notification.Name("FeedGridPreferencesChanged")
+
+    func preferred(in defaults: UserDefaults = .standard) -> Int {
+        let value = defaults.integer(forKey: key)
+        return choices.contains(value) ? value : 0
+    }
+
+    func save(_ value: Int, in defaults: UserDefaults = .standard) {
+        if choices.contains(value) { defaults.set(value, forKey: key) }
+        else { defaults.removeObject(forKey: key) }
+        NotificationCenter.default.post(name: Self.changed, object: defaults)
+    }
+
+    func allowed(width: CGFloat, pane: CGFloat?) -> [Int] {
+        let gap = AppSpacing.column
+        return choices.filter { count in
+            if let pane {
+                return count.isMultiple(of: 2) && (count == 2 || pane >= CGFloat(count / 2) * (136 + gap) - gap)
+            }
+            // A compact three-column phone grid needs room for both gaps.
+            let minimum: CGFloat = self == .phonePortrait || self == .cover ? 112 : 136
+            return width >= CGFloat(count) * (minimum + gap) - gap
+        }
+    }
+
+    func resolve(_ requested: Int, automatic: Int, width: CGFloat, pane: CGFloat?, accessibility: Bool) -> Int {
+        guard !accessibility, requested > 0 else { return automatic }
+        return allowed(width: width, pane: pane).last(where: { $0 <= requested }) ?? automatic
     }
 }

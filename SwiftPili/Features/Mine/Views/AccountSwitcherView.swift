@@ -53,7 +53,7 @@ final class AccountSwitcherController: UIViewController, UITableViewDataSource, 
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        additionalSafeAreaInsets.bottom = SettingsScaffoldingMetrics.floatingTabBarClearance
+        additionalSafeAreaInsets.bottom = SettingsScaffoldingMetrics.bottomClearance(for: traitCollection)
         view.backgroundColor = .systemGroupedBackground
         let column = LoginForm.column(in: view)
         tableView.translatesAutoresizingMaskIntoConstraints = false
@@ -69,6 +69,14 @@ final class AccountSwitcherController: UIViewController, UITableViewDataSource, 
         tableView.register(AccountSwitcherCell.self, forCellReuseIdentifier: "account")
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "add")
         observe()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let next = SettingsScaffoldingMetrics.bottomClearance(for: traitCollection)
+        if additionalSafeAreaInsets.bottom != next {
+            additionalSafeAreaInsets.bottom = next
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -145,7 +153,8 @@ final class AccountSwitcherController: UIViewController, UITableViewDataSource, 
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if accountSection(indexPath.section) {
-            let cell = tableView.dequeueReusableCell(withIdentifier: "account", for: indexPath) as! AccountSwitcherCell
+            let dequeued = tableView.dequeueReusableCell(withIdentifier: "account", for: indexPath)
+            guard let cell = dequeued as? AccountSwitcherCell, rows.indices.contains(indexPath.row) else { return dequeued }
             cell.configure(rows[indexPath.row])
             return cell
         }

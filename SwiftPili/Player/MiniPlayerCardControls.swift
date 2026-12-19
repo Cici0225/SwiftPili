@@ -93,9 +93,10 @@ extension MiniPlayerCardView {
         dot.widthAnchor.constraint(equalToConstant: 5.5).isActive = true
         dot.heightAnchor.constraint(equalToConstant: 5.5).isActive = true
         let label = UILabel()
-        label.font = .systemFont(ofSize: 9.5, weight: .semibold)
+        label.font = MediaBadgeStyle.compact.font(traits: label.traitCollection)
+        label.adjustsFontForContentSizeCategory = true
         label.textColor = .white
-        label.text = String(localized: "Live")
+        label.text = LiveRoomPlaybackState.live.listBadgeText
         let badge = PlayerHUDCapsule([dot, label], spacing: 4)
         badge.overrideUserInterfaceStyle = .dark
         badge.isUserInteractionEnabled = false

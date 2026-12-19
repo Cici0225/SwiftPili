@@ -2,6 +2,38 @@ import UIKit
 
 @MainActor
 enum ArticleBlockView {
+    static func estimatedHeight(_ block: ArticleBlock, typography style: ArticleTypographySnapshot,
+                                width: CGFloat) -> CGFloat {
+        // Match the text container and paragraph metrics without allocating a view per block.
+        func measure(_ text: AttributedString, _ size: CGFloat, _ role: UIFont.TextStyle,
+                     _ spacing: CGFloat, inset: CGFloat = 0, weight: UIFont.Weight = .regular) -> CGFloat {
+            let font = UIFontMetrics(forTextStyle: role).scaledFont(for: .systemFont(ofSize: size, weight: weight))
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = spacing
+            let body = String(text.characters) as NSString
+            let bounds = body.boundingRect(with: CGSize(width: max(1, width - inset), height: .greatestFiniteMagnitude),
+                                           options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                           attributes: [.font: font, .paragraphStyle: paragraph], context: nil)
+            return ceil(max(font.lineHeight, bounds.height))
+        }
+        switch block {
+        case .heading(let text):
+            return 8 + measure(text, style.headingPointSize, .title3, style.quoteLineSpacing, weight: .semibold)
+        case .paragraph(let text):
+            return measure(text, style.bodyPointSize, .body, style.paragraphLineSpacing)
+        case .quote(let text):
+            return 4 + measure(text, style.quotePointSize, .callout, style.quoteLineSpacing, inset: 13)
+        case .listItem(let text):
+            let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: style.bodyPointSize))
+            let inset = ceil(("•" as NSString).size(withAttributes: [.font: font]).width) + 8
+            return measure(text, style.bodyPointSize, .body, style.listItemLineSpacing, inset: inset)
+        case .caption(let text):
+            return measure(text, style.captionPointSize, .caption1, 0)
+        case .image(let picture):
+            return width / picture.readerAspect(fallback: 4 / 3)
+        }
+    }
+
     static func makeNativeView(
         block: ArticleBlock, typography style: ArticleTypographySnapshot,
         openURL: @escaping (URL) -> Void, openImage: @escaping () -> Void

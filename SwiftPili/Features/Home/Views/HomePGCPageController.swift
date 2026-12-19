@@ -26,6 +26,8 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
     private(set) var loadTask: Task<Void, Never>?
     private(set) var catalogTask: Task<Void, Never>?
     private var followedRetry: Task<Void, Never>?
+    private var initialRail: Task<Void, Never>?
+    private var awaitingInitialRail = false
     private weak var alert: UIAlertController?
     private var dismissedReceipts: Set<UUID> = []
 
@@ -59,7 +61,8 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
     override func viewDidLoad() {
         super.viewDidLoad()
         guard !retired else { return }
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
+        view.trackDivisionLayout()
         let safe = view.safeAreaLayoutGuide
         tabs.isHidden = !anime
         tabs.translatesAutoresizingMaskIntoConstraints = false
@@ -107,12 +110,23 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
         presentFailure()
     }
 
+    private var tabInset = AppSpacing.inset
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let next = FeedColumnPolicy.feedMargin(for: view.safeAreaLayoutGuide.layoutFrame.width,
+                                               divided: view.activeVerticalDivision != nil)
+        guard next != tabInset else { return }
+        tabInset = next
+        configureTabs()
+    }
+
     private func configureTabs() {
         guard anime, !retired else { return }
         tabs.configure(entries: [
             .init(id: .catalog, title: String(localized: "Catalog")),
             .init(id: .schedule, title: String(localized: "Broadcast Schedule")),
-        ], selection: selectedTab, style: .filterChip, horizontalInset: UIKitFeedLayoutMetrics.horizontalInset,
+        ], selection: selectedTab, style: .filterChip, horizontalInset: tabInset,
            verticalInset: 3) { [weak self] in self?.select($0) }
         tabHeight.constant = tabs.intrinsicBarHeight(for: .filterChip, verticalInset: 3)
     }
@@ -213,17 +227,26 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
 
     private func startLoading() {
         FeedPerformanceSignposts.screenAdmission(.home)
-        let rail = model.feedback(for: .followed(indexType))
+        let railFeedback = model.feedback(for: .followed(indexType))
         let feed = model.feedback(for: .pgc(indexType))
-        let needsRail = followed.isEmpty && !rail.hasSucceeded && !rail.isLoading && rail.failure == nil
+        let needsRail = followed.isEmpty && !railFeedback.hasSucceeded && !railFeedback.isLoading && railFeedback.failure == nil
         let needsFeed = items.isEmpty && !feed.hasSucceeded && !feed.isLoading && feed.failure == nil
+        // The first catalog page waits for the rail so the rail and catalog header never push it down later.
+        awaitingInitialRail = needsRail
+        let rail: Task<Void, Never>? = needsRail ? Task { [weak self, model, indexType] in
+            guard !Task.isCancelled else { return }
+            // The model checks the current account (including the signed-out case).
+            await model.loadFollowedBangumi(indexType: indexType)
+            self?.awaitingInitialRail = false
+            self?.renderCatalog()
+        } : nil
+        initialRail = rail
         loadTask = Task { [weak self, model, indexType] in
             guard !Task.isCancelled else { return }
             async let conditions: Void = model.loadPGCConditions(indexType: indexType)
-            // The model checks the current account (including the signed-out case).
-            async let followed: Void = needsRail ? model.loadFollowedBangumi(indexType: indexType) : ()
             if needsFeed { await model.loadPGC(indexType: indexType) }
-            _ = await (conditions, followed)
+            await rail?.value
+            await conditions
             guard !Task.isCancelled else { return }
             self?.loadTask = nil
             self?.renderCatalog()
@@ -281,7 +304,8 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
     private func renderCatalog() {
         guard catalogActive else { return }
         let feedback = model.feedback(for: .pgc(indexType))
-        let placeholder = feedback.showsPlaceholder(hasContent: !items.isEmpty)
+        let holdsItems = awaitingInitialRail && followed.isEmpty && !items.isEmpty
+        let placeholder = holdsItems || feedback.showsPlaceholder(hasContent: !items.isEmpty)
         let empty = items.isEmpty && !placeholder
         filters.configure(condition: model.pgcCondition(for: indexType), selection: model.pgcFilterSelection(for: indexType))
         feedbackView.isHidden = !empty
@@ -291,7 +315,8 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
         list.update(PGCFeedConfiguration(
             followedTitle: followedTitle, catalogTitle: catalogTitle,
             followedItems: followed, followedRevision: anime ? model.followedAnimeRevision : model.followedShowsRevision,
-            items: items, itemsRevision: anime ? model.animeRevision : model.movieRevision,
+            items: holdsItems ? [] : items,
+            itemsRevision: holdsItems ? UInt64.max : (anime ? model.animeRevision : model.movieRevision),
             placeholderCount: placeholder ? 6 : 0,
             placeholderLabel: String(format: String(localized: "Loading %@"), catalogTitle),
             onLastAppear: { [weak self] in self?.paginate() },
@@ -377,6 +402,8 @@ final class HomePGCPageController: UIViewController, UIKitCollectionControllable
         catalogTask = nil
         followedRetry?.cancel()
         followedRetry = nil
+        initialRail?.cancel()
+        initialRail = nil
         guard isViewLoaded else { return }
         updateChildren()
         for case let child as any UIKitCollectionControllable in children {

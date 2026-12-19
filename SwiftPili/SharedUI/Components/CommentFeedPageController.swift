@@ -19,7 +19,7 @@ class CommentFeedPageController: UIViewController {
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
-        guard (navigationController as? CommentReplyNavigationController)?.usesPanelWidth == true,
+        guard (navigationController as? CommentReplyNavigationController)?.usesPanelWidth == true || isCoverDrawer,
               let window = view.window else { return }
         // A nested navigation stack may forward the window's side bar to
         // its page even though the whole panel is inside the safe area.
@@ -39,6 +39,34 @@ class CommentFeedPageController: UIViewController {
     let dismissArea = UIControl()
     private var onDismissComposer: (() -> Void)?
     private var feedTop: NSLayoutConstraint?
+    private var headerSides: (leading: NSLayoutConstraint, trailing: NSLayoutConstraint)?
+    private var isCoverDrawer: Bool {
+        guard let host = navigationController?.parent,
+              host is CommentDrawerViewController || host is PortraitCommentsDrawerViewController,
+              let window = view.window else { return false }
+        return window.traitCollection.shellUsesVerticalBar &&
+            DeviceCapability.supportsOrientationLock(for: window)
+    }
+
+    private var fillsFoldingPanel: Bool {
+        isCoverDrawer || ((navigationController as? CommentReplyNavigationController)?.usesPanelWidth == true &&
+            view.usesFoldingDetailLayout)
+    }
+
+    private func headerNeedsSideInset() -> Bool {
+        #if canImport(UIKit, _version: 9127.0.85)
+        if #available(iOS 27.1, *), isCoverDrawer, let header, let window = view.window {
+            var band = view.bounds
+            band.origin.y = view.safeAreaInsets.top
+            band.size.height = max(44, header.bounds.height)
+            let frame = view.convert(band, to: window)
+            return window.reservedRegions(kind: .occlusion).contains {
+                $0.isActive && $0.frame.intersects(frame)
+            }
+        }
+        #endif
+        return false
+    }
     private var threadLoader: CommentThreadLoader?
     private var visible = false
     private var suppliedBottomInset: CGFloat = 0
@@ -182,12 +210,12 @@ class CommentFeedPageController: UIViewController {
             toastBottom?.constant = -bottomInset
             return
         }
-        let bottom = bezelAware
+        let bottom = (bezelAware || isCoverDrawer)
             ? CommentComposerDockView.resolvedBottomPadding(ignoresContainerBottomSafeArea: true,
                 physicalBottomSafeArea: view.window?.safeAreaInsets.bottom ?? AppWindowMetrics.safeAreaInsets.bottom,
                 keyboardEffectiveBottomInset: 0)
             : bottomInset + IPadKeyboardComposerLayout.keyboardBottomSpacing
-        let safe = view.safeAreaLayoutGuide.layoutFrame
+        let safe = fillsFoldingPanel ? view.bounds : view.safeAreaLayoutGuide.layoutFrame
         let width = min(safe.width, ReadableWidth.feed)
         let height = CommentComposerDockView.diameter + bottom
         toastBottom?.constant = -height - 10
@@ -230,14 +258,16 @@ class CommentFeedPageController: UIViewController {
         feedTop?.isActive = false
         detachHeader()
         header?.removeFromSuperview()
+        headerSides = nil
         header = next
         if let header {
             header.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(header)
+            let leading = header.leftAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leftAnchor)
+            let trailing = header.rightAnchor.constraint(equalTo: view.safeAreaLayoutGuide.rightAnchor)
+            headerSides = (leading, trailing)
             NSLayoutConstraint.activate([
-                header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-                header.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-                header.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+                header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), leading, trailing
             ])
         }
         feedTop = bodyView.topAnchor.constraint(equalTo: header?.bottomAnchor ?? view.topAnchor)
@@ -288,6 +318,23 @@ class CommentFeedPageController: UIViewController {
             progress = badge
         }
         progress?.contentView.backgroundColor = reduceTransparency ? .secondarySystemBackground : .clear
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        // The host already places this panel below the vertical status controls.
+        // UIKit can forward the side inset again after a full-screen transition.
+        let fills = fillsFoldingPanel
+        var insets = fills ? view.safeAreaInsets : .zero
+        if headerNeedsSideInset(), let window = view.window {
+            insets.left -= window.safeAreaInsets.left
+            insets.right -= window.safeAreaInsets.right
+        }
+        if let sides = headerSides {
+            if sides.leading.constant != -insets.left { sides.leading.constant = -insets.left }
+            if sides.trailing.constant != insets.right { sides.trailing.constant = insets.right }
+        }
+        if feed.parent === self { feed.setPanelWidthOverride(fills) }
     }
 
     override func viewDidLayoutSubviews() {

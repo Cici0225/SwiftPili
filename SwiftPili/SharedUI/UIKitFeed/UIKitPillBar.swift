@@ -497,13 +497,13 @@ final class PillBarView<Item: Hashable>: UIView {
         let hPad: CGFloat
         switch currentStyle {
         case .sectionTabs:
-            titleFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3).pointSize, weight: .bold)
+            titleFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3, compatibleWith: traitCollection).pointSize, weight: .bold)
             hPad = 0
         case .compact:
-            titleFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
+            titleFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection).pointSize, weight: .semibold)
             hPad = 4
         case .filterChip:
-            titleFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .semibold)
+            titleFont = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection).pointSize, weight: .semibold)
             hPad = UnifiedFilterBarMetrics.chipHorizontalPadding
         }
         var totalWidth: CGFloat = horizontalInsets
@@ -517,29 +517,33 @@ final class PillBarView<Item: Hashable>: UIView {
         return result
     }
 
-    func intrinsicBarHeight(for style: UIKitPillBar<Item>.Style, verticalInset: CGFloat) -> CGFloat {
-        if let cachedBarHeight, currentStyle == style, abs(currentVerticalInset - verticalInset) < 0.5 {
+    func intrinsicBarHeight(for style: UIKitPillBar<Item>.Style, verticalInset: CGFloat,
+                            compatibleWith traits: UITraitCollection? = nil) -> CGFloat {
+        // A controller can receive a size change before its child views inherit it.
+        let traitCollection = traits ?? self.traitCollection
+        let canCache = traits == nil && currentStyle == style && abs(currentVerticalInset - verticalInset) < 0.5
+        if let cachedBarHeight, canCache {
             return cachedBarHeight
         }
         let hasSubtitles = renderedEntries.contains { !($0.subtitle?.isEmpty ?? true) }
-        let subtitleFont = UIFont.preferredFont(forTextStyle: .caption2)
+        let subtitleFont = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traitCollection)
         let subtitleExtra: CGFloat = hasSubtitles ? ceil(subtitleFont.lineHeight * 1.2) + 2 : 0
 
         let baselineButtonHeight: CGFloat
         switch style {
         case .sectionTabs:
-            let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3).pointSize, weight: .bold)
+            let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3, compatibleWith: traitCollection).pointSize, weight: .bold)
             baselineButtonHeight = max(44, ceil(font.lineHeight * 1.22) + subtitleExtra + 14)
         case .compact:
-            let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
+            let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection).pointSize, weight: .semibold)
             baselineButtonHeight = max(34, ceil(font.lineHeight * 1.2) + subtitleExtra + 14)
         case .filterChip:
-            let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .semibold)
+            let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection).pointSize, weight: .semibold)
             baselineButtonHeight = max(32, ceil(font.lineHeight * 1.2) + subtitleExtra + UnifiedFilterBarMetrics.chipVerticalPadding * 2)
         }
 
         let result = ceil(baselineButtonHeight + verticalInset * 2)
-        if currentStyle == style, abs(currentVerticalInset - verticalInset) < 0.5 {
+        if canCache {
             cachedBarHeight = result
         }
         return result
@@ -719,15 +723,15 @@ final class PillBarView<Item: Hashable>: UIView {
         let highContrast = traitCollection.accessibilityContrast == .high
         let accent: UIColor = highContrast ? .label : .biliAccent
         let badgeFill = UIColor(AccentStore.shared.badgeFill)
-        let subtitleFont = UIFont.preferredFont(forTextStyle: .caption2)
+        let subtitleFont = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traitCollection)
 
         indicatorView.isHidden = !usesIndicator
         indicatorView.backgroundColor = highContrast ? .label : badgeFill
 
         switch currentStyle {
         case .sectionTabs:
-            let activeSize = UIFont.preferredFont(forTextStyle: .title3).pointSize
-            let inactiveSize = UIFont.preferredFont(forTextStyle: .callout).pointSize
+            let activeSize = UIFont.preferredFont(forTextStyle: .title3, compatibleWith: traitCollection).pointSize
+            let inactiveSize = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traitCollection).pointSize
             let boldFont = UIFont.systemFont(ofSize: activeSize, weight: .bold)
             let mediumFont = UIFont.systemFont(ofSize: inactiveSize, weight: .medium)
 
@@ -765,7 +769,7 @@ final class PillBarView<Item: Hashable>: UIView {
         case .compact, .filterChip:
             let isFilterChip = currentStyle == .filterChip
             let textStyle: UIFont.TextStyle = isFilterChip ? .footnote : .subheadline
-            let baseSize = UIFont.preferredFont(forTextStyle: textStyle).pointSize
+            let baseSize = UIFont.preferredFont(forTextStyle: textStyle, compatibleWith: traitCollection).pointSize
             let semiboldFont = UIFont.systemFont(ofSize: baseSize, weight: .semibold)
             let inactiveFont = UIFont.systemFont(ofSize: baseSize, weight: isFilterChip ? .regular : .medium)
             let hPad: CGFloat = isFilterChip ? UnifiedFilterBarMetrics.chipHorizontalPadding : 4

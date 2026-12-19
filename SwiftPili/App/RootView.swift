@@ -30,6 +30,11 @@ final class RootShellController: UIViewController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    #if canImport(UIKit, _version: 9127.0.85)
+    @available(iOS 27.1, *)
+    override var childForPreferredVerticalBarBehavior: UIViewController? { tabs }
+    #endif
+
     override var childForStatusBarHidden: UIViewController? { tabs }
     override var childForStatusBarStyle: UIViewController? { tabs }
     override var childForHomeIndicatorAutoHidden: UIViewController? { tabs }
@@ -41,6 +46,9 @@ final class RootShellController: UIViewController {
         coverAnchor.isUserInteractionEnabled = false
         coverAnchor.frame = view.bounds
         coverAnchor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        coverAnchor.onPresentationStateChanged = { [weak self] in
+            self?.refresh()
+        }
         view.addSubview(coverAnchor)
 
         mountTabs(tabs)
@@ -80,10 +88,12 @@ final class RootShellController: UIViewController {
             UIAccessibility.reduceMotionStatusDidChangeNotification,
             UIAccessibility.reduceTransparencyStatusDidChangeNotification,
             UIAccessibility.darkerSystemColorsStatusDidChangeNotification,
+            UIAccessibility.voiceOverStatusDidChangeNotification,
         ] {
             NotificationCenter.default.addObserver(self, selector: #selector(accessibilityChanged),
                                                    name: name, object: nil)
         }
+        session.onActivityChanged = { [weak self] in self?.refresh() }
         lastBottomInset = max(0, view.safeAreaInsets.bottom)
         verticalBar = traitCollection.shellUsesVerticalBar
         refresh()
@@ -128,6 +138,9 @@ final class RootShellController: UIViewController {
     }
 
     private func mountTabs(_ controller: ShellTabController) {
+        controller.onSelectionCommitted = { [weak self] in
+            self?.refresh()
+        }
         addChild(controller)
         controller.view.frame = view.bounds
         controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -158,6 +171,7 @@ final class RootShellController: UIViewController {
         env.appNoticeCenter = session.notices
         env.modelContext = modelContainer.mainContext
         env.applyUIKitTraits(traitCollection)
+        env.isSceneActive = session.isSceneActive
         env.contentLinkContext = linkContext
         let session = self.session
         env.openURL = OpenURLAction { url in
@@ -183,6 +197,7 @@ final class RootShellController: UIViewController {
             let activePlayerDestination = coordinator.activePlayerDestination
             let hasBottomChrome = session.hasBottomChrome
             let detailPresentation = session.detailPresentation
+            _ = detailPresentation.shellRevision
             let projectionHeld = detailPresentation.projectionHeld
             var layout = session.shellLayout(fallbackRegularWidth: traitCollection.horizontalSizeClass == .regular)
             layout.verticalBar = verticalBar
@@ -193,7 +208,9 @@ final class RootShellController: UIViewController {
             let coverPushed = coverRoot.map { cover.path(for: $0).wrappedValue } ?? []
             let tint = AccentStore.shared.navigationTint
             let covers = CoverPresentationStore.shared.presentation
-            let isFullscreen = PlayerViewModel.existingShared?.isFullscreen == true
+            let isFullscreen = PlayerViewModel.existingShared.map {
+                $0.isFullscreen && $0.matchesScene(session.id)
+            } ?? false
             let liveOwnsTouch = liveFlags.ownsTouch
             let liveImmersive = liveFlags.immersive
             let bangumiOwnsTouch = bangumiFlags.ownsTouch
@@ -235,14 +252,15 @@ final class RootShellController: UIViewController {
             session: session, account: snapshot.account, showsSidebar: snapshot.layout.sidebar,
             sessions: sessions, environment: env, motion: motion, bottom: lastBottomInset
         )
-        tabs.view.isUserInteractionEnabled = !snapshot.projectionHeld
-        tabs.view.accessibilityElementsHidden = snapshot.projectionHeld
+        let blocksRoot = coverAnchor.blocksRootInteraction
+        tabs.view.isUserInteractionEnabled = !blocksRoot
+        tabs.view.accessibilityElementsHidden = blocksRoot
 
         let rootOverlay = ShellOverlayMount(
             session: session, links: rootLinkContext, layout: snapshot.layout,
             activeDetailRoute: snapshot.activeDetailRoute,
             bottomChrome: snapshot.hasBottomChrome, showsMini: snapshot.coverRoot == nil,
-            covered: snapshot.coverPresented, blocked: snapshot.projectionHeld, motion: motion
+            covered: snapshot.coverPresented, blocked: blocksRoot, motion: motion
         )
         rootOverlay.bind(overlay, environment: env)
 
@@ -285,13 +303,16 @@ final class RootShellController: UIViewController {
         guard !detached else { return }
         detached = true
         revision &+= 1
+        session.onActivityChanged = nil
         for name in [
             UIAccessibility.reduceMotionStatusDidChangeNotification,
             UIAccessibility.reduceTransparencyStatusDidChangeNotification,
             UIAccessibility.darkerSystemColorsStatusDidChangeNotification,
+            UIAccessibility.voiceOverStatusDidChangeNotification,
         ] {
             NotificationCenter.default.removeObserver(self, name: name, object: nil)
         }
+        coverAnchor.onPresentationStateChanged = nil
         coverAnchor.update(nil, environment: AppServiceEnvironment(), animated: false)
         overlay.detach()
         tabs.detach()

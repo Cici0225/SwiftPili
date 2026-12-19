@@ -9,7 +9,8 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
     private let page = LibraryPageController()
     private let partitions = FavoritePartitionBar()
     private let selection = FavoriteSelectionBar()
-    private let search = UISearchController(searchResultsController: nil)
+    private let navigationSearch = LibraryNavigationSearch()
+    private var search: UISearchController { navigationSearch.controller }
     private let more = UIBarButtonItem()
     private let sort = UIBarButtonItem()
     private let play = UIBarButtonItem()
@@ -35,7 +36,7 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         addChild(page)
         let stack = UIStackView(arrangedSubviews: [partitions, page.view, selection])
         stack.axis = .vertical
@@ -61,8 +62,8 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
         search.searchBar.delegate = self
         sort.image = UIImage(systemName: "arrow.up.arrow.down")
         sort.accessibilityLabel = String(localized: "Sort")
-        more.image = UIImage(systemName: "ellipsis")
-        more.accessibilityLabel = String(localized: "More")
+        more.image = UIImage(systemName: NavigationButtonStyle.more)
+        more.accessibilityLabel = NavigationButtonStyle.moreLabel
         play.primaryAction = UIAction(image: UIImage(systemName: "play.fill")) { [weak self] _ in self?.playAll() }
         play.accessibilityIdentifier = "favoriteDetail.playAll"
         play.accessibilityLabel = String(localized: "Play All")
@@ -153,10 +154,8 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
     }
 
     private func installNavigation() {
-        guard !closed else { return }
-        let next = libraryNavigationOwner
+        guard !closed, let next = libraryNavigationOwner else { return }
         if next !== owner { removeNavigation() }
-        guard let next else { return }
         let item = next.navigationItem
         if owner !== next {
             previousTitle = item.title
@@ -166,13 +165,13 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
         installedTitle = model.displayTitle
         item.title = installedTitle
         item.largeTitleDisplayMode = .never
-        if item.searchController !== search { item.searchController = search }
-        item.hidesSearchBarWhenScrolling = false
+        navigationSearch.install(on: next)
         let buttons = model.isSelecting ? [done, toggle] : (model.isSeason ? [more, play] : [more, play, sort])
         if item.rightBarButtonItems != buttons { item.rightBarButtonItems = buttons }
     }
 
     private func removeNavigation() {
+        defer { navigationSearch.remove() }
         guard let item = owner?.navigationItem else { return }
         if item.title == installedTitle && item.searchController === search {
             item.title = previousTitle
@@ -180,7 +179,6 @@ final class FavoriteDetailPageController: UIViewController, UIKitCollectionContr
         }
         installedTitle = nil
         previousTitle = nil
-        if item.searchController === search { item.searchController = nil }
         let buttons = [more, play, sort, toggle, done]
         item.rightBarButtonItems?.removeAll { buttons.contains($0) }
         owner = nil
@@ -388,7 +386,7 @@ private extension FavoriteDetailPageController {
         guard !model.isSelecting, model.activeActionID == nil, let item = media(id) else { return nil }
         var actions: [UIAction] = []
         if item.isPlayableVideo, let url = URL(string: "https://www.bilibili.com/video/av\(item.id)") {
-            actions.append(UIAction(title: String(localized: "Share"), image: UIImage(systemName: "square.and.arrow.up")) {
+            actions.append(UIAction(title: ContentActionKind.share.title, image: UIImage(systemName: ContentActionKind.share.symbol())) {
                 [weak source, model] _ in
                 let link = SwiftPiliLinkActivityItemSource(url: url, title: model.displayTitle)
                 ActivitySharePresenter.present(items: [link], sourceView: source)
@@ -398,7 +396,7 @@ private extension FavoriteDetailPageController {
                 model.notice = ToastMessage(text: String(localized: "Copied"), style: .success)
             })
             let mutations: [(FavoriteDetailViewModel.ActionKind, String)] = [
-                (.watchLater, "clock"), (.save, "star"), (.copy, "doc.on.doc"), (.move, "folder"),
+                (.watchLater, "clock"), (.save, ContentActionKind.favorite.symbol()), (.copy, "doc.on.doc"), (.move, "folder"),
             ]
             for (kind, symbol) in mutations {
                 guard let request = model.actionRequest(kind, item: item) else { continue }

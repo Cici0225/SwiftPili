@@ -204,6 +204,19 @@ struct Track7HighEnergyAndAISummaryTests {
 
     // MARK: - AI Video Summary Response Decoding
 
+    @Test func oversizedNumericAndStringTimestampsUseSafeOutlineIdentities() throws {
+        let json = Data("""
+        {"code":0,"model_result":{"result_type":1,"summary":"Overview","outline":[
+            {"title":"Start","timestamp":1e100,"part_outline":[{"content":"Item","timestamp":"1e99"}]}
+        ]}}
+        """.utf8)
+        let response = try JSONDecoder().decode(VideoConclusionResponse.self, from: json)
+        let section = try #require(response.validModelResult?.outline.first)
+        #expect(section.timestamp == 0)
+        #expect(section.id == "0-Start")
+        #expect(section.partOutline.first?.id == "0-Item")
+    }
+
     @Test("Decodes VideoConclusionResponse with Int and Double timestamps across outline and part_outline")
     func videoConclusionResponseDecoding() throws {
         let json = """

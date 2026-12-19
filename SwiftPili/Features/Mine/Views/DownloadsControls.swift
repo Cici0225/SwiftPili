@@ -1,70 +1,79 @@
 import UIKit
 
-extension UIView {
-    func applyDownloadsCardStyle() {
-        backgroundColor = .secondarySystemGroupedBackground
-        layer.cornerCurve = .continuous
-        layer.cornerRadius = AppRadius.card
+extension OfflineStorageOverviewMetrics {
+    @MainActor var storageSubtitle: String {
+        let used = String(format: String(localized: "%@ used"), DownloadsView.byteString(offlineBytes))
+        guard let availableBytes else { return used }
+        let free = String(format: String(localized: "%@ available"), DownloadsView.byteString(availableBytes))
+        return [used, free].joined(separator: "  ")
     }
 }
 
-final class DownloadsOverviewView: UIView {
-    private let icon = UIImageView(image: UIImage(systemName: "internaldrive"))
-    private let summary = UILabel()
-    private let capacity = UILabel()
-    private let track = UIView()
-    private let fill = UIView()
-    private var fraction: CGFloat = 0
+final class DownloadsLibraryHeaderBar: UIView {
+    let countLabel = UILabel()
+    let playAllButton = UIButton(type: .system)
+    let sortButton = UIButton(type: .system)
+    private var currentSort: DownloadSortOption = .recentlyAdded
+    private var accent: UIColor = .biliAccent
+    var onPlayAll: (() -> Void)?
+    var onSelectSort: ((DownloadSortOption) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        isAccessibilityElement = true
-        accessibilityTraits = .staticText
-        accessibilityIdentifier = "downloads.overview"
-        icon.contentMode = .scaleAspectFit
-        summary.numberOfLines = 0
-        capacity.numberOfLines = 0
-        capacity.textColor = .secondaryLabel
-        track.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.18)
-        track.layer.cornerRadius = 2.5
-        fill.layer.cornerRadius = 2.5
-        addSubview(icon)
-        addSubview(summary)
-        addSubview(capacity)
-        addSubview(track)
-        track.addSubview(fill)
-        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self,
-                                 UITraitHorizontalSizeClass.self]) { (view: DownloadsOverviewView, _) in
-            view.updateStyle()
+        accessibilityIdentifier = "downloads.libraryHeader"
+        countLabel.accessibilityTraits.insert(.header)
+        countLabel.textColor = .label
+        countLabel.numberOfLines = 1
+        playAllButton.accessibilityIdentifier = "downloads.inlinePlayAll"
+        playAllButton.addAction(UIAction { [weak self] _ in self?.onPlayAll?() }, for: .touchUpInside)
+        sortButton.accessibilityIdentifier = "downloads.inlineSort"
+        sortButton.showsMenuAsPrimaryAction = true
+        addSubview(countLabel)
+        addSubview(playAllButton)
+        addSubview(sortButton)
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self]) {
+            (view: DownloadsLibraryHeaderBar, _) in view.updateStyle()
         }
         updateStyle()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func updateStyle() {
-        applyDownloadsCardStyle()
-        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: UIKitFeedFont.systemFont(
-            textStyle: .caption, weight: .semibold, traitCollection: traitCollection
-        ))
-        summary.font = UIKitFeedFont.font(for: .libraryRowTitle, weight: .semibold, monospacedDigit: true, traitCollection: traitCollection)
-        capacity.font = UIKitFeedFont.font(for: .libraryRowMeta, monospacedDigit: true, traitCollection: traitCollection)
-        invalidateIntrinsicContentSize()
-        setNeedsLayout()
+    func configure(count: Int, canPlayAll: Bool, sort: DownloadSortOption, accent: UIColor) {
+        self.currentSort = sort
+        self.accent = accent
+        countLabel.text = String(format: String(localized: "%lld videos"), count)
+        playAllButton.isHidden = !canPlayAll
+        playAllButton.isEnabled = canPlayAll
+        let options = DownloadSortOption.allCases.map { option in
+            UIAction(title: option.label, state: option == sort ? .on : .off) { [weak self] _ in
+                self?.onSelectSort?(option)
+            }
+        }
+        sortButton.menu = UIMenu(options: .singleSelection, children: options)
+        updateStyle()
     }
 
-    func configure(_ metrics: OfflineStorageOverviewMetrics, accent: UIColor) {
-        icon.tintColor = accent
-        fill.backgroundColor = accent
-        fraction = CGFloat(metrics.offlineFraction)
-        let count = String(format: String(localized: "%lld videos"), metrics.completedCount)
-        summary.text = "\(DownloadsView.byteString(metrics.offlineBytes))  \(count)"
-        capacity.text = metrics.availableBytes.map {
-            String(format: String(localized: "%@ available"), DownloadsView.byteString($0))
-        }
-        capacity.isHidden = capacity.text == nil
-        track.isHidden = metrics.availableBytes == nil
-        accessibilityLabel = [summary.text, capacity.text].compactMap { $0 }.joined(separator: ", ")
+    private func updateStyle() {
+        countLabel.font = UIKitFeedFont.font(for: .libraryRowMeta, traitCollection: traitCollection)
+        countLabel.textColor = .secondaryLabel
+        let font = UIKitFeedFont.systemFont(textStyle: .subheadline, weight: .semibold, traitCollection: traitCollection)
+        var play = UIButton.Configuration.plain()
+        play.baseForegroundColor = accent
+        play.image = UIImage(systemName: "play.fill", withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small))
+        play.imagePadding = AppSpacing.xs
+        play.contentInsets = .zero
+        play.attributedTitle = AttributedString(String(localized: "Play All"), attributes: AttributeContainer([.font: font]))
+        playAllButton.configuration = play
+
+        var sort = UIButton.Configuration.plain()
+        sort.baseForegroundColor = .label
+        sort.image = UIImage(systemName: "arrow.up.arrow.down", withConfiguration: UIImage.SymbolConfiguration(font: font))
+        sort.contentInsets = .zero
+        sortButton.configuration = sort
+        sortButton.accessibilityLabel = String(localized: "Sort")
+        sortButton.accessibilityValue = currentSort.label
+
         invalidateIntrinsicContentSize()
         setNeedsLayout()
     }
@@ -79,54 +88,64 @@ final class DownloadsOverviewView: UIView {
     }
 
     private func layout(width: CGFloat, apply: Bool) -> CGSize {
-        let inset = AppSpacing.m
-        let top = AppSpacing.m
-        let content = max(0, width - 2 * inset)
-        let symbol = icon.intrinsicContentSize.width
-        let offset = symbol + AppSpacing.s
-        let available = capacity.isHidden ? 0 : capacity.intrinsicContentSize.width
-        let stacked = available > 0 && offset + summary.intrinsicContentSize.width + AppSpacing.s + available > content
-        let remaining = max(1, content - offset - (stacked || available == 0 ? 0 : available + AppSpacing.s))
-        let first = ceil(max(summary.sizeThatFits(.init(width: remaining, height: .greatestFiniteMagnitude)).height,
-                             icon.intrinsicContentSize.height))
-        let second = stacked ? ceil(capacity.sizeThatFits(.init(width: remaining, height: .greatestFiniteMagnitude)).height) : 0
-        let barY = top + first + (stacked ? second + AppSpacing.xs : 0)
-        if apply {
-            let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-            icon.frame = CGRect(x: rtl ? width - inset - symbol : inset, y: top, width: symbol, height: ceil(summary.font.lineHeight))
-            summary.frame = CGRect(x: rtl ? width - inset - offset - remaining : inset + offset,
-                                   y: top, width: remaining, height: first)
-            let labelWidth = stacked ? remaining : min(available, content)
-            capacity.frame = CGRect(x: stacked ? summary.frame.minX : (rtl ? inset : width - inset - labelWidth),
-                                    y: stacked ? top + first + AppSpacing.xs : top,
-                                    width: labelWidth, height: stacked ? second : first)
-            track.frame = CGRect(x: inset, y: barY + AppSpacing.s, width: content, height: 5)
-            let filled = fraction > 0 ? min(content, max(6, content * fraction)) : 0
-            fill.frame = CGRect(x: rtl ? content - filled : 0, y: 0, width: filled, height: 5)
+        guard width > 0 else { return .zero }
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let countSize = countLabel.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        func buttonSize(_ button: UIButton) -> CGSize {
+            guard !button.isHidden else { return .zero }
+            let size = button.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+            return CGSize(width: max(44, size.width), height: max(44, size.height))
         }
-        return CGSize(width: width, height: barY + top + (track.isHidden ? 0 : AppSpacing.s + 5))
+        let playSize = buttonSize(playAllButton)
+        let sortSize = buttonSize(sortButton)
+        let gap: CGFloat = playAllButton.isHidden ? 0 : AppSpacing.s
+        let stacked = playSize.width + gap + countSize.width + AppSpacing.s + sortSize.width > width
+        let rowH = ceil(max(playSize.height, sortSize.height, stacked ? 0 : countSize.height))
+        if apply {
+            func frame(_ x: CGFloat, _ y: CGFloat, _ size: CGSize) -> CGRect {
+                CGRect(x: rtl ? width - x - size.width : x, y: y, width: size.width, height: size.height)
+            }
+            playAllButton.frame = frame(0, (rowH - playSize.height) / 2, playSize)
+            sortButton.frame = frame(width - sortSize.width, (rowH - sortSize.height) / 2, sortSize)
+            countLabel.frame = frame(stacked ? 0 : playSize.width + gap,
+                                     stacked ? rowH : (rowH - countSize.height) / 2, countSize)
+        }
+        return CGSize(width: width, height: rowH + (stacked ? ceil(countSize.height) : 0))
     }
 }
 
-final class DownloadsModeControl: UISegmentedControl {
+final class DownloadsModeControl: UIView {
+    private let tabs = PillBarView<DownloadBrowseMode>()
     var onChange: ((DownloadBrowseMode) -> Void)?
 
     init() {
-        super.init(items: DownloadBrowseMode.allCases.map(\.label))
+        super.init(frame: .zero)
+        addSubview(tabs)
         accessibilityIdentifier = "downloads.browseMode"
         accessibilityLabel = String(localized: "Browse Mode")
-        addTarget(self, action: #selector(selectionChanged), for: .valueChanged)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func select(_ mode: DownloadBrowseMode) {
-        selectedSegmentIndex = DownloadBrowseMode.allCases.firstIndex(of: mode) ?? 0
+        // The download table already provides the library's horizontal margins.
+        tabs.configure(entries: DownloadBrowseMode.allCases.map { .init(id: $0, title: $0.label) },
+                       selection: mode, style: .sectionTabs, horizontalInset: 0, verticalInset: 0) {
+            [weak self] selection in self?.onChange?(selection)
+        }
     }
 
-    @objc private func selectionChanged() {
-        guard DownloadBrowseMode.allCases.indices.contains(selectedSegmentIndex) else { return }
-        onChange?(DownloadBrowseMode.allCases[selectedSegmentIndex])
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        CGSize(width: size.width, height: tabs.intrinsicBarHeight(for: .sectionTabs, verticalInset: 0))
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard tabs.frame != bounds else { return }
+        tabs.frame = bounds
+        // The first indicator needs the button frames from the stack's initial layout.
+        tabs.layoutIfNeeded()
+        tabs.setNeedsLayout()
     }
 }
 

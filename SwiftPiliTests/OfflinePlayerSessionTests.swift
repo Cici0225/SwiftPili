@@ -5,6 +5,38 @@ import UIKit
 @MainActor
 @Suite("Offline player session lifecycle")
 struct OfflinePlayerSessionTests {
+    @Test("Standard view restores the inline page and closes fullscreen in one action",
+          arguments: [false, true], [false, true])
+    func collapseToStandardView(immersive: Bool, fullscreen: Bool) {
+        var page = OfflinePlayerPageState(isImmersive: immersive)
+        var hostOpen = fullscreen
+        var inlineCollapses = 0
+        var hostExits = 0
+        #expect(page.stage(hasItem: true, isSplit: true, isActive: true) == .inline)
+
+        func collapse() {
+            OfflinePlayerSession.collapseToStandardView(
+                page: page, isFullscreen: hostOpen,
+                collapseInline: {
+                    inlineCollapses += 1
+                    page.collapse(downloadID: "current")
+                },
+                exitFullscreen: {
+                    #expect(!page.isImmersive)
+                    hostExits += 1
+                    hostOpen = false
+                }
+            )
+        }
+
+        collapse()
+        #expect(!hostOpen)
+        #expect(page.stage(hasItem: true, isSplit: false, isActive: true) == .inline)
+        collapse()
+        #expect(inlineCollapses == (immersive ? 1 : 0))
+        #expect(hostExits == (fullscreen ? 1 : 0))
+    }
+
     @Test func slotTracksWindowMovementAndReplacement() {
         let geometry = OfflineSlotGeometry()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 800))

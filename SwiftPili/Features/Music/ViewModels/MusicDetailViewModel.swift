@@ -30,6 +30,8 @@ final class MusicDetailViewModel {
 
     func load() {
         guard isCurrent, loadTask == nil, !finishedRecommendations else { return }
+        // Before the first attempt the page already shows the loading state; only a retry changes it.
+        let retrying = hasAttemptedLoad
         hasAttemptedLoad = true
         let musicID = reference.musicID
         failure = nil
@@ -60,7 +62,7 @@ final class MusicDetailViewModel {
             recommendedVideos = videos ?? []
             if !recommendedVideos.isEmpty { onChange?() }
         }
-        if detail == nil { onChange?() }
+        if detail == nil, retrying { onChange?() }
     }
 
     func cancel() {

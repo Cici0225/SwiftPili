@@ -1,15 +1,64 @@
 import Observation
 import UIKit
 
+@MainActor
+private final class FolderFormNavigation: UINavigationController, UINavigationControllerDelegate {
+    func configure(for root: UIViewController) {
+        modalPresentationStyle = .formSheet
+        delegate = self
+        preferredContentSize = size(for: root)
+    }
+
+    private func size(for page: UIViewController) -> CGSize {
+        switch page {
+        case is FavoriteFolderEditorController: CGSize(width: 540, height: 360)
+        case is FavoriteSmartBatchController, is FavoriteSmartBatchPreviewController: CGSize(width: 640, height: 700)
+        default: CGSize(width: 540, height: 600)
+        }
+    }
+
+    func navigationController(_ navigationController: UINavigationController,
+                              willShow viewController: UIViewController, animated: Bool) {
+        preferredContentSize = size(for: viewController)
+    }
+}
+
 extension UIViewController {
     func presentFolderSheet(_ content: UIViewController) {
         guard presentedViewController == nil else { return }
-        let navigation = UINavigationController(rootViewController: content)
-        navigation.modalPresentationStyle = traitCollection.horizontalSizeClass == .regular ? .formSheet : .pageSheet
+        // Editors and previews share the presenting form, even when its own width is compact.
+        if let form = navigationController as? FolderFormNavigation {
+            guard form.topViewController === self, form.transitionCoordinator == nil else { return }
+            form.pushViewController(content, animated: true)
+            return
+        }
+        let navigation: UINavigationController
+        if traitCollection.userInterfaceIdiom == .pad, traitCollection.horizontalSizeClass == .regular {
+            let form = FolderFormNavigation(rootViewController: content)
+            form.configure(for: content)
+            navigation = form
+        } else {
+            navigation = UINavigationController(rootViewController: content)
+            navigation.modalPresentationStyle = traitCollection.horizontalSizeClass == .regular ? .formSheet : .pageSheet
+            navigation.sheetPresentationController?.detents = [.medium(), .large()]
+            navigation.sheetPresentationController?.prefersGrabberVisible = true
+        }
         navigation.view.tintColor = .biliAccent
-        navigation.sheetPresentationController?.detents = [.medium(), .large()]
-        navigation.sheetPresentationController?.prefersGrabberVisible = true
         present(navigation, animated: true)
+    }
+
+    func finishFolderPage(completion: (() -> Void)? = nil) {
+        guard let form = navigationController as? FolderFormNavigation, form.viewControllers.first !== self else {
+            dismiss(animated: true, completion: completion)
+            return
+        }
+        guard form.topViewController === self, form.popViewController(animated: true) === self else { return }
+        guard let completion else { return }
+        if let transition = form.transitionCoordinator,
+           transition.animate(alongsideTransition: nil, completion: { context in
+               if !context.isCancelled { completion() }
+           }) { return }
+        completion()
     }
 
     fileprivate func presentFolderError(_ error: Error) {
@@ -295,7 +344,7 @@ final class FavoriteFolderEditorController: UITableViewController, UITextViewDel
         super.viewDidLoad()
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
-            self?.dismiss(animated: true)
+            self?.finishFolderPage()
         })
         saveItem.primaryAction = UIAction { [weak self] _ in self?.submit() }
         saveItem.style = .done
@@ -487,7 +536,8 @@ final class FavoriteFolderEditorController: UITableViewController, UITextViewDel
             do {
                 let folder = try await save(name, intro, privacy)
                 guard let self, !Task.isCancelled, isCurrent() else { return }
-                dismiss(animated: true) {
+                navigationController?.isModalInPresentation = false
+                finishFolderPage {
                     if let folder, isCurrent() { onCreated?(folder) }
                 }
             } catch {
@@ -561,7 +611,7 @@ final class ManageFavoriteFoldersController: UIKitBaseCollectionViewController {
         super.viewDidLoad()
         title = String(localized: "Manage Folders")
         navigationItem.largeTitleDisplayMode = .never
-        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.dismiss(animated: true)
         })
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .add, primaryAction: UIAction { [weak self] _ in

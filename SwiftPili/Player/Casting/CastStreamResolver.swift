@@ -2652,10 +2652,6 @@ final class CastStreamResolver: Sendable {
             return ([], nil, [])
         }
 
-        let descByQn = Dictionary(
-            uniqueKeysWithValues: (playurl.gQnDesc ?? []).map { ($0.qn, $0.desc) }
-        )
-
         var bestHLS: (urls: [URL], qn: Int?, acceptQn: [Int], isTS: Bool)?
         var bestFLV: (urls: [URL], qn: Int?, acceptQn: [Int])?
 
@@ -2700,13 +2696,11 @@ final class CastStreamResolver: Sendable {
             return ([], nil, [])
         }
 
-        var seen = Set<Int>()
-        let qualities = chosen.acceptQn
-            .filter { $0 > 0 && seen.insert($0).inserted }
-            .sorted(by: >)
-            .map { qn in
-                CastQualityOption(id: qn, desc: descByQn[qn] ?? "\(qn)")
-            }
+        let qualities = LiveQualityDescription.options(
+            accepted: chosen.acceptQn, advertised: playurl.gQnDesc ?? []
+        )
+        .sorted { $0.qn > $1.qn }
+        .map { CastQualityOption(id: $0.qn, desc: $0.desc) }
         return (chosen.urls, chosen.qn, qualities)
     }
 }
