@@ -524,14 +524,20 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
             if !targets.isEmpty { snapshot.reconfigureItems(targets) }
         }
 
+        let wasPlaceholderOrEmpty = currentSections.isEmpty || currentSections == [.skeletons]
         currentSections = snapshot.sectionIdentifiers
         lastReconfiguredWidth = currentContentWidth
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        UIView.performWithoutAnimation {
+        if wasPlaceholderOrEmpty && !rows.isEmpty {
+            applyContentRevealTransitionIfNeeded(wasPlaceholderOrEmpty: true, hasContent: true)
             dataSource.apply(snapshot, animatingDifferences: false)
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            UIView.performWithoutAnimation {
+                dataSource.apply(snapshot, animatingDifferences: false)
+            }
+            CATransaction.commit()
         }
-        CATransaction.commit()
         scheduleVisiblePreviewRequests()
     }
 

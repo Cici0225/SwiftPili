@@ -225,6 +225,17 @@ class UIKitBaseCollectionViewController: UIViewController,
         lastPaginationKey = nil
     }
 
+    func applyContentRevealTransitionIfNeeded(wasPlaceholderOrEmpty: Bool, hasContent: Bool) {
+        guard wasPlaceholderOrEmpty, hasContent,
+              collectionView.window != nil,
+              !UIAccessibility.isReduceMotionEnabled else { return }
+        let transition = CATransition()
+        transition.type = .fade
+        transition.duration = 0.18
+        transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        collectionView.layer.add(transition, forKey: "contentRevealFade")
+    }
+
     func triggerNearEndPaginationIfNeeded<Key: Hashable>(
         index: Int,
         totalCount: Int,

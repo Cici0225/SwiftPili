@@ -744,8 +744,13 @@ private extension MineLibraryRowFeedController {
             if !targets.isEmpty { snapshot.reconfigureItems(targets) }
         }
 
+        let wasPlaceholderOrEmpty = currentSections.isEmpty || currentSections == [.skeletons]
         currentSections = snapshot.sectionIdentifiers
         lastReconfiguredWidth = currentContentWidth
+        applyContentRevealTransitionIfNeeded(
+            wasPlaceholderOrEmpty: wasPlaceholderOrEmpty,
+            hasContent: !flatItems.isEmpty
+        )
         dataSource.apply(snapshot, animatingDifferences: false)
     }
 

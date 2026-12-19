@@ -807,9 +807,14 @@ private extension DynamicsFeedCollectionViewController {
             let targets = Array(reconfigureKeys.intersection(existing).intersection(valid))
             if !targets.isEmpty { snapshot.reconfigureItems(targets) }
         }
+        let wasPlaceholderOrEmpty = appliedItemIDs.isEmpty
         lastReconfiguredWidth = currentContentWidth
         currentSections = snapshot.sectionIdentifiers
         appliedItemIDs = orderedItemIDs
+        applyContentRevealTransitionIfNeeded(
+            wasPlaceholderOrEmpty: wasPlaceholderOrEmpty,
+            hasContent: !orderedItemIDs.isEmpty
+        )
         dataSource.apply(snapshot, animatingDifferences: false)
     }
 
