@@ -24,12 +24,16 @@ final class FloatingControlMaterial: UIVisualEffectView {
         layer.borderColor = UIColor.label.resolvedColor(with: traitCollection).cgColor
         if UIAccessibility.isReduceTransparencyEnabled || highContrast {
             effect = nil
+            clipsToBounds = true
             backgroundColor = .secondarySystemBackground
         } else {
             backgroundColor = .clear
             if #available(iOS 26, *) {
+                clipsToBounds = false
+                cornerConfiguration = .capsule()
                 effect = UIGlassEffect(style: .regular)
             } else {
+                clipsToBounds = true
                 effect = UIBlurEffect(style: .systemMaterial)
             }
         }
@@ -66,8 +70,11 @@ class RootBottomSurface: UIView {
         super.layoutSubviews()
         guard let material else { return }
         material.frame = bounds
-        material.layer.cornerRadius = min(bounds.height, bounds.width) / 2
-        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: material.layer.cornerRadius).cgPath
+        let radius = min(bounds.height, bounds.width) / 2
+        if #unavailable(iOS 26.0) {
+            material.layer.cornerRadius = radius
+        }
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
     }
 }
 

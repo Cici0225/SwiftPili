@@ -850,9 +850,15 @@ final class AppCoordinator {
 
     func inspectClipboardForLink(
         changeCount: Int,
+        defaults: UserDefaults = .standard,
+        isBlockedByModal: Bool = false,
         readContent: () -> String?
     ) {
-        guard UserDefaults.standard.bool(forKey: ClipboardLinkDetector.settingsKey) else { return }
+        let mode = ClipboardLinkDetector.mode(in: defaults)
+        guard mode != .off else { return }
+        if mode == .direct, isBlockedByModal || loginPresentation != nil {
+            return
+        }
         guard clipboardGate.shouldInspect(changeCount: changeCount) else { return }
         clipboardGate.noteInspected(changeCount: changeCount)
         guard let content = readContent(), !content.isEmpty else { return }
@@ -861,8 +867,23 @@ final class AppCoordinator {
             clipboardGate.noteHandled(content: content)
             return
         }
-        clipboardSuggestion = suggestion
-        PlayerLog.log("[BiliLink] clipboard suggestion: \(suggestion.action)")
+        switch mode {
+        case .off:
+            return
+        case .prompt:
+            clipboardSuggestion = suggestion
+            PlayerLog.log("[BiliLink] clipboard suggestion: \(suggestion.action)")
+        case .direct:
+            clipboardGate.noteHandled(content: suggestion.sourceContent)
+            clipboardSuggestion = nil
+            PlayerLog.log("[BiliLink] clipboard direct open: \(suggestion.action)")
+            switch suggestion.action {
+            case .target(let target):
+                navigate(to: target.route)
+            case .shortLink(let url):
+                _ = openContentURL(url)
+            }
+        }
     }
 
     func acceptClipboardSuggestion() {

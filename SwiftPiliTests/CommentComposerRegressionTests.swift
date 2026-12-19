@@ -379,6 +379,74 @@ struct CommentComposerRegressionTests {
         }
     }
 
+    @Test func widePanelOpensAndReturnsFromRepliesTwice() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        let navigation = CommentReplyNavigationController()
+        navigation.usesPanelWidth = true
+        host.addChild(navigation)
+        host.view.addSubview(navigation.view)
+        navigation.view.frame = CGRect(x: 0, y: 40, width: 360, height: 600)
+        navigation.didMove(toParent: host)
+        defer { navigation.retire(); window.isHidden = true; previous?.makeKey() }
+
+        let comment = try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
+        {"rpid":70,"oid":123,"mid":8888,"rcount":4,"like":0,"ctime":1700000000,
+        "member":{"mid":"8888","uname":"Author","avatar":""},"content":{"message":"Body"}}
+        """.utf8))
+        let response = try dynamicPage([1, 2, 3, 4], end: true)
+        let store = CommentThreadStore(requests: .init(getReplies: { _, _ in response }))
+        let intent = CommentZoomPresentation()
+        let links = ContentLinkLifetime()
+        let item = UIKitCommentFeedItem(comment: comment) {
+            CommentRowView(comment: comment, bypassContentFilter: true, onViewThread: { _ in intent.isPresented = true })
+        }
+        let root = CommentReplyRoot(config: .init(items: [item]), linksCurrent: { true })
+        let destination = CommentReplyDestination(target: .init(oid: 123, type: 1, root: comment),
+            header: .init(isWideLayout: true, anchors: intent.anchors,
+                          onBack: { intent.dismissThenPerform {} }, onClose: {}), retainedStore: store)
+        func render() {
+            let content = CommentReplyContent(presentation: intent, root: root,
+                destination: intent.isPresented ? destination : nil, ownsKeyboardSafeArea: false,
+                allowsEmbeddedInteractivePop: true, onDismissed: {})
+            navigation.apply(.init(content: content, reducesMotion: false, environment: .init(),
+                parentLink: nil, defersLinks: false, threadLinks: links, presentsThreadUndo: true))
+        }
+        render()
+        window.makeKeyAndVisible()
+        let page = try #require(navigation.topViewController as? CommentFeedPageController)
+        // The video panel may appear inside a parent transition. UIKit sends
+        // willShow for the existing root without completing a navigation operation.
+        navigation.delegate?.navigationController?(navigation, willShow: page, animated: true)
+        for _ in 0..<2 {
+            window.layoutIfNeeded()
+            let button = try #require(findSubview(in: page.view, ofType: UIControl.self) {
+                $0.accessibilityIdentifier == "comment.allReplies"
+            })
+            button.sendActions(for: .touchUpInside)
+            try #require(intent.isPresented)
+            render()
+            try #require(navigation.topViewController is CommentThreadPageController)
+            for _ in 0..<200 where navigation.transitionCoordinator != nil || store.replies.count != 4 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(store.replies.count == 4)
+            #expect(navigation.transitionCoordinator == nil)
+            #expect(navigation.topViewController is CommentThreadPageController)
+            let back = try #require(intent.anchors.backControl as? UIControl)
+            back.sendActions(for: .touchUpInside)
+            for _ in 0..<200 where !page.view.isUserInteractionEnabled {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(navigation.topViewController === page && page.view.isUserInteractionEnabled)
+            render()
+        }
+    }
+
     @Test func nativeReplyStackReusesPagesAndRetiresLinks() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })

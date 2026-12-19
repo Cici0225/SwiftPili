@@ -88,6 +88,7 @@ final class HomeHeroFeedCell: UICollectionViewCell, ZoomCoverCellProviding {
     private func setup() {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
+        accessibilityIdentifier = "home.heroVideo"
         isAccessibilityElement = true
         accessibilityTraits = .button
 

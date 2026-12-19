@@ -664,6 +664,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         repliesExtrasStack.spacing = 5
         repliesExtrasStack.isHidden = true
         repliesBox.addArrangedSubview(repliesExtrasStack)
+        allRepliesButton.accessibilityIdentifier = "comment.allReplies"
         allRepliesButton.isHidden = true
         repliesBox.addArrangedSubview(allRepliesButton)
         repliesBox.isHidden = true
@@ -1356,6 +1357,7 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
             let count = comment.rcount
             let labelText = count == 1 ? Self.localizedOneReply : String(localized: "\(count) replies")
             let semiboldFont = roleFont(.commentAction, weight: .semibold)
+            allRepliesButton.accessibilityLabel = labelText
             allRepliesButton.configure(
                 title: labelText,
                 symbol: "chevron.right",

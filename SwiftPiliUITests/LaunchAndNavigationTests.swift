@@ -33,6 +33,82 @@ final class LaunchAndNavigationTests: XCTestCase {
         add(attachment)
     }
 
+    func testDetailEdgeSwipe() {
+        let app = launch(["-setup_wizard_completed_v1", "YES", "-clipboard_link_detection_mode", "off",
+                          "-home_shows_leading_video", "YES", "-detail_transition_style", "edgeSwipe"])
+        let hero = app.descendants(matching: .any)["home.heroVideo"].firstMatch
+        tap(hero)
+        XCTAssertTrue(hero.wait(for: \.isHittable, toEqual: false, timeout: 5))
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.003, dy: 0.55))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.55))
+        edge.press(forDuration: 0.1, thenDragTo: end)
+        XCTAssertTrue(hero.wait(for: \.isHittable, toEqual: true, timeout: 6))
+    }
+
+    func testMiniPlayerAfterEdgeSwipe() { verifyMiniPlayer(swipe: true) }
+    func testMiniPlayerAfterBackButton() { verifyMiniPlayer(swipe: false) }
+
+    private func verifyMiniPlayer(swipe: Bool) {
+        let app = launch(["-setup_wizard_completed_v1", "YES", "-clipboard_link_detection_mode", "off",
+                          "-home_shows_leading_video", "YES", "-in_app_mini_player_enabled", "YES",
+                          "-detail_transition_style", "edgeSwipe"])
+        tap(app.descendants(matching: .any)["home.heroVideo"].firstMatch)
+        let pause = app.buttons["Pause"].firstMatch
+        let back = app.buttons["player.pageBack"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 15))
+        snapshot("Playing before return", of: app)
+        if swipe {
+            let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.003, dy: 0.55))
+            edge.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.55)))
+        } else {
+            back.tap()
+        }
+        let close = app.buttons["Close mini player"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 6))
+        snapshot("After return", of: app)
+        tap(pause)
+        tap(app.buttons["Play"].firstMatch)
+        tap(close)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+    }
+
+    func testPadCommentsOpenScrollAndReturn() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip() }
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original }
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            device.orientation = orientation
+            let app = launch(["-setup_wizard_completed_v1", "YES", "-clipboard_link_detection_mode", "off"])
+            app.open(try XCTUnwrap(URL(string: "swiftpili://video/170001")))
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let prompt = springboard.alerts.containing(NSPredicate(format: "label CONTAINS %@", "SwiftPili"))
+            let cancel = prompt.buttons.matching(NSPredicate(format: "label IN %@", ["取消", "Cancel"])).firstMatch
+            if cancel.waitForExistence(timeout: 2) { cancel.tap() }
+            let replies = app.buttons["comment.allReplies"].firstMatch
+            if !replies.waitForExistence(timeout: 2) {
+                let comments = app.buttons["videoDetail.comments"].firstMatch
+                tap(comments.exists ? comments : app.buttons["Top Comments"].firstMatch)
+            }
+            snapshot("Comments", of: app)
+            for pass in 0..<2 {
+                tap(replies)
+                XCTAssertTrue(app.staticTexts["Thread"].firstMatch.waitForExistence(timeout: 8))
+                if pass == 1 {
+                    let more = app.buttons["More comment actions"].firstMatch
+                    tap(more)
+                    XCTAssertTrue(app.buttons["Copy Text"].firstMatch.waitForExistence(timeout: 4))
+                    app.staticTexts["Thread"].firstMatch.coordinate(withNormalizedOffset: .zero).tap()
+                    let list = app.collectionViews.containing(.button, identifier: "More comment actions").firstMatch
+                    for _ in 0..<4 { list.swipeUp() }
+                    snapshot("Scrolled replies", of: app)
+                }
+                tap(try XCTUnwrap(app.buttons.matching(identifier: "Back").allElementsBoundByIndex.last))
+                XCTAssertTrue(replies.waitForExistence(timeout: 5))
+            }
+        }
+    }
+
     func testLaunchAndBrowse() {
         let app = launch()
         if app.navigationBars["Setup Wizard"].waitForExistence(timeout: 5) {

@@ -139,6 +139,75 @@ struct AppSceneSessionTests {
         #expect(nav.isNavigationBarHidden)
     }
 
+    @Test func detailTransitionMenuAppliesToNewPagesWithMatchingCovers() throws {
+        final class Source: UIViewController, ZoomTransitionSourceProviding {
+            let token = UUID()
+            func zoomTransitionSourceView(for token: UUID) -> UIView? { token == self.token ? view : nil }
+        }
+        let defaults = UserDefaults.standard
+        let key = DetailTransitionStyle.storageKey
+        let saved = defaults.object(forKey: key)
+        defer { defaults.set(saved, forKey: key) }
+        defaults.removeObject(forKey: key)
+        #expect(DetailTransitionStyle.current == .edgeSwipe)
+        #expect(SettingsSearchCatalog.search("Zoom").contains { $0.id == "appearance.detailTransition" })
+        #expect(SettingsSearchCatalog.search("侧滑").contains { $0.id == "appearance.detailTransition" })
+        let settings = SettingsCategoryController(screen: .category(.appearanceLayout))
+        defer { settings.tearDown() }
+        let row = try #require(settings.appearanceSections().flatMap(\.rows).first {
+            $0.title == String(localized: "Detail Page Transition")
+        })
+        guard case .menu(let choices) = row.control else { Issue.record("Missing transition menu"); return }
+        try #require(choices.count == 2)
+        #expect(choices[0].selected && !choices[1].selected)
+
+        let scene = session()
+        scene.attach(account: 1)
+        let driver = SidebarStackDriver()
+        defer { driver.detach(); scene.detach() }
+        let nav = UINavigationController()
+        let downloads = DownloadsRouteState()
+        let history = MineHistorySession()
+        let selection = SidebarSelection.tab(.home)
+        var environment = AppServiceEnvironment()
+        let store = try ModelContainer(for: SearchHistoryItem.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        environment.modelContext = store.mainContext
+        environment.horizontalSizeClass = .compact
+        func bind(_ path: [Route], reduced: Bool = false) {
+            scene.coordinator.updateShellStack(path, for: selection, hidingDetail: false)
+            driver.bind(nav, session: scene, tab: .home, history: history,
+                        request: scene.shellPathRequest(for: selection, account: 1), path: path,
+                        environment: environment, motion: .init(reduceMotion: reduced, prefersCrossFade: false),
+                        bottom: 0, downloads: downloads)
+        }
+        bind([])
+        let root = try #require(nav.topViewController)
+        let source = Source()
+        root.addChild(source)
+        source.didMove(toParent: root)
+        let route = Route.liveRoom(777, zoom: .init(id: source.token))
+        bind([route])
+        try #require(nav.viewControllers.count == 2)
+        #expect(nav.topViewController?.preferredTransition == nil)
+        choices[1].select()
+        #expect(DetailTransitionStyle.current == .zoom)
+        #expect(nav.topViewController?.preferredTransition == nil)
+        bind([])
+        bind([route])
+        #expect(nav.topViewController?.preferredTransition != nil)
+        bind([])
+        bind([route], reduced: true)
+        #expect(nav.topViewController?.preferredTransition == nil)
+        bind([])
+        bind([.liveRoom(777, zoom: .init(id: UUID()))])
+        #expect(nav.topViewController?.preferredTransition == nil)
+        choices[0].select()
+        #expect(DetailTransitionStyle.current == .edgeSwipe)
+        defaults.set("unknown", forKey: key)
+        #expect(DetailTransitionStyle.current == .edgeSwipe)
+    }
+
     @Test(arguments: [false, true])
     func interactivePopCanCancelAndFinish(offline: Bool) async throws {
         guard !AppMotionPreferences.current.reducesGeometry else { return }
@@ -844,14 +913,16 @@ struct AppSceneSessionTests {
         #expect(intents.pendingURL != nil && inspected == 0)
         first.setActivity(active: true, key: true)
         first.setActivity(active: true, key: true)
-        #expect(first.coordinator.stack(for: .home) == [.favorites])
-        #expect(second.coordinator.stack(for: .home).isEmpty)
+        #expect(first.coordinator.selectedTab == .mine)
+        #expect(first.coordinator.stack(for: .mine) == [.favorites])
+        #expect(second.coordinator.selectedTab == .home && second.coordinator.stack(for: .home).isEmpty)
+        #expect(second.coordinator.stack(for: .mine).isEmpty)
         #expect(inspected == 1 && intents.pendingURL == nil)
         first.setActivity(active: false, key: false)
         second.setActivity(active: true, key: true)
         intents.enqueue(try #require(URL(string: "swiftpili://history")))
         for _ in 0..<100 where intents.pendingURL != nil { await Task.yield() }
-        #expect(second.coordinator.stack(for: .home) == [.history])
+        #expect(second.coordinator.stack(for: .mine) == [.history])
     }
 
     @Test func loginReturnsToItsOriginatingWindow() async {
@@ -1032,13 +1103,13 @@ struct AppSceneSessionTests {
         let early = scene.rootLinks.capture()
         scene.openSceneURL(history, account: 1)
         scene.attach(account: 1)
-        #expect(early.isCurrent() && scene.coordinator.stack(for: .home) == [.history])
+        #expect(early.isCurrent() && scene.coordinator.stack(for: .mine) == [.history])
         account.revision = 2
         scene.openSceneURL(history, account: 2)
         scene.openSceneURL(try #require(URL(string: "swiftpili://downloads")), account: 1)
         #expect(!early.isCurrent() && scene.acceptsShellUpdate(account: 2))
         await Task.yield()
-        #expect(scene.coordinator.stack(for: .home) == [.history])
+        #expect(scene.coordinator.stack(for: .mine) == [.history])
     }
 
     @Test func rootLinksSurviveProbeReplacementAndExpireAcrossAccounts() {
@@ -1073,7 +1144,7 @@ struct AppSceneSessionTests {
         scene.setActivity(active: true, key: true, probe: old)
         #expect(intents.pendingURL != nil)
         scene.setActivity(active: true, key: true, probe: new)
-        #expect(scene.coordinator.stack(for: .home) == [.history])
+        #expect(scene.coordinator.stack(for: .mine) == [.history])
     }
 
     @Test func accountChangeResetsOnceAndQueuesFreshUnreadWork() async {
@@ -1416,23 +1487,6 @@ struct AppSceneSessionTests {
             traits.horizontalSizeClass = .compact
             traits.verticalSizeClass = .regular
         }
-
-        let wideCanvas = CGRect(x: 0, y: 0, width: 1024, height: 768)
-        let padPanes = MinePageSettingsContainer.splitPanes(
-            in: wideCanvas, division: nil, traitCollection: padRegular, rtl: false
-        )
-        #expect(padPanes != nil)
-        #expect((padPanes?.primary.width ?? 0) >= 340)
-        #expect((padPanes?.companion.width ?? 0) >= DetailSplitPolicy.companionMinimumWidth)
-
-        #expect(MinePageSettingsContainer.splitPanes(
-            in: CGRect(x: 0, y: 0, width: 852, height: 393),
-            division: nil, traitCollection: phoneLandscape, rtl: false
-        ) == nil)
-        #expect(MinePageSettingsContainer.splitPanes(
-            in: CGRect(x: 0, y: 0, width: 375, height: 768),
-            division: nil, traitCollection: padCompact, rtl: false
-        ) == nil)
 
         #expect(SettingsScaffoldingMetrics.bottomClearance(for: padRegular) == 0)
         #expect(SettingsScaffoldingMetrics.bottomClearance(for: padCompact) == SettingsScaffoldingMetrics.floatingTabBarClearance)

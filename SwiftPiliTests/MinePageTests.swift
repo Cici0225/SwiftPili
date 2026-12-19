@@ -28,50 +28,26 @@ struct MinePageTests {
             }
             await Task.yield()
             window.layoutIfNeeded()
-            #expect(tabs.sidebar.isHidden)
-            if !hidden {
-                let format = UIGraphicsImageRendererFormat()
-                format.scale = 1
-                let renderer = UIGraphicsImageRenderer(bounds: settings.view.bounds, format: format)
-                Attachment.record(renderer.pngData { _ in
-                    settings.view.drawHierarchy(in: settings.view.bounds, afterScreenUpdates: true)
-                }, named: "PadSettings.png")
-            }
+            #expect(tabs.sidebar.isHidden == hidden)
             UIView.performWithoutAnimation { _ = nav.popViewController(animated: false) }
             window.layoutIfNeeded()
             #expect(tabs.sidebar.isHidden == hidden)
         }
     }
 
-    @Test func padSettingsPreserveTheSelectedPageAcrossWidthChanges() throws {
+    @Test func padSettingsStayCenteredSingleColumnAcrossWidths() throws {
         let hub = SettingsHubPageController(style: .insetGrouped)
         let settings = MinePageSettingsContainer(hub)
         settings.traitOverrides.horizontalSizeClass = .regular
         settings.traitOverrides.verticalSizeClass = .regular
-        guard settings.traitCollection.userInterfaceIdiom == .pad else { return }
-        func layout(_ width: CGFloat) {
+        for width: CGFloat in [1024, 834, 560] {
             settings.view.frame = CGRect(x: 0, y: 0, width: width, height: 1100)
             settings.view.setNeedsLayout()
             settings.view.layoutIfNeeded()
+            let safe = settings.view.safeAreaLayoutGuide.layoutFrame
+            #expect(hub.view.frame.midX == safe.midX)
+            #expect(hub.view.frame.width == min(safe.width, ReadableWidth.form))
         }
-        layout(834)
-        #expect(settings.split && settings.detailNav.isNavigationBarHidden)
-        hub.onNavigate?(.category(.playbackBehavior))
-        let page = try #require(settings.detailNav.topViewController)
-        #expect(settings.title == String(localized: "Settings"))
-        let heading = try #require(settings.view.subviews.compactMap { $0 as? UILabel }.first)
-        #expect(heading.text == SettingsCategory.playbackBehavior.localizedTitle)
-        #expect(heading.frame.minX >= settings.detailNav.view.frame.minX)
-        #expect(heading.frame.maxY <= settings.detailNav.view.frame.minY)
-        layout(560)
-        #expect(heading.isHidden && settings.title == SettingsCategory.playbackBehavior.localizedTitle)
-        #expect(!settings.split && hub.view.isHidden && !settings.detailNav.view.isHidden)
-        #expect(settings.navigationItem.leftBarButtonItem != nil)
-        #expect(settings.detailNav.topViewController === page)
-        layout(1024)
-        #expect(settings.split && !hub.view.isHidden)
-        #expect(settings.navigationItem.leftBarButtonItem == nil)
-        #expect(settings.detailNav.topViewController === page)
     }
 
     @Test func widePadSeparatesRecentHistoryAndRestoresCompactSections() throws {
@@ -271,28 +247,14 @@ struct MinePageTests {
             settings.view.setNeedsLayout()
             settings.view.layoutIfNeeded()
             let safe = settings.view.safeAreaLayoutGuide.layoutFrame
-            if let panes = MinePageSettingsContainer.splitPanes(
-                in: safe, division: settings.view.activeVerticalDivision,
-                traitCollection: settings.traitCollection, rtl: false
-            ) {
-                #expect(settings.split)
-                #expect(!settings.detailNav.view.isHidden)
-                #expect(hub.view.frame.minX == panes.primary.minX)
-                #expect(hub.view.frame.width == panes.primary.width)
-                #expect(settings.detailNav.view.frame.minX == panes.companion.minX)
-                #expect(settings.detailNav.view.frame.width == panes.companion.width)
-            } else {
-                #expect(!settings.split)
-                #expect(hub.view.frame.midX == safe.midX)
-                #expect(hub.view.frame.width == min(safe.width, ReadableWidth.form))
-            }
+            #expect(hub.view.frame.midX == safe.midX)
+            #expect(hub.view.frame.width == min(safe.width, ReadableWidth.form))
         }
         settings.view.frame = CGRect(x: 0, y: 0, width: 600, height: 768)
         settings.additionalSafeAreaInsets.left = 0
         settings.view.setNeedsLayout()
         settings.view.layoutIfNeeded()
         let narrowSafe = settings.view.safeAreaLayoutGuide.layoutFrame
-        #expect(!settings.split)
         #expect(hub.view.frame.midX == narrowSafe.midX)
         #expect(hub.view.frame.width == min(narrowSafe.width, ReadableWidth.form))
         #expect(settings.view.clipsToBounds)

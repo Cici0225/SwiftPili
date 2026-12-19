@@ -67,6 +67,29 @@ extension UIViewController {
     }
 }
 
+enum DetailTransitionStyle: String, CaseIterable {
+    case edgeSwipe
+    case zoom
+
+    static let storageKey = "detail_transition_style"
+
+    static var current: Self {
+        get { Self(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .edgeSwipe }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: storageKey) }
+    }
+
+    var label: String {
+        switch self {
+        case .edgeSwipe: String(localized: "Edge Swipe")
+        case .zoom: String(localized: "Zoom (Experimental)")
+        }
+    }
+
+    func allowsZoom(_ motion: AppMotionPreferences) -> Bool {
+        self == .zoom && !motion.reducesGeometry
+    }
+}
+
 enum PlayerZoomTransition {
     @MainActor
     static func make(
@@ -187,7 +210,7 @@ private struct ZoomSourceButtonBody<Label: View>: View {
     var body: some View {
         let button = Button {
             guard isCurrent() else { return }
-            let usesZoom = namespace != nil && !motion.reducesGeometry
+            let usesZoom = namespace != nil && DetailTransitionStyle.current.allowsZoom(motion)
             open(usesZoom ? RouteZoomSource(id: sourceID) : .none)
         } label: {
             switch anchorMode {
@@ -265,7 +288,7 @@ private struct ZoomTransitionSource: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let namespace, !motion.reducesGeometry {
+        if let namespace, DetailTransitionStyle.current.allowsZoom(motion) {
             if let cornerRadius {
                 content.matchedTransitionSource(id: id, in: namespace) { source in
                     source
@@ -292,7 +315,7 @@ private struct ZoomDestination: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let sourceID, let namespace, !suppressed, !motion.reducesGeometry {
+        if let sourceID, let namespace, !suppressed, DetailTransitionStyle.current.allowsZoom(motion) {
             content.navigationTransition(
                 .zoom(sourceID: AnyHashable(sourceID), in: namespace)
             )

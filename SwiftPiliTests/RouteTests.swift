@@ -1020,6 +1020,55 @@ struct BiliLinkParsingTests {
         #expect(suggestion?.action == .shortLink(URL(string: "https://b23.tv/AbCdEfG")!))
     }
 
+    @Test("Clipboard link detection supports off, prompt, and direct open modes safely")
+    @MainActor
+    func clipboardDetectionModes() throws {
+        let suite = "clipboard-mode-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Missing or invalid stored values safely fall back to .off
+        #expect(ClipboardLinkDetector.mode(in: defaults) == .off)
+        defaults.set(true, forKey: ClipboardLinkDetector.settingsKey)
+        #expect(ClipboardLinkDetector.mode(in: defaults) == .off)
+        defaults.set("invalid_value", forKey: ClipboardLinkDetector.settingsKey)
+        #expect(ClipboardLinkDetector.mode(in: defaults) == .off)
+
+        let link = "https://www.bilibili.com/video/BV1xx411c7mD"
+
+        // Off mode does not read clipboard
+        let offCoordinator = AppCoordinator()
+        var readCount = 0
+        offCoordinator.inspectClipboardForLink(changeCount: 1, defaults: defaults) {
+            readCount += 1
+            return link
+        }
+        #expect(readCount == 0)
+        #expect(offCoordinator.clipboardSuggestion == nil)
+
+        // Prompt mode populates clipboardSuggestion without navigating
+        ClipboardLinkDetector.setMode(.prompt, in: defaults)
+        let promptCoordinator = AppCoordinator()
+        promptCoordinator.inspectClipboardForLink(changeCount: 1, defaults: defaults) { link }
+        #expect(promptCoordinator.clipboardSuggestion != nil)
+        #expect(promptCoordinator.stack(for: .home).isEmpty)
+
+        // Direct mode skips when blocked by modal, then navigates once when clear
+        ClipboardLinkDetector.setMode(.direct, in: defaults)
+        let directCoordinator = AppCoordinator()
+        directCoordinator.inspectClipboardForLink(changeCount: 1, defaults: defaults, isBlockedByModal: true) { link }
+        #expect(directCoordinator.stack(for: .home).isEmpty)
+        #expect(directCoordinator.clipboardSuggestion == nil)
+
+        directCoordinator.inspectClipboardForLink(changeCount: 1, defaults: defaults, isBlockedByModal: false) { link }
+        #expect(directCoordinator.clipboardSuggestion == nil)
+        #expect(directCoordinator.stack(for: .home).count == 1)
+
+        // Same content with a new changeCount does not re-navigate
+        directCoordinator.inspectClipboardForLink(changeCount: 2, defaults: defaults, isBlockedByModal: false) { link }
+        #expect(directCoordinator.stack(for: .home).count == 1)
+    }
+
     @Test("MusicCoverAspectPolicy, MusicDestination, MusicDetail, and MusicRecommendVideo support square covers, copy helpers, and in-app routes")
     func musicDetailCoverCopyAndNavigationHelpers() throws {
         #expect(!MusicCoverAspectPolicy.isWidescreen(size: CGSize(width: 500, height: 500)))

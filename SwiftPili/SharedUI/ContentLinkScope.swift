@@ -255,6 +255,7 @@ final class ContentLinkFeedbackController: UIViewController {
             NSLayoutConstraint.activate([
                 banner.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
                 banner.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: AppSpacing.l),
+                banner.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -AppSpacing.l),
                 banner.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -AppSpacing.m - binding.padding)
             ])
         } else {
@@ -290,6 +291,7 @@ final class ContentLinkFeedbackController: UIViewController {
             NSLayoutConstraint.activate([
                 banner.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
                 banner.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: AppSpacing.l),
+                banner.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -AppSpacing.l),
                 bottom
             ])
             view.layoutIfNeeded()

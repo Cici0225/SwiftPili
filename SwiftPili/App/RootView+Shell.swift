@@ -345,7 +345,7 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
                 _ = session.applyShellReturn(Array(current.origin.prefix(depth - 1)), request: current)
             }
             if index >= common {
-                if !motion.reducesGeometry, let id = route.zoomSourceID {
+                if DetailTransitionStyle.current.allowsZoom(motion), let id = route.zoomSourceID {
                     let sourceHost: UIViewController? = entries.last?.page.controller ?? mineColumn ?? tabRoot?.controller
                     if let sourceHost, sourceHost.resolveZoomTransitionSource(for: id) != nil {
                         controller.preferredTransition = PlayerZoomTransition.make(for: controller) { [weak sourceHost] in
@@ -760,6 +760,12 @@ final class ShellPopAnimator: NSObject, UIViewControllerAnimatedTransitioning {
         driver.completionCurve = .easeOut
         interaction = driver
         pan.addTarget(self, action: #selector(track(_:)))
+        if pan.state == .ended || pan.state == .cancelled || pan.state == .failed {
+            Task { @MainActor [weak self, weak pan] in
+                guard let self, let pan else { return }
+                self.track(pan)
+            }
+        }
         return driver
     }
 
@@ -797,6 +803,9 @@ final class ShellPopAnimator: NSObject, UIViewControllerAnimatedTransitioning {
         let start = outgoing.center
         let end = CGPoint(x: bounds.midX, y: bounds.midY)
         UIView.performWithoutAnimation {
+            incoming.isHidden = false
+            incoming.alpha = 1
+            incoming.transform = .identity
             incoming.frame = bounds
             container.insertSubview(incoming, belowSubview: outgoing)
             incoming.layoutIfNeeded()
@@ -808,10 +817,13 @@ final class ShellPopAnimator: NSObject, UIViewControllerAnimatedTransitioning {
             outgoing.center.x = start.x + distance
         } completion: { _ in
             let completed = !context.transitionWasCancelled
-            if !completed { incoming.removeFromSuperview() }
+            if !completed {
+                incoming.removeFromSuperview()
+                outgoing.center = start
+            } else {
+                incoming.center = end
+            }
             context.completeTransition(completed)
-            outgoing.center = start
-            incoming.center = end
         }
     }
 

@@ -208,6 +208,9 @@ final class MiniPlayerStageView: UIView {
             addSubview(card)
         }
         presentation = next
+        if entering {
+            positionCard(animated: false)
+        }
         let style = MiniPlayerCardView.Configuration(
             owner: owner, title: session.title, mode: session.mode, playback: next.playback,
             accent: configuration.accent, glassBorder: configuration.glassBorder,
@@ -218,8 +221,11 @@ final class MiniPlayerStageView: UIView {
                        resolveTime: { player.resolvedDisplayTime(mediaTime: $0) }) { [weak self] action in
             self?.performAction(action)
         }
-        positionCard(animated: !entering && !drag.isDragging)
-        if entering && !returning { card.animateEntrance() }
+        if !entering {
+            positionCard(animated: !drag.isDragging)
+        } else if !returning {
+            card.animateEntrance()
+        }
 
         // Claim outside observation. An inline return or another owner must never lose its surface.
         if currentSession != nil, player.surfaceLease(matching: owner, role: .miniPlayer) == nil,

@@ -612,28 +612,8 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
     }
 }
 
-final class MinePageSettingsContainer: UIViewController, UINavigationControllerDelegate {
+final class MinePageSettingsContainer: UIViewController {
     let hub: SettingsHubPageController
-    let detailNav = UINavigationController()
-    private weak var collapsedTabs: UITabBarController?
-    private let detailHeading = UILabel()
-    private let divider = UIView()
-    private var selectedDestination: SettingsHubDestination = .category(.appearanceLayout)
-    private var openedDetail = false
-    private(set) var split = false
-
-    static func splitPanes(
-        in safe: CGRect,
-        division: CGRect?,
-        traitCollection: UITraitCollection,
-        rtl: Bool
-    ) -> DetailSplitPolicy.Panes? {
-        if let panes = DetailSplitPolicy.panes(in: safe, division: division, rtl: rtl) {
-            return panes
-        }
-        return PadColumnLayout.panes(in: safe, traits: traitCollection, rtl: rtl,
-                                     minimumWidth: 760, primaryRange: 288...340, fraction: 0.335)
-    }
 
     init(_ hub: SettingsHubPageController) {
         self.hub = hub
@@ -645,7 +625,6 @@ final class MinePageSettingsContainer: UIViewController, UINavigationControllerD
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.trackDivisionLayout()
         view.backgroundColor = .systemGroupedBackground
         view.clipsToBounds = true
         view.tintColor = .biliAccent
@@ -653,94 +632,6 @@ final class MinePageSettingsContainer: UIViewController, UINavigationControllerD
         view.addSubview(hub.view)
         hub.additionalSafeAreaInsets.bottom = SettingsScaffoldingMetrics.bottomClearance(for: traitCollection)
         hub.didMove(toParent: self)
-
-        detailNav.view.backgroundColor = .systemGroupedBackground
-        if traitCollection.userInterfaceIdiom == .pad {
-            detailNav.setNavigationBarHidden(true, animated: false)
-            detailNav.delegate = self
-        }
-        detailNav.view.tintColor = .biliAccent
-        detailNav.view.isHidden = true
-        addChild(detailNav)
-        view.addSubview(detailNav.view)
-        detailNav.didMove(toParent: self)
-
-        detailHeading.font = .preferredFont(forTextStyle: .title2)
-        detailHeading.adjustsFontForContentSizeCategory = true
-        detailHeading.numberOfLines = 0
-        detailHeading.accessibilityTraits = .header
-        detailHeading.isHidden = true
-        view.addSubview(detailHeading)
-
-        divider.backgroundColor = .separator
-        divider.isHidden = true
-        view.addSubview(divider)
-
-        hub.onNavigate = { [weak self] destination in
-            guard let self else { return }
-            if self.split || self.traitCollection.userInterfaceIdiom == .pad {
-                guard self.detailNav.transitionCoordinator == nil else { return }
-                self.openedDetail = self.traitCollection.userInterfaceIdiom == .pad
-                self.selectedDestination = destination
-                self.showDetail(destination)
-                self.view.setNeedsLayout()
-            } else {
-                self.hub.open(destination)
-            }
-        }
-    }
-
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        guard traitCollection.userInterfaceIdiom == .pad, let tabs = tabBarController,
-              tabs.mode == .tabSidebar, !tabs.sidebar.isHidden else { return }
-        collapsedTabs = tabs
-        tabs.sidebar.isHidden = true
-    }
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        collapsedTabs?.sidebar.isHidden = false
-        collapsedTabs = nil
-    }
-
-    private func showDetail(_ destination: SettingsHubDestination) {
-        let page = hub.makeCategoryPage(destination)
-        detailNav.setViewControllers([page], animated: false)
-        hub.highlightDetail(split ? destination : nil)
-        updateHeader(page)
-    }
-
-    func navigationController(_ navigationController: UINavigationController, didShow page: UIViewController,
-                              animated: Bool) {
-        if navigationController.viewControllers.count > 1 { openedDetail = true }
-        updateHeader(page)
-    }
-
-    private func updateHeader(_ page: UIViewController?) {
-        guard traitCollection.userInterfaceIdiom == .pad else { return }
-        title = split ? String(localized: "Settings") : page?.title ?? String(localized: "Settings")
-        detailHeading.text = page?.title
-        view.setNeedsLayout()
-        navigationItem.rightBarButtonItems = page?.navigationItem.rightBarButtonItems
-        let nested = detailNav.viewControllers.count > 1
-        guard page != nil, nested || !split else {
-            navigationItem.leftBarButtonItem = nil
-            return
-        }
-        let back = UIBarButtonItem(primaryAction: UIAction(image: UIImage(systemName: NavigationButtonStyle.back)) { [weak self] _ in
-            guard let self, self.detailNav.transitionCoordinator == nil else { return }
-            if self.detailNav.viewControllers.count > 1 {
-                self.detailNav.popViewController(animated: !UIAccessibility.isReduceMotionEnabled)
-            } else {
-                self.openedDetail = false
-                self.updateHeader(nil)
-                self.view.setNeedsLayout()
-            }
-        })
-        back.accessibilityLabel = String(localized: "Back")
-        back.accessibilityIdentifier = "settings.detail.back"
-        navigationItem.leftBarButtonItem = back
     }
 
     override func viewDidLayoutSubviews() {
@@ -750,55 +641,9 @@ final class MinePageSettingsContainer: UIViewController, UINavigationControllerD
             hub.additionalSafeAreaInsets.bottom = bottomClearance
         }
         let safe = view.safeAreaLayoutGuide.layoutFrame
-        let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let division = view.activeVerticalDivision
-        if let panes = Self.splitPanes(in: safe, division: division, traitCollection: traitCollection, rtl: rtl) {
-            if !split {
-                split = true
-                hub.view.isHidden = false
-                detailNav.view.isHidden = false
-                if detailNav.viewControllers.isEmpty {
-                    showDetail(selectedDestination)
-                } else {
-                    hub.highlightDetail(selectedDestination)
-                    updateHeader(detailNav.topViewController)
-                }
-            }
-            hub.view.frame = CGRect(x: panes.primary.minX, y: view.bounds.minY,
-                                    width: panes.primary.width, height: view.bounds.height)
-            detailHeading.isHidden = traitCollection.userInterfaceIdiom != .pad
-            let headingWidth = panes.companion.width - 40
-            let height = detailHeading.sizeThatFits(CGSize(width: headingWidth, height: .greatestFiniteMagnitude)).height
-            detailHeading.frame = CGRect(x: panes.companion.minX + 20, y: safe.minY + 12,
-                                         width: headingWidth, height: ceil(height))
-            let detailTop = detailHeading.isHidden ? view.bounds.minY : detailHeading.frame.maxY
-            detailNav.view.frame = CGRect(x: panes.companion.minX, y: detailTop,
-                                          width: panes.companion.width, height: view.bounds.maxY - detailTop)
-            let showHairline = division == nil
-            divider.isHidden = !showHairline
-            if showHairline {
-                let hairline = 1 / max(traitCollection.displayScale, 1)
-                let dividerX = rtl ? panes.primary.minX : panes.primary.maxX
-                divider.frame = CGRect(x: dividerX - hairline / 2, y: view.bounds.minY,
-                                       width: hairline, height: view.bounds.height)
-            }
-        } else {
-            if split {
-                split = false
-                hub.highlightDetail(nil)
-                updateHeader(openedDetail ? detailNav.topViewController : nil)
-            }
-            detailHeading.isHidden = true
-            detailNav.view.isHidden = !openedDetail
-            hub.view.isHidden = openedDetail
-            if openedDetail {
-                detailNav.view.frame = CGRect(x: safe.minX, y: view.bounds.minY, width: safe.width, height: view.bounds.height)
-            }
-            divider.isHidden = true
-            let width = min(safe.width, ReadableWidth.form)
-            hub.view.frame = CGRect(x: safe.midX - width / 2, y: view.bounds.minY,
-                                    width: width, height: view.bounds.height)
-        }
+        let width = min(safe.width, ReadableWidth.form)
+        hub.view.frame = CGRect(x: safe.midX - width / 2, y: view.bounds.minY,
+                                width: width, height: view.bounds.height)
     }
 
     override func didMove(toParent parent: UIViewController?) {

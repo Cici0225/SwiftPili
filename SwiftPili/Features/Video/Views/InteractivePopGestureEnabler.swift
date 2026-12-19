@@ -140,6 +140,7 @@ private final class NavigationPopGestureOwner: NSObject, UIGestureRecognizerDele
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard isNativeShell else { return true }
         guard let navigation else { return false }
+        guard navigation.topViewController?.preferredTransition == nil else { return false }
         return navigation.viewControllers.count > 1 && navigation.transitionCoordinator == nil
     }
 
@@ -149,6 +150,7 @@ private final class NavigationPopGestureOwner: NSObject, UIGestureRecognizerDele
     ) -> Bool {
         guard let navigation,
               navigation.viewControllers.count > 1,
+              navigation.topViewController?.preferredTransition == nil,
               navigation.transitionCoordinator == nil else {
             return false
         }
@@ -199,6 +201,10 @@ private final class NavigationPopGestureOwner: NSObject, UIGestureRecognizerDele
                 "[PopGesture] shouldBegin: refused — stack depth " +
                     "\(navigation.viewControllers.count), nothing beneath"
             )
+            return false
+        }
+        guard navigation.topViewController?.preferredTransition == nil else {
+            PlayerLog.log("[PopGesture] shouldBegin: deferred to preferredTransition")
             return false
         }
         guard navigation.transitionCoordinator == nil else {

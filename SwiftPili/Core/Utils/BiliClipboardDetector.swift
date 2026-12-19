@@ -76,8 +76,34 @@ struct ClipboardLinkSuggestion: Equatable, Sendable, Identifiable {
     }
 }
 
+enum ClipboardLinkDetectionMode: String, CaseIterable, Equatable, Sendable {
+    case off
+    case prompt
+    case direct
+
+    var localizedTitle: String {
+        switch self {
+        case .off: String(localized: "Off")
+        case .prompt: String(localized: "Show Prompt")
+        case .direct: String(localized: "Open Directly")
+        }
+    }
+}
+
 enum ClipboardLinkDetector {
-    static let settingsKey = "clipboard_link_detection"
+    static let settingsKey = "clipboard_link_detection_mode"
+
+    static func mode(in defaults: UserDefaults = .standard) -> ClipboardLinkDetectionMode {
+        guard let raw = defaults.string(forKey: settingsKey),
+              let mode = ClipboardLinkDetectionMode(rawValue: raw) else {
+            return .off
+        }
+        return mode
+    }
+
+    static func setMode(_ mode: ClipboardLinkDetectionMode, in defaults: UserDefaults = .standard) {
+        defaults.set(mode.rawValue, forKey: settingsKey)
+    }
 
     static func suggestion(for content: String) -> ClipboardLinkSuggestion? {
         switch BiliLinkResolver.resolve(text: content) {

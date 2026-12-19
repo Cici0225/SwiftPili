@@ -12,6 +12,10 @@ extension SettingsCategoryController {
             .init(String(localized: "Color"), "paintpalette",
                   value: theme.map { String(localized: String.LocalizationValue($0.rawValue)) } ?? String(localized: "System (accent)"),
                   .link(.colors)),
+            .menu(String(localized: "Detail Page Transition"), "rectangle.portrait.and.arrow.right",
+                  values: DetailTransitionStyle.allCases, selected: DetailTransitionStyle.current, label: \.label) {
+                DetailTransitionStyle.current = $0
+            },
             .init(String(localized: "Ambient Mode"), "sun.haze", .toggle(experiments.ambientModeEnabled) { [experiments] in
                 _ = experiments.setAmbientModeEnabled($0)
             }),

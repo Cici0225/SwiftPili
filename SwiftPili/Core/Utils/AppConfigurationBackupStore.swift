@@ -162,6 +162,7 @@ enum AppConfigurationBackupStore {
         "sync_app_icon_with_accent",
         HomeLayoutMode.storageKey,
         HomeLayoutMode.showsHeroKey,
+        DetailTransitionStyle.storageKey,
         "home_section_order_v1",
         "home_section_hidden_v1",
         CoverAspect.storageKey,

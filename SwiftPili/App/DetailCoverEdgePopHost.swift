@@ -133,11 +133,13 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
         }
         stopWaiting()
         let navigation = DetailCoverNavigationController()
-        navigation.modalPresentationStyle = .fullScreen
+        let usesZoom = DetailTransitionStyle.current.allowsZoom(stack.motion)
+            && shell(in: root)?.detailZoomSource(for: route) != nil
+        navigation.modalPresentationStyle = usesZoom ? .fullScreen : .overFullScreen
+        navigation.modalPresentationCapturesStatusBarAppearance = true
         navigation.bind(stack, environment: environment, animated: false)
         guard navigation.topViewController != nil else { navigation.detach(); return }
-        if !stack.motion.reducesGeometry, let tabs = shell(in: root),
-           tabs.detailZoomSource(for: route) != nil {
+        if usesZoom, let tabs = shell(in: root) {
             navigation.preferredTransition = PlayerZoomTransition.make(for: navigation) { [weak tabs] in
                 tabs?.detailZoomSource(for: route)
             }
@@ -360,7 +362,7 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
     private func configure(_ controller: UIViewController, route: Route, motion: AppMotionPreferences) {
         controller.navigationItem.largeTitleDisplayMode = .never
         if let title = NativeRouteChrome.title(for: route) { controller.title = title }
-        if !motion.reducesGeometry, let id = route.zoomSourceID,
+        if DetailTransitionStyle.current.allowsZoom(motion), let id = route.zoomSourceID,
            let source = entries.last?.controller,
            source.resolveZoomTransitionSource(for: id) != nil {
             controller.preferredTransition = PlayerZoomTransition.make(for: controller) { [weak source] in
@@ -723,6 +725,7 @@ struct DetailCoverEdgePopHost {
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard isAtRoot, !isFinishingPop, !isBlocked(),
+                  coverController?.preferredTransition == nil,
                   coverController?.presentedViewController == nil,
                   let edgePan = gestureRecognizer as? UIScreenEdgePanGestureRecognizer else {
                 return false
@@ -745,6 +748,7 @@ struct DetailCoverEdgePopHost {
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
             guard isAtRoot, !isBlocked(),
+                  coverController?.preferredTransition == nil,
                   coverController?.presentedViewController == nil,
                   otherGestureRecognizer !== gestureRecognizer else {
                 return false

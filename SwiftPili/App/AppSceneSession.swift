@@ -41,7 +41,20 @@ final class AppSceneSession {
          login: FullscreenLoginHandoff = .shared,
          inspect: @escaping (AppCoordinator) -> Void = { coordinator in
              let pasteboard = UIPasteboard.general
-             coordinator.inspectClipboardForLink(changeCount: pasteboard.changeCount) {
+             let hasBlockingModal: Bool = {
+                 guard let window = UIApplication.shared.connectedScenes
+                     .compactMap({ $0 as? UIWindowScene })
+                     .first(where: { $0.activationState == .foregroundActive })?
+                     .windows.first(where: \.isKeyWindow),
+                       let presented = window.rootViewController?.presentedViewController else {
+                     return false
+                 }
+                 return !(presented is DetailCoverNavigationController)
+             }()
+             coordinator.inspectClipboardForLink(
+                 changeCount: pasteboard.changeCount,
+                 isBlockedByModal: hasBlockingModal
+             ) {
                  pasteboard.hasStrings ? pasteboard.string : nil
              }
          }, refresh: @escaping (Bool) async -> Void = { await MessageUnreadCenter.shared.refreshIfNeeded(force: $0) },

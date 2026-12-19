@@ -408,7 +408,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
         )
         let options = preferences
         let exports = DownloadExportCoordinator.shared
-        let zoom = !input.motion.reducesGeometry
+        let zoom = DetailTransitionStyle.current.allowsZoom(input.motion)
         return DownloadsPageModel(
             modelContext: context, coordinator: input.coordinator,
             currentMode: options.mode, currentSort: options.sort, tasks: tasks ?? DownloadManager.shared.active,

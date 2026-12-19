@@ -18,19 +18,6 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
     private var openLink: ((URL) -> Void)?
     private var accounts = AccountManager.shared
     private var auth = AuthManager.shared
-    var onNavigate: ((SettingsHubDestination) -> Void)?
-    private var visibleDetail: SettingsHubDestination?
-
-    func highlightDetail(_ destination: SettingsHubDestination?) {
-        guard visibleDetail != destination else { return }
-        let layoutChanged = (visibleDetail == nil) != (destination == nil)
-        visibleDetail = destination
-        if layoutChanged {
-            tableView.reloadData()
-        } else if let paths = tableView.indexPathsForVisibleRows {
-            tableView.reconfigureRows(at: paths)
-        }
-    }
 
     func updateRoutes(openUser: @escaping (Int) -> Void, openVideo: @escaping (VideoRouteTarget) -> Void,
                       openLink: @escaping (URL) -> Void, accounts: AccountManager, auth: AuthManager) {
@@ -96,7 +83,6 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
         NotificationCenter.default.removeObserver(self)
         cacheTask?.cancel()
         cacheConfirmation?.dismiss(animated: false)
-        onNavigate = nil
         searchBar.delegate = nil
     }
 
@@ -242,7 +228,7 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
         content.secondaryTextProperties.color = .secondaryLabel
         content.secondaryTextProperties.numberOfLines = 1
         let enabled = row != .clearCache || !clearingCache
-        cell.accessoryType = row.destination == nil || visibleDetail != nil ? .none : .disclosureIndicator
+        cell.accessoryType = row.destination == nil ? .none : .disclosureIndicator
         cell.isUserInteractionEnabled = enabled
         cell.accessibilityTraits = enabled ? .button : [.button, .notEnabled]
         switch row {
@@ -271,23 +257,7 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
             content.image = UIImage(systemName: entry.symbol)
             content.imageProperties.tintColor = entry.category.iconTint
         }
-        if let visibleDetail, state.query.isEmpty, let destination = row.destination {
-            let active = destination == visibleDetail
-            content.secondaryText = nil
-            content.textProperties.font = UIKitFeedFont.systemFont(
-                textStyle: .body, weight: active ? .semibold : .regular, traitCollection: traitCollection
-            )
-            content.imageProperties.tintColor = active ? .biliAccent : .secondaryLabel
-            var background = UIBackgroundConfiguration.listCell()
-            if active {
-                background.backgroundColor = UIColor.biliAccent.withAlphaComponent(0.12)
-                content.textProperties.color = .label
-                cell.accessibilityTraits.insert(.selected)
-            }
-            cell.backgroundConfiguration = background
-        } else {
-            cell.backgroundConfiguration = .listCell()
-        }
+        cell.backgroundConfiguration = .listCell()
         content.textProperties.numberOfLines = 0
         if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
             content.secondaryTextProperties.numberOfLines = 0
@@ -305,8 +275,7 @@ final class SettingsHubPageController: UITableViewController, UISearchBarDelegat
         searchBar.resignFirstResponder()
         let row = state.sections[indexPath.section].rows[indexPath.row]
         if let route = row.destination {
-            if let onNavigate { onNavigate(route) }
-            else { open(route) }
+            open(route)
         } else if row == .clearCache {
             guard navigationController == nil || activeNavigation(from: self) != nil else { return }
             confirmClearCache(at: indexPath)
@@ -390,8 +359,7 @@ private final class SettingsStackPage: UIViewController {
         view.addSubview(column)
         let safe = view.safeAreaLayoutGuide
         let fill = column.widthAnchor.constraint(equalTo: safe.widthAnchor)
-        let inPadDetail = traitCollection.userInterfaceIdiom == .pad && navigationController?.parent is MinePageSettingsContainer
-        if !(content is HangReportPageController) && !inPadDetail {
+        if !(content is HangReportPageController) {
             fill.priority = .defaultHigh
             column.widthAnchor.constraint(lessThanOrEqualToConstant: ReadableWidth.form).isActive = true
         }
@@ -439,16 +407,6 @@ private final class SettingsStackPage: UIViewController {
 }
 
 extension SettingsHubPageController {
-    func makeCategoryPage(_ route: SettingsHubDestination) -> UIViewController {
-        let screen: SettingsScreen = switch route {
-        case .quality: .quickQuality
-        case .category(let category): .category(category)
-        }
-        let page = makeCategoryStackPage(screen)
-        pages.add(page)
-        return page
-    }
-
     func open(_ route: SettingsHubDestination) {
         guard let nav = activeNavigation(from: self) else { return }
         switch route {

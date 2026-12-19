@@ -102,7 +102,17 @@ final class PlayerControlsContainer: UIView {
                 self.bindBottom(player: player, gestureDisplay: input.gestureDisplay, content: content,
                                 layout: plan.layout, strip: strip, lifecycle: plan.lifecycle, display: display)
             }
-            self.refreshStrip?()
+            // Subscribe the mounted strip to playback time outside the parent
+            // page's observation scope. A newer bind or reset supersedes this one.
+            guard display.active, input.isCurrentOwner, self.window != nil else {
+                self.refreshStrip?()
+                return
+            }
+            self.stripRevision &+= 1
+            Task { @MainActor [weak self, stamp = self.stripRevision] in
+                guard let self, self.stripRevision == stamp else { return }
+                self.refreshStrip?()
+            }
         }
         refreshControls?()
     }

@@ -27,7 +27,15 @@ extension SettingsCategoryController {
             .init(String(localized: "Enable Blocking"), "hand.raised", .toggle(blocklist.isEnabled) { blocklist.isEnabled = $0 }),
             .init(String(localized: "Blocked Users"), "person.crop.circle.badge.xmark",
                   value: blocklist.blockedMids.isEmpty ? nil : String(blocklist.blockedMids.count), .link(.blocked)),
-            .preference(String(localized: "Clipboard Link Detection"), "doc.on.clipboard", key: ClipboardLinkDetector.settingsKey),
+            .menu(
+                String(localized: "Clipboard Link Detection"),
+                "doc.on.clipboard",
+                values: ClipboardLinkDetectionMode.allCases,
+                selected: ClipboardLinkDetector.mode(),
+                label: \.localizedTitle
+            ) { mode in
+                ClipboardLinkDetector.setMode(mode)
+            },
             .init(String(localized: "Pause Watch History"), "eye.slash", enabled: !history.isUpdating, .toggle(history.isPaused) { paused in
                 Task {
                     guard !history.isUpdating else { return }

@@ -231,6 +231,16 @@ private extension SettingsSearchCatalog {
             keywords: ["color", "accent", "tint", "app icon", "pink", "主题色", "配色", "颜色", "图标"]
         ),
         SettingsSearchEntry(
+            id: "appearance.detailTransition",
+            category: .appearanceLayout,
+            titleKey: "Detail Page Transition",
+            chineseTitle: "详情页转场",
+            sectionTitleKey: "Theme & Appearance",
+            sectionChineseTitle: "主题与外观",
+            symbol: "rectangle.portrait.and.arrow.right",
+            keywords: ["edge swipe", "zoom", "experimental", "侧滑", "返回", "退出", "缩放", "实验性", "手势"]
+        ),
+        SettingsSearchEntry(
             id: "appearance.ambient",
             category: .appearanceLayout,
             titleKey: "Ambient Mode",

@@ -381,6 +381,9 @@ extension CommentReplyStack {
             willShow viewController: UIViewController, animated: Bool
         ) {
             guard !isRetired, navigationController === navigation else { return }
+            // An embedded panel can receive willShow for its initial root without a
+            // matching didShow. Only a real reply push or pop needs to block reconcile.
+            guard destination != nil else { return }
             isTransitioning = true
             transitionTarget = ObjectIdentifier(viewController)
             if let root, viewController === root, let destination, !hasCommittedPop,

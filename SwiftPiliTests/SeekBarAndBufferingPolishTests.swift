@@ -1,11 +1,30 @@
 import CoreGraphics
 import Foundation
+import Observation
 import Testing
 import UIKit
 @testable import SwiftPili
 
 @Suite("SeekBar & Buffering Polish")
 struct SeekBarAndBufferingPolishTests {
+    @Test @MainActor
+    func idleStripCancellationDoesNotInvalidateItsHostingPage() {
+        let runtime = SeekStripRuntime()
+        let session = SeekStripRuntime.Session(
+            runtime: runtime, player: .shared, owner: "idle", isCurrentOwner: false,
+            gestureDisplay: PlayerGestureDisplay(), chromeInsets: .zero, controlAnimation: nil,
+            highEnergyBarEnabled: false, loadingDisplayModeRaw: "", speedCapsulePersistenceRaw: "",
+            legacyShowNetworkSpeed: false
+        )
+        let plan = session.plan(active: false, scale: 2)
+        withObservationTracking {
+            _ = runtime.scrub.interactionID
+        } onChange: {
+            Issue.record("An idle seek strip must not schedule a new render when cancelled")
+        }
+        plan.lifecycle.cancel()
+    }
+
     @Test @MainActor
     func cachedChapterTicksFollowDurationSourceAndChapterRevision() {
         let store = PlayerChapterStore()
@@ -39,6 +58,27 @@ struct SeekBarAndBufferingPolishTests {
         bar.layoutIfNeeded()
         #expect(thumb.layer.shadowPath?.boundingBoxOfPath.size == thumb.bounds.size)
         #expect(thumb.bounds.size != path.boundingBoxOfPath.size)
+    }
+
+    @Test @MainActor
+    func mountedStripDoesNotSubscribeItsHostToScrubbing() async {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        let view = InlineSeekStripView(frame: window.bounds)
+        window.addSubview(view)
+        let gesture = PlayerGestureDisplay()
+        let display = PlayerControlsDisplay(sceneID: nil, active: true, scale: 2, accent: .orange,
+                                            motion: .current, accessibilityEnabled: false, localeIdentifier: "en_US")
+        withObservationTracking {
+            view.bind(.inline(gestureDisplay: gesture, chromeInsets: .zero, containerHeight: 180),
+                      player: .shared, owner: "test-strip", isCurrentOwner: true, display: display)
+        } onChange: {
+            Issue.record("The strip must observe its own drag state outside the hosting page")
+        }
+        await Task.yield()
+        gesture.scrub(fraction: 0.25, duration: 60)
+        view.detach()
+        await Task.yield()
+        #expect(view.isHidden && !view.isUserInteractionEnabled)
     }
 
     @Test @MainActor

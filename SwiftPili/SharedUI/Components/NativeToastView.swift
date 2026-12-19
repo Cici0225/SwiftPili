@@ -1,20 +1,22 @@
 import UIKit
 
 @MainActor
-final class NativeToastView: UIVisualEffectView {
+final class NativeToastView: UIView {
     private let surface = UIVisualEffectView(effect: nil)
     private let stack = ToastContentView()
 
-    override init(effect: UIVisualEffect?) {
-        super.init(effect: nil)
+    convenience init(effect: UIVisualEffect?) {
+        self.init(frame: .zero)
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         isUserInteractionEnabled = false
         clipsToBounds = false
-        contentView.clipsToBounds = false
         surface.layer.cornerCurve = .continuous
-        surface.clipsToBounds = true
         surface.isUserInteractionEnabled = false
         surface.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(surface)
+        addSubview(surface)
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowRadius = 10
         layer.shadowOffset = CGSize(width: 0, height: 4)
@@ -27,38 +29,52 @@ final class NativeToastView: UIVisualEffectView {
             (view: NativeToastView, _: UITraitCollection) in
             view.updateBorderColor()
         }
-        contentView.directionalLayoutMargins = .init(top: 10, leading: 16, bottom: 10, trailing: 16)
+        surface.contentView.directionalLayoutMargins = .init(top: 10, leading: 16, bottom: 10, trailing: 16)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(stack)
+        surface.contentView.addSubview(stack)
         NSLayoutConstraint.activate([
-            surface.topAnchor.constraint(equalTo: contentView.topAnchor),
-            surface.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            surface.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            surface.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            stack.topAnchor.constraint(equalTo: contentView.layoutMarginsGuide.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: contentView.layoutMarginsGuide.bottomAnchor),
+            surface.topAnchor.constraint(equalTo: topAnchor),
+            surface.leadingAnchor.constraint(equalTo: leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo: trailingAnchor),
+            surface.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.topAnchor.constraint(equalTo: surface.contentView.layoutMarginsGuide.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: surface.contentView.layoutMarginsGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: surface.contentView.layoutMarginsGuide.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: surface.contentView.layoutMarginsGuide.bottomAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func updateSurface() {
-        if UIAccessibility.isReduceTransparencyEnabled {
-            surface.effect = nil
-            surface.contentView.backgroundColor = .secondarySystemBackground
-            surface.layer.borderWidth = 0.5
-            updateBorderColor()
-            layer.shadowOpacity = 0.14
-        } else if #available(iOS 26.0, *) {
-            surface.effect = UIGlassEffect(style: .regular)
-            surface.contentView.backgroundColor = .clear
-            surface.layer.borderWidth = 0
-            layer.shadowOpacity = 0
+        let reduced = UIAccessibility.isReduceTransparencyEnabled
+        if #available(iOS 26.0, *) {
+            surface.cornerConfiguration = .capsule()
+            if reduced {
+                surface.effect = nil
+                surface.clipsToBounds = true
+                surface.backgroundColor = .secondarySystemBackground
+                surface.layer.borderWidth = 0.5
+                updateBorderColor()
+                layer.shadowOpacity = 0.14
+            } else {
+                if !(surface.effect is UIGlassEffect) {
+                    surface.effect = UIGlassEffect(style: .regular)
+                }
+                surface.clipsToBounds = false
+                surface.backgroundColor = .clear
+                surface.layer.borderWidth = 0
+                layer.shadowOpacity = 0
+            }
         } else {
-            surface.effect = UIBlurEffect(style: .systemMaterial)
-            surface.contentView.backgroundColor = .clear
+            surface.clipsToBounds = true
+            if reduced {
+                surface.effect = nil
+                surface.backgroundColor = .secondarySystemBackground
+            } else {
+                surface.effect = UIBlurEffect(style: .systemMaterial)
+                surface.backgroundColor = .clear
+            }
             surface.layer.borderWidth = 0.5
             updateBorderColor()
             layer.shadowOpacity = 0.14
@@ -74,7 +90,9 @@ final class NativeToastView: UIVisualEffectView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let radius = bounds.height / 2
-        surface.layer.cornerRadius = radius
+        if #unavailable(iOS 26.0) {
+            surface.layer.cornerRadius = radius
+        }
         layer.shadowPath = layer.shadowOpacity > 0
             ? UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath : nil
     }

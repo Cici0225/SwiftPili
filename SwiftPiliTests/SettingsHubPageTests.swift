@@ -173,17 +173,18 @@ struct SettingsHubPageTests {
     @Test("UIKit search drives results, selection, empty feedback and cancel")
     func searchInteraction() throws {
         let controller = SettingsHubPageController(style: .insetGrouped).searchable(placeholder: "Search")
+        let nav = UINavigationController(rootViewController: controller)
         controller.loadViewIfNeeded()
         defer { controller.tearDown() }
         let table = try #require(controller.tableView)
         let bar = try #require(table.tableHeaderView as? UISearchBar)
         #expect(bar.placeholder == "Search")
-        var destination: SettingsHubDestination?
-        controller.onNavigate = { destination = $0 }
         controller.searchBar(bar, textDidChange: "wifi quality")
         #expect(table.numberOfSections == 1)
         controller.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 0))
-        #expect(destination == .category(.playbackBehavior))
+        #expect(nav.viewControllers.count == 2)
+        #expect(nav.topViewController?.title == SettingsCategory.playbackBehavior.localizedTitle)
+        _ = nav.popViewController(animated: false)
         controller.searchBar(bar, textDidChange: "nonexistent_settings_token_xyz")
         #expect(table.numberOfSections == 0)
         #expect(table.backgroundView is UIContentUnavailableView)
