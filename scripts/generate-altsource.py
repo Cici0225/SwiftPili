@@ -67,7 +67,7 @@ def main() -> None:
         "developerName": "haikiseven",
         "subtitle": "原生 iOS / iPadOS 哔哩哔哩第三方客户端",
         "localizedDescription": (
-            "100% 原生 Swift 6 / SwiftUI 打造的 iOS 与 iPadOS 哔哩哔哩第三方客户端。"
+            "100% 原生 Swift 6（UIKit / SwiftUI）打造的 iOS 与 iPadOS 哔哩哔哩第三方客户端。"
             "支持 DASH / AV1 硬解、4K AirPlay 与 DLNA 投屏、高能进度条与 AI 视频总结、"
             "互动弹幕与空降助手、自由选区 GIF 制作、CoreHaptics 震动、收藏夹批量整理及离线列表连播。"
         ),
@@ -81,6 +81,7 @@ def main() -> None:
             "privacy": {
                 "NSLocalNetworkUsageDescription": "用于发现并连接局域网内的 AirPlay 与 DLNA 投屏设备。",
                 "NSPhotoLibraryAddUsageDescription": "用于保存导出的视频、封面图片与制作的 GIF 动图。",
+                "NSSpeechRecognitionUsageDescription": "用于在设备上识别视频与直播语音，生成实时字幕。",
             },
         },
     }

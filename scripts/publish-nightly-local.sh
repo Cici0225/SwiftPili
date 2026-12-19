@@ -11,13 +11,19 @@ cd "$REPO_ROOT"
 RELEASE_TAG="${1:-nightly}"
 REPO_SLUG="${REPO_SLUG:-haikiseven/SwiftPili}"
 BUILD_CONFIG="${BUILD_CONFIG:-Release}"
+BUILD_ARGS=(-quiet)
 
 if [[ "$RELEASE_TAG" == "nightly" ]]; then
   IPA_NAME="SwiftPili.ipa"
+  BUILD_ARGS+=("CURRENT_PROJECT_VERSION=$(git rev-list --count HEAD)")
 elif [[ "$RELEASE_TAG" == "nightly-develop" ]]; then
   IPA_NAME="SwiftPili-nightly-develop.ipa"
-else
+  BUILD_ARGS+=("CURRENT_PROJECT_VERSION=$(git rev-list --count HEAD)")
+elif [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; then
   IPA_NAME="SwiftPili-${RELEASE_TAG}.ipa"
+else
+  echo "Expected nightly, nightly-develop or a version tag such as v1.1.0-rc.1" >&2
+  exit 1
 fi
 
 echo "==> Generating Xcode project via xcodegen..."
@@ -39,7 +45,7 @@ xcodebuild archive \
   CODE_SIGNING_ALLOWED=NO \
   DEVELOPMENT_TEAM="" \
   VALIDATE_PRODUCT=NO \
-  -quiet
+  "${BUILD_ARGS[@]}"
 
 echo "==> Normalizing embedded framework CFBundleIdentifiers..."
 find build/SwiftPili.xcarchive -name "*.framework" -type d | while IFS= read -r fw; do
@@ -61,7 +67,12 @@ rm -rf build/Payload
 
 FULL_SHA="$(git rev-parse HEAD)"
 SHORT_SHA="$(git rev-parse --short HEAD)"
-APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Info.plist" 2>/dev/null || echo '1.0.0')"
+APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Info.plist")"
+APP_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_BUNDLE/Info.plist")"
+if [[ "$RELEASE_TAG" == v* && "${RELEASE_TAG%%-*}" != "v${APP_VERSION}" ]]; then
+  echo "Tag ${RELEASE_TAG} does not match archived version ${APP_VERSION}" >&2
+  exit 1
+fi
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 XCODE_VER="$(xcodebuild -version | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
 IPA_SIZE="$(du -sh "build/${IPA_NAME}" | awk '{print $1}')"
@@ -69,18 +80,23 @@ IPA_BYTES="$(wc -c < "build/${IPA_NAME}" | tr -d ' ')"
 IPA_SHA256="$(awk '{print $1}' "build/${IPA_NAME}.sha256")"
 
 RECENT_LOG="$(git log -n 8 --pretty=format:'- %h %s')"
+if [[ "$RELEASE_TAG" == v* && "$RELEASE_TAG" != *-* ]]; then
+  ALTSOURCE_URL="https://github.com/${REPO_SLUG}/releases/latest/download/altsource.json"
+else
+  ALTSOURCE_URL="https://github.com/${REPO_SLUG}/releases/download/${RELEASE_TAG}/altsource.json"
+fi
 python3 ./scripts/generate-altsource.py \
   --output build/altsource.json \
   --repo "$REPO_SLUG" \
   --version "$APP_VERSION" \
-  --build-version "$(git rev-list --count HEAD)" \
+  --build-version "$APP_BUILD" \
   --commit "$SHORT_SHA" \
   --download-url "https://github.com/${REPO_SLUG}/releases/download/${RELEASE_TAG}/${IPA_NAME}" \
   --size "$IPA_BYTES" \
   --sha256 "$IPA_SHA256" \
   --date "$BUILD_DATE" \
   --changelog "$RECENT_LOG" \
-  --source-url "https://github.com/${REPO_SLUG}/releases/download/nightly/altsource.json"
+  --source-url "$ALTSOURCE_URL"
 
 {
   echo "### Build Info"
@@ -118,12 +134,16 @@ if [[ "$RELEASE_TAG" == "nightly" || "$RELEASE_TAG" == "nightly-develop" ]]; the
     --prerelease \
     --latest=false
 else
+  RELEASE_ARGS=(--latest)
+  if [[ "$RELEASE_TAG" == *-* ]]; then
+    RELEASE_ARGS=(--prerelease --latest=false)
+  fi
   gh release create "$RELEASE_TAG" "build/${IPA_NAME}" "build/${IPA_NAME}.sha256" build/altsource.json \
     -R "$REPO_SLUG" \
     --target "$FULL_SHA" \
     --title "SwiftPili ${RELEASE_TAG}" \
     --notes-file build/release-notes.md \
-    --latest
+    "${RELEASE_ARGS[@]}"
 fi
 
 echo "==> Published ${RELEASE_TAG} (${IPA_SIZE}, sha256=${IPA_SHA256})"

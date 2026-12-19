@@ -82,7 +82,9 @@ jobs:
             -scheme SwiftPili \
             -destination "platform=iOS Simulator,name=$DEVICE" \
             -derivedDataPath build/DerivedData-Tests \
+            -parallel-testing-enabled NO \
             -collect-test-diagnostics never \
             -skipPackagePluginValidation \
             -skipMacroValidation \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGN_IDENTITY=- \
+            CODE_SIGNING_ALLOWED=YES

@@ -101,7 +101,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.target.outputs.checkout_ref }}
-          fetch-depth: 20
+          fetch-depth: 0
 
       - name: Print runner toolchain
         if: steps.target.outputs.should_build == 'true'
@@ -156,6 +156,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
+            CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
             DEVELOPMENT_TEAM="" \
             VALIDATE_PRODUCT=NO \
             -quiet
@@ -191,7 +192,8 @@ jobs:
           BRANCH_NAME="${{ steps.target.outputs.branch_name }}"
           BUILD_CONFIG="${{ steps.target.outputs.build_config }}"
           RELEASE_TAG="${{ steps.target.outputs.release_tag }}"
-          APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Info.plist" 2>/dev/null || echo '1.0.0')"
+          APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Info.plist")"
+          APP_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_BUNDLE/Info.plist")"
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           XCODE_VER="$(xcodebuild -version | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
 
@@ -216,7 +218,7 @@ jobs:
             --output build/altsource.json \
             --repo "${GITHUB_REPOSITORY}" \
             --version "${APP_VERSION}" \
-            --build-version "$(git rev-list --count HEAD)" \
+            --build-version "${APP_BUILD}" \
             --commit "${SHORT_SHA}" \
             --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${IPA_NAME}" \
             --size "${IPA_BYTES}" \
