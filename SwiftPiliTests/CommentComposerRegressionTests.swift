@@ -380,6 +380,14 @@ struct CommentComposerRegressionTests {
     }
 
     @Test func widePanelOpensAndReturnsFromRepliesTwice() async throws {
+        try await exerciseReplyTransitions(wide: true)
+    }
+
+    @Test func compactDrawerKeepsRepliesOpaqueDuringPushAndPop() async throws {
+        try await exerciseReplyTransitions(wide: false)
+    }
+
+    private func exerciseReplyTransitions(wide: Bool) async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previous = scene.keyWindow
@@ -387,7 +395,7 @@ struct CommentComposerRegressionTests {
         let host = UIViewController()
         window.rootViewController = host
         let navigation = CommentReplyNavigationController()
-        navigation.usesPanelWidth = true
+        navigation.usesPanelWidth = wide
         host.addChild(navigation)
         host.view.addSubview(navigation.view)
         navigation.view.frame = CGRect(x: 0, y: 40, width: 360, height: 600)
@@ -407,12 +415,13 @@ struct CommentComposerRegressionTests {
         }
         let root = CommentReplyRoot(config: .init(items: [item]), linksCurrent: { true })
         let destination = CommentReplyDestination(target: .init(oid: 123, type: 1, root: comment),
-            header: .init(isWideLayout: true, anchors: intent.anchors,
+            header: .init(isWideLayout: wide, anchors: intent.anchors,
                           onBack: { intent.dismissThenPerform {} }, onClose: {}), retainedStore: store)
+        let surface: UIColor = wide ? .clear : .secondarySystemGroupedBackground
         func render() {
             let content = CommentReplyContent(presentation: intent, root: root,
-                destination: intent.isPresented ? destination : nil, ownsKeyboardSafeArea: false,
-                allowsEmbeddedInteractivePop: true, onDismissed: {})
+                destination: intent.isPresented ? destination : nil, ownsKeyboardSafeArea: !wide,
+                allowsEmbeddedInteractivePop: wide, onDismissed: {})
             navigation.apply(.init(content: content, reducesMotion: false, environment: .init(),
                 parentLink: nil, defersLinks: false, threadLinks: links, presentsThreadUndo: true))
         }
@@ -430,7 +439,11 @@ struct CommentComposerRegressionTests {
             button.sendActions(for: .touchUpInside)
             try #require(intent.isPresented)
             render()
-            try #require(navigation.topViewController is CommentThreadPageController)
+            let thread = try #require(navigation.topViewController as? CommentThreadPageController)
+            #expect(thread.view.backgroundColor == surface)
+            // The drawer can refresh the same thread while both pages are onscreen.
+            render()
+            #expect(thread.view.backgroundColor == surface)
             for _ in 0..<200 where navigation.transitionCoordinator != nil || store.replies.count != 4 {
                 try await Task.sleep(for: .milliseconds(10))
             }
@@ -439,6 +452,7 @@ struct CommentComposerRegressionTests {
             #expect(navigation.topViewController is CommentThreadPageController)
             let back = try #require(intent.anchors.backControl as? UIControl)
             back.sendActions(for: .touchUpInside)
+            #expect(thread.view.backgroundColor == surface)
             for _ in 0..<200 where !page.view.isUserInteractionEnabled {
                 try await Task.sleep(for: .milliseconds(10))
             }

@@ -150,4 +150,222 @@ struct CommentPresentationTests {
         freshLink(url)
         #expect(opens == 2)
     }
+
+    @Test @MainActor func expandingLongCommentReflowsCollectionViewWithoutOverlap() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let controller = UIKitCommentFeedViewController()
+        defer {
+            controller.tearDown()
+            window.isHidden = true
+        }
+
+        let longText = (1...18)
+            .map { "第\($0)行非常长的测试评论文本用于触发六行截断并显示查看全文按钮" }
+            .joined(separator: "\\n")
+        let firstJSON = """
+        {"rpid":1001,"oid":123,"mid":8888,"rcount":0,"like":1,"ctime":1700000000,
+         "member":{"mid":"8888","uname":"长评论作者","avatar":""},
+         "content":{"message":"\(longText)"}}
+        """
+        let secondJSON = """
+        {"rpid":1002,"oid":123,"mid":8889,"rcount":0,"like":2,"ctime":1700000001,
+         "member":{"mid":"8889","uname":"第二条评论作者","avatar":""},
+         "content":{"message":"这是紧跟在长评论下方的第二条评论"}}
+        """
+        let first = try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data(firstJSON.utf8))
+        let second = try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data(secondJSON.utf8))
+
+        let items = [first, second].map { comment in
+            UIKitCommentFeedItem(comment: comment, nativeRow: {
+                CommentRowView(comment: comment, bypassContentFilter: true, onViewThread: { _ in })
+            })
+        }
+
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        controller.apply(config: UIKitCommentFeedConfiguration(
+            items: items, skeletonCount: 0, showsItemDividers: true, dividerLeadingInset: 48
+        ), environment: CommentFeedEnvironment(), externalBottomSafeAreaInset: 0)
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        window.layoutIfNeeded()
+        controller.collectionView.layoutIfNeeded()
+
+        let collection = controller.collectionView
+        let cell0 = try #require(collection.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let cell1 = try #require(collection.cellForItem(at: IndexPath(item: 1, section: 0)))
+
+        func buttons(in view: UIView) -> [UIButton] {
+            view.subviews.flatMap { child in
+                ((child as? UIButton).map { [$0] } ?? []) + buttons(in: child)
+            }
+        }
+
+        let title = String(localized: "View Full Text")
+        let moreButton = try #require(buttons(in: cell0).first { $0.title(for: .normal) == title })
+        #expect(!moreButton.isHidden)
+
+        let cell0Before = cell0.frame
+        let cell1Before = cell1.frame
+
+        moreButton.sendActions(for: .touchUpInside)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        window.layoutIfNeeded()
+        collection.layoutIfNeeded()
+
+        let cell0After = try #require(collection.cellForItem(at: IndexPath(item: 0, section: 0))).frame
+        let cell1After = try #require(collection.cellForItem(at: IndexPath(item: 1, section: 0))).frame
+
+        print("BEFORE expand: cell0=\(cell0Before) cell1=\(cell1Before)")
+        print("AFTER  expand: cell0=\(cell0After) cell1=\(cell1After)")
+
+        #expect(cell0After.height > cell0Before.height + 40)
+        #expect(cell0After.maxY <= cell1After.minY + 1)
+    }
+
+    @Test @MainActor func expandingLongCommentInScrolledListPersistsAcrossReuseWithoutOverlap() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let controller = UIKitCommentFeedViewController()
+        defer {
+            controller.tearDown()
+            window.isHidden = true
+        }
+
+        let longText = (1...18)
+            .map { "第\($0)行非常长的测试评论文本用于触发六行截断并显示查看全文按钮" }
+            .joined(separator: "\\n")
+        let items: [UIKitCommentFeedItem] = try (0..<40).map { offset in
+            let rpid = 9001 + offset
+            let message = offset.isMultiple(of: 5) ? longText : "普通测试评论内容 \(rpid)"
+            let json = """
+            {"rpid":\(rpid),"oid":123,"mid":8888,"rcount":0,"like":\(offset),"ctime":\(1700000000 + offset),
+             "member":{"mid":"8888","uname":"用户\(rpid)","avatar":""},
+             "content":{"message":"\(message)"}}
+            """
+            let comment = try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data(json.utf8))
+            return UIKitCommentFeedItem(comment: comment, nativeRow: {
+                CommentRowView(comment: comment, bypassContentFilter: true, onViewThread: { _ in })
+            })
+        }
+
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        controller.apply(config: UIKitCommentFeedConfiguration(
+            items: items, skeletonCount: 0, showsItemDividers: true, dividerLeadingInset: 48
+        ), environment: CommentFeedEnvironment(), externalBottomSafeAreaInset: 0)
+
+        let collection = controller.collectionView
+        func pumpAndLayout(_ seconds: TimeInterval = 0.2) {
+            RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+            window.layoutIfNeeded()
+            collection.layoutIfNeeded()
+        }
+        func buttons(in view: UIView) -> [UIButton] {
+            view.subviews.flatMap { child in
+                ((child as? UIButton).map { [$0] } ?? []) + buttons(in: child)
+            }
+        }
+        func assertNoVisibleOverlaps(_ context: String) {
+            let sorted = collection.indexPathsForVisibleItems
+                .sorted { $0.item < $1.item }
+                .compactMap { path -> (IndexPath, CGRect)? in
+                    collection.cellForItem(at: path).map { (path, $0.frame) }
+                }
+            #expect(!sorted.isEmpty, "Expected visible cells at \(context)")
+            for i in 0..<(sorted.count - 1) {
+                let a = sorted[i]
+                let b = sorted[i + 1]
+                #expect(a.1.maxY <= b.1.minY + 1, "Overlap at \(context): item \(a.0.item) \(a.1) vs item \(b.0.item) \(b.1)")
+            }
+        }
+
+        let targetPath = IndexPath(item: 15, section: 0)
+        pumpAndLayout(0.2)
+        collection.scrollToItem(at: targetPath, at: .top, animated: false)
+        pumpAndLayout(0.2)
+
+        let targetBeforeCell = try #require(collection.cellForItem(at: targetPath))
+        let title = String(localized: "View Full Text")
+        let moreButton = try #require(buttons(in: targetBeforeCell).first { $0.title(for: .normal) == title })
+        #expect(!moreButton.isHidden)
+        let beforeHeight = targetBeforeCell.frame.height
+
+        moreButton.sendActions(for: .touchUpInside)
+        pumpAndLayout(0.2)
+
+        let targetAfterCell = try #require(collection.cellForItem(at: targetPath))
+        let afterExpandHeight = targetAfterCell.frame.height
+        #expect(afterExpandHeight > beforeHeight + 40)
+        assertNoVisibleOverlaps("after-expand-item-15")
+
+        // Scroll far down to force reuse, then scroll back to item 15.
+        collection.scrollToItem(at: IndexPath(item: 38, section: 0), at: .bottom, animated: false)
+        pumpAndLayout(0.2)
+        collection.scrollToItem(at: targetPath, at: .top, animated: false)
+        pumpAndLayout(0.2)
+
+        let targetReusedCell = try #require(collection.cellForItem(at: targetPath))
+        let reusedMore = try #require(buttons(in: targetReusedCell).first { $0.title(for: .normal) == title })
+        #expect(reusedMore.isHidden)
+        #expect(targetReusedCell.frame.height > beforeHeight + 40)
+        assertNoVisibleOverlaps("after-reuse-return-item-15")
+    }
+
+    @Test @MainActor func nativeToastAndVideoDetailOverlayDoNotHangDuringAnimatedRotation() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
+        let root = UIViewController()
+        defer { window.isHidden = true }
+
+        let nativeToast = NativeToastView()
+        nativeToast.translatesAutoresizingMaskIntoConstraints = false
+        nativeToast.isHidden = true
+        root.view.addSubview(nativeToast)
+        NSLayoutConstraint.activate([
+            nativeToast.centerXAnchor.constraint(equalTo: root.view.centerXAnchor),
+            nativeToast.bottomAnchor.constraint(equalTo: root.view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            nativeToast.leadingAnchor.constraint(greaterThanOrEqualTo: root.view.leadingAnchor, constant: 16),
+            nativeToast.trailingAnchor.constraint(lessThanOrEqualTo: root.view.trailingAnchor, constant: -16),
+        ])
+
+        let overlay = VideoDetailToastOverlay(frame: CGRect(x: 0, y: 0, width: 440, height: 956))
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        root.view.addSubview(overlay)
+
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+
+        let sample = ToastMessage(text: "已添加到收藏夹", style: .success)
+
+        // Phase 1: hidden native toast + overlay with nil message
+        let startHidden = CFAbsoluteTimeGetCurrent()
+        UIView.animate(withDuration: 0.25) {
+            window.frame = CGRect(x: 0, y: 0, width: 956, height: 440)
+            window.layoutIfNeeded()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        #expect(CFAbsoluteTimeGetCurrent() - startHidden < 2.0)
+
+        // Phase 2: visible configured native toast + overlay with active message
+        nativeToast.configure(sample)
+        nativeToast.isHidden = false
+        overlay.update(sample, panelWidth: 380, immersiveInset: nil,
+                       motion: AppMotionPreferences(reduceMotion: false, prefersCrossFade: false),
+                       animated: false)
+        window.layoutIfNeeded()
+
+        let startVisible = CFAbsoluteTimeGetCurrent()
+        UIView.animate(withDuration: 0.25) {
+            window.frame = CGRect(x: 0, y: 0, width: 440, height: 956)
+            window.layoutIfNeeded()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        #expect(CFAbsoluteTimeGetCurrent() - startVisible < 2.0)
+    }
 }

@@ -63,8 +63,10 @@ final class CommentThreadPageController: CommentFeedPageController, UIKitCollect
             presentsUndo: input.presentsUndo
         )
         update(content, environment: scopedEnvironment)
-        if isViewLoaded {
-            view.backgroundColor = input.isStandalonePage ? .systemBackground : .clear
+        // The reply stack owns the embedded background. Clearing it on refresh
+        // exposes the comment list beneath the drawer during push and pop.
+        if input.isStandalonePage {
+            viewIfLoaded?.backgroundColor = .systemBackground
         }
     }
 

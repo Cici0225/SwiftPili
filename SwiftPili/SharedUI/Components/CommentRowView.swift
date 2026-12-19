@@ -610,7 +610,9 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
         // Primary message (mounted once)
         primaryMessage.addInteraction(UIContextMenuInteraction(delegate: self))
         primaryMessage.onExpand = { [weak self] in
-            self?.invalidateFittedSize()
+            guard let self else { return }
+            Self.invalidateCachedHeights(for: self.comment.rpid)
+            self.invalidateFittedSize()
         }
         primaryMessage.onHeightChange = { [weak self] in
             guard let self, !self.isRendering, self.window != nil else { return }
@@ -1496,11 +1498,18 @@ final class NativeCommentRow: UIView, UIContentView, UIContextMenuInteractionDel
     }
 
     private func invalidateCollectionViewLayoutIfNeeded() {
+        var enclosingCell: UICollectionViewCell?
         var view: UIView? = superview
         while let current = view {
+            if enclosingCell == nil, let cell = current as? UICollectionViewCell {
+                enclosingCell = cell
+            }
             if let collectionView = current as? UICollectionView {
                 guard collectionView.window != nil else { return }
-                CommentRowRelayout.schedule(collectionView)
+                if !(collectionView.delegate is CommentRowRelayoutHost) {
+                    enclosingCell?.invalidateIntrinsicContentSize()
+                }
+                CommentRowRelayout.schedule(collectionView, cell: enclosingCell)
                 return
             }
             view = current.superview
@@ -1896,6 +1905,7 @@ private final class NativeCommentMessage: UIView {
         let showsAI: Bool
     }
 
+    private static var expandedCommentIDs: Set<Int> = []
     private var prefix: AuthorPrefix?
     private var lineLimit = 6
     private var expanded = false
@@ -1933,6 +1943,12 @@ private final class NativeCommentMessage: UIView {
             more.isHidden = true
             more.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
+                if let rpid = comment?.rpid, prefix == nil {
+                    if Self.expandedCommentIDs.count >= 256 {
+                        Self.expandedCommentIDs.removeAll(keepingCapacity: true)
+                    }
+                    Self.expandedCommentIDs.insert(rpid)
+                }
                 expanded = true
                 updateLimit(width: measuredWidth)
                 onExpand?()
@@ -2010,10 +2026,14 @@ private final class NativeCommentMessage: UIView {
         self.prefix = prefix
         let limitChanged = self.lineLimit != lineLimit
         self.lineLimit = lineLimit
+        let desiredExpanded = prefix == nil && Self.expandedCommentIDs.contains(comment.rpid)
         if !same {
-            expanded = false
+            expanded = desiredExpanded
             prepareEmotes()
             render()
+        } else if expanded != desiredExpanded {
+            expanded = desiredExpanded
+            updateLimit(width: measuredWidth)
         } else if renderedAccent != UIColor.biliAccent {
             render()
         } else if limitChanged {
@@ -2399,20 +2419,44 @@ private final class CommentJumpCardButton: UIControl {
     }
 }
 
+@MainActor
+protocol CommentRowRelayoutHost: AnyObject {
+    func reconfigureCommentCells(at indexPaths: [IndexPath])
+}
+
 // Link titles, polls and moderation results can change several rows in one run loop.
 // The collection layout only needs to reconcile their fitted heights once.
 @MainActor
 enum CommentRowRelayout {
     private static let pending = NSHashTable<UICollectionView>.weakObjects()
+    private static let pendingCells = NSMapTable<UICollectionView, NSHashTable<UICollectionViewCell>>.weakToStrongObjects()
 
-    static func schedule(_ list: UICollectionView) {
+    static func schedule(_ list: UICollectionView, cell: UICollectionViewCell? = nil) {
+        if let cell {
+            let set = pendingCells.object(forKey: list) ?? {
+                let table = NSHashTable<UICollectionViewCell>.weakObjects()
+                pendingCells.setObject(table, forKey: list)
+                return table
+            }()
+            set.add(cell)
+        }
         guard !pending.contains(list) else { return }
         pending.add(list)
         scheduleMainRunloopTurn { [weak list] in
             guard let list else { return }
             pending.remove(list)
+            let cells = pendingCells.object(forKey: list)?.allObjects ?? []
+            pendingCells.removeObject(forKey: list)
             guard list.window != nil, list.dataSource != nil else { return }
-            UIView.performWithoutAnimation { list.performBatchUpdates(nil) }
+            let indexPaths = cells.compactMap { list.indexPath(for: $0) }
+            if !indexPaths.isEmpty, let host = list.delegate as? CommentRowRelayoutHost {
+                host.reconfigureCommentCells(at: indexPaths)
+            } else {
+                UIView.performWithoutAnimation {
+                    list.performBatchUpdates(nil)
+                    list.layoutIfNeeded()
+                }
+            }
         }
     }
 }

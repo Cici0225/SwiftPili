@@ -1054,3 +1054,22 @@ private extension MomentDetailCollectionViewController {
         }
     }
 }
+
+extension MomentDetailCollectionViewController: CommentRowRelayoutHost {
+    func reconfigureCommentCells(at indexPaths: [IndexPath]) {
+        guard let dataSource else { return }
+        var snapshot = dataSource.snapshot()
+        var seen: Set<MomentDetailCellKey> = []
+        let keys = indexPaths.compactMap { dataSource.itemIdentifier(for: $0) }
+            .filter { snapshot.indexOfItem($0) != nil && seen.insert($0).inserted }
+        guard !keys.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            snapshot.reconfigureItems(keys)
+            dataSource.apply(snapshot, animatingDifferences: false)
+            collectionView.layoutIfNeeded()
+        }
+        CATransaction.commit()
+    }
+}

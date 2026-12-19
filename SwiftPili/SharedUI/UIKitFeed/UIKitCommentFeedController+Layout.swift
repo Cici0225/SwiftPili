@@ -548,3 +548,19 @@ final class UIKitCommentFeedCell: UICollectionViewCell {
         return layoutAttributes
     }
 }
+
+extension UIKitCommentFeedViewController: CommentRowRelayoutHost {
+    func reconfigureCommentCells(at indexPaths: [IndexPath]) {
+        guard let dataSource else { return }
+        var snapshot = dataSource.snapshot()
+        var seen: Set<CommentFeedCellKey> = []
+        let keys = indexPaths.compactMap { dataSource.itemIdentifier(for: $0) }
+            .filter { snapshot.indexOfItem($0) != nil && seen.insert($0).inserted }
+        guard !keys.isEmpty else { return }
+        performWithoutLayoutAnimations {
+            snapshot.reconfigureItems(keys)
+            dataSource.apply(snapshot, animatingDifferences: false)
+            collectionView.layoutIfNeeded()
+        }
+    }
+}
