@@ -18,6 +18,8 @@ final class OfflinePlayerPageActions {
         onExport: (() -> Void)? = nil,
         deleteAfterWatching: Bool = false,
         onToggleDeleteAfterWatching: (() -> Void)? = nil,
+        canDeleteLocal: Bool = false,
+        onDeleteLocal: (() -> Void)? = nil,
         otherDownloads: [OfflineDiscoveryItem] = [],
         onSelectOtherDownload: ((String) -> Void)? = nil,
         onPlayAllDownloads: (() -> Void)? = nil,
@@ -28,9 +30,19 @@ final class OfflinePlayerPageActions {
             playbackOrder: player.playbackOrder,
             playlistOrderMode: queue?.playlistOrderMode ?? PlaylistOrderMode.loadPreferred()
         )
+        let ownerMid = item.ownerMid.flatMap { $0 > 0 ? $0 : nil }
         var data = OfflineMetadata(
             title: item.title, ownerName: asset.artist, qualityLabel: item.qualityLabel,
             fileSizeBytes: item.fileSizeBytes, isBangumi: item.resolvedIsBangumi,
+            ownerAvatarURL: item.ownerAvatarURL,
+            ownerMid: ownerMid,
+            codecs: item.codecs,
+            videoWidth: item.videoWidth,
+            videoHeight: item.videoHeight,
+            addedAt: item.addedAt,
+            bvid: item.bvid,
+            partTitle: item.partTitle,
+            seasonTitle: item.seasonTitle,
             hasOfflineDanmaku: hasOfflineDanmaku,
             hasOfflineSubtitles: hasOfflineSubtitles,
             canExport: canExport,
@@ -43,6 +55,8 @@ final class OfflinePlayerPageActions {
             },
             deleteAfterWatching: deleteAfterWatching,
             onToggleDeleteAfterWatching: onToggleDeleteAfterWatching,
+            canDeleteLocal: canDeleteLocal,
+            onDeleteLocal: onDeleteLocal,
             playlistQueue: queue, isPlaying: player.isPlaying, orderOption: order,
             currentQueue: {
                 guard isCurrent(), let current = player.playbackQueue, current.isOfflineQueue,
@@ -70,6 +84,15 @@ final class OfflinePlayerPageActions {
             onSelectOtherDownload: onSelectOtherDownload,
             onPlayAllDownloads: onPlayAllDownloads
         )
+        if let ownerMid, !item.resolvedIsBangumi {
+            let ownerName = item.ownerName
+            let ownerAvatar = item.ownerAvatarURL ?? ""
+            data.onOpenOwner = {
+                guard isCurrent() else { return }
+                UserSpaceSeedCache.seedProfile(mid: ownerMid, name: ownerName, face: ownerAvatar)
+                coordinator.navigate(to: .userSpace(ownerMid))
+            }
+        }
         if let destination {
             data.onOpenOriginal = { [weak self] in
                 guard let self, isCurrent() else { return }

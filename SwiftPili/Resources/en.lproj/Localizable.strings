@@ -2446,3 +2446,11 @@
 "Home and Live share this setting. Narrow windows may show fewer columns. Accessibility text sizes use automatic layout." = "Home and Live share this setting. Narrow windows may show fewer columns. Accessibility text sizes use automatic layout.";
 "On iPad and unfolded Duo, pinch in for more columns or spread for fewer." = "On iPad and unfolded Duo, pinch in for more columns or spread for fewer.";
 "Reset All Grid Layouts" = "Reset All Grid Layouts";
+"Delete Offline Video?" = "Delete Offline Video?";
+"This local copy will be removed and playback will advance to the next item in the queue." = "This local copy will be removed and playback will advance to the next item in the queue.";
+"This local copy will be removed from your device." = "This local copy will be removed from your device.";
+"Delete Local File" = "Delete Local File";
+"Delete Local" = "Delete Local";
+"Part" = "Part";
+"File Size" = "File Size";
+"Offline Tracks" = "Offline Tracks";

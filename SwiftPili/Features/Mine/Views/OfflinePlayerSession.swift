@@ -238,6 +238,24 @@ final class OfflinePlayerSession {
         }
     }
 
+    func deleteLocalVideo(for downloadID: String) {
+        guard mounted, !departing, isActiveOfflineRoute,
+              !DownloadExportCoordinator.shared.sourceIsLocked(downloadID: downloadID),
+              let video = downloadedItem(for: downloadID) else { return }
+        deleteAfterWatchingIDs.remove(downloadID)
+        let queue = activeOfflineQueue
+        let hasOtherInQueue = (queue?.totalCount ?? 0) > 1
+            && queue?.isMutableQueue == true
+            && queue?.items.contains(where: { $0.id == downloadID }) == true
+        if DownloadManager.shared.delete(video) {
+            if hasOtherInQueue {
+                player.removePlaylistItem(id: downloadID)
+            } else {
+                navigate(home: false)
+            }
+        }
+    }
+
     private func handleDeleteAfterWatchingIfArmed(downloadID: String) {
         guard deleteAfterWatchingIDs.remove(downloadID) != nil else { return }
         guard !DownloadExportCoordinator.shared.sourceIsLocked(downloadID: downloadID),
@@ -469,6 +487,7 @@ final class OfflinePlayerSession {
         let isSingle = (queue?.totalCount ?? 0) <= 1
         let discovery = isSingle ? otherDiscoveryItems(excluding: item) : []
         let canExport = !DownloadExportCoordinator.shared.hasActiveOperation && item.filesExist
+        let canDeleteLocal = !DownloadExportCoordinator.shared.sourceIsLocked(downloadID: downloadID)
         let data = pageActions.metadata(
             for: item, asset: offlineAsset(for: item), player: player,
             queue: queue, coordinator: coordinator,
@@ -483,6 +502,10 @@ final class OfflinePlayerSession {
             onToggleDeleteAfterWatching: { [weak self] in
                 guard let self, mounted, !departing, isActiveOfflineRoute else { return }
                 toggleDeleteAfterWatching(for: downloadID)
+            },
+            canDeleteLocal: canDeleteLocal,
+            onDeleteLocal: { [weak self] in
+                self?.deleteLocalVideo(for: downloadID)
             },
             otherDownloads: discovery,
             onSelectOtherDownload: discovery.isEmpty ? nil : { [weak self] targetID in

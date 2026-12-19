@@ -2448,3 +2448,11 @@
 "Home and Live share this setting. Narrow windows may show fewer columns. Accessibility text sizes use automatic layout." = "首页和直播共用此设置。窗口较窄时会自动减少列数。使用辅助功能大字号时，列数自动调整。";
 "On iPad and unfolded Duo, pinch in for more columns or spread for fewer." = "在 iPad 或展开的 Duo 上，双指向内捏合增加列数，向外张开减少列数。";
 "Reset All Grid Layouts" = "所有屏幕形态恢复自动列数";
+"Delete Offline Video?" = "删除离线视频？";
+"This local copy will be removed and playback will advance to the next item in the queue." = "将移除此本地文件，并自动切换至队列中的下一个视频。";
+"This local copy will be removed from your device." = "将从此设备上移除此本地文件。";
+"Delete Local File" = "删除本地文件";
+"Delete Local" = "删除本地";
+"Part" = "分 P";
+"File Size" = "文件体积";
+"Offline Tracks" = "离线轨道";

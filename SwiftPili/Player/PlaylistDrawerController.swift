@@ -315,6 +315,7 @@ final class PlaylistDrawerCell: UITableViewCell {
     private var overlay = false
     private var roundedHighlight = false
     private var horizontalInset: CGFloat = 14
+    var preservesExternalBackground = false
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -490,6 +491,7 @@ final class PlaylistDrawerCell: UITableViewCell {
         name.textColor = active ? accent : .label
         badge.textColor = active ? accent : .secondaryLabel
         badge.backgroundColor = active ? accent.withAlphaComponent(0.15) : .tertiarySystemFill
+        guard !preservesExternalBackground else { return }
         if useRounded {
             var background = UIBackgroundConfiguration.clear()
             let inset = max(8, horizontalInset - 8)

@@ -136,6 +136,7 @@ struct OfflineMetadataTests {
 
         var exported = 0
         var toggledDelete = 0
+        var openedOwner = 0
         var selectedOther: [String] = []
         var playedAll = 0
         let other = OfflineDiscoveryItem(
@@ -144,11 +145,15 @@ struct OfflineMetadataTests {
         )
         var data = OfflineMetadata(
             title: "Main Clip", ownerName: "UP", qualityLabel: "1080P", fileSizeBytes: 4_000_000,
+            codecs: "hev1.1.6.L120.90", videoWidth: 1920, videoHeight: 1080,
+            addedAt: Date(timeIntervalSince1970: 1_700_000_000), bvid: "BV1xx411c7mD",
             hasOfflineDanmaku: true, hasOfflineSubtitles: true,
+            onOpenOwner: { openedOwner += 1 },
             canExport: true, onExport: { exported += 1 },
             sleepTimerOption: .minutes(15), sleepTimerBadge: "15:00",
             onSelectSleepTimer: { _ in },
             deleteAfterWatching: false, onToggleDeleteAfterWatching: { toggledDelete += 1 },
+            canDeleteLocal: true, onDeleteLocal: {},
             playlistQueue: queue(1),
             otherDownloads: [other],
             onSelectOtherDownload: { selectedOther.append($0) },
@@ -159,13 +164,19 @@ struct OfflineMetadataTests {
         #expect(!page.exportButton.isHidden && page.exportButton.isEnabled)
         #expect(!page.sleepTimerButton.isHidden && page.sleepTimerButton.menu != nil)
         #expect(!page.deleteAfterButton.isHidden)
+        #expect(!page.deleteLocalButton.isHidden && page.deleteLocalButton.isEnabled)
         #expect(page.tableView.numberOfRows(inSection: 0) == 1)
+        #expect(!page.isSpecCardExpanded)
+        page.toggleDetailsExpanded(animated: false)
+        page.view.layoutIfNeeded()
+        #expect(page.isSpecCardExpanded)
 
         page.exportButton.sendActions(for: .touchUpInside)
         page.deleteAfterButton.sendActions(for: .touchUpInside)
         page.playAllButton.sendActions(for: .touchUpInside)
         page.tableView(page.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
         #expect(exported == 1 && toggledDelete == 1 && playedAll == 1 && selectedOther == ["other-1"])
+        #expect(openedOwner == 0)
 
         data.playlistQueue = queue(3)
         page.update(data)
@@ -184,12 +195,16 @@ struct OfflineMetadataTests {
         page.tableView.contentInsetAdjustmentBehavior = .never
         let videos = ["调色课 02｜怎样拍出清透自然的日常影像", "在京都等一场雪"].enumerated().map { index, title in
             OfflineDiscoveryItem(id: String(index), title: title, subtitle: index == 0 ? "光影研究所" : "冬日手记",
-                                 durationSeconds: 823, fileSizeBytes: 452_000_000, coverURL: "", quality: "1080P")
+                                 durationSeconds: 823, fileSizeBytes: 452_000_000, coverURL: "", quality: "1080P",
+                                 progress: index == 0 ? 0.42 : nil)
         }
         var data = OfflineMetadata(title: "从东京到镰仓，沿着海岸线坐一趟江之电", ownerName: "沿途放映室",
-            qualityLabel: "1080P", fileSizeBytes: 530_000_000, hasOfflineDanmaku: true, hasOfflineSubtitles: true,
-            onOpenOriginal: {}, canExport: true, onExport: {}, onSelectSleepTimer: { _ in },
-            deleteAfterWatching: width == 320, onToggleDeleteAfterWatching: {}, otherDownloads: videos, onPlayAllDownloads: {})
+            qualityLabel: "1080P", fileSizeBytes: 530_000_000, codecs: "hev1.1.6.L120.90",
+            videoWidth: 1920, videoHeight: 1080, bvid: "BV1xx411c7mD",
+            hasOfflineDanmaku: true, hasOfflineSubtitles: true,
+            onOpenOwner: {}, onOpenOriginal: {}, canExport: true, onExport: {}, onSelectSleepTimer: { _ in },
+            deleteAfterWatching: width == 320, onToggleDeleteAfterWatching: {},
+            canDeleteLocal: true, onDeleteLocal: {}, otherDownloads: videos, onPlayAllDownloads: {})
         for mode in ["Discovery", "Queue"] {
             if mode == "Queue" { data.playlistQueue = queue(3) }
             page.update(data)
@@ -202,9 +217,11 @@ struct OfflineMetadataTests {
                 #expect(header.bounds.contains(order) && header.bounds.contains(edit))
                 #expect(!order.isEmpty && !edit.isEmpty && !order.intersects(edit))
             }
-            for button in [page.originalButton, page.exportButton, page.sleepTimerButton, page.deleteAfterButton] {
-                let frame = button.convert(button.bounds, to: header)
-                #expect(header.bounds.contains(frame))
+            let originalFrame = page.originalButton.convert(page.originalButton.bounds, to: header)
+            #expect(header.bounds.contains(originalFrame))
+            #expect(originalFrame.height >= 44 && originalFrame.width >= 44)
+            for button in [page.exportButton, page.sleepTimerButton, page.deleteAfterButton, page.deleteLocalButton] {
+                let frame = button.bounds
                 #expect(frame.height >= 44 && frame.width >= 44)
             }
             installOfflineSampleCovers(in: page.view, offset: 1)
