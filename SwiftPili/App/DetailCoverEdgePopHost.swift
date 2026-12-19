@@ -197,27 +197,14 @@ final class DetailCoverAnchor: UIView, UIAdaptivePresentationControllerDelegate 
 }
 
 final class DetailCoverNavigationController: UINavigationController, UINavigationControllerDelegate {
-    @MainActor
-    private struct Entry {
-        let occurrence: DetailRouteOccurrence
-        let destination: NativeRouteDestination
-        let page: NativeRoutePage
+    private typealias Reconciler = RouteStackReconciler<DetailRouteOccurrence, Never, AppSceneSession.DetailCover>
 
-        var controller: UIViewController { page.controller }
-        var hidesBar: Bool { NativeRouteChrome.isPlayer(occurrence.route) }
-    }
-
-    private var entries: [Entry] = []
+    private let reconciler = Reconciler()
     private var cover: AppSceneSession.DetailCover?
-    private var returning: AppSceneSession.DetailCover?
-    private var deferred: (() -> Void)?
-    private var applying = false
     private let edge = DetailCoverEdgePopHost.Coordinator()
     private var pendingMount: Task<Void, Never>?
     private let closeItem = DetailRootCloseItem()
-    private let handoff = NativeShellHandoff()
-    private var observation = 0
-    private var lastDownloadSource: UUID?
+    private let handoffBinder = RouteStackHandoffBinder()
 
     private let overlay = ShellOverlayController()
     private let gate = PresentationDismissGestureGate.ProbeView()
@@ -259,9 +246,8 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        observation &+= 1
         pendingMount?.cancel()
-        handoff.detach()
+        handoffBinder.detach()
         edge.detach()
     }
 
@@ -273,66 +259,65 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
               cover.request.input.navigation?.path == stack.path else { return }
 
         loadViewIfNeeded()
-        if returning != nil || (!entries.isEmpty && transitionCoordinator != nil) {
-            deferred = { [weak self] in self?.bind(stack, environment: environment, animated: animated) }
-            // didShow settles native returns, including cancelled gestures.
-            if returning != nil { return }
-            if transitionCoordinator?.animate(alongsideTransition: nil, completion: { [weak self] _ in
-                Task { @MainActor in self?.flushDeferred() }
-            }) == true { return }
-        }
-        deferred = nil
-        let common = zip(entries, stack.path).prefix { $0.0.occurrence == $0.1 }.count
-        // Resolve the whole suffix before altering the live stack. Skipping a route
-        // would shift every subsequent player position and invalidate native pops.
-        var additions: [NativeRouteDestination] = []
-        for occurrence in stack.path.dropFirst(common) {
-            guard let destination = NativeRouteDestination.stackPage(
-                occurrence.route, parent: environment.contentLinkContext, position: occurrence.position
-            ) else { return }
-            additions.append(destination)
-        }
-        hidesStatus = stack.hidesStatus
-        isModalInPresentation = stack.path.count > 1 || stack.ownsTouch
-        gate.setHeld(stack.guardsContent, policy: .videoDetailBrowsing)
-        stack.overlay.bind(overlay, environment: environment)
-        self.cover = cover
-        let retired = Array(entries.dropFirst(common))
-        entries.removeLast(retired.count)
-        for (index, occurrence) in stack.path.enumerated() {
-            let destination = index < common ? entries[index].destination : additions[index - common]
-            var input = NativeRouteInput(destination: destination, coordinator: session.coordinator,
-                                         environment: environment, motion: stack.motion, bottomInset: 0,
-                                         scrollTick: stack.scrollTick, covers: stack.covers)
-            if index == stack.path.count - 1 {
-                input.liveFlags = stack.live
-                input.bangumiFlags = stack.bangumi
-            }
-            let page = index < common ? entries[index].page : input.makePage(after: entries.last?.page)
-            let controller = page.controller
-            input.nativeDismiss = { [weak self, weak controller] in
-                guard let self, let controller, self.topViewController === controller,
-                      self.entries.last?.occurrence == occurrence else { return }
-                self.dismissPage(occurrence, from: cover)
-            }
-            if index >= common {
-                configure(controller, route: occurrence.route, motion: stack.motion)
-                entries.append(Entry(occurrence: occurrence, destination: destination, page: page))
-            }
-            page.apply(input, initial: index >= common)
-            if index >= common { controller.didFinishHostUpdate() }
+        if reconciler.deferIfNeeded(in: self, hasMountedControllers: !reconciler.entries.isEmpty, action: { [weak self] in
+            self?.bind(stack, environment: environment, animated: animated)
+        }) {
+            return
         }
 
-        if !additions.isEmpty || !retired.isEmpty {
-            let animate = animated && !stack.motion.reducesGeometry && common > 0 && view.window != nil
-            applyControllers(animated: animate)
-            if !retired.isEmpty {
-                let release: @MainActor () -> Void = { retired.reversed().forEach { $0.page.detach() } }
-                if transitionCoordinator?.animate(alongsideTransition: nil, completion: { _ in release() }) != true {
-                    release()
+        let desired: [Reconciler.DesiredItem] = stack.path.enumerated().map { index, occurrence in
+            Reconciler.DesiredItem(
+                key: occurrence,
+                route: occurrence.route,
+                bindKey: nil,
+                resolveDestination: {
+                    NativeRouteDestination.stackPage(
+                        occurrence.route, parent: environment.contentLinkContext, position: occurrence.position
+                    )
+                },
+                makeInput: { destination, _, idx in
+                    var input = NativeRouteInput(
+                        destination: destination, coordinator: session.coordinator,
+                        environment: environment, motion: stack.motion, bottomInset: 0,
+                        scrollTick: stack.scrollTick, covers: stack.covers
+                    )
+                    if idx == stack.path.count - 1 {
+                        input.liveFlags = stack.live
+                        input.bangumiFlags = stack.bangumi
+                    }
+                    return input
+                },
+                attachNativeDismiss: { [weak self] input, controller, _ in
+                    input.nativeDismiss = { [weak self, weak controller] in
+                        guard let self, let controller, self.topViewController === controller,
+                              self.reconciler.entries.last?.key == occurrence else { return }
+                        self.dismissPage(occurrence, from: cover)
+                    }
                 }
-            }
+            )
         }
+
+        let result = reconciler.reconcile(
+            in: self,
+            prefixController: { nil },
+            prefixChanged: false,
+            desired: desired,
+            motion: stack.motion,
+            setsHidesBottomBarWhenPushed: false,
+            shouldAnimate: { common, _, _ in
+                animated && !stack.motion.reducesGeometry && common > 0 && self.view.window != nil
+            },
+            detachRetiredInReverse: true,
+            beforeMutation: {
+                self.hidesStatus = stack.hidesStatus
+                self.isModalInPresentation = stack.path.count > 1 || stack.ownsTouch
+                self.gate.setHeld(stack.guardsContent, policy: .videoDetailBrowsing)
+                stack.overlay.bind(self.overlay, environment: environment)
+                self.cover = cover
+            }
+        )
+        guard result != nil else { return }
+
         var gesture = cover.edgePop(for: root)
         let blocked = gesture.isBlocked
         gesture.isBlocked = { [weak self, live = stack.live, bangumi = stack.bangumi] in
@@ -363,18 +348,6 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
         }
     }
 
-    private func configure(_ controller: UIViewController, route: Route, motion: AppMotionPreferences) {
-        controller.navigationItem.largeTitleDisplayMode = .never
-        if let title = NativeRouteChrome.title(for: route) { controller.title = title }
-        if DetailTransitionStyle.current.allowsZoom(motion), let id = route.zoomSourceID,
-           let source = entries.last?.controller,
-           source.resolveZoomTransitionSource(for: id) != nil {
-            controller.preferredTransition = PlayerZoomTransition.make(for: controller) { [weak source] in
-                source?.resolveZoomTransitionSource(for: id)
-            }
-        }
-    }
-
     private func mountEdge() {
         pendingMount?.cancel()
         guard edge.host != nil, viewIfLoaded?.window != nil else { return }
@@ -385,111 +358,81 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
         }
     }
 
-    private func applyControllers(animated: Bool) {
-        applying = true
-        defer { applying = false }
-        setViewControllers(entries.map { $0.controller }, animated: animated)
-    }
-
-    private func flushDeferred() {
-        let update = deferred
-        deferred = nil
-        update?()
-    }
-
-    private func updateBar(for controller: UIViewController, animated: Bool) {
-        guard let entry = entries.first(where: { $0.controller === controller }) else { return }
-        if isNavigationBarHidden != entry.hidesBar {
-            setNavigationBarHidden(entry.hidesBar, animated: animated)
-        }
-        setNeedsStatusBarAppearanceUpdate()
-    }
-
     private func updateVisiblePage() {
-        observation &+= 1
-        guard let top = entries.last, topViewController === top.controller, let cover else { return }
-        updateBar(for: top.controller, animated: false)
-        closeItem.update(owner: top.controller, action: cover.closeAction(for: top.occurrence))
-        guard viewIfLoaded?.window != nil else { return }
-        let target: HandoffTarget? = withObservationTracking {
-            switch top.destination {
-            case .userSpace(_, let state):
-                top.controller.navigationItem.title = state.title
-                return state.handoff
-            case .article(let id, let state):
-                top.controller.navigationItem.title = state.navigationTitle
-                return state.handoff(cvid: id)
-            case .downloads(let state):
-                if let id = state.zoomSession.source?.id, id != lastDownloadSource {
-                    lastDownloadSource = id
-                    Task { @MainActor [weak self, weak controller = top.controller] in
-                        guard let self, let controller, self.topViewController === controller,
-                              controller.viewIfLoaded?.window != nil, self.returning == nil,
-                              self.cover?.cycle == cover.cycle, cover.isCurrentPresentation else { return }
-                        state.completeZoom(id)
-                    }
-                }
-                return nil
-            default: return nil
-            }
-        } onChange: { [weak self, observation] in
-            Task { @MainActor in
-                guard let self, self.observation == observation else { return }
-                self.updateVisiblePage()
-            }
+        guard let top = reconciler.entries.last, topViewController === top.controller, let cover else { return }
+        reconciler.updateNavigationBar(
+            in: self,
+            showing: top.controller,
+            animated: false,
+            prefixController: nil,
+            hidesRootBar: false,
+            updatesStatusBar: true
+        )
+        closeItem.update(owner: top.controller, action: cover.closeAction(for: top.key))
+        guard viewIfLoaded?.window != nil else {
+            handoffBinder.detach()
+            return
         }
-        handoff.update(target, on: top.controller)
+        handoffBinder.bind(
+            destination: top.destination,
+            controller: top.controller,
+            onDownloadZoomSource: { [weak self, weak controller = top.controller] id, state in
+                Task { @MainActor [weak self, weak controller] in
+                    guard let self, let controller, self.topViewController === controller,
+                          controller.viewIfLoaded?.window != nil, !self.reconciler.isReturning,
+                          self.cover?.cycle == cover.cycle, cover.isCurrentPresentation else { return }
+                    state.completeZoom(id)
+                }
+            }
+        )
     }
 
     func navigationController(_ navigationController: UINavigationController,
                               animationControllerFor operation: UINavigationController.Operation,
                               from fromVC: UIViewController, to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
-        ShellPopAnimator.make(in: navigationController, operation: operation, from: fromVC, to: toVC)
+        reconciler.animationController(in: navigationController, operation: operation, from: fromVC, to: toVC)
     }
 
     func navigationController(_ navigationController: UINavigationController,
                               interactionControllerFor animationController: any UIViewControllerAnimatedTransitioning)
         -> (any UIViewControllerInteractiveTransitioning)? {
-        (animationController as? ShellPopAnimator)?.interactionController()
+        reconciler.interactionController(for: animationController)
     }
 
     func navigationController(_ navigationController: UINavigationController, willShow controller: UIViewController,
                               animated: Bool) {
-        updateBar(for: controller, animated: animated)
-        guard !applying, controller !== entries.last?.controller else { return }
-        returning = cover
-        transitionCoordinator?.notifyWhenInteractionChanges { [weak self] context in
-            guard context.isCancelled, let from = context.viewController(forKey: .from) else { return }
-            self?.updateBar(for: from, animated: context.isAnimated)
-        }
+        reconciler.handleWillShow(
+            controller,
+            in: self,
+            animated: animated,
+            prefixController: nil,
+            currentToken: cover,
+            hidesRootBar: false,
+            updatesStatusBar: true
+        )
     }
 
     func navigationController(_ navigationController: UINavigationController, didShow controller: UIViewController,
                               animated: Bool) {
-        guard !applying, controller === topViewController else { return }
-        defer {
-            returning = nil
-            updateVisiblePage()
-            if deferred != nil { Task { @MainActor [weak self] in self?.flushDeferred() } }
-        }
-        let count = viewControllers.count
-        guard let origin = returning, count > 0, count < entries.count, let root = entries.first?.occurrence else { return }
-        let remaining = entries.prefix(count)
-        let pushed = remaining.dropFirst().map { $0.occurrence }
-        if viewControllers.elementsEqual(remaining, by: { $0 === $1.controller }),
-           origin.session.returnDetail(.stack(root, pushed), request: origin.request) {
-            deferred = nil
-            let retired = Array(entries.dropFirst(count))
-            entries.removeLast(retired.count)
-            retired.reversed().forEach { $0.page.detach() }
-        } else {
-            // A newer coordinator change won the race with the gesture.
-            applyControllers(animated: false)
-        }
+        reconciler.handleDidShow(
+            controller,
+            in: self,
+            prefixController: nil,
+            hidesRootBar: false,
+            updatesStatusBar: true,
+            detachRetiredInReverse: true,
+            commitNativePop: { [weak self] origin, remainingCount in
+                guard let self, let root = self.reconciler.entries.first?.key else { return false }
+                let pushed = self.reconciler.entries.prefix(remainingCount).dropFirst().map(\.key)
+                return origin.session.returnDetail(.stack(root, pushed), request: origin.request)
+            },
+            onSettled: { [weak self] in
+                self?.updateVisiblePage()
+            }
+        )
     }
 
     func detach() {
-        observation &+= 1
         pendingMount?.cancel()
         pendingMount = nil
         delegate = nil
@@ -502,12 +445,9 @@ final class DetailCoverNavigationController: UINavigationController, UINavigatio
         overlay.view.removeFromSuperview()
         overlay.removeFromParent()
         closeItem.detach()
-        handoff.detach()
-        deferred = nil
-        returning = nil
+        handoffBinder.detach()
         cover = nil
-        entries.reversed().forEach { $0.page.detach() }
-        entries.removeAll()
+        reconciler.detachAll(inReverse: true)
     }
 }
 

@@ -172,33 +172,19 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
         let reduceTransparency: Bool
     }
 
-    private struct Entry {
-        let route: Route
-        let destination: NativeRouteDestination
-        let page: NativeRoutePage
-        var bindKey: EntryBindKey
-    }
+    private typealias Reconciler = RouteStackReconciler<Route, EntryBindKey, AppSceneSession.ShellPathRequest>
 
-    private var entries: [Entry] = []
+    private let reconciler = Reconciler()
     private var tabRoot: ShellRootPage?
     private var lastRootBindKey: RootBindKey?
     private var mineColumn: WideMineColumn?
-    private var controllers: [UIViewController] {
-        var result: [UIViewController] = []
-        if let mineColumn { result.append(mineColumn) }
-        else if let tabRoot { result.append(tabRoot.controller) }
-        result.append(contentsOf: entries.map { $0.page.controller as UIViewController })
-        return result
-    }
+    private var prefixController: UIViewController? { mineColumn ?? tabRoot?.controller }
+    private var controllers: [UIViewController] { reconciler.allControllers(prefix: prefixController) }
     private weak var session: AppSceneSession?
     private weak var navigation: UINavigationController?
     private var request: AppSceneSession.ShellPathRequest?
-    private var returning: AppSceneSession.ShellPathRequest?
-    private var deferred: (() -> Void)?
-    private var applying = false
     private var hidesRootBar = false
-    private let handoff = NativeShellHandoff()
-    private var observation = 0
+    private let handoffBinder = RouteStackHandoffBinder()
 
     func bind(_ nav: UINavigationController, session: AppSceneSession, row: SidebarDestination,
               request: AppSceneSession.ShellPathRequest, path: [Route], environment: AppServiceEnvironment,
@@ -229,83 +215,27 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
             nav.delegate = self
             NativeShellPopGesture.attach(to: nav)
         }
-        if !nav.viewControllers.isEmpty, let transition = nav.transitionCoordinator {
-            deferred = { [weak self, weak nav, weak session] in
-                guard let self, let nav, let session else { return }
-                self.sync(nav, session: session, root: root, request: request, routes: routes,
-                          environment: environment, motion: motion, bottom: bottom, downloads: downloads)
-            }
-            let scheduled = transition.animate(alongsideTransition: nil) { [weak self] _ in
-                Task { @MainActor in self?.flushDeferred() }
-            }
-            if scheduled { return }
+        if reconciler.deferIfNeeded(in: nav, hasMountedControllers: !nav.viewControllers.isEmpty, action: {
+            [weak self, weak nav, weak session] in
+            guard let self, let nav, let session else { return }
+            self.sync(nav, session: session, root: root, request: request, routes: routes,
+                      environment: environment, motion: motion, bottom: bottom, downloads: downloads)
+        }) {
+            return
         }
-        deferred = nil
         let occurrences: [DetailRouteOccurrence]
         if case .tab(let tab) = request.selection {
             occurrences = NavigationProjection.compactOccurrences(from: request.origin, tab: tab)
         } else {
             occurrences = []
         }
-        let common = zip(entries, routes).prefix { $0.0.route == $0.1 }.count
-        // Resolve the whole suffix before altering any state. Skipping a route
-        // would leave the entries misaligned with the requested path.
-        var additions: [NativeRouteDestination] = []
-        for (offset, route) in routes.dropFirst(common).enumerated() {
-            if route == .downloads {
-                additions.append(.downloads(downloads))
-                continue
-            }
-            let index = common + offset
-            let position = occurrences.indices.contains(index) ? occurrences[index].position : nil
-            guard let next = NativeRouteDestination.stackPage(route, parent: environment.contentLinkContext,
-                                                             position: position) else { return }
-            additions.append(next)
-        }
-        self.session = session
-        self.request = request
         let newRoot = root != nil && tabRoot == nil
-        // Only a regular-width iPad needs a root bar for sidebar controls.
-        hidesRootBar = root != nil && !ShellNavigationPolicy.showsSidebar(
-            isPad: DeviceCapability.supportsSidebarNavigation,
-            isRegularWidth: environment.horizontalSizeClass == .regular
-        )
-        if let root {
-            let page = tabRoot ?? root.makePage()
-            tabRoot = page
-            if newRoot {
-                page.controller.navigationItem.largeTitleDisplayMode = .never
-                if root.tab == .mine {
-                    mineColumn = WideMineColumn(page: page.controller)
-                    mineColumn?.loadViewIfNeeded()
-                } else {
-                    page.controller.title = NSLocalizedString(root.tab.titleKey, comment: "")
-                }
-            }
-            let rootKey = RootBindKey(
-                tab: root.tab, selected: root.selected,
-                isSceneActive: root.environment.isSceneActive,
-                bottomInset: root.bottomInset, scrollTick: root.scrollTick,
-                reducesMotion: root.motion.reducesGeometry, covers: CoverPresentationStore.shared.presentation,
-                horizontalSizeClass: root.environment.horizontalSizeClass,
-                colorScheme: root.environment.colorScheme,
-                dynamicTypeSize: root.environment.dynamicTypeSize,
-                reduceTransparency: root.environment.effectiveReduceTransparency
-            )
-            if newRoot || lastRootBindKey != rootKey {
-                lastRootBindKey = rootKey
-                page.apply(root)
-            }
-        }
-        let retired = Array(entries.dropFirst(common))
-        entries.removeLast(retired.count)
         let currentCovers = CoverPresentationStore.shared.presentation
-        for (index, route) in routes.enumerated() {
-            let destination = index < common ? entries[index].destination : additions[index - common]
-            // Reselecting a non-root path pops it. Only a sidebar's root
-            // search page could consume a native route scroll request.
+        let hasTabRoot = root != nil || tabRoot != nil
+
+        let desired: [Reconciler.DesiredItem] = routes.enumerated().map { index, route in
             let currentScrollTick: Int
-            if case .search = destination, tabRoot == nil, index == 0 {
+            if case .search = route, !hasTabRoot, index == 0 {
                 currentScrollTick = session.scrollTick(for: request.selection)
             } else {
                 currentScrollTick = 0
@@ -322,171 +252,175 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
                 dynamicTypeSize: environment.dynamicTypeSize,
                 reduceTransparency: environment.effectiveReduceTransparency
             )
-            if index < common, entries[index].bindKey == entryKey {
-                continue
-            }
-            var input = NativeRouteInput(destination: destination, coordinator: session.coordinator,
-                                         environment: environment, motion: motion, bottomInset: bottom,
-                                         scrollTick: currentScrollTick,
-                                         covers: currentCovers)
-            let page = index < common ? entries[index].page : input.makePage(after: entries.last?.page)
-            let controller = page.controller
-            let depth = index + (tabRoot == nil ? 0 : 1)
-            input.nativeDismiss = { [weak self, weak nav, weak controller, weak session] in
-                // A retained page can regain the top position after a native pop.
-                // Use the driver's committed path, never a stale captured origin
-                // or a newer coordinator path that has not been bound to UIKit yet.
-                guard let self, let nav, let session, let controller, self.navigation === nav,
-                      self.session === session, let current = self.request, self.returning == nil,
-                      nav.topViewController === controller, self.entries.last?.page.controller === controller,
-                      nav.viewIfLoaded?.window != nil, nav.presentedViewController == nil,
-                      !nav.isBeingDismissed, !controller.isMovingFromParent,
-                      depth > 0, current.origin.count == depth, nav.transitionCoordinator == nil else { return }
-                _ = session.applyShellReturn(Array(current.origin.prefix(depth - 1)), request: current)
-            }
-            if index >= common {
-                if DetailTransitionStyle.current.allowsZoom(motion), let id = route.zoomSourceID {
-                    let sourceHost: UIViewController? = entries.last?.page.controller ?? mineColumn ?? tabRoot?.controller
-                    if let sourceHost, sourceHost.resolveZoomTransitionSource(for: id) != nil {
-                        controller.preferredTransition = PlayerZoomTransition.make(for: controller) { [weak sourceHost] in
-                            sourceHost?.resolveZoomTransitionSource(for: id)
-                        }
+            let position = occurrences.indices.contains(index) ? occurrences[index].position : nil
+            return Reconciler.DesiredItem(
+                key: route,
+                route: route,
+                bindKey: entryKey,
+                resolveDestination: {
+                    if route == .downloads {
+                        return .downloads(downloads)
+                    }
+                    return NativeRouteDestination.stackPage(route, parent: environment.contentLinkContext,
+                                                            position: position)
+                },
+                makeInput: { destination, _, _ in
+                    NativeRouteInput(destination: destination, coordinator: session.coordinator,
+                                     environment: environment, motion: motion, bottomInset: bottom,
+                                     scrollTick: currentScrollTick,
+                                     covers: currentCovers)
+                },
+                attachNativeDismiss: { [weak self, weak nav, weak session] input, controller, idx in
+                    let depth = idx + (hasTabRoot ? 1 : 0)
+                    input.nativeDismiss = { [weak self, weak nav, weak controller, weak session] in
+                        // A retained page can regain the top position after a native pop.
+                        // Use the driver's committed path, never a stale captured origin
+                        // or a newer coordinator path that has not been bound to UIKit yet.
+                        guard let self, let nav, let session, let controller, self.navigation === nav,
+                              self.session === session, let current = self.request, !self.reconciler.isReturning,
+                              nav.topViewController === controller, self.reconciler.entries.last?.controller === controller,
+                              nav.viewIfLoaded?.window != nil, nav.presentedViewController == nil,
+                              !nav.isBeingDismissed, !controller.isMovingFromParent,
+                              depth > 0, current.origin.count == depth, nav.transitionCoordinator == nil else { return }
+                        _ = session.applyShellReturn(Array(current.origin.prefix(depth - 1)), request: current)
                     }
                 }
-                entries.append(Entry(route: route, destination: destination, page: page, bindKey: entryKey))
-                controller.navigationItem.largeTitleDisplayMode = .never
-                if let title = NativeRouteChrome.title(for: route) { controller.title = title }
-                if NativeRouteChrome.hidesBottomBar(for: route) { controller.hidesBottomBarWhenPushed = true }
-            } else {
-                entries[index].bindKey = entryKey
-            }
-            page.apply(input, initial: index >= common)
-            if index >= common { controller.didFinishHostUpdate() }
+            )
         }
-        let changed = newRoot || common != routes.count || !retired.isEmpty
-        if changed {
-            applying = true
-            let animate = nav.viewIfLoaded?.window != nil && nav.presentedViewController == nil
-                && !nav.isBeingDismissed && !motion.reducesGeometry && !nav.viewControllers.isEmpty
-            nav.setViewControllers(controllers, animated: animate)
-            applying = false
-            if let transition = nav.transitionCoordinator {
-                transition.animate(alongsideTransition: nil) { _ in retired.forEach { $0.page.detach() } }
-            } else {
-                retired.forEach { $0.page.detach() }
+
+        let result = reconciler.reconcile(
+            in: nav,
+            prefixController: { self.prefixController },
+            prefixChanged: newRoot,
+            desired: desired,
+            motion: motion,
+            setsHidesBottomBarWhenPushed: true,
+            shouldAnimate: { _, _, _ in
+                nav.viewIfLoaded?.window != nil && nav.presentedViewController == nil
+                    && !nav.isBeingDismissed && !motion.reducesGeometry && !nav.viewControllers.isEmpty
+            },
+            detachRetiredInReverse: false,
+            beforeMutation: {
+                self.session = session
+                self.request = request
+                // Only a regular-width iPad needs a root bar for sidebar controls.
+                self.hidesRootBar = root != nil && !ShellNavigationPolicy.showsSidebar(
+                    isPad: DeviceCapability.supportsSidebarNavigation,
+                    isRegularWidth: environment.horizontalSizeClass == .regular
+                )
+                if let root {
+                    let page = self.tabRoot ?? root.makePage()
+                    self.tabRoot = page
+                    if newRoot {
+                        page.controller.navigationItem.largeTitleDisplayMode = .never
+                        if root.tab == .mine {
+                            self.mineColumn = WideMineColumn(page: page.controller)
+                            self.mineColumn?.loadViewIfNeeded()
+                        } else {
+                            page.controller.title = NSLocalizedString(root.tab.titleKey, comment: "")
+                        }
+                    }
+                    let rootKey = RootBindKey(
+                        tab: root.tab, selected: root.selected,
+                        isSceneActive: root.environment.isSceneActive,
+                        bottomInset: root.bottomInset, scrollTick: root.scrollTick,
+                        reducesMotion: root.motion.reducesGeometry, covers: currentCovers,
+                        horizontalSizeClass: root.environment.horizontalSizeClass,
+                        colorScheme: root.environment.colorScheme,
+                        dynamicTypeSize: root.environment.dynamicTypeSize,
+                        reduceTransparency: root.environment.effectiveReduceTransparency
+                    )
+                    if newRoot || self.lastRootBindKey != rootKey {
+                        self.lastRootBindKey = rootKey
+                        page.apply(root)
+                    }
+                }
             }
-            if !animate, let top = nav.topViewController {
-                updateNavigationBar(nav, showing: top, animated: false)
-            }
-        } else if let top = nav.topViewController {
-            updateNavigationBar(nav, showing: top, animated: false)
+        )
+        guard let result else { return }
+        if (!result.didMutateStack || !result.didAnimate), let top = nav.topViewController {
+            reconciler.updateNavigationBar(
+                in: nav,
+                showing: top,
+                animated: false,
+                prefixController: prefixController,
+                hidesRootBar: hidesRootBar,
+                updatesStatusBar: false
+            )
         }
         updateHandoff()
     }
 
-    private func updateNavigationBar(_ nav: UINavigationController, showing controller: UIViewController, animated: Bool) {
-        let entry = entries.first(where: { $0.page.controller === controller })
-        // A page that already left the entries keeps the policy of its type.
-        let player = entry.map { NativeRouteChrome.isPlayer($0.route) } ?? NativeRouteChrome.isPlayerPage(controller)
-        let hidden = player
-            || (hidesRootBar && (controller === mineColumn || controller === tabRoot?.controller))
-        if nav.isNavigationBarHidden != hidden { nav.setNavigationBarHidden(hidden, animated: animated) }
-    }
-
-    private func flushDeferred() {
-        let update = deferred
-        deferred = nil
-        update?()
-    }
-
     func historySource(id: UUID) -> UIView? {
-        guard entries.isEmpty, let mine = tabRoot?.controller as? MinePageController else { return nil }
+        guard reconciler.entries.isEmpty, let mine = tabRoot?.controller as? MinePageController else { return nil }
         return mine.historyZoomSource(id: id)
     }
 
     private func updateHandoff() {
-        observation &+= 1
-        guard let entry = entries.last, let request, let session,
+        guard let entry = reconciler.entries.last, let request, let session,
               session.coordinator.shellSelection == request.selection,
               request.origin.count == controllers.count - 1,
-              navigation?.topViewController === entry.page.controller,
+              navigation?.topViewController === entry.controller,
               navigation?.viewIfLoaded?.window != nil else {
-            handoff.detach()
+            handoffBinder.detach()
             return
         }
-        let target: HandoffTarget? = withObservationTracking {
-            switch entry.destination {
-            case .userSpace(_, let state):
-                entry.page.controller.navigationItem.title = state.title
-                return state.handoff
-            case .article(let cvid, let state):
-                entry.page.controller.navigationItem.title = state.navigationTitle
-                return state.handoff(cvid: cvid)
-            default: return nil
-            }
-        } onChange: { [weak self, observation] in
-            Task { @MainActor in
-                guard let self, self.observation == observation else { return }
-                self.updateHandoff()
-            }
-        }
-        handoff.update(target, on: entry.page.controller)
+        handoffBinder.bind(destination: entry.destination, controller: entry.controller)
     }
 
     func navigationController(_ navigationController: UINavigationController,
                               animationControllerFor operation: UINavigationController.Operation,
                               from fromVC: UIViewController, to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
-        ShellPopAnimator.make(in: navigationController, operation: operation, from: fromVC, to: toVC)
+        reconciler.animationController(in: navigationController, operation: operation, from: fromVC, to: toVC)
     }
 
     func navigationController(_ navigationController: UINavigationController,
                               interactionControllerFor animationController: any UIViewControllerAnimatedTransitioning)
         -> (any UIViewControllerInteractiveTransitioning)? {
-        (animationController as? ShellPopAnimator)?.interactionController()
+        reconciler.interactionController(for: animationController)
     }
 
     func navigationController(_ nav: UINavigationController, willShow controller: UIViewController, animated: Bool) {
-        updateNavigationBar(nav, showing: controller, animated: animated)
-        guard !applying, nav === navigation else { return }
-        returning = nav.viewControllers.count < controllers.count ? request : nil
-        nav.transitionCoordinator?.notifyWhenInteractionChanges { [weak self, weak nav] context in
-            guard let self, let nav, nav === self.navigation, context.isCancelled,
-                  let from = context.viewController(forKey: .from) else { return }
-            self.returning = nil
-            self.updateNavigationBar(nav, showing: from, animated: context.isAnimated)
-        }
+        guard nav === navigation else { return }
+        reconciler.handleWillShow(
+            controller,
+            in: nav,
+            animated: animated,
+            prefixController: prefixController,
+            currentToken: request,
+            hidesRootBar: hidesRootBar,
+            updatesStatusBar: false
+        )
     }
 
     func navigationController(_ nav: UINavigationController, didShow controller: UIViewController, animated: Bool) {
-        guard nav === navigation, !applying else { return }
-        updateNavigationBar(nav, showing: controller, animated: false)
-        defer { returning = nil; updateHandoff() }
-        let count = nav.viewControllers.count
-        guard let request = returning, count > 0, count < controllers.count,
-              nav.viewControllers.elementsEqual(controllers.prefix(count), by: { $0 === $1 }),
-              controller === nav.topViewController else { return }
-        let path = Array(request.origin.prefix(count - 1))
-        if request.origin.count == controllers.count - 1,
-           session?.applyShellReturn(path, request: request) == true {
-            deferred = nil
-            // A second native pop can arrive before the next observed shell update.
-            // Capture the committed path and its revision together.
-            self.request = session?.shellPathRequest(for: request.selection, account: request.account)
-            let retired = Array(entries.dropFirst(count - (tabRoot == nil ? 0 : 1)))
-            entries.removeLast(retired.count)
-            retired.forEach { $0.page.detach() }
-        } else {
-            applying = true
-            nav.setViewControllers(controllers, animated: false)
-            applying = false
-        }
+        guard nav === navigation else { return }
+        let expectedCount = controllers.count
+        reconciler.handleDidShow(
+            controller,
+            in: nav,
+            prefixController: prefixController,
+            hidesRootBar: hidesRootBar,
+            updatesStatusBar: false,
+            detachRetiredInReverse: false,
+            commitNativePop: { [weak self] origin, remainingCount in
+                guard let self, let session = self.session else { return false }
+                let path = Array(origin.origin.prefix(remainingCount - 1))
+                guard origin.origin.count == expectedCount - 1,
+                      session.applyShellReturn(path, request: origin) else { return false }
+                // A second native pop can arrive before the next observed shell update.
+                // Capture the committed path and its revision together.
+                self.request = session.shellPathRequest(for: origin.selection, account: origin.account)
+                return true
+            },
+            onSettled: { [weak self] in
+                self?.updateHandoff()
+            }
+        )
     }
 
     func detach() {
-        observation &+= 1
-        handoff.detach()
-        deferred = nil
-        returning = nil
+        handoffBinder.detach()
         request = nil
         if let navigation {
             if navigation.delegate === self { navigation.delegate = nil }
@@ -494,8 +428,7 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
         }
         navigation = nil
         session = nil
-        entries.reversed().forEach { $0.page.detach() }
-        entries.removeAll()
+        reconciler.detachAll(inReverse: true)
         tabRoot?.detach()
         tabRoot = nil
         mineColumn = nil
