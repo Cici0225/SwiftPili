@@ -28,7 +28,7 @@ OUT_DIR="${2:-$(pwd)/build/mediaengine-ffmpeg}"
 PREFIX_SYMBOL="me_"
 
 if [[ -z "${FFMPEG_SRC}" || ! -d "${FFMPEG_SRC}" ]]; then
-  cat <<'EOF'
+	cat <<'EOF'
 Path A A1b — demux-only FFmpeg build (symbol-prefixed)
 
 Usage:
@@ -78,7 +78,7 @@ Never use:
   Libraries/local/lib/*.a from a macOS host FFmpeg install.
 
 EOF
-  exit 1
+	exit 1
 fi
 
 echo "=== MediaEngine FFmpeg build scaffold ==="

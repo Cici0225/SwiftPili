@@ -18,31 +18,31 @@ repo="${SRCROOT:-$(pwd)}"
 buddy=/usr/libexec/PlistBuddy
 
 if [ ! -f "$plist" ]; then
-    echo "warning: embed-build-info: $plist not found; skipping"
-    exit 0
+	echo "warning: embed-build-info: $plist not found; skipping"
+	exit 0
 fi
 
 commit=unknown
 dirty=
 if command -v git >/dev/null 2>&1 \
-    && sha=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null) && [ -n "$sha" ]; then
-    commit=$sha
-    if changes=$(git -C "$repo" status --porcelain --untracked-files=no 2>/dev/null); then
-        if [ -n "$changes" ]; then dirty=true; else dirty=false; fi
-    fi
+	&& sha=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null) && [ -n "$sha" ]; then
+	commit=$sha
+	if changes=$(git -C "$repo" status --porcelain --untracked-files=no 2>/dev/null); then
+		if [ -n "$changes" ]; then dirty=true; else dirty=false; fi
+	fi
 fi
 date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 set_key() {
-    "$buddy" -c "Delete :$1" "$plist" >/dev/null 2>&1
-    "$buddy" -c "Add :$1 $2 $3" "$plist"
+	"$buddy" -c "Delete :$1" "$plist" >/dev/null 2>&1
+	"$buddy" -c "Add :$1 $2 $3" "$plist"
 }
 
 set_key SPBuildGitCommit string "$commit"
 set_key SPBuildDate string "$date"
 "$buddy" -c "Delete :SPBuildGitDirty" "$plist" >/dev/null 2>&1
 if [ -n "$dirty" ]; then
-    set_key SPBuildGitDirty bool "$dirty"
+	set_key SPBuildGitDirty bool "$dirty"
 fi
 
 echo "embed-build-info: commit=$commit dirty=${dirty:-unknown} date=$date"

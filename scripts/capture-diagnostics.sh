@@ -51,81 +51,81 @@ LAST="30m"
 ARCHIVE_PATH=""
 
 while [ $# -gt 0 ]; do
-    case "$1" in
-        --all)    INCLUDE_ALL=1; shift ;;
-        --device) DEVICE_ARGS=(--device "$2"); shift 2 ;;
-        --last)   LAST="$2"; shift 2 ;;
-        -h|--help) MODE="help"; shift ;;
-        *)
-            if [ -z "$ARCHIVE_PATH" ] && [ -e "$1" ]; then
-                ARCHIVE_PATH="$1"; shift
-            else
-                echo "unknown argument: $1" >&2; exit 2
-            fi
-            ;;
-    esac
+	case "$1" in
+		--all)    INCLUDE_ALL=1; shift ;;
+		--device) DEVICE_ARGS=(--device "$2"); shift 2 ;;
+		--last)   LAST="$2"; shift 2 ;;
+		-h|--help) MODE="help"; shift ;;
+		*)
+			if [ -z "$ARCHIVE_PATH" ] && [ -e "$1" ]; then
+				ARCHIVE_PATH="$1"; shift
+			else
+				echo "unknown argument: $1" >&2; exit 2
+			fi
+			;;
+	esac
 done
 
 if [ "$INCLUDE_ALL" -eq 1 ]; then
-    PREDICATE="subsystem == \"$SUBSYSTEM\" AND (category == \"$DIAG_CATEGORY\" OR category == \"$PLAYER_CATEGORY\")"
+	PREDICATE="subsystem == \"$SUBSYSTEM\" AND (category == \"$DIAG_CATEGORY\" OR category == \"$PLAYER_CATEGORY\")"
 else
-    PREDICATE="subsystem == \"$SUBSYSTEM\" AND category == \"$DIAG_CATEGORY\""
+	PREDICATE="subsystem == \"$SUBSYSTEM\" AND category == \"$DIAG_CATEGORY\""
 fi
 
 if [ "$(uname)" != "Darwin" ] && [ "$MODE" != "help" ] && [ -n "$MODE" ]; then
-    echo "This script drives macOS's \`log\` tool — run it on the Mac, not here." >&2
-    exit 1
+	echo "This script drives macOS's \`log\` tool — run it on the Mac, not here." >&2
+	exit 1
 fi
 
 case "$MODE" in
-    stream)
-        echo "── streaming $SUBSYSTEM / $([ "$INCLUDE_ALL" -eq 1 ] && echo 'Diagnostic+Player' || echo 'Diagnostic') ──" >&2
-        echo "   Ctrl-C to stop. Nothing printed = nothing went wrong." >&2
-        exec log stream "${DEVICE_ARGS[@]}" \
-            --predicate "$PREDICATE" \
-            --style compact \
-            --level error
-        ;;
+	stream)
+		echo "── streaming $SUBSYSTEM / $([ "$INCLUDE_ALL" -eq 1 ] && echo 'Diagnostic+Player' || echo 'Diagnostic') ──" >&2
+		echo "   Ctrl-C to stop. Nothing printed = nothing went wrong." >&2
+		exec log stream "${DEVICE_ARGS[@]}" \
+			--predicate "$PREDICATE" \
+			--style compact \
+			--level error
+		;;
 
-    collect)
-        OUT="swiftpili-$(date +%Y%m%d-%H%M%S).logarchive"
-        echo "── collecting last $LAST into $OUT ──" >&2
-        log collect "${DEVICE_ARGS[@]}" --last "$LAST" --output "$OUT"
-        echo "── matches ──" >&2
-        log show --archive "$OUT" --predicate "$PREDICATE" --style compact --info --debug
-        echo >&2
-        echo "Archive kept at $OUT — re-query it with:" >&2
-        echo "  log show --archive $OUT --predicate '$PREDICATE' --style compact" >&2
-        ;;
+	collect)
+		OUT="swiftpili-$(date +%Y%m%d-%H%M%S).logarchive"
+		echo "── collecting last $LAST into $OUT ──" >&2
+		log collect "${DEVICE_ARGS[@]}" --last "$LAST" --output "$OUT"
+		echo "── matches ──" >&2
+		log show --archive "$OUT" --predicate "$PREDICATE" --style compact --info --debug
+		echo >&2
+		echo "Archive kept at $OUT — re-query it with:" >&2
+		echo "  log show --archive $OUT --predicate '$PREDICATE' --style compact" >&2
+		;;
 
-    archive)
-        if [ -z "$ARCHIVE_PATH" ]; then
-            echo "archive mode needs a path to a .logarchive or sysdiagnose" >&2
-            exit 2
-        fi
-        TARGET="$ARCHIVE_PATH"
-        # A sysdiagnose tarball carries system_logs.logarchive inside it.
-        case "$ARCHIVE_PATH" in
-            *.tar.gz)
-                TMP="$(mktemp -d)"
-                echo "── expanding sysdiagnose into $TMP ──" >&2
-                tar -xzf "$ARCHIVE_PATH" -C "$TMP"
-                TARGET="$(find "$TMP" -name 'system_logs.logarchive' -maxdepth 3 | head -1)"
-                if [ -z "$TARGET" ]; then
-                    echo "no system_logs.logarchive inside $ARCHIVE_PATH" >&2
-                    exit 1
-                fi
-                ;;
-        esac
-        log show --archive "$TARGET" --predicate "$PREDICATE" --style compact --info --debug
-        ;;
+	archive)
+		if [ -z "$ARCHIVE_PATH" ]; then
+			echo "archive mode needs a path to a .logarchive or sysdiagnose" >&2
+			exit 2
+		fi
+		TARGET="$ARCHIVE_PATH"
+		# A sysdiagnose tarball carries system_logs.logarchive inside it.
+		case "$ARCHIVE_PATH" in
+			*.tar.gz)
+				TMP="$(mktemp -d)"
+				echo "── expanding sysdiagnose into $TMP ──" >&2
+				tar -xzf "$ARCHIVE_PATH" -C "$TMP"
+				TARGET="$(find "$TMP" -name 'system_logs.logarchive' -maxdepth 3 | head -1)"
+				if [ -z "$TARGET" ]; then
+					echo "no system_logs.logarchive inside $ARCHIVE_PATH" >&2
+					exit 1
+				fi
+				;;
+		esac
+		log show --archive "$TARGET" --predicate "$PREDICATE" --style compact --info --debug
+		;;
 
-    help|"")
-        sed -n '2,44p' "$0" | sed 's|^# \{0,1\}||'
-        ;;
+	help|"")
+		sed -n '2,44p' "$0" | sed 's|^# \{0,1\}||'
+		;;
 
-    *)
-        echo "unknown mode: $MODE (want: stream | collect | archive | help)" >&2
-        exit 2
-        ;;
+	*)
+		echo "unknown mode: $MODE (want: stream | collect | archive | help)" >&2
+		exit 2
+		;;
 esac

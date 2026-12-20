@@ -19,20 +19,20 @@ POLL_SECONDS=8
 MAX_POLLS=225   # 30 minutes
 
 name_and_state() {
-    xcrun devicectl list devices 2>/dev/null | grep "$DEVICE" || true
+	xcrun devicectl list devices 2>/dev/null | grep "$DEVICE" || true
 }
 
 echo "waiting for device $DEVICE ..."
 for ((i = 1; i <= MAX_POLLS; i++)); do
-    if name_and_state | grep -q "available (paired)"; then
-        echo "device available after $i poll(s)"
-        break
-    fi
-    if ((i == MAX_POLLS)); then
-        echo "TIMED OUT waiting for the device (unlock it and re-run)" >&2
-        exit 1
-    fi
-    sleep "$POLL_SECONDS"
+	if name_and_state | grep -q "available (paired)"; then
+		echo "device available after $i poll(s)"
+		break
+	fi
+	if ((i == MAX_POLLS)); then
+		echo "TIMED OUT waiting for the device (unlock it and re-run)" >&2
+		exit 1
+	fi
+	sleep "$POLL_SECONDS"
 done
 
 # Removed BEFORE the build so a failure cannot leave a stale bundle behind for
@@ -42,11 +42,11 @@ rm -rf "$APP"
 
 echo "building ..."
 xcodebuild build \
-    -project SwiftPili.xcodeproj \
-    -scheme SwiftPili \
-    -destination "platform=iOS,id=$DEVICE" \
-    -derivedDataPath "$DERIVED" \
-    -quiet
+	-project SwiftPili.xcodeproj \
+	-scheme SwiftPili \
+	-destination "platform=iOS,id=$DEVICE" \
+	-derivedDataPath "$DERIVED" \
+	-quiet
 
 [ -d "$APP" ] || { echo "build produced no app bundle at $APP" >&2; exit 1; }
 

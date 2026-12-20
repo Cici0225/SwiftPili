@@ -2,159 +2,159 @@ import Kingfisher
 import SwiftUI
 
 enum ImageCoverShape: Equatable {
-    case rect
-    case roundedRect(CGFloat)
-    case circle
+	case rect
+	case roundedRect(CGFloat)
+	case circle
 
-    @ViewBuilder
-    func ground(_ color: Color) -> some View {
-        switch self {
-        case .rect:
-            Rectangle().fill(color)
-        case let .roundedRect(radius):
-            RoundedRectangle(cornerRadius: radius).fill(color)
-        case .circle:
-            Circle().fill(color)
-        }
-    }
+	@ViewBuilder
+	func ground(_ color: Color) -> some View {
+		switch self {
+		case .rect:
+			Rectangle().fill(color)
+		case let .roundedRect(radius):
+			RoundedRectangle(cornerRadius: radius).fill(color)
+		case .circle:
+			Circle().fill(color)
+		}
+	}
 }
 
 extension KFImageProtocol {
-    @ViewBuilder
-    func imageLoadingCover(
-        shape: ImageCoverShape = .rect,
-        ground: Color = .imagePlaceholderOpaque,
-        shorterSide: CGFloat? = nil,
-        tint: Color? = nil,
-        showsIndicator: Bool = false
-    ) -> some View {
-        if !showsIndicator, ground == .clear {
-            onFailureView {
-                FailedCover(shape: shape, ground: ground, shorterSide: shorterSide, tint: tint)
-            }
-        } else {
-            placeholder {
-                LoadingCover(shape: shape, ground: ground, shorterSide: shorterSide,
-                             tint: tint, showsIndicator: showsIndicator)
-            }
-            .onFailureView {
-                FailedCover(shape: shape, ground: ground, shorterSide: shorterSide, tint: tint)
-            }
-            .background {
-                if ground != .clear { shape.ground(ground) }
-            }
-        }
-    }
+	@ViewBuilder
+	func imageLoadingCover(
+		shape: ImageCoverShape = .rect,
+		ground: Color = .imagePlaceholderOpaque,
+		shorterSide: CGFloat? = nil,
+		tint: Color? = nil,
+		showsIndicator: Bool = false
+	) -> some View {
+		if !showsIndicator, ground == .clear {
+			onFailureView {
+				FailedCover(shape: shape, ground: ground, shorterSide: shorterSide, tint: tint)
+			}
+		} else {
+			placeholder {
+				LoadingCover(shape: shape, ground: ground, shorterSide: shorterSide,
+							 tint: tint, showsIndicator: showsIndicator)
+			}
+			.onFailureView {
+				FailedCover(shape: shape, ground: ground, shorterSide: shorterSide, tint: tint)
+			}
+			.background {
+				if ground != .clear { shape.ground(ground) }
+			}
+		}
+	}
 }
 
 extension KFOptionSetter {
-    func imageFadePolicy(reduceMotion: Bool) -> Self {
-        guard let seconds = ImagePipelinePolicy.fadeSeconds(reduceMotion: reduceMotion) else {
-            options.transition = .none
-            return self
-        }
-        options.transition = .fade(seconds)
-        return self
-    }
+	func imageFadePolicy(reduceMotion: Bool) -> Self {
+		guard let seconds = ImagePipelinePolicy.fadeSeconds(reduceMotion: reduceMotion) else {
+			options.transition = .none
+			return self
+		}
+		options.transition = .fade(seconds)
+		return self
+	}
 }
 
 enum ImageLoadingIndicatorPolicy {
-    static let staticIndicatorKey = "image_loading_indicator_static"
+	static let staticIndicatorKey = "image_loading_indicator_static"
 
-    nonisolated(unsafe) static var isStatic = false
+	nonisolated(unsafe) static var isStatic = false
 
-    @MainActor
-    static func applyExperimentalPolicy() {
-        isStatic = ExperimentalSettingsPolicy.isAllowed(.diagnostics)
-            && UserDefaults.standard.bool(forKey: staticIndicatorKey)
-    }
+	@MainActor
+	static func applyExperimentalPolicy() {
+		isStatic = ExperimentalSettingsPolicy.isAllowed(.diagnostics)
+			&& UserDefaults.standard.bool(forKey: staticIndicatorKey)
+	}
 
-    @MainActor
-    static func setStatic(_ on: Bool) {
-        guard ExperimentalSettingsPolicy.isAllowed(.diagnostics) else { return }
-        UserDefaults.standard.set(on, forKey: staticIndicatorKey)
-        applyExperimentalPolicy()
-    }
+	@MainActor
+	static func setStatic(_ on: Bool) {
+		guard ExperimentalSettingsPolicy.isAllowed(.diagnostics) else { return }
+		UserDefaults.standard.set(on, forKey: staticIndicatorKey)
+		applyExperimentalPolicy()
+	}
 }
 
 private struct LoadingCover: View {
-    let shape: ImageCoverShape
-    var ground: Color = .imagePlaceholderOpaque
-    var shorterSide: CGFloat?
-    var tint: Color?
-    var showsIndicator: Bool = true
+	let shape: ImageCoverShape
+	var ground: Color = .imagePlaceholderOpaque
+	var shorterSide: CGFloat?
+	var tint: Color?
+	var showsIndicator: Bool = true
 
-    private static let spinnerMinSide: CGFloat = 28
+	private static let spinnerMinSide: CGFloat = 28
 
-    private static let spinnerDelay = Duration.milliseconds(200)
+	private static let spinnerDelay = Duration.milliseconds(200)
 
-    @State private var spinnerVisible = false
+	@State private var spinnerVisible = false
 
-    private var allowsSpinner: Bool {
-        guard showsIndicator else { return false }
-        guard let shorterSide else { return true }
-        return shorterSide >= Self.spinnerMinSide
-    }
+	private var allowsSpinner: Bool {
+		guard showsIndicator else { return false }
+		guard let shorterSide else { return true }
+		return shorterSide >= Self.spinnerMinSide
+	}
 
-    var body: some View {
-        if allowsSpinner {
-            gated
-        } else {
-            shape.ground(ground).accessibilityHidden(true)
-        }
-    }
+	var body: some View {
+		if allowsSpinner {
+			gated
+		} else {
+			shape.ground(ground).accessibilityHidden(true)
+		}
+	}
 
-    private var gated: some View {
-        ZStack {
-            shape.ground(ground)
-            if spinnerVisible { indicator }
-        }
-        .task {
-            try? await Task.sleep(for: Self.spinnerDelay)
-            guard !Task.isCancelled else { return }
-            spinnerVisible = true
-        }
-        .accessibilityHidden(true)
-    }
+	private var gated: some View {
+		ZStack {
+			shape.ground(ground)
+			if spinnerVisible { indicator }
+		}
+		.task {
+			try? await Task.sleep(for: Self.spinnerDelay)
+			guard !Task.isCancelled else { return }
+			spinnerVisible = true
+		}
+		.accessibilityHidden(true)
+	}
 
-    @ViewBuilder
-    private var indicator: some View {
-        let indicatorTint = tint ?? Color.biliAccent
-        if ImageLoadingIndicatorPolicy.isStatic {
-            Image(systemName: "circle.dashed")
-                .font(.title3.weight(.light))
-                .foregroundStyle(indicatorTint)
-        } else {
-            ProgressView()
-                .progressViewStyle(.circular)
-                .tint(indicatorTint)
-        }
-    }
+	@ViewBuilder
+	private var indicator: some View {
+		let indicatorTint = tint ?? Color.biliAccent
+		if ImageLoadingIndicatorPolicy.isStatic {
+			Image(systemName: "circle.dashed")
+				.font(.title3.weight(.light))
+				.foregroundStyle(indicatorTint)
+		} else {
+			ProgressView()
+				.progressViewStyle(.circular)
+				.tint(indicatorTint)
+		}
+	}
 }
 
 private struct FailedCover: View {
-    let shape: ImageCoverShape
-    var ground: Color = .imagePlaceholderOpaque
-    var shorterSide: CGFloat?
-    var tint: Color?
+	let shape: ImageCoverShape
+	var ground: Color = .imagePlaceholderOpaque
+	var shorterSide: CGFloat?
+	var tint: Color?
 
-    private var glyph: String {
-        if case .circle = shape { "person.fill" } else { "photo" }
-    }
+	private var glyph: String {
+		if case .circle = shape { "person.fill" } else { "photo" }
+	}
 
-    private var glyphSize: CGFloat {
-        min(26, max(9, (shorterSide ?? 56) * 0.42))
-    }
+	private var glyphSize: CGFloat {
+		min(26, max(9, (shorterSide ?? 56) * 0.42))
+	}
 
-    var body: some View {
-        ZStack {
-            shape.ground(ground)
-            Image(systemName: glyph)
-                .resizable()
-                .scaledToFit()
-                .frame(width: glyphSize, height: glyphSize)
-                .foregroundStyle(tint ?? .secondary)
-        }
-        .accessibilityHidden(true)
-    }
+	var body: some View {
+		ZStack {
+			shape.ground(ground)
+			Image(systemName: glyph)
+				.resizable()
+				.scaledToFit()
+				.frame(width: glyphSize, height: glyphSize)
+				.foregroundStyle(tint ?? .secondary)
+		}
+		.accessibilityHidden(true)
+	}
 }

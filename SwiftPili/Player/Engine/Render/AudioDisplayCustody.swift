@@ -1,10 +1,10 @@
 import Foundation
 
 struct AudioSupplyPull: Sendable {
-    let frames: Int
+	let frames: Int
 }
 
 struct AudioRendererPull: Sendable {
-    let frames: Int
-    let contentSeconds: TimeInterval
+	let frames: Int
+	let contentSeconds: TimeInterval
 }

@@ -23,33 +23,33 @@ repo="$(cd "$here/.." && pwd)"                            # .../<repo>
 clean_vlc=0
 vlc=""
 while [ $# -gt 0 ]; do
-  case "$1" in
-    --clean-vlc)
-      clean_vlc=1
-      shift
-      ;;
-    -h|--help)
-      sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
-      exit 0
-      ;;
-    -*)
-      echo "ERROR: unknown option: $1" >&2
-      exit 2
-      ;;
-    *)
-      if [ -n "$vlc" ]; then
-        echo "ERROR: unexpected argument: $1" >&2
-        exit 2
-      fi
-      vlc="$1"
-      shift
-      ;;
-  esac
+	case "$1" in
+		--clean-vlc)
+			clean_vlc=1
+			shift
+			;;
+		-h|--help)
+			sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+			exit 0
+			;;
+		-*)
+			echo "ERROR: unknown option: $1" >&2
+			exit 2
+			;;
+		*)
+			if [ -n "$vlc" ]; then
+				echo "ERROR: unexpected argument: $1" >&2
+				exit 2
+			fi
+			vlc="$1"
+			shift
+			;;
+	esac
 done
 vlc="${vlc:-$(cd "$repo/.." && pwd)/SwiftVLC}"
 
 [ -f "$vlc/scripts/build-libvlc.sh" ] \
-  || { echo "ERROR: no SwiftVLC fork at '$vlc' — pass its path as \$1" >&2; exit 1; }
+	|| { echo "ERROR: no SwiftVLC fork at '$vlc' — pass its path as \$1" >&2; exit 1; }
 echo "SwiftVLC fork: $vlc"
 
 # 0) Reset build-libvlc.sh to pristine so re-applies never STACK. Our edits
@@ -59,20 +59,20 @@ echo "SwiftVLC fork: $vlc"
 #    committed content — including the base AV1 module heredoc — is preserved;
 #    only our patches are reset, then re-applied fresh below.
 if git -C "$vlc" rev-parse --git-dir >/dev/null 2>&1; then
-  git -C "$vlc" checkout -- scripts/build-libvlc.sh 2>/dev/null \
-    && echo "  reset scripts/build-libvlc.sh to pristine" || true
+	git -C "$vlc" checkout -- scripts/build-libvlc.sh 2>/dev/null \
+		&& echo "  reset scripts/build-libvlc.sh to pristine" || true
 fi
 
 # 1) build-script / Package.swift plumbing (0001-0003) — plain git apply, idempotent.
 for p in "$here"/swiftvlc/000[123]-*.patch; do
-  n=$(basename "$p")
-  if git -C "$vlc" apply --reverse --check "$p" 2>/dev/null; then
-    echo "  skip     $n (already applied)"
-  elif git -C "$vlc" apply --check "$p" 2>/dev/null; then
-    git -C "$vlc" apply "$p"; echo "  applied  $n"
-  else
-    echo "  WARN     $n did not apply cleanly — inspect manually" >&2
-  fi
+	n=$(basename "$p")
+	if git -C "$vlc" apply --reverse --check "$p" 2>/dev/null; then
+		echo "  skip     $n (already applied)"
+	elif git -C "$vlc" apply --check "$p" 2>/dev/null; then
+		git -C "$vlc" apply "$p"; echo "  applied  $n"
+	else
+		echo "  WARN     $n did not apply cleanly — inspect manually" >&2
+	fi
 done
 
 # 2) AV1 F17 fix — anchor-edit the va_videotoolbox.c heredoc (supersedes the
@@ -139,11 +139,11 @@ mkdir -p "$vlc/scripts/patches"
 # cap, or 0008-videotoolbox-native-av1 renamed to 0007-) while preserving
 # SwiftVLC's own 0001-* chromecast patch, then copy the current set fresh.
 for existing in "$vlc/scripts/patches"/[0-9][0-9][0-9][0-9]-*.patch; do
-  [ -e "$existing" ] || continue
-  case "$(basename "$existing")" in
-    0001-*.patch) continue ;;
-  esac
-  rm -f "$existing"
+	[ -e "$existing" ] || continue
+	case "$(basename "$existing")" in
+		0001-*.patch) continue ;;
+	esac
+	rm -f "$existing"
 done
 cp "$here"/libvlc/*.patch "$vlc/scripts/patches/"
 echo "  copied $(ls "$here"/libvlc/*.patch | wc -l | tr -d ' ') libvlc patch(es) -> scripts/patches/"
@@ -158,11 +158,11 @@ vlc_checkout="$vlc/scripts/.build-libvlc/vlc"
 va_vt="$vlc_checkout/modules/codec/avcodec/va_videotoolbox.c"
 codec_mk="$vlc_checkout/modules/codec/Makefile.am"
 if [ -d "$vlc_checkout" ]; then
-  if [ "$clean_vlc" = 0 ] \
-     && git -C "$vlc_checkout" rev-parse --git-dir >/dev/null 2>&1 \
-     && [ -f "$va_vt" ] && grep -Fq '*(CVPixelBufferRef *)src_ctx->avframe->buf[0]->data' "$va_vt" \
-     && [ -f "$codec_mk" ] && grep -Fq 'libvt_avcodec_va_plugin' "$codec_mk"; then
-    python3 - "$vlc/scripts/patches" "$vlc_checkout" <<'PY'
+	if [ "$clean_vlc" = 0 ] \
+		 && git -C "$vlc_checkout" rev-parse --git-dir >/dev/null 2>&1 \
+		 && [ -f "$va_vt" ] && grep -Fq '*(CVPixelBufferRef *)src_ctx->avframe->buf[0]->data' "$va_vt" \
+		 && [ -f "$codec_mk" ] && grep -Fq 'libvt_avcodec_va_plugin' "$codec_mk"; then
+		python3 - "$vlc/scripts/patches" "$vlc_checkout" <<'PY'
 import glob, os, re, subprocess, sys
 
 patches_dir, vlc_checkout = sys.argv[1], sys.argv[2]
@@ -222,14 +222,14 @@ print(
     f"removed {len(to_remove)} untracked patch file(s) (preserved build tree)"
 )
 PY
-  else
-    rm -rf "$vlc_checkout"
-    if [ "$clean_vlc" = 1 ]; then
-      echo "  removed VLC checkout (--clean-vlc; build-libvlc.sh will re-clone)"
-    else
-      echo "  removed stale VLC checkout (missing F17 anchor or non-git tree; build-libvlc.sh will re-clone)"
-    fi
-  fi
+	else
+		rm -rf "$vlc_checkout"
+		if [ "$clean_vlc" = 1 ]; then
+			echo "  removed VLC checkout (--clean-vlc; build-libvlc.sh will re-clone)"
+		else
+			echo "  removed stale VLC checkout (missing F17 anchor or non-git tree; build-libvlc.sh will re-clone)"
+		fi
+	fi
 fi
 
 cat <<EOF

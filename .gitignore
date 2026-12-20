@@ -33,3 +33,7 @@ Packages/MediaExportNative/Vendor/.*.sha256
 
 # Local design/render output
 output/
+
+# Local docs (development guides for agents) stay out of git; README assets stay tracked
+/docs/*
+!/docs/images/

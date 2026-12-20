@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/haikiseven/SwiftPili/actions/workflows/build.yml"><img src="https://github.com/haikiseven/SwiftPili/actions/workflows/build.yml/badge.svg" alt="Build & Release IPA"></a>
-  <a href="https://github.com/haikiseven/SwiftPili/actions/workflows/nightly.yml"><img src="https://github.com/haikiseven/SwiftPili/actions/workflows/nightly.yml/badge.svg" alt="Nightly Test IPA"></a>
+  <a href="https://github.com/haikiseven/SwiftPili/actions/workflows/tests.yml"><img src="https://github.com/haikiseven/SwiftPili/actions/workflows/tests.yml/badge.svg" alt="Unit Tests"></a>
   <img src="https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white" alt="Swift 6.0">
   <img src="https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%2018%2B-007AFF?logo=apple&logoColor=white" alt="iOS / iPadOS 18+">
   <a href="https://github.com/haikiseven/SwiftPili/releases"><img src="https://img.shields.io/github/v/release/haikiseven/SwiftPili?include_prereleases&label=Release&color=FB7299" alt="Release"></a>
@@ -37,13 +37,13 @@
   <img src="docs/images/screen-downloads.png" alt="按 UP 分类离线中心" width="24%">
 </p>
 
-## 独特功能
+## 特色功能
 
-- **纯正 iOS 原生**：Swift 6 + SwiftUI 构建，适配 iOS 26 Liquid Glass、6 色动态图标、iPad 分栏多窗口与硬件键盘快捷键。
-- **4K 满血投屏**：支持 AirPlay 与 DLNA 双模投屏（解锁 4K / 60帧 / HDR），结束投屏自动切回原耳机或扬声器。
-- **智能省流看片**：支持 AI 视频总结跳转、高能进度条、[BilibiliSponsorBlock 空降助手](#bilibilisponsorblock-空降助手)自动跳过恰饭，点击画面弹幕即可点赞、复制或屏蔽。
-- **苹果生态特调**：支持 B 站官方震动视频与低频鼓点实时震动，内置自由选区边看边做 GIF，支持后台下载灵动岛。
-- **重度整理利器**：收藏夹支持条件切片与满 1000 条自动建私密分卷搬运；离线视频支持按 UP 主分类与锁屏列表连播。
+- **原生界面**：用 Swift 6 和 UIKit 编写，适配 iOS 26 Liquid Glass，提供 6 种颜色的应用图标，支持 iPad 分栏、多窗口和硬件键盘快捷键。
+- **投屏**：支持 AirPlay 和 DLNA，最高 4K、60 帧和 HDR。结束投屏后声音自动回到原来的耳机或扬声器。
+- **节省时间**：AI 视频总结可以直接跳到对应位置，进度条显示高能片段，[BilibiliSponsorBlock 空降助手](#bilibilisponsorblock-空降助手)能自动跳过恰饭。点一下画面里的弹幕就能点赞、复制或屏蔽。
+- **系统整合**：支持 B 站官方的震动视频和跟随鼓点的实时震动，可以边看边截取片段做成 GIF，后台下载会显示在灵动岛上。
+- **收藏与离线整理**：收藏夹可以按条件筛选，满 1000 条时自动新建私密收藏夹继续存放。离线视频按 UP 主分类，锁屏状态下也能按列表连续播放。
 
 ## 功能一览
 
@@ -56,8 +56,8 @@
 - `VideoToolbox` 硬解与 `dav1d` AV1 解码
 - 多 CDN 测速切换与多连接分片加速
 - 视频超分补帧与 10 段音频均衡器
-- 沉浸氛围灯 / 画中画 / 小窗 / 后台听视频
-- 合集 / 多 P / 番剧全屏统一选集抽屉
+- 氛围灯、画中画、小窗和后台播放
+- 合集、多 P 和番剧共用同一个全屏选集抽屉
 
     </td>
     <td width="50%" valign="top">
@@ -65,7 +65,7 @@
 #### 弹幕与播控
 - 高帧率弹幕渲染与发送
 - Mode 7 高级弹幕与 AI 人像防挡蒙版
-- 画面弹幕点选（点赞 / 复制 / 屏蔽）
+- 点选画面中的弹幕进行点赞、复制或屏蔽
 - 内置与外挂双语字幕
 - 雪碧图拖动预览与视频章节分段
 - Stein 互动视频分支与竖屏短视频流
@@ -76,23 +76,23 @@
     <td width="50%" valign="top">
 
 #### 浏览与社区
-- 推荐 / 热门 / 全分区 / 全局搜索
-- 新番放送周历 / 每周必看 / 入站必刷
-- 番剧多季与 PV 选集 / 直播间
-- 动态流（多图查看 / 转发 / 评论）
-- 专栏文章 / 音频区 / 私信与系统通知
-- 本地关键词与 UP 屏蔽 / AI 评论过滤
+- 推荐、热门、分区和全局搜索
+- 新番时间表、每周必看和入站必刷
+- 番剧多季与 PV 选集，直播间
+- 动态（多图浏览、转发和评论）
+- 专栏、音频区、私信和系统通知
+- 按关键词和 UP 主本地屏蔽，AI 评论过滤
 
     </td>
     <td width="50%" valign="top">
 
 #### 账号与离线
-- 扫码 / 密码 / 短信多账号切换
-- 观看历史 / 稍后再看 / 桌面小组件
-- 收藏夹分区筛选 / 跨夹搜索 / 自动分卷
-- 批量选集缓存（含离线弹幕与字幕）
-- 按 UP 主与剧集分类 / 离线循环连播
-- 无损合并导出本地 MP4
+- 扫码、密码和短信登录，多账号切换
+- 观看历史、稍后再看和桌面小组件
+- 收藏夹筛选、跨收藏夹搜索和自动分卷
+- 批量缓存选集，连同弹幕和字幕一起离线
+- 离线视频按 UP 主和剧集分类，支持循环连播
+- 不重新编码，直接合并导出为 MP4
 
     </td>
   </tr>
@@ -100,20 +100,20 @@
 
 ### BilibiliSponsorBlock 空降助手
 
-空降助手在普通视频点播中读取社区标注的恰饭、片头片尾等片段。打开「我的 → 设置 → 弹幕、字幕与空降助手 → SponsorBlock」，可按类别选择自动跳过、静音、手动跳过或关闭，也可按投票分数筛选片段。
+空降助手会在普通视频中读取社区标注的恰饭、片头和片尾等片段。在「我的 → 设置 → 弹幕、字幕与空降助手 → SponsorBlock」里可以为每种片段选择自动跳过、静音、手动跳过或关闭，也可以按投票分数过滤。
 
 - 默认服务器为 `bsb.prts.cc`，可切换到 `bsb.mugendaimewtype.com` 或填写自定义服务器地址。原来使用 `bsbsb.top` 的设置会迁移到新的默认服务器。
-- 播放器的「SponsorBlock」面板支持标记并提交片段、投票。查询和贡献请求会发送到当前选中的服务器。
+- 在播放器的「SponsorBlock」面板里可以标记、提交片段和投票，这些请求都发往当前选中的服务器。
 
 ## 下载安装（IPA）
 
-产物均为**未签名 Release IPA**，支持 **SideStore、AltStore、Feather、TrollStore、Sideloadly** 自签或直装。
+发布的都是**未签名的 Release IPA**，可以用 **SideStore、AltStore、Feather、TrollStore 或 Sideloadly** 自签安装或直接安装。
 
-- **侧载源订阅（自动更新）**：在 SideStore / AltStore / Feather（或应用内「设置 -> 诊断与关于 -> 关于」）添加：
+- **订阅侧载源（自动更新）**：在 SideStore、AltStore 或 Feather 中添加下面的地址，应用内「设置 → 诊断与关于 → 关于」也可以复制：
   ```text
   https://github.com/haikiseven/SwiftPili/releases/download/nightly/altsource.json
   ```
-- **直接下载 [Releases](https://github.com/haikiseven/SwiftPili/releases)**：[`nightly`](https://github.com/haikiseven/SwiftPili/releases/tag/nightly)（跟踪 `main`）/ [`nightly-develop`](https://github.com/haikiseven/SwiftPili/releases/tag/nightly-develop)（跟踪 `develop`）/ `v*` 正式版。
+- **直接下载**：在 [Releases](https://github.com/haikiseven/SwiftPili/releases) 中选择版本。[`nightly`](https://github.com/haikiseven/SwiftPili/releases/tag/nightly) 对应 `main`，[`nightly-develop`](https://github.com/haikiseven/SwiftPili/releases/tag/nightly-develop) 对应 `develop`，`v*` 是正式版。
 
 ## 从源码构建
 
@@ -136,13 +136,13 @@ cd SwiftPili
 
 ### 2. 获取预编译依赖（`libvlc` + `ExportMediaDependencies`）
 
-**快速方式（推荐）：** 直接从本仓库的 [`deps-v1`](https://github.com/haikiseven/SwiftPili/releases/tag/deps-v1) Release 下载预编译 XCFramework，脚本会自动校验 SHA-256 并解压到对应目录（支持 `gh` 或匿名 `curl`）：
+**推荐方式：** 运行下面的脚本，它会从本仓库的 [`deps-v1`](https://github.com/haikiseven/SwiftPili/releases/tag/deps-v1) Release 下载预编译的 XCFramework，校验 SHA-256 后解压到对应目录。有 `gh` 时用 `gh`，否则用 `curl` 匿名下载。
 
 ```bash
 ./scripts/fetch-prebuilt-deps.sh
 ```
 
-**从源码自行编译（可选）：** 如需自行重新编译底层依赖，可分别参考 `patches/libvlc/README.md` 在 `../SwiftVLC` 内构建 `Vendor/libvlc.xcframework`，以及参考 `Packages/MediaExportNative/README.md` 构建导出依赖：
+**自行编译（可选）：** 按 `patches/libvlc/README.md` 在 `../SwiftVLC` 中构建 `Vendor/libvlc.xcframework`，再按 `Packages/MediaExportNative/README.md` 构建导出模块的依赖：
 
 ```bash
 ./scripts/build-export-media.sh --sdk iphoneos --arch arm64
@@ -152,7 +152,7 @@ cd SwiftPili
 
 ### 3. 配置本地代码签名
 
-`project.yml` 默认通过 `Configuration/Signing.xcconfig` 使用空 `DEVELOPMENT_TEAM`，并自动读取仓库根目录被 git 忽略的 `LocalSigning.xcconfig`：
+`project.yml` 通过 `Configuration/Signing.xcconfig` 默认使用空的 `DEVELOPMENT_TEAM`，同时会读取仓库根目录下的 `LocalSigning.xcconfig`（该文件不进 git）：
 
 ```bash
 cp LocalSigning.xcconfig.example LocalSigning.xcconfig
@@ -166,7 +166,7 @@ xcodegen generate
 open SwiftPili.xcodeproj
 ```
 
-也可以通过命令行在 iOS 模拟器中构建（无需签名）：
+也可以在命令行里为模拟器构建，不需要签名：
 
 ```bash
 DEVICE="$(./scripts/pick-simulator.sh)"
@@ -180,30 +180,31 @@ xcodebuild build \
 
 ## 项目结构
 
-- `SwiftPili/App/` — 应用入口、生命周期、窗口与方向管理
-- `SwiftPili/Navigation/` — 路由协调与深链解析
-- `SwiftPili/Core/` — 网络层、WBI 签名、登录鉴权与 Keychain、SwiftData 持久化、离线下载与通用工具
-- `SwiftPili/SharedUI/` — 通用组件、信息流列表、图片浏览器、分享卡片与主题样式定义
-- `SwiftPili/Player/` — 播放器核心、解复用/解码/渲染管线、投屏代理、GIF 工作台、触感震动、弹幕与播控界面
-- `SwiftPili/Features/` — 首页、视频、番剧、直播、动态、消息、搜索、专栏、音乐、我的与分类设置中心
-- `SwiftPiliWidgets/` — 桌面小组件与下载实时活动（灵动岛）扩展
-- `Packages/PiliPlayerKit/` — 独立 SwiftPM 播放器基础模块
-- `Packages/MediaExportNative/` — 原生 C / FFmpeg 离线媒体导出与直播流解复用模块
-- `patches/` — `libvlc` 与 `SwiftVLC` 补丁及验证脚本
-- `scripts/` — 构建辅助、依赖拉取、侧载源生成与本地发版脚本
-- `Design/` — 应用图标与品牌视觉资源生成脚本
+| 目录 | 内容 |
+|---|---|
+| `SwiftPili/App/` | 应用入口、生命周期、窗口与屏幕方向 |
+| `SwiftPili/Navigation/` | 路由和深链解析 |
+| `SwiftPili/Core/` | 网络请求与 WBI 签名、登录与 Keychain、SwiftData 存储、离线下载和通用工具 |
+| `SwiftPili/SharedUI/` | 通用组件、信息流列表、图片浏览器、分享卡片和主题 |
+| `SwiftPili/Player/` | 播放器、解复用解码渲染管线、投屏、GIF 制作、震动反馈、弹幕和播控界面 |
+| `SwiftPili/Features/` | 首页、视频、番剧、直播、动态、消息、搜索、专栏、音乐、我的和设置 |
+| `SwiftPiliWidgets/` | 桌面小组件和下载进度的实时活动 |
+| `Packages/PiliPlayerKit/` | 播放器基础模块（SwiftPM） |
+| `Packages/MediaExportNative/` | 基于 C 和 FFmpeg 的离线导出与直播流解复用 |
+| `patches/` | `libvlc` 与 `SwiftVLC` 的补丁和验证脚本 |
+| `scripts/` | 构建、拉取依赖、生成侧载源和本地发布脚本 |
+| `Design/` | 应用图标生成脚本 |
 
 ## GitHub Actions 与自动发布
 
-- [`build.yml`](.github/workflows/build.yml)：推送 `main` 或 `v*` 标签时归档未签名 Release IPA 与 `altsource.json`，更新 [`nightly`](https://github.com/haikiseven/SwiftPili/releases/tag/nightly) 或正式版 Release。
-- [`nightly.yml`](.github/workflows/nightly.yml)：推送 `develop` 或定时构建更新 [`nightly-develop`](https://github.com/haikiseven/SwiftPili/releases/tag/nightly-develop)。
-- [`tests.yml`](.github/workflows/tests.yml)：模拟器全量 Swift Testing 单元测试。
-- [`scripts/publish-nightly-local.sh`](scripts/publish-nightly-local.sh)：本机一键归档 Release IPA 并直推 GitHub Releases。
+- [`build.yml`](.github/workflows/build.yml)：推送 `main` 或提交 PR 时归档未签名的 Release IPA 作为构建产物；推送 `v*` 标签时发布对应的正式版 Release 和 `altsource.json`。
+- [`tests.yml`](.github/workflows/tests.yml)：在模拟器上运行全部单元测试。
+- [`scripts/publish-nightly-local.sh`](scripts/publish-nightly-local.sh)：在本机归档 Release IPA，并发布到 `nightly`、`nightly-develop` 或指定的版本标签。
 
 ## 致谢
 
 - [PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus)
-- [BilibiliSponsorBlock 空降助手](https://github.com/BilibiliSponsorBlock/plugin) · [服务端](https://github.com/BilibiliSponsorBlock/server)
+- [BilibiliSponsorBlock 空降助手](https://github.com/BilibiliSponsorBlock/plugin)及其[服务端](https://github.com/BilibiliSponsorBlock/server)
 - [bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect)
 - [SwiftVLC](https://github.com/harflabs/SwiftVLC)
 - [Kingfisher](https://github.com/onevcat/Kingfisher)

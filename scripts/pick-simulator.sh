@@ -12,23 +12,23 @@ set -uo pipefail
 name="$(xcrun simctl list devices available -j 2>/dev/null | python3 -c '
 import json, sys
 try:
-    devices = json.load(sys.stdin)["devices"]
+		devices = json.load(sys.stdin)["devices"]
 except Exception:
-    sys.exit(0)
+		sys.exit(0)
 best = None
 for runtime in sorted(devices):
-    if "iOS" not in runtime:
-        continue
-    for d in devices[runtime]:
-        if d.get("isAvailable", True) and d.get("name", "").startswith("iPhone"):
-            best = d["name"]
+		if "iOS" not in runtime:
+				continue
+		for d in devices[runtime]:
+				if d.get("isAvailable", True) and d.get("name", "").startswith("iPhone"):
+						best = d["name"]
 if best:
-    print(best)
+		print(best)
 ')"
 
 if [ -z "$name" ]; then
-  echo "no available iPhone simulator (check: xcrun simctl list devices available)" >&2
-  exit 1
+	echo "no available iPhone simulator (check: xcrun simctl list devices available)" >&2
+	exit 1
 fi
 
 printf '%s\n' "$name"
