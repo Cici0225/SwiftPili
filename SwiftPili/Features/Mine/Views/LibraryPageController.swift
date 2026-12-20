@@ -86,7 +86,9 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 			}
 		}
 		page.apply(to: self)
-		tasks.updateNotice(page.notice?.id, clear: source.clearNotice)
+		tasks.updateNotice(page.notice?.id) { [weak self] id in
+			self?.source?.clearNotice(id)
+		}
 	}
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
@@ -112,7 +114,11 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		installNavigation()
-		if let source { tasks.appear(source.loadOnAppearance) }
+		if source != nil {
+			tasks.appear { [weak self] in
+				await self?.source?.loadOnAppearance()
+			}
+		}
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
