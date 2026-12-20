@@ -44,7 +44,7 @@
 "Comment is unavailable" = "Comment is unavailable";
 "Comment deleted" = "Comment deleted";
 "Comment posted" = "Comment posted";
-"Comment posted — verifying visibility…" = "Comment posted — verifying visibility…";
+"Comment posted. Checking visibility…" = "Comment posted. Checking visibility…";
 "Comment was not accepted" = "Comment was not accepted";
 "Comments" = "Comments";
 "Comments are turned off" = "Comments are turned off";
@@ -118,7 +118,7 @@
 "Load Failed" = "Load Failed";
 "Login" = "Login";
 "Login required to post comments" = "Login required to post comments";
-"Login successful!" = "Login successful!";
+"Signed in" = "Signed in";
 "Logout" = "Logout";
 "Loop Current" = "Loop Current";
 "Max Cache Size" = "Max Cache Size";
@@ -193,7 +193,7 @@
 "Post Likes" = "Likes";
 "No reposts yet" = "No reposts yet";
 "No likes yet" = "No likes yet";
-"Repost failed — try again" = "Repost failed — try again";
+"Repost failed. Try again." = "Repost failed. Try again.";
 "Reposts accept 1 coin max" = "Reposts accept 1 coin max";
 "Resume Last Position" = "Resume Last Position";
 "Retry" = "Retry";
@@ -204,12 +204,12 @@
 "SMS Login" = "SMS Login";
 "Say something... (optional)" = "Say something... (optional)";
 "Scan with BiliBili app" = "Scan with BiliBili app";
-"Scanned! Confirm on your phone." = "Scanned! Confirm on your phone.";
+"Scanned. Confirm on your phone." = "Scanned. Confirm on your phone.";
 "Search" = "Search";
 "Select Region" = "Select Region";
 "Send" = "Send";
 "Session expired" = "Session expired";
-"Session expired — log in again" = "Session expired — log in again";
+"Session expired. Log in again." = "Session expired. Log in again.";
 "%@'s login is no longer valid. Log in again via Add Account." = "%@'s login is no longer valid. Log in again via Add Account.";
 "Send Code" = "Send Code";
 "Settings" = "Settings";
@@ -266,8 +266,8 @@
 "Username" = "Username";
 "Renaming costs 6 coins. Continue?" = "Renaming costs 6 coins. Continue?";
 "Rename (6 coins)" = "Rename (6 coins)";
-"Username updated — 6 coins deducted" = "Username updated — 6 coins deducted";
-"Avatar submitted — it may take a while to pass review" = "Avatar submitted — it may take a while to pass review";
+"Username updated. 6 coins were deducted." = "Username updated. 6 coins were deducted.";
+"Avatar submitted. It appears after review." = "Avatar submitted. It appears after review.";
 "Could not read the selected image" = "Could not read the selected image";
 "Special Follow" = "Special Follow";
 "Default Group" = "Default Group";
@@ -348,7 +348,7 @@
 "Generating QR Code..." = "Generating QR Code...";
 "Login failed: %@" = "Login failed: %@";
 "Paste your cookie string" = "Paste your cookie string";
-"Phone / Email" = "Phone / Email";
+"Phone or Email" = "Phone or Email";
 "Phone number" = "Phone number";
 "Verification code" = "Verification code";
 "Resend (%llds)" = "Resend (%llds)";
@@ -582,7 +582,7 @@
 "SponsorBlock server error (%lld)." = "SponsorBlock server error (%lld).";
 "The submission was rejected." = "The submission was rejected.";
 "This segment has already been submitted." = "This segment has already been submitted.";
-"Too many submissions — please slow down." = "Too many submissions — please slow down.";
+"Too many submissions. Try again later." = "Too many submissions. Try again later.";
 
 "Log In" = "Log In";
 "Access history, favorites, and more." = "Access history, favorites, and more.";
@@ -681,7 +681,7 @@
 "This account cannot watch this video." = "This account cannot watch this video.";
 
 "ROUND" = "ROUND";
-"Round play — no stream available" = "Round play — no stream available";
+"No Rerun to Play" = "No Rerun to Play";
 "The streamer is away and this room's carousel is not available to play." = "The streamer is away and this room's carousel is not available to play.";
 
 "Playback Diagnostics" = "Playback Diagnostics";
@@ -787,6 +787,10 @@
 
 "Multi-connection" = "Multi-connection";
 "Parallel Connections" = "Parallel Connections";
+"Acceleration Level" = "Acceleration Level";
+"Aggressive" = "Aggressive";
+"Gentle" = "Gentle";
+"Applies the next time a video loads" = "Applies the next time a video loads";
 
 "Use on Cellular" = "Use on Cellular";
 
@@ -1002,9 +1006,9 @@
 "Included audio becomes AAC and loses Dolby / Atmos information." = "Included audio becomes AAC and loses Dolby / Atmos information.";
 "Keep export" = "Keep export";
 "Local source" = "Local source";
-"MP4 — Save to Photos, Files, or Share after export finishes." = "MP4 — Save to Photos, Files, or Share after export finishes.";
+"MP4. Save it to Photos or Files, or share it after export finishes." = "MP4. Save it to Photos or Files, or share it after export finishes.";
 "Mode" = "Mode";
-"No local audio track — silent export." = "No local audio track — silent export.";
+"No local audio track. The export will be silent." = "No local audio track. The export will be silent.";
 "No supported export recipe is available for these local tracks." = "No supported export recipe is available for these local tracks.";
 "Original tracks" = "Original tracks";
 "Output" = "Output";
@@ -1052,10 +1056,10 @@
 "Unable to determine visibility" = "Unable to determine visibility";
 "Comment submission failed" = "Comment submission failed";
 "The posted reply was found in an anonymous public query." = "The posted reply was found in an anonymous public query.";
-"Completed public queries did not find this reply. Delays or limited query results may explain this; it is not a moderation verdict." = "Completed public queries did not find this reply. Delays or limited query results may explain this; it is not a moderation verdict.";
+"Public queries did not find this reply. Sync delays or limited query results can cause this, so it does not mean the reply was hidden." = "Public queries did not find this reply. Sync delays or limited query results can cause this, so it does not mean the reply was hidden.";
 "A public query could not be completed. Visibility is unknown." = "A public query could not be completed. Visibility is unknown.";
 "The request failed. The server may still have received the comment; check before posting again." = "The request failed. The server may still have received the comment; check before posting again.";
-"Submission was accepted without a usable reply ID, so visibility cannot be checked. Do not resend just to retry verification." = "Submission was accepted without a usable reply ID, so visibility cannot be checked. Do not resend just to retry verification.";
+"The comment was sent, but no reply ID came back, so its visibility can't be checked. There is no need to send it again." = "The comment was sent, but no reply ID came back, so its visibility can't be checked. There is no need to send it again.";
 "Comment tools are unavailable for this session. Reopen this page after enabling them in settings." = "Comment tools are unavailable for this session. Reopen this page after enabling them in settings.";
 
 "Replies are unavailable" = "Replies are unavailable";
@@ -1141,7 +1145,7 @@
 
 "About" = "About";
 "Developer" = "Developer";
-"Made by haikiseven. SwiftPili is a native BiliBili client inspired by PiliPlus." = "Made by haikiseven. SwiftPili is a native BiliBili client inspired by PiliPlus.";
+"Made by haikiseven, inspired by PiliPlus." = "Made by haikiseven, inspired by PiliPlus.";
 "Version" = "Version";
 "Build" = "Build";
 "Commit" = "Commit";
@@ -1289,7 +1293,7 @@
 "Applies to SDR Demand VOD streams up to 1080p. High temperatures pause enhancement." = "Applies to SDR Demand VOD streams up to 1080p. High temperatures pause enhancement.";
 "Default Frame Interpolation" = "Default Frame Interpolation";
 "Force Frame Interpolation" = "Force Frame Interpolation (Ignore Throttling)";
-"VideoEnhancementForceFIFooter" = "Locks optical flow to the highest quality tier (540p), expands the lookahead buffer, and bypasses performance and standard thermal step-downs (retaining only critical OS thermal safety). Increases power use and heat.";
+"VideoEnhancementForceFIFooter" = "Locks optical flow to the highest quality tier (540p), expands the lookahead buffer, and ignores performance, Low Power Mode and normal thermal step-downs. Only critical overheating stops it. Uses more power and runs hotter.";
 "Applies to supported progressive SDR Demand VOD streams. High temperatures pause enhancement." = "Applies to supported progressive SDR Demand VOD streams. High temperatures pause enhancement.";
 "Maximum Scale" = "Maximum Scale";
 "Interpolation Rate" = "Interpolation Rate";
@@ -1522,7 +1526,7 @@
 "Bilingual Tracks & Local File" = "Bilingual Tracks & Local File";
 "Primary Subtitle" = "Primary Subtitle";
 "Secondary Subtitle" = "Secondary Subtitle";
-"Import Local Subtitle (.srt / .vtt)" = "Import Local Subtitle (.srt / .vtt)";
+"Import Local Subtitle (.srt or .vtt)" = "Import Local Subtitle (.srt or .vtt)";
 "Select both a primary and secondary track for simultaneous bilingual subtitles." = "Select both a primary and secondary track for simultaneous bilingual subtitles.";
 "%lld cues" = "%lld cues";
 "Imported %@ (%lld cues)" = "Imported %@ (%lld cues)";
@@ -1542,7 +1546,7 @@
 "Locally Hide Video & Exit" = "Locally Hide Video & Exit";
 "Locally Block UP & Exit" = "Locally Block UP & Exit";
 "Triple Combo" = "Triple Combo";
-"Triple Combo!" = "Triple Combo!";
+"Liked, Coined and Favorited" = "Liked, Coined and Favorited";
 "Hold for Triple Combo" = "Hold for Triple Combo";
 "Triple combo failed" = "Triple combo failed";
 "Triple combo failed (%lld): %@" = "Triple combo failed (%lld): %@";
@@ -1590,7 +1594,7 @@
 "Selected language pair is not supported on this device." = "Selected language pair is not supported on this device.";
 "On-device translation is unavailable on this device." = "On-device translation is unavailable on this device.";
 "Uses Apple's on-device Translation framework. Works with Bilibili cloud subtitles, local .srt/.vtt files, and live speech subtitles." = "Uses Apple's on-device Translation framework. Works with Bilibili cloud subtitles, local .srt/.vtt files, and live speech subtitles.";
-"Local Subtitle File (.srt / .vtt)" = "Local Subtitle File (.srt / .vtt)";
+"Local Subtitle File (.srt or .vtt)" = "Local Subtitle File (.srt or .vtt)";
 "Track Role" = "Track Role";
 
 /* Floating Playlist Capsule & Drawer */
@@ -1656,7 +1660,7 @@
 "Softly reflects video colors behind the player and detail header." = "Softly reflects video colors behind the player and detail header.";
 "Smart CDN automatically probes and chooses fast playback nodes while avoiding PCDN throttling." = "Smart CDN automatically probes and chooses fast playback nodes while avoiding PCDN throttling.";
 "Video Enhancement (Super Resolution & Frame Interpolation), Preferred Video Codec, Parallel Connections, and Diagnostics can be configured anytime in Settings → Advanced Settings." = "Video Enhancement (Super Resolution & Frame Interpolation), Preferred Video Codec, Parallel Connections, and Diagnostics can be configured anytime in Settings → Advanced Settings.";
-"Sign in with QR Code, SMS, Password, or Cookie Import to sync your recommendations, favorites, and high-bitrate streams." = "Sign in with QR Code, SMS, Password, or Cookie Import to sync your recommendations, favorites, and high-bitrate streams.";
+"Sign in with a QR code, SMS, password or imported cookies to sync recommendations and favorites and unlock high-bitrate streams." = "Sign in with a QR code, SMS, password or imported cookies to sync recommendations and favorites and unlock high-bitrate streams.";
 "On (PiP)" = "On (PiP)";
 "Welcome to SwiftPili" = "Welcome to SwiftPili";
 "Appearance & Home" = "Appearance & Home";
@@ -1666,12 +1670,12 @@
 "Optimize CDN routing, decoding acceleration, comment tools, and privacy." = "Optimize CDN routing, decoding acceleration, comment tools, and privacy.";
 "Review your preferences below. Everything can be changed anytime in Settings." = "Review your preferences below. Everything can be changed anytime in Settings.";
 "Highlights" = "Highlights";
-"Native 120Hz Experience" = "Native 120Hz Experience";
-"Fluid UIKit feeds, instant transitions, and adaptive layouts across iPhone and iPad." = "Fluid UIKit feeds, instant transitions, and adaptive layouts across iPhone and iPad.";
-"Pro Playback Tools" = "Pro Playback Tools";
-"High-energy seekbar, danmaku, SponsorBlock, PiP, and AI video summaries." = "High-energy seekbar, danmaku, SponsorBlock, PiP, and AI video summaries.";
-"Smart Network & Privacy" = "Smart Network & Privacy";
-"Smart CDN routing, PCDN blocking, parallel streams, and local comment tools." = "Smart CDN routing, PCDN blocking, parallel streams, and local comment tools.";
+"Native Interface" = "Native Interface";
+"Smooth scrolling at up to 120 Hz, with layouts for both iPhone and iPad." = "Smooth scrolling at up to 120 Hz, with layouts for both iPhone and iPad.";
+"Playback Tools" = "Playback Tools";
+"Highlights on the seek bar, danmaku, SponsorBlock, picture in picture and AI video summaries." = "Highlights on the seek bar, danmaku, SponsorBlock, picture in picture and AI video summaries.";
+"Network and Privacy" = "Network and Privacy";
+"Automatic CDN selection, PCDN blocking, parallel downloads and on-device comment filtering." = "Automatic CDN selection, PCDN blocking, parallel downloads and on-device comment filtering.";
 "Live Preview" = "Live Preview";
 "Player Preview" = "Player Preview";
 
@@ -2050,10 +2054,10 @@
 "Rescan Folder" = "Rescan Folder";
 "Restore All" = "Restore All";
 "Run Another Rule" = "Run Another Rule";
-"Saved %lld / 1000 / %lld slots left" = "Saved %lld / 1000 / %lld slots left";
+"%lld of 1000 saved, %lld left" = "%lld of 1000 saved, %lld left";
 "Scan Cancelled" = "Scan Cancelled";
 "Scan Failed" = "Scan Failed";
-"Scanned %lld / Matched %lld / Excluded %lld" = "Scanned %lld / Matched %lld / Excluded %lld";
+"Scanned %lld, matched %lld, excluded %lld" = "Scanned %lld, matched %lld, excluded %lld";
 "Scanning page %lld…" = "Scanning page %lld…";
 "Search settings" = "Search settings";
 "Selection Rule" = "Selection Rule";
@@ -2115,11 +2119,11 @@
 "Watch Progress" = "Watch Progress";
 
 // MARK: - About & Sideload Source
-"Native iOS / iPadOS Bilibili client built with Swift 6." = "Native iOS / iPadOS Bilibili client built with Swift 6.";
+"Native Bilibili client for iOS and iPadOS." = "Native Bilibili client for iOS and iPadOS.";
 "Project & Feedback" = "Project & Feedback";
 "GitHub Repository & Star" = "GitHub Repository & Star";
 "Share SwiftPili" = "Share SwiftPili";
-"SwiftPili — Native iOS / iPadOS Bilibili Client" = "SwiftPili — Native iOS / iPadOS Bilibili Client";
+"SwiftPili: Native Bilibili Client for iOS and iPadOS" = "SwiftPili: Native Bilibili Client for iOS and iPadOS";
 "Report Issue & Suggestions" = "Report Issue & Suggestions";
 "Open Source License" = "Open Source License";
 "Updates & Sideload Source" = "Updates & Sideload Source";
@@ -2282,7 +2286,7 @@
 "Rookie" = "Rookie";
 "Follow Group" = "Follow Group";
 "Audio Only (M4A)" = "Audio Only (M4A)";
-"M4A — Save to Files or Share after extraction finishes." = "M4A — Save to Files or Share after extraction finishes.";
+"M4A. Save it to Files or share it after extraction finishes." = "M4A. Save it to Files or share it after extraction finishes.";
 "Extracts the local audio track into a standalone M4A file for music, podcasts, or offline listening." = "Extracts the local audio track into a standalone M4A file for music, podcasts, or offline listening.";
 "No local audio track is available." = "No local audio track is available.";
 "Unable to initialize M4A audio exporter." = "Unable to initialize M4A audio exporter.";
@@ -2424,7 +2428,7 @@
 "More Offline Videos" = "More Offline Videos";
 
 "Saved to “%@”" = "Saved to “%@”";
-"Quick save is set to “%@”. Tapping Favorite on an unsaved video adds it directly; long-press Favorite to choose folders." = "Quick save is set to “%@”. Tapping Favorite on an unsaved video adds it directly; long-press Favorite to choose folders.";
+"“%@” is now your default folder. Tapping Favorite on a video you haven't saved adds it here; long-press Favorite to choose folders." = "“%@” is now your default folder. Tapping Favorite on a video you haven't saved adds it here; long-press Favorite to choose folders.";
 "Swipe or touch and hold a folder to set it as your default quick-save folder." = "Swipe or touch and hold a folder to set it as your default quick-save folder.";
 "Clear Default" = "Clear Default";
 "Set Default" = "Set Default";
@@ -2454,3 +2458,190 @@
 "Part" = "Part";
 "File Size" = "File Size";
 "Offline Tracks" = "Offline Tracks";
+
+/* Collection Subscription */
+"Subscribe Collection" = "Subscribe Collection";
+"Collection subscribed" = "Collection subscribed";
+"Sign in to subscribe" = "Sign in to subscribe";
+
+/* Comment Translation */
+"Bilingual" = "Bilingual";
+"Replace Original" = "Replace Original";
+"Foreign Comments Only" = "Foreign Comments Only";
+"All Comments" = "All Comments";
+"Translate" = "Translate";
+"Show Original" = "Show Original";
+"Translating…" = "Translating…";
+"Translation" = "Translation";
+"Copy Translation" = "Copy Translation";
+"Translation failed" = "Translation failed";
+"Already in the target language" = "Already in the target language";
+"Comment Translation" = "Comment Translation";
+"Official Comment Translation" = "Official Comment Translation";
+"Show Translate Button" = "Show Translate Button";
+"Translation Display" = "Translation Display";
+"Translate To" = "Translate To";
+"Auto-Translate Foreign Comments" = "Auto-Translate Foreign Comments";
+
+/* Practice Tools */
+"Current Video Only" = "Current Video Only";
+"Remember Across Videos" = "Remember Across Videos";
+"Practice Tools" = "Practice Tools";
+"Mirror Video" = "Mirror Video";
+"Screenshot" = "Screenshot";
+"A-B Loop" = "A-B Loop";
+"Set Loop Start (A)" = "Set Loop Start (A)";
+"Set Loop End (B)" = "Set Loop End (B)";
+"Clear A-B Loop" = "Clear A-B Loop";
+"Loop must be at least 0.5 seconds" = "Loop must be at least 0.5 seconds";
+"Loop start set, choose the end point" = "Loop start set, choose the end point";
+"Looping %@ to %@" = "Looping %1$@ to %2$@";
+"A-B loop cleared" = "A-B loop cleared";
+"Screenshot unavailable" = "Screenshot unavailable";
+"Screenshot saved to Photos" = "Screenshot saved to Photos";
+"Failed to save screenshot" = "Failed to save screenshot";
+
+/* Danmaku List */
+"Danmaku List" = "Danmaku List";
+"Search danmaku" = "Search danmaku";
+"History %@" = "History %@";
+"Danmaku List (%lld)" = "Danmaku List (%lld)";
+"Loading danmaku…" = "Loading danmaku…";
+"Danmaku unavailable for this video" = "Danmaku unavailable for this video";
+"No danmaku" = "No danmaku";
+"Follow Playback" = "Follow Playback";
+"Show Blocked Danmaku" = "Show Blocked Danmaku";
+"History Danmaku…" = "History Danmaku…";
+"History Danmaku" = "History Danmaku";
+"Back to Live Danmaku" = "Back to Live Danmaku";
+"Danmaku List Options" = "Danmaku List Options";
+"Jump to Time" = "Jump to Time";
+"Block This Text" = "Block This Text";
+"Reverse" = "Reverse";
+"Failed to load history danmaku" = "Failed to load history danmaku";
+
+/* Playback Memory */
+"Saved Only" = "Saved Only";
+"Remember Automatically" = "Remember Automatically";
+"Per-Creator Preferences" = "Per-Creator Preferences";
+"Remember Speed" = "Remember Speed";
+"Include Quality (Wi-Fi)" = "Include Quality (Wi-Fi)";
+"Clear Saved Preferences" = "Clear Saved Preferences";
+"Remember for %@" = "Remember for %@";
+"Saved playback preference for %@" = "Saved playback preference for %@";
+"Forget Saved Preference" = "Forget Saved Preference";
+
+/* Offline playback details */
+"No other downloaded videos" = "No other downloaded videos";
+"Timer" = "Timer";
+"Order" = "Order";
+"Watch Online" = "Online";
+"File Details" = "File Details";
+"This episode is not downloaded. Connect to the internet to download it." = "This episode is not downloaded. Connect to the internet to download it.";
+"Reconnect to download this video." = "Reconnect to download this video.";
+"The local copy will be removed before downloading again." = "The local copy will be removed before downloading again.";
+"Online playback unavailable. Continuing offline." = "Online playback unavailable. Continuing offline.";
+"Turn off Loop Current?" = "Turn off Loop Current?";
+"Switch to sequential playback to delete this download when it finishes." = "Switch to sequential playback to delete this download when it finishes.";
+"Switch to Sequential" = "Switch to Sequential";
+"Could not delete this download." = "Could not delete this download.";
+"Connect to the internet to open this page." = "Connect to the internet to open this page.";
+
+/* Focus Filter & Watch Time */
+"SwiftPili Focus Filter" = "SwiftPili Focus Filter";
+"Hide distracting sections and stop autoplay while this Focus is on." = "Hide distracting sections and stop autoplay while this Focus is on.";
+"Hide Home Feed" = "Hide Home Feed";
+"Hide Moments" = "Hide Moments";
+"Hide Live" = "Hide Live";
+"Stop Autoplay" = "Stop Autoplay";
+"Autoplay" = "Autoplay";
+"No changes" = "No changes";
+"Anime & Series" = "Anime & Series";
+"Remind Only" = "Remind Only";
+"Pause Playback" = "Pause Playback";
+"Watch Statistics" = "Watch Statistics";
+"Last 7 Days" = "Last 7 Days";
+"Top Creators & Series" = "Top Creators & Series";
+"Content Types" = "Content Types";
+"Daily Limit" = "Daily Limit";
+"When Limit Is Reached" = "When Limit Is Reached";
+"Statistics stay on this device. Pausing at the limit allows 15 more minutes each time you resume." = "Statistics stay on this device. Pausing at the limit allows 15 more minutes each time you resume.";
+"No data yet" = "No data yet";
+"Clear Statistics" = "Clear Statistics";
+"Clear all watch statistics?" = "Clear all watch statistics?";
+"Daily Average" = "Daily Average";
+"Daily watch time for the last 7 days" = "Daily watch time for the last 7 days";
+"Watch Time" = "Watch Time";
+"You've watched %@ today. Time for a break?" = "You've watched %@ today. Time for a break?";
+"Daily limit reached (%@). Playback paused; resuming allows 15 more minutes." = "Daily limit reached (%@). Playback paused; resuming allows 15 more minutes.";
+
+/* App Intents */
+"Sign in to SwiftPili first." = "Sign in to SwiftPili first.";
+"There is nothing in your watch history yet." = "There is nothing in your watch history yet.";
+"The item could not be found." = "The item could not be found.";
+"Creator" = "Creator";
+"Name" = "Name";
+"Bilibili Video" = "Bilibili Video";
+"Link" = "Link";
+"Open Creator in SwiftPili" = "Open Creator in SwiftPili";
+"Opens a creator's space in SwiftPili." = "Opens a creator's space in SwiftPili.";
+"Get Latest Videos from Creator" = "Get Latest Videos from Creator";
+"Returns a creator's most recent uploads for use in other shortcuts." = "Returns a creator's most recent uploads for use in other shortcuts.";
+"Count" = "Count";
+"Play Video in SwiftPili" = "Play Video in SwiftPili";
+"Opens and plays a Bilibili video in SwiftPili." = "Opens and plays a Bilibili video in SwiftPili.";
+"Resumes the most recent item in your watch history." = "Resumes the most recent item in your watch history.";
+"Add to Watch Later" = "Add to Watch Later";
+"Adds a video to your Bilibili Watch Later list." = "Adds a video to your Bilibili Watch Later list.";
+"Added to Watch Later." = "Added to Watch Later.";
+"Latest Videos" = "Latest Videos";
+"Auto-Delete" = "Auto-del.";
+
+/* Live Replay */
+"Nothing buffered yet" = "Nothing buffered yet";
+"Saving the last %lld seconds…" = "Saving the last %lld seconds…";
+"Live replay saved to Photos" = "Live replay saved to Photos";
+"Failed to save live replay" = "Failed to save live replay";
+"Save Replay" = "Save Replay";
+"Live Replay" = "Live Replay";
+"Keep Recent Live Footage" = "Keep Recent Live Footage";
+"Replay Length" = "Replay Length";
+"%lld seconds" = "%lld seconds";
+
+/* Auto-Cache */
+"No Limit" = "No Limit";
+"Up to %lld min" = "Up to %lld min";
+"Keep" = "Keep";
+"After %lld days" = "After %lld days";
+"Auto-Cache New Uploads" = "Auto-Cache New Uploads";
+"Auto-Cache Followed Creators" = "Auto-Cache Followed Creators";
+"Selected Creators" = "Selected Creators";
+"Wi-Fi Only" = "Wi-Fi Only";
+"Per Check" = "Per Check";
+"Video Length" = "Video Length";
+"Delete Auto-Cached Videos" = "Delete Auto-Cached Videos";
+"Remove All Creators" = "Remove All Creators";
+"Auto-cache turned off for this creator" = "Auto-cache turned off for this creator";
+"New uploads will be cached on Wi-Fi" = "New uploads will be cached on Wi-Fi";
+
+/* Issue #5: Navigation, Live Immersive & Duo Cover Display */
+"Full-Screen Swipe Back" = "Full-Screen Swipe Back";
+"Full-Screen Swipe Back applies to standard navigation transitions. Zoom transition keeps leading-edge swipe." = "Full-Screen Swipe Back applies to standard navigation transitions. Zoom transition keeps leading-edge swipe.";
+"Cover Display Player Layout" = "Cover Display Player Layout";
+"Layout Mode" = "Layout Mode";
+"Full Width" = "Full Width";
+"Side Action Rail" = "Side Action Rail";
+"Extend video beneath the vertical status bar and keep details full width." = "Extend video beneath the vertical status bar and keep details full width.";
+"Keep video clear of the status bar and move action buttons to the right side rail." = "Keep video clear of the status bar and move action buttons to the right side rail.";
+"Choose whether the cover display player extends beneath the vertical status bar or moves detail action buttons into the right side rail." = "Choose whether the cover display player extends beneath the vertical status bar or moves detail action buttons into the right side rail.";
+"Status Bar" = "Status Bar";
+"Adaptive Status Bar Color" = "Adaptive Status Bar Color";
+"Automatically switches the vertical status bar between light and dark styles based on the brightness of the video beneath it. Only active in Full Width mode." = "Automatically switches the vertical status bar between light and dark styles based on the brightness of the video beneath it. Only active in Full Width mode.";
+"Live Immersive Mode" = "Live Immersive Mode";
+"Portrait Streams Only" = "Portrait Streams Only";
+"Always Immersive" = "Always Immersive";
+"Standard Split" = "Standard Split";
+
+/* iPad profile menu */
+"Personal Space" = "Personal Space";
+"Switch Account" = "Switch Account";

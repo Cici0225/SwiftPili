@@ -1,450 +1,434 @@
 import UIKit
 
-/// Shared UIKit navigation-stack reconciler used by both `SidebarStackDriver`
-/// (iPhone / sidebar tab stacks) and `DetailCoverNavigationController`
-/// (iPad / fullscreen detail cover stacks).
-///
-/// Unifies common-prefix stack diffing, atomic suffix resolution,
-/// transition-in-flight deferral (`returning` + `deferred`), navigation bar
-/// policy sync, zoom transition attachment, and `ShellPopAnimator` /
-/// interactive-pop rollback semantics without changing either stack's UX.
+/// Navigation stack reconciler shared by `SidebarStackDriver` and `DetailCoverNavigationController`.
 @MainActor
 final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken> {
-    struct Entry {
-        let key: Key
-        let route: Route
-        let destination: NativeRouteDestination
-        let page: NativeRoutePage
-        var bindKey: BindKey?
+	struct Entry {
+		let key: Key
+		let route: Route
+		let destination: NativeRouteDestination
+		let page: NativeRoutePage
+		var bindKey: BindKey?
 
-        var controller: UIViewController { page.controller }
-    }
+		var controller: UIViewController { page.controller }
+	}
 
-    struct DesiredItem {
-        let key: Key
-        let route: Route
-        /// When non-nil and equal to the existing entry's `bindKey`, `page.apply`
-        /// is skipped for that unchanged entry. When nil, `page.apply` always runs.
-        let bindKey: BindKey?
-        let resolveDestination: () -> NativeRouteDestination?
-        let makeInput: (_ destination: NativeRouteDestination, _ page: NativeRoutePage?, _ index: Int) -> NativeRouteInput
-        let attachNativeDismiss: (_ input: inout NativeRouteInput, _ controller: UIViewController, _ index: Int) -> Void
-    }
+	struct DesiredItem {
+		let key: Key
+		let route: Route
+		/// When non-nil and equal to the existing entry's `bindKey`, `page.apply`
+		/// is skipped for that unchanged entry. When nil, `page.apply` always runs.
+		let bindKey: BindKey?
+		let resolveDestination: () -> NativeRouteDestination?
+		let makeInput: (_ destination: NativeRouteDestination, _ page: NativeRoutePage?, _ index: Int) -> NativeRouteInput
+		let attachNativeDismiss: (_ input: inout NativeRouteInput, _ controller: UIViewController, _ index: Int) -> Void
+	}
 
-    struct SyncResult {
-        let commonCount: Int
-        let didMutateStack: Bool
-        let didAnimate: Bool
-    }
+	struct SyncResult {
+		let commonCount: Int
+		let didMutateStack: Bool
+		let didAnimate: Bool
+	}
 
-    private(set) var entries: [Entry] = []
-    private(set) var returning: ReturnToken?
-    private var deferred: (() -> Void)?
-    private(set) var isApplying = false
+	private(set) var entries: [Entry] = []
+	private(set) var returning: ReturnToken?
+	private var deferred: (() -> Void)?
+	private(set) var isApplying = false
 
-    var isReturning: Bool { returning != nil }
+	var isReturning: Bool { returning != nil }
 
-    func allControllers(prefix: UIViewController?) -> [UIViewController] {
-        var result: [UIViewController] = []
-        result.reserveCapacity(entries.count + (prefix == nil ? 0 : 1))
-        if let prefix {
-            result.append(prefix)
-        }
-        result.append(contentsOf: entries.map(\.controller))
-        return result
-    }
+	func allControllers(prefix: UIViewController?) -> [UIViewController] {
+		var result: [UIViewController] = []
+		result.reserveCapacity(entries.count + (prefix == nil ? 0 : 1))
+		if let prefix {
+			result.append(prefix)
+		}
+		result.append(contentsOf: entries.map(\.controller))
+		return result
+	}
 
-    /// Defers a stack reconciliation while an interactive pop (`returning != nil`)
-    /// or a UIKit navigation transition is in flight.
-    /// Returns `true` if the action was deferred and the caller should return early.
-    func deferIfNeeded(
-        in navigation: UINavigationController,
-        hasMountedControllers: Bool,
-        action: @escaping () -> Void
-    ) -> Bool {
-        if returning != nil || (hasMountedControllers && navigation.transitionCoordinator != nil) {
-            deferred = action
-            // `didShow` (or interactive pop cancellation) flushes deferred updates once `returning` settles.
-            if returning != nil {
-                return true
-            }
-            if navigation.transitionCoordinator?.animate(alongsideTransition: nil, completion: { [weak self] _ in
-                Task { @MainActor in self?.flushDeferred() }
-            }) == true {
-                return true
-            }
-        }
-        deferred = nil
-        return false
-    }
+	/// Defers while an interactive pop or a UIKit transition is in flight. Returns true when the caller should stop.
+	func deferIfNeeded(
+		in navigation: UINavigationController,
+		hasMountedControllers: Bool,
+		action: @escaping () -> Void
+	) -> Bool {
+		if returning != nil || (hasMountedControllers && navigation.transitionCoordinator != nil) {
+			deferred = action
+			// `didShow` (or interactive pop cancellation) flushes deferred updates once `returning` settles.
+			if returning != nil {
+				return true
+			}
+			if navigation.transitionCoordinator?.animate(alongsideTransition: nil, completion: { [weak self] _ in
+				Task { @MainActor in self?.flushDeferred() }
+			}) == true {
+				return true
+			}
+		}
+		deferred = nil
+		return false
+	}
 
-    func flushDeferred() {
-        let update = deferred
-        deferred = nil
-        update?()
-    }
+	func flushDeferred() {
+		let update = deferred
+		deferred = nil
+		update?()
+	}
 
-    func clearDeferred() {
-        deferred = nil
-    }
+	func clearDeferred() {
+		deferred = nil
+	}
 
-    /// Resolves the full suffix atomically before mutating `entries`, then updates
-    /// existing entries, creates new pages, configures chrome/zoom transitions,
-    /// commits `setViewControllers`, and detaches retired pages once safe.
-    ///
-    /// Returns `nil` if any destination in the suffix failed to resolve (leaving
-    /// the live stack untouched).
-    @discardableResult
-    func reconcile(
-        in navigation: UINavigationController,
-        prefixController: () -> UIViewController?,
-        prefixChanged: Bool,
-        desired: [DesiredItem],
-        motion: AppMotionPreferences,
-        setsHidesBottomBarWhenPushed: Bool,
-        shouldAnimate: (_ commonCount: Int, _ hasAdditions: Bool, _ hasRetirements: Bool) -> Bool,
-        detachRetiredInReverse: Bool,
-        beforeMutation: () -> Void = {}
-    ) -> SyncResult? {
-        let common = zip(entries, desired).prefix { $0.0.key == $0.1.key }.count
+	/// Resolves the whole suffix before touching `entries`, then commits it with one `setViewControllers`.
+	/// Returns nil, leaving the stack untouched, when any destination fails to resolve.
+	@discardableResult
+	func reconcile(
+		in navigation: UINavigationController,
+		prefixController: () -> UIViewController?,
+		prefixChanged: Bool,
+		desired: [DesiredItem],
+		motion: AppMotionPreferences,
+		setsHidesBottomBarWhenPushed: Bool,
+		shouldAnimate: (_ commonCount: Int, _ hasAdditions: Bool, _ hasRetirements: Bool) -> Bool,
+		detachRetiredInReverse: Bool,
+		beforeMutation: () -> Void = {}
+	) -> SyncResult? {
+		let common = zip(entries, desired).prefix { $0.0.key == $0.1.key }.count
 
-        // Resolve the whole suffix before altering any live state. Skipping a route
-        // would shift player positions and invalidate native pops.
-        var additions: [NativeRouteDestination] = []
-        additions.reserveCapacity(max(0, desired.count - common))
-        for item in desired.dropFirst(common) {
-            guard let destination = item.resolveDestination() else { return nil }
-            additions.append(destination)
-        }
+		// Resolve the whole suffix before altering any live state. Skipping a route
+		// would shift player positions and invalidate native pops.
+		var additions: [NativeRouteDestination] = []
+		additions.reserveCapacity(max(0, desired.count - common))
+		for item in desired.dropFirst(common) {
+			guard let destination = item.resolveDestination() else { return nil }
+			additions.append(destination)
+		}
 
-        beforeMutation()
-        let resolvedPrefix = prefixController()
+		beforeMutation()
+		let resolvedPrefix = prefixController()
 
-        let retired = Array(entries.dropFirst(common))
-        entries.removeLast(retired.count)
+		let retired = Array(entries.dropFirst(common))
+		entries.removeLast(retired.count)
 
-        for (index, item) in desired.enumerated() {
-            let isNew = index >= common
-            if !isNew, let desiredKey = item.bindKey, entries[index].bindKey == desiredKey {
-                continue
-            }
-            let destination = isNew ? additions[index - common] : entries[index].destination
-            let existingPage = isNew ? nil : entries[index].page
-            var input = item.makeInput(destination, existingPage, index)
-            let page = existingPage ?? input.makePage(after: entries.last?.page)
-            let controller = page.controller
-            item.attachNativeDismiss(&input, controller, index)
+		for (index, item) in desired.enumerated() {
+			let isNew = index >= common
+			if !isNew, let desiredKey = item.bindKey, entries[index].bindKey == desiredKey {
+				continue
+			}
+			let destination = isNew ? additions[index - common] : entries[index].destination
+			let existingPage = isNew ? nil : entries[index].page
+			var input = item.makeInput(destination, existingPage, index)
+			let page = existingPage ?? input.makePage(after: entries.last?.page)
+			let controller = page.controller
+			item.attachNativeDismiss(&input, controller, index)
 
-            if isNew {
-                configureNewController(
-                    controller,
-                    route: item.route,
-                    motion: motion,
-                    setsHidesBottomBarWhenPushed: setsHidesBottomBarWhenPushed,
-                    zoomSourceHost: entries.last?.controller ?? resolvedPrefix
-                )
-                entries.append(
-                    Entry(
-                        key: item.key,
-                        route: item.route,
-                        destination: destination,
-                        page: page,
-                        bindKey: item.bindKey
-                    )
-                )
-            } else {
-                entries[index].bindKey = item.bindKey
-            }
+			if isNew {
+				configureNewController(
+					controller,
+					route: item.route,
+					motion: motion,
+					setsHidesBottomBarWhenPushed: setsHidesBottomBarWhenPushed,
+					zoomSourceHost: entries.last?.controller ?? resolvedPrefix
+				)
+				entries.append(
+					Entry(
+						key: item.key,
+						route: item.route,
+						destination: destination,
+						page: page,
+						bindKey: item.bindKey
+					)
+				)
+			} else {
+				entries[index].bindKey = item.bindKey
+			}
 
-            page.apply(input, initial: isNew)
-            if isNew {
-                controller.didFinishHostUpdate()
-            }
-        }
+			page.apply(input, initial: isNew)
+			if isNew {
+				controller.didFinishHostUpdate()
+			}
+		}
 
-        let didMutateStack = prefixChanged || !additions.isEmpty || !retired.isEmpty
-        var didAnimate = false
-        if didMutateStack {
-            didAnimate = shouldAnimate(common, !additions.isEmpty, !retired.isEmpty)
-            let controllers = allControllers(prefix: resolvedPrefix)
-            applyControllers(controllers, in: navigation, animated: didAnimate)
-            if !retired.isEmpty {
-                let release: @MainActor () -> Void = {
-                    if detachRetiredInReverse {
-                        retired.reversed().forEach { $0.page.detach() }
-                    } else {
-                        retired.forEach { $0.page.detach() }
-                    }
-                }
-                if navigation.transitionCoordinator?.animate(alongsideTransition: nil, completion: { _ in
-                    release()
-                }) != true {
-                    release()
-                }
-            }
-        }
+		let didMutateStack = prefixChanged || !additions.isEmpty || !retired.isEmpty
+		var didAnimate = false
+		if didMutateStack {
+			didAnimate = shouldAnimate(common, !additions.isEmpty, !retired.isEmpty)
+			let controllers = allControllers(prefix: resolvedPrefix)
+			applyControllers(controllers, in: navigation, animated: didAnimate)
+			if !retired.isEmpty {
+				let release: @MainActor () -> Void = {
+					if detachRetiredInReverse {
+						retired.reversed().forEach { $0.page.detach() }
+					} else {
+						retired.forEach { $0.page.detach() }
+					}
+				}
+				if navigation.transitionCoordinator?.animate(alongsideTransition: nil, completion: { _ in
+					release()
+				}) != true {
+					release()
+				}
+			}
+		}
 
-        return SyncResult(commonCount: common, didMutateStack: didMutateStack, didAnimate: didAnimate)
-    }
+		return SyncResult(commonCount: common, didMutateStack: didMutateStack, didAnimate: didAnimate)
+	}
 
-    func applyControllers(
-        _ controllers: [UIViewController],
-        in navigation: UINavigationController,
-        animated: Bool
-    ) {
-        isApplying = true
-        defer { isApplying = false }
-        navigation.setViewControllers(controllers, animated: animated)
-    }
+	func applyControllers(
+		_ controllers: [UIViewController],
+		in navigation: UINavigationController,
+		animated: Bool
+	) {
+		isApplying = true
+		defer { isApplying = false }
+		navigation.setViewControllers(controllers, animated: animated)
+	}
 
-    func updateNavigationBar(
-        in navigation: UINavigationController,
-        showing controller: UIViewController,
-        animated: Bool,
-        prefixController: UIViewController?,
-        hidesRootBar: Bool,
-        updatesStatusBar: Bool
-    ) {
-        let entry = entries.first(where: { $0.controller === controller })
-        // A page that already left `entries` keeps the bar policy of its type.
-        let isPlayer = entry.map { NativeRouteChrome.isPlayer($0.route) }
-            ?? NativeRouteChrome.isPlayerPage(controller)
-        let isPrefix = prefixController != nil && controller === prefixController
-        let hidden = isPlayer || (hidesRootBar && isPrefix)
-        if navigation.isNavigationBarHidden != hidden {
-            navigation.setNavigationBarHidden(hidden, animated: animated)
-        }
-        if updatesStatusBar {
-            navigation.setNeedsStatusBarAppearanceUpdate()
-        }
-    }
+	func updateNavigationBar(
+		in navigation: UINavigationController,
+		showing controller: UIViewController,
+		animated: Bool,
+		prefixController: UIViewController?,
+		hidesRootBar: Bool,
+		updatesStatusBar: Bool
+	) {
+		let entry = entries.first(where: { $0.controller === controller })
+		// A page that already left `entries` keeps the bar policy of its type.
+		let isPlayer = entry.map { NativeRouteChrome.isPlayer($0.route) }
+			?? NativeRouteChrome.isPlayerPage(controller)
+		let isPrefix = prefixController != nil && controller === prefixController
+		let hidden = isPlayer || (hidesRootBar && isPrefix)
+		if navigation.isNavigationBarHidden != hidden {
+			navigation.setNavigationBarHidden(hidden, animated: animated)
+		}
+		if updatesStatusBar {
+			navigation.setNeedsStatusBarAppearanceUpdate()
+		}
+	}
 
-    // MARK: - UINavigationControllerDelegate Helpers
+	// MARK: - UINavigationControllerDelegate Helpers
 
-    func animationController(
-        in navigation: UINavigationController,
-        operation: UINavigationController.Operation,
-        from fromVC: UIViewController,
-        to toVC: UIViewController
-    ) -> (any UIViewControllerAnimatedTransitioning)? {
-        ShellPopAnimator.make(in: navigation, operation: operation, from: fromVC, to: toVC)
-    }
+	func animationController(
+		in navigation: UINavigationController,
+		operation: UINavigationController.Operation,
+		from fromVC: UIViewController,
+		to toVC: UIViewController
+	) -> (any UIViewControllerAnimatedTransitioning)? {
+		ShellPopAnimator.make(in: navigation, operation: operation, from: fromVC, to: toVC)
+	}
 
-    func interactionController(
-        for animationController: any UIViewControllerAnimatedTransitioning
-    ) -> (any UIViewControllerInteractiveTransitioning)? {
-        (animationController as? ShellPopAnimator)?.interactionController()
-    }
+	func interactionController(
+		for animationController: any UIViewControllerAnimatedTransitioning
+	) -> (any UIViewControllerInteractiveTransitioning)? {
+		(animationController as? ShellPopAnimator)?.interactionController()
+	}
 
-    func handleWillShow(
-        _ controller: UIViewController,
-        in navigation: UINavigationController,
-        animated: Bool,
-        prefixController: UIViewController?,
-        currentToken: ReturnToken?,
-        hidesRootBar: Bool,
-        updatesStatusBar: Bool
-    ) {
-        updateNavigationBar(
-            in: navigation,
-            showing: controller,
-            animated: animated,
-            prefixController: prefixController,
-            hidesRootBar: hidesRootBar,
-            updatesStatusBar: updatesStatusBar
-        )
-        guard !isApplying else { return }
-        let expected = allControllers(prefix: prefixController)
-        let isPop = navigation.viewControllers.count < expected.count
-            || (expected.last != nil && controller !== expected.last)
-        returning = isPop ? currentToken : nil
-        guard isPop else { return }
+	func handleWillShow(
+		_ controller: UIViewController,
+		in navigation: UINavigationController,
+		animated: Bool,
+		prefixController: UIViewController?,
+		currentToken: ReturnToken?,
+		hidesRootBar: Bool,
+		updatesStatusBar: Bool
+	) {
+		updateNavigationBar(
+			in: navigation,
+			showing: controller,
+			animated: animated,
+			prefixController: prefixController,
+			hidesRootBar: hidesRootBar,
+			updatesStatusBar: updatesStatusBar
+		)
+		guard !isApplying else { return }
+		let expected = allControllers(prefix: prefixController)
+		let isPop = navigation.viewControllers.count < expected.count
+			|| (expected.last != nil && controller !== expected.last)
+		returning = isPop ? currentToken : nil
+		guard isPop else { return }
 
-        navigation.transitionCoordinator?.notifyWhenInteractionChanges { [weak self, weak navigation] context in
-            guard let self, let navigation, context.isCancelled,
-                  let from = context.viewController(forKey: .from) else { return }
-            self.returning = nil
-            self.updateNavigationBar(
-                in: navigation,
-                showing: from,
-                animated: context.isAnimated,
-                prefixController: prefixController,
-                hidesRootBar: hidesRootBar,
-                updatesStatusBar: updatesStatusBar
-            )
-            if self.deferred != nil {
-                Task { @MainActor [weak self] in self?.flushDeferred() }
-            }
-        }
-    }
+		navigation.transitionCoordinator?.notifyWhenInteractionChanges { [weak self, weak navigation] context in
+			guard let self, let navigation, context.isCancelled,
+				  let from = context.viewController(forKey: .from) else { return }
+			self.returning = nil
+			self.updateNavigationBar(
+				in: navigation,
+				showing: from,
+				animated: context.isAnimated,
+				prefixController: prefixController,
+				hidesRootBar: hidesRootBar,
+				updatesStatusBar: updatesStatusBar
+			)
+			if self.deferred != nil {
+				Task { @MainActor [weak self] in self?.flushDeferred() }
+			}
+		}
+	}
 
-    func handleDidShow(
-        _ controller: UIViewController,
-        in navigation: UINavigationController,
-        prefixController: UIViewController?,
-        hidesRootBar: Bool,
-        updatesStatusBar: Bool,
-        detachRetiredInReverse: Bool,
-        commitNativePop: (_ origin: ReturnToken, _ remainingControllerCount: Int) -> Bool,
-        onSettled: () -> Void
-    ) {
-        guard !isApplying else { return }
-        updateNavigationBar(
-            in: navigation,
-            showing: controller,
-            animated: false,
-            prefixController: prefixController,
-            hidesRootBar: hidesRootBar,
-            updatesStatusBar: updatesStatusBar
-        )
-        guard controller === navigation.topViewController else { return }
-        defer {
-            returning = nil
-            onSettled()
-            if deferred != nil {
-                Task { @MainActor [weak self] in self?.flushDeferred() }
-            }
-        }
+	func handleDidShow(
+		_ controller: UIViewController,
+		in navigation: UINavigationController,
+		prefixController: UIViewController?,
+		hidesRootBar: Bool,
+		updatesStatusBar: Bool,
+		detachRetiredInReverse: Bool,
+		commitNativePop: (_ origin: ReturnToken, _ remainingControllerCount: Int) -> Bool,
+		onSettled: () -> Void
+	) {
+		guard !isApplying else { return }
+		updateNavigationBar(
+			in: navigation,
+			showing: controller,
+			animated: false,
+			prefixController: prefixController,
+			hidesRootBar: hidesRootBar,
+			updatesStatusBar: updatesStatusBar
+		)
+		guard controller === navigation.topViewController else { return }
+		defer {
+			returning = nil
+			onSettled()
+			if deferred != nil {
+				Task { @MainActor [weak self] in self?.flushDeferred() }
+			}
+		}
 
-        let expected = allControllers(prefix: prefixController)
-        let count = navigation.viewControllers.count
-        guard let origin = returning,
-              count > 0,
-              count < expected.count,
-              navigation.viewControllers.elementsEqual(expected.prefix(count), by: { $0 === $1 }) else {
-            return
-        }
+		let expected = allControllers(prefix: prefixController)
+		let count = navigation.viewControllers.count
+		guard let origin = returning,
+			  count > 0,
+			  count < expected.count,
+			  navigation.viewControllers.elementsEqual(expected.prefix(count), by: { $0 === $1 }) else {
+			return
+		}
 
-        if commitNativePop(origin, count) {
-            deferred = nil
-            let prefixCount = prefixController == nil ? 0 : 1
-            let remainingEntryCount = max(0, count - prefixCount)
-            let retired = Array(entries.dropFirst(remainingEntryCount))
-            entries.removeLast(retired.count)
-            if detachRetiredInReverse {
-                retired.reversed().forEach { $0.page.detach() }
-            } else {
-                retired.forEach { $0.page.detach() }
-            }
-        } else {
-            // A newer coordinator change won the race with the native pop gesture.
-            applyControllers(expected, in: navigation, animated: false)
-        }
-    }
+		if commitNativePop(origin, count) {
+			deferred = nil
+			let prefixCount = prefixController == nil ? 0 : 1
+			let remainingEntryCount = max(0, count - prefixCount)
+			let retired = Array(entries.dropFirst(remainingEntryCount))
+			entries.removeLast(retired.count)
+			if detachRetiredInReverse {
+				retired.reversed().forEach { $0.page.detach() }
+			} else {
+				retired.forEach { $0.page.detach() }
+			}
+		} else {
+			// A newer coordinator change won the race with the native pop gesture.
+			applyControllers(expected, in: navigation, animated: false)
+		}
+	}
 
-    func detachAll(inReverse: Bool) {
-        deferred = nil
-        returning = nil
-        isApplying = false
-        if inReverse {
-            entries.reversed().forEach { $0.page.detach() }
-        } else {
-            entries.forEach { $0.page.detach() }
-        }
-        entries.removeAll()
-    }
+	func detachAll(inReverse: Bool) {
+		deferred = nil
+		returning = nil
+		isApplying = false
+		if inReverse {
+			entries.reversed().forEach { $0.page.detach() }
+		} else {
+			entries.forEach { $0.page.detach() }
+		}
+		entries.removeAll()
+	}
 
-    // MARK: - Private
+	// MARK: - Private
 
-    private func configureNewController(
-        _ controller: UIViewController,
-        route: Route,
-        motion: AppMotionPreferences,
-        setsHidesBottomBarWhenPushed: Bool,
-        zoomSourceHost: UIViewController?
-    ) {
-        controller.navigationItem.largeTitleDisplayMode = .never
-        if let title = NativeRouteChrome.title(for: route) {
-            controller.title = title
-        }
-        if setsHidesBottomBarWhenPushed, NativeRouteChrome.hidesBottomBar(for: route) {
-            controller.hidesBottomBarWhenPushed = true
-        }
-        if DetailTransitionStyle.current.allowsZoom(motion),
-           let id = route.zoomSourceID,
-           let zoomSourceHost,
-           zoomSourceHost.resolveZoomTransitionSource(for: id) != nil {
-            controller.preferredTransition = PlayerZoomTransition.make(for: controller) { [weak zoomSourceHost] in
-                zoomSourceHost?.resolveZoomTransitionSource(for: id)
-            }
-        }
-    }
+	private func configureNewController(
+		_ controller: UIViewController,
+		route: Route,
+		motion: AppMotionPreferences,
+		setsHidesBottomBarWhenPushed: Bool,
+		zoomSourceHost: UIViewController?
+	) {
+		controller.navigationItem.largeTitleDisplayMode = .never
+		if let title = NativeRouteChrome.title(for: route) {
+			controller.title = title
+		}
+		if setsHidesBottomBarWhenPushed, NativeRouteChrome.hidesBottomBar(for: route) {
+			controller.hidesBottomBarWhenPushed = true
+		}
+		if DetailTransitionStyle.current.allowsZoom(motion),
+		   let id = route.zoomSourceID,
+		   let zoomSourceHost,
+		   zoomSourceHost.resolveZoomTransitionSource(for: id) != nil {
+			controller.preferredTransition = PlayerZoomTransition.make(for: controller) { [weak zoomSourceHost] in
+				zoomSourceHost?.resolveZoomTransitionSource(for: id)
+			}
+		}
+	}
 }
 
-/// Observes the top route destination's dynamic navigation title, Handoff
-/// activity target, and optional Downloads zoom-completion source via
-/// `ObservationBinder`, separating read tracking (`derive`) from UIKit
-/// mutations (`apply`).
+/// Observes the top destination's title, Handoff target and Downloads zoom source.
 @MainActor
 final class RouteStackHandoffBinder {
-    private enum TitleUpdate: Equatable {
-        case unchanged
-        case set(String?)
-    }
+	private enum TitleUpdate: Equatable {
+		case unchanged
+		case set(String?)
+	}
 
-    private struct Snapshot: Equatable {
-        let navigationTitle: TitleUpdate
-        let handoff: HandoffTarget?
-        let downloadZoomSourceID: UUID?
-    }
+	private struct Snapshot: Equatable {
+		let navigationTitle: TitleUpdate
+		let handoff: HandoffTarget?
+		let downloadZoomSourceID: UUID?
+	}
 
-    private let handoff = NativeShellHandoff()
-    private let binder = ObservationBinder<Snapshot>()
-    private var lastDownloadSourceID: UUID?
+	private let handoff = NativeShellHandoff()
+	private let binder = ObservationBinder<Snapshot>()
+	private var lastDownloadSourceID: UUID?
 
-    func bind(
-        destination: NativeRouteDestination,
-        controller: UIViewController,
-        onDownloadZoomSource: ((UUID, DownloadsRouteState) -> Void)? = nil
-    ) {
-        binder.start(
-            derive: {
-                switch destination {
-                case .userSpace(_, let state):
-                    return Snapshot(
-                        navigationTitle: .set(state.title),
-                        handoff: state.handoff,
-                        downloadZoomSourceID: nil
-                    )
-                case .article(let cvid, let state):
-                    return Snapshot(
-                        navigationTitle: .set(state.navigationTitle),
-                        handoff: state.handoff(cvid: cvid),
-                        downloadZoomSourceID: nil
-                    )
-                case .downloads(let state):
-                    return Snapshot(
-                        navigationTitle: .unchanged,
-                        handoff: nil,
-                        downloadZoomSourceID: state.zoomSession.source?.id
-                    )
-                default:
-                    return Snapshot(
-                        navigationTitle: .unchanged,
-                        handoff: nil,
-                        downloadZoomSourceID: nil
-                    )
-                }
-            },
-            apply: { [weak self, weak controller] snapshot, _ in
-                guard let self, let controller else { return }
-                if case .set(let title) = snapshot.navigationTitle,
-                   controller.navigationItem.title != title {
-                    controller.navigationItem.title = title
-                }
-                self.handoff.update(snapshot.handoff, on: controller)
-                if case .downloads(let state) = destination,
-                   let id = snapshot.downloadZoomSourceID,
-                   id != self.lastDownloadSourceID {
-                    self.lastDownloadSourceID = id
-                    onDownloadZoomSource?(id, state)
-                }
-            }
-        )
-    }
+	func bind(
+		destination: NativeRouteDestination,
+		controller: UIViewController,
+		onDownloadZoomSource: ((UUID, DownloadsRouteState) -> Void)? = nil
+	) {
+		binder.start(
+			derive: {
+				switch destination {
+				case .userSpace(_, let state):
+					return Snapshot(
+						navigationTitle: .set(state.title),
+						handoff: state.handoff,
+						downloadZoomSourceID: nil
+					)
+				case .article(let cvid, let state):
+					return Snapshot(
+						navigationTitle: .set(state.navigationTitle),
+						handoff: state.handoff(cvid: cvid),
+						downloadZoomSourceID: nil
+					)
+				case .downloads(let state):
+					return Snapshot(
+						navigationTitle: .unchanged,
+						handoff: nil,
+						downloadZoomSourceID: state.zoomSession.source?.id
+					)
+				default:
+					return Snapshot(
+						navigationTitle: .unchanged,
+						handoff: nil,
+						downloadZoomSourceID: nil
+					)
+				}
+			},
+			apply: { [weak self, weak controller] snapshot, _ in
+				guard let self, let controller else { return }
+				if case .set(let title) = snapshot.navigationTitle,
+				   controller.navigationItem.title != title {
+					controller.navigationItem.title = title
+				}
+				self.handoff.update(snapshot.handoff, on: controller)
+				if case .downloads(let state) = destination,
+				   let id = snapshot.downloadZoomSourceID,
+				   id != self.lastDownloadSourceID {
+					self.lastDownloadSourceID = id
+					onDownloadZoomSource?(id, state)
+				}
+			}
+		)
+	}
 
-    func detach() {
-        binder.stop()
-        handoff.detach()
-    }
+	func detach() {
+		binder.stop()
+		handoff.detach()
+	}
 }
