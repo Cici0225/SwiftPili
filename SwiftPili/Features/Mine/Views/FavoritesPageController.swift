@@ -3,423 +3,429 @@ import UIKit
 
 @MainActor
 final class FavoritesPageController: UIViewController, UIKitCollectionControllable {
-    private let tabs = PillBarView<FavoritesViewModel.FolderTab>()
-    private lazy var tabsHeight = tabs.heightAnchor.constraint(equalToConstant: 44)
-    private let content = UIView()
-    private let feedback = LibraryPageFeedbackView()
-    private let toast = NativeToastView()
-    private let navigationSearch = LibraryNavigationSearch()
-    private var search: UISearchController { navigationSearch.controller }
-    private let addItem = UIBarButtonItem(
-        image: UIImage(systemName: "plus"),
-        style: .plain,
-        target: nil,
-        action: nil
-    )
-    private let manageItem = UIBarButtonItem(
-        image: UIImage(systemName: "folder.badge.gearshape"),
-        style: .plain,
-        target: nil,
-        action: nil
-    )
+	private let tabs = PillBarView<FavoritesViewModel.FolderTab>()
+	private lazy var tabsHeight = tabs.heightAnchor.constraint(equalToConstant: 44)
+	private let content = UIView()
+	private let feedback = LibraryPageFeedbackView()
+	private let toast = NativeToastView()
+	private let navigationSearch = LibraryNavigationSearch()
+	private var search: UISearchController { navigationSearch.controller }
+	private let addItem = UIBarButtonItem(
+		image: UIImage(systemName: "plus"),
+		style: .plain,
+		target: nil,
+		action: nil
+	)
+	private let manageItem = UIBarButtonItem(
+		image: UIImage(systemName: "folder.badge.gearshape"),
+		style: .plain,
+		target: nil,
+		action: nil
+	)
 
-    private var hostEnvironment = UIKitHostEnvironment()
-    private var contentTopBelowTabs: NSLayoutConstraint?
-    private var contentTopSafe: NSLayoutConstraint?
-    private var toastBottomConstraint: NSLayoutConstraint?
-    private var folderController: FavoritesCollectionViewController?
-    private var searchController: LibraryPageController?
-    private var activeContent: UIViewController?
-    private weak var navigationOwner: UIViewController?
-    private let model: FavoritesViewModel
-    private let coordinator: AppCoordinator
-    private let authManager: AuthManager
-    private let accountManager: AccountManager
-    private let tasks = LibraryPageTasks()
-    private var collectedTask: Task<Void, Never>?
-    private var requestedCollected = false
-    private var visible = false
-    private var closed = false
-    private var lastPresentedError: String?
+	private var hostEnvironment = UIKitHostEnvironment()
+	private var contentTopBelowTabs: NSLayoutConstraint?
+	private var contentTopSafe: NSLayoutConstraint?
+	private var toastBottomConstraint: NSLayoutConstraint?
+	private var folderController: FavoritesCollectionViewController?
+	private var searchController: LibraryPageController?
+	private var activeContent: UIViewController?
+	private weak var navigationOwner: UIViewController?
+	private let model: FavoritesViewModel
+	private let coordinator: AppCoordinator
+	private let authManager: AuthManager
+	private let accountManager: AccountManager
+	private let tasks = LibraryPageTasks()
+	private var collectedTask: Task<Void, Never>?
+	private var requestedCollected = false
+	private var visible = false
+	private var closed = false
+	private var lastPresentedError: String?
 
-    init(coordinator: AppCoordinator, authManager: AuthManager = .shared, accountManager: AccountManager = .shared) {
-        self.coordinator = coordinator
-        self.authManager = authManager
-        self.accountManager = accountManager
-        model = FavoritesViewModel(authManager: authManager, accountManager: accountManager)
-        super.init(nibName: nil, bundle: nil)
-    }
+	init(coordinator: AppCoordinator, authManager: AuthManager = .shared, accountManager: AccountManager = .shared) {
+		self.coordinator = coordinator
+		self.authManager = authManager
+		self.accountManager = accountManager
+		model = FavoritesViewModel(authManager: authManager, accountManager: accountManager)
+		super.init(nibName: nil, bundle: nil)
+	}
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        content.translatesAutoresizingMaskIntoConstraints = false
-        tabs.translatesAutoresizingMaskIntoConstraints = false
-        feedback.translatesAutoresizingMaskIntoConstraints = false
-        toast.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(content)
-        view.addSubview(tabs)
-        view.addSubview(feedback)
-        view.addSubview(toast)
+	override func viewDidLoad() {
+		super.viewDidLoad()
+		view.backgroundColor = .systemBackground
+		content.translatesAutoresizingMaskIntoConstraints = false
+		tabs.translatesAutoresizingMaskIntoConstraints = false
+		feedback.translatesAutoresizingMaskIntoConstraints = false
+		toast.translatesAutoresizingMaskIntoConstraints = false
+		view.addSubview(content)
+		view.addSubview(tabs)
+		view.addSubview(feedback)
+		view.addSubview(toast)
 
-        let safe = view.safeAreaLayoutGuide
-        let belowTabs = content.topAnchor.constraint(equalTo: tabs.bottomAnchor)
-        let topSafe = content.topAnchor.constraint(equalTo: safe.topAnchor)
-        let toastBottom = toast.bottomAnchor.constraint(
-            equalTo: safe.bottomAnchor,
-            constant: -(16 + hostEnvironment.bottomSafeAreaInset)
-        )
-        contentTopBelowTabs = belowTabs
-        contentTopSafe = topSafe
-        toastBottomConstraint = toastBottom
-        NSLayoutConstraint.activate([
-            tabs.topAnchor.constraint(equalTo: safe.topAnchor),
-            tabs.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
-            tabs.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-            tabsHeight,
-            belowTabs,
-            content.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            content.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            feedback.topAnchor.constraint(equalTo: content.topAnchor),
-            feedback.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            feedback.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            feedback.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toast.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 16),
-            toast.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
-            toastBottom,
-        ])
+		let safe = view.safeAreaLayoutGuide
+		let belowTabs = content.topAnchor.constraint(equalTo: tabs.bottomAnchor)
+		let topSafe = content.topAnchor.constraint(equalTo: safe.topAnchor)
+		let toastBottom = toast.bottomAnchor.constraint(
+			equalTo: safe.bottomAnchor,
+			constant: -(16 + hostEnvironment.bottomSafeAreaInset)
+		)
+		contentTopBelowTabs = belowTabs
+		contentTopSafe = topSafe
+		toastBottomConstraint = toastBottom
+		NSLayoutConstraint.activate([
+			tabs.topAnchor.constraint(equalTo: safe.topAnchor),
+			tabs.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+			tabs.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+			tabsHeight,
+			belowTabs,
+			content.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+			content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+			content.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+			feedback.topAnchor.constraint(equalTo: content.topAnchor),
+			feedback.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+			feedback.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+			feedback.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+			toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+			toast.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 16),
+			toast.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
+			toastBottom,
+		])
 
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: FavoritesPageController, _) in
-            page.configureTabs()
-        }
-        configureSearch()
-        configureToolbar()
-        feedback.isHidden = true
-        toast.isHidden = true
-        observe()
-    }
+		registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: FavoritesPageController, _) in
+			page.configureTabs()
+		}
+		configureSearch()
+		configureToolbar()
+		feedback.isHidden = true
+		toast.isHidden = true
+		observe()
+	}
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        installNavigationChrome()
-        guard !closed else { return }
-        tasks.appear(model.loadInitial)
-    }
+	override func didMove(toParent parent: UIViewController?) {
+		super.didMove(toParent: parent)
+		// Joining the host happens before the push, so the search row is there on the first frame.
+		if parent != nil { installNavigationChrome() }
+	}
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        installNavigationChrome()
-        guard !closed, view.window != nil else { return }
-        visible = true
-        tasks.appear(model.loadInitial)
-        updateCollectedTask()
-        presentErrorIfNeeded(model.errorText)
-    }
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		installNavigationChrome()
+		guard !closed else { return }
+		tasks.appear(model.loadInitial)
+	}
 
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        guard presentedViewController == nil else { return }
-        visible = false
-        requestedCollected = false
-        tasks.disappear()
-    }
+	override func viewDidAppear(_ animated: Bool) {
+		super.viewDidAppear(animated)
+		installNavigationChrome()
+		guard !closed, view.window != nil else { return }
+		visible = true
+		tasks.appear(model.loadInitial)
+		updateCollectedTask()
+		presentErrorIfNeeded(model.errorText)
+	}
 
-    private func updateCollectedTask() {
-        guard visible, model.selectedTab == .collected else {
-            requestedCollected = false
-            return
-        }
-        guard !requestedCollected else { return }
-        requestedCollected = true
-        guard collectedTask == nil else { return }
-        collectedTask = Task { [weak self, model] in
-            defer { self?.collectedTask = nil }
-            guard !Task.isCancelled else { return }
-            await model.loadCollectedIfNeeded()
-        }
-    }
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		guard presentedViewController == nil else { return }
+		visible = false
+		requestedCollected = false
+		tasks.disappear()
+	}
 
-    func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
-        hostEnvironment = environment
-        toastBottomConstraint?.constant = -(16 + environment.bottomSafeAreaInset)
-        feedback.keyboardDismissMode = environment.keyboardDismissMode
-        loadViewIfNeeded()
-        applyContentEnvironment()
-    }
+	private func updateCollectedTask() {
+		guard visible, model.selectedTab == .collected else {
+			requestedCollected = false
+			return
+		}
+		guard !requestedCollected else { return }
+		requestedCollected = true
+		guard collectedTask == nil else { return }
+		collectedTask = Task { [weak self, model] in
+			defer { self?.collectedTask = nil }
+			guard !Task.isCancelled else { return }
+			await model.loadCollectedIfNeeded()
+		}
+	}
 
-    private func applyContentEnvironment() {
-        var env = hostEnvironment
-        if let searchController, activeContent === searchController {
-            env.onRefresh = { [model] in await model.refreshSearch(); return false }
-            searchController.applyHostEnvironment(env)
-        } else {
-            env.onRefresh = { [model] in await model.refreshActiveTab(); return false }
-            folderController?.applyHostEnvironment(env)
-        }
-    }
+	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
+		hostEnvironment = environment
+		toastBottomConstraint?.constant = -(16 + environment.bottomSafeAreaInset)
+		feedback.keyboardDismissMode = environment.keyboardDismissMode
+		loadViewIfNeeded()
+		applyContentEnvironment()
+	}
 
-    func didFinishHostUpdate() {
-        if let searchController, activeContent === searchController {
-            searchController.didFinishHostUpdate()
-        } else {
-            folderController?.didFinishHostUpdate()
-        }
-    }
+	private func applyContentEnvironment() {
+		var env = hostEnvironment
+		if let searchController, activeContent === searchController {
+			env.onRefresh = { [model] in await model.refreshSearch(); return false }
+			searchController.applyHostEnvironment(env)
+		} else {
+			env.onRefresh = { [model] in await model.refreshActiveTab(); return false }
+			folderController?.applyHostEnvironment(env)
+		}
+	}
 
-    private func observe() {
-        guard !closed else { return }
-        let state = withObservationTracking {
-            _ = CoverPresentationStore.shared.presentation
-            _ = AccentStore.shared.semanticAccent
-            return FavoritesPageState(viewModel: model, coordinator: coordinator,
-                                      authManager: authManager, accountManager: accountManager)
-        } onChange: { [weak self] in
-            Task { @MainActor in self?.observe() }
-        }
-        render(state)
-    }
+	func didFinishHostUpdate() {
+		if let searchController, activeContent === searchController {
+			searchController.didFinishHostUpdate()
+		} else {
+			folderController?.didFinishHostUpdate()
+		}
+	}
 
-    private func configureTabs() {
-        tabs.configure(
-            entries: FavoritesViewModel.FolderTab.allCases.map { .init(id: $0, title: $0.title) },
-            selection: model.selectedTab, style: .sectionTabs, horizontalInset: AppSpacing.l, verticalInset: 0
-        ) { [weak self] selection in
-            self?.model.selectedTab = selection
-        }
-        tabsHeight.constant = tabs.intrinsicBarHeight(for: .sectionTabs, verticalInset: 0)
-    }
+	private func observe() {
+		guard !closed else { return }
+		let state = withObservationTracking {
+			_ = CoverPresentationStore.shared.presentation
+			_ = AccentStore.shared.semanticAccent
+			return FavoritesPageState(viewModel: model, coordinator: coordinator,
+									  authManager: authManager, accountManager: accountManager)
+		} onChange: { [weak self] in
+			Task { @MainActor in self?.observe() }
+		}
+		render(state)
+	}
 
-    private func render(_ state: FavoritesPageState) {
-        updateCollectedTask()
-        tasks.updateNotice(state.notice?.id) { [model] id in
-            if model.notice?.id == id { model.notice = nil }
-        }
-        installNavigationChrome()
-        addItem.isEnabled = !state.isMutating && !model.needsLogin
-        manageItem.isEnabled = !state.isMutating && !model.needsLogin
+	private func configureTabs() {
+		tabs.configure(
+			entries: FavoritesViewModel.FolderTab.allCases.map { .init(id: $0, title: $0.title) },
+			selection: model.selectedTab, style: .sectionTabs, horizontalInset: AppSpacing.l, verticalInset: 0
+		) { [weak self] selection in
+			self?.model.selectedTab = selection
+		}
+		tabsHeight.constant = tabs.intrinsicBarHeight(for: .sectionTabs, verticalInset: 0)
+	}
 
-        configureTabs()
+	private func render(_ state: FavoritesPageState) {
+		updateCollectedTask()
+		tasks.updateNotice(state.notice?.id) { [model] id in
+			if model.notice?.id == id { model.notice = nil }
+		}
+		installNavigationChrome()
+		addItem.isEnabled = !state.isMutating && !model.needsLogin
+		manageItem.isEnabled = !state.isMutating && !model.needsLogin
 
-        let showTabs = !state.isSearchMode
-        tabs.isHidden = !showTabs
-        contentTopBelowTabs?.isActive = showTabs
-        contentTopSafe?.isActive = !showTabs
+		configureTabs()
 
-        if state.isSearchMode {
-            let controller = installSearchControllerIfNeeded()
-            switchTo(controller)
-            applyContentEnvironment()
-            controller.update(
-                config: state.makeSearchConfig(),
-                state: state.searchState,
-                history: nil,
-                accent: .biliAccent
-            )
-            feedback.configure(state.searchState, accent: .biliAccent) { [weak self] in
-                guard let self else { return }
-                let model = self.model
-                if model.needsLogin { coordinator.presentLogin(); return }
-                Task { await model.retrySearch() }
-            }
-            feedback.isHidden = state.searchState.configuration(traits: traitCollection, onAction: {}) == nil
-        } else {
-            let controller = folderController ?? installFolderController()
-            switchTo(controller)
-            controller.viewModel = state.viewModel
-            applyContentEnvironment()
-            controller.update(state.makeFolderConfig(
-                onEdit: { [weak self] folder in self?.presentEditor(.edit(folder)) },
-                onUnsubscribe: { [weak self] folder in self?.confirmUnsubscribe(folder) },
-                onDelete: { [weak self] folder in self?.confirmDelete(folder) }
-            ))
-            feedback.configure(state.folderState, accent: .biliAccent) { [weak self] in
-                guard let self else { return }
-                let model = self.model
-                if model.needsLogin { coordinator.presentLogin(); return }
-                Task { await model.retryActiveTab() }
-            }
-            feedback.isHidden = state.folderState.configuration(traits: traitCollection, onAction: {}) == nil
-        }
+		let showTabs = !state.isSearchMode
+		tabs.isHidden = !showTabs
+		contentTopBelowTabs?.isActive = showTabs
+		contentTopSafe?.isActive = !showTabs
 
-        toast.configure(state.notice)
-        toast.isHidden = state.notice == nil
-        presentErrorIfNeeded(state.errorText)
-        didFinishHostUpdate()
-    }
+		if state.isSearchMode {
+			let controller = installSearchControllerIfNeeded()
+			switchTo(controller)
+			applyContentEnvironment()
+			controller.update(
+				config: state.makeSearchConfig(),
+				state: state.searchState,
+				history: nil,
+				accent: .biliAccent
+			)
+			feedback.configure(state.searchState, accent: .biliAccent) { [weak self] in
+				guard let self else { return }
+				let model = self.model
+				if model.needsLogin { coordinator.presentLogin(); return }
+				Task { await model.retrySearch() }
+			}
+			feedback.isHidden = state.searchState.configuration(traits: traitCollection, onAction: {}) == nil
+		} else {
+			let controller = folderController ?? installFolderController()
+			switchTo(controller)
+			controller.viewModel = state.viewModel
+			applyContentEnvironment()
+			controller.update(state.makeFolderConfig(
+				onEdit: { [weak self] folder in self?.presentEditor(.edit(folder)) },
+				onUnsubscribe: { [weak self] folder in self?.confirmUnsubscribe(folder) },
+				onDelete: { [weak self] folder in self?.confirmDelete(folder) }
+			))
+			feedback.configure(state.folderState, accent: .biliAccent) { [weak self] in
+				guard let self else { return }
+				let model = self.model
+				if model.needsLogin { coordinator.presentLogin(); return }
+				Task { await model.retryActiveTab() }
+			}
+			feedback.isHidden = state.folderState.configuration(traits: traitCollection, onAction: {}) == nil
+		}
 
-    func tearDown() {
-        closed = true
-        visible = false
-        tasks.cancel()
-        collectedTask?.cancel()
-        collectedTask = nil
-        model.stopLoading()
-        search.searchResultsUpdater = nil
-        search.searchBar.delegate = nil
-        removeNavigationChrome()
-        searchController?.tearDown()
-        searchController = nil
-        folderController?.tearDown()
-        folderController = nil
-    }
+		toast.configure(state.notice)
+		toast.isHidden = state.notice == nil
+		presentErrorIfNeeded(state.errorText)
+		didFinishHostUpdate()
+	}
 
-    private func configureSearch() {
-        search.searchResultsUpdater = self
-        search.searchBar.delegate = self
-        search.searchBar.placeholder = String(localized: "Search all favorites")
-        search.obscuresBackgroundDuringPresentation = false
-        search.hidesNavigationBarDuringPresentation = false
-    }
+	func tearDown() {
+		closed = true
+		visible = false
+		tasks.cancel()
+		collectedTask?.cancel()
+		collectedTask = nil
+		model.stopLoading()
+		search.searchResultsUpdater = nil
+		search.searchBar.delegate = nil
+		removeNavigationChrome()
+		searchController?.tearDown()
+		searchController = nil
+		folderController?.tearDown()
+		folderController = nil
+	}
 
-    private func configureToolbar() {
-        addItem.primaryAction = UIAction { [weak self] _ in self?.presentEditor(.create) }
-        manageItem.primaryAction = UIAction { [weak self] _ in self?.presentManageFolders() }
-        addItem.accessibilityLabel = String(localized: "New Folder")
-        manageItem.accessibilityLabel = String(localized: "Manage Folders")
-    }
+	private func configureSearch() {
+		search.searchResultsUpdater = self
+		search.searchBar.delegate = self
+		search.searchBar.placeholder = String(localized: "Search all favorites")
+		search.obscuresBackgroundDuringPresentation = false
+		search.hidesNavigationBarDuringPresentation = false
+	}
 
-    private func installNavigationChrome() {
-        guard !closed, let owner = libraryChromeOwner else { return }
-        if owner !== navigationOwner { removeNavigationChrome() }
-        navigationOwner = owner
-        owner.navigationItem.title = String(localized: "Favorites")
-        owner.navigationItem.largeTitleDisplayMode = .never
-        navigationSearch.install(on: owner)
-        if owner.navigationItem.rightBarButtonItems != [manageItem, addItem] {
-            owner.navigationItem.rightBarButtonItems = [manageItem, addItem]
-        }
-    }
+	private func configureToolbar() {
+		addItem.primaryAction = UIAction { [weak self] _ in self?.presentEditor(.create) }
+		manageItem.primaryAction = UIAction { [weak self] _ in self?.presentManageFolders() }
+		addItem.accessibilityLabel = String(localized: "New Folder")
+		manageItem.accessibilityLabel = String(localized: "Manage Folders")
+	}
 
-    private func removeNavigationChrome() {
-        navigationSearch.remove()
-        guard let owner = navigationOwner else { return }
-        owner.navigationItem.rightBarButtonItems?.removeAll { $0 === addItem || $0 === manageItem }
-        navigationOwner = nil
-    }
+	private func installNavigationChrome() {
+		guard !closed, let owner = libraryChromeOwner else { return }
+		if owner !== navigationOwner { removeNavigationChrome() }
+		navigationOwner = owner
+		owner.navigationItem.title = String(localized: "Favorites")
+		owner.navigationItem.largeTitleDisplayMode = .never
+		navigationSearch.install(on: owner)
+		if owner.navigationItem.rightBarButtonItems != [manageItem, addItem] {
+			owner.navigationItem.rightBarButtonItems = [manageItem, addItem]
+		}
+	}
 
-    private func installFolderController() -> FavoritesCollectionViewController {
-        let controller = FavoritesCollectionViewController()
-        folderController = controller
-        addChild(controller)
-        controller.view.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(controller.view)
-        NSLayoutConstraint.activate([
-            controller.view.topAnchor.constraint(equalTo: content.topAnchor),
-            controller.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            controller.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            controller.view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-        ])
-        controller.didMove(toParent: self)
-        return controller
-    }
+	private func removeNavigationChrome() {
+		navigationSearch.remove()
+		guard let owner = navigationOwner else { return }
+		owner.navigationItem.rightBarButtonItems?.removeAll { $0 === addItem || $0 === manageItem }
+		navigationOwner = nil
+	}
 
-    private func installSearchControllerIfNeeded() -> LibraryPageController {
-        if let existing = searchController, existing.parent != nil { return existing }
-        let controller = searchController ?? LibraryPageController()
-        searchController = controller
-        addChild(controller)
-        controller.view.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(controller.view)
-        NSLayoutConstraint.activate([
-            controller.view.topAnchor.constraint(equalTo: content.topAnchor),
-            controller.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            controller.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            controller.view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-        ])
-        controller.didMove(toParent: self)
-        return controller
-    }
+	private func installFolderController() -> FavoritesCollectionViewController {
+		let controller = FavoritesCollectionViewController()
+		folderController = controller
+		addChild(controller)
+		controller.view.translatesAutoresizingMaskIntoConstraints = false
+		content.addSubview(controller.view)
+		NSLayoutConstraint.activate([
+			controller.view.topAnchor.constraint(equalTo: content.topAnchor),
+			controller.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+			controller.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+			controller.view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+		])
+		controller.didMove(toParent: self)
+		return controller
+	}
 
-    private func switchTo(_ controller: UIViewController) {
-        guard activeContent !== controller else { return }
-        activeContent?.view.isHidden = true
-        controller.view.isHidden = false
-        activeContent = controller
-    }
+	private func installSearchControllerIfNeeded() -> LibraryPageController {
+		if let existing = searchController, existing.parent != nil { return existing }
+		let controller = searchController ?? LibraryPageController()
+		searchController = controller
+		addChild(controller)
+		controller.view.translatesAutoresizingMaskIntoConstraints = false
+		content.addSubview(controller.view)
+		NSLayoutConstraint.activate([
+			controller.view.topAnchor.constraint(equalTo: content.topAnchor),
+			controller.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+			controller.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+			controller.view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+		])
+		controller.didMove(toParent: self)
+		return controller
+	}
 
-    private func presentManageFolders() {
-        guard !model.isMutating else { return }
-        model.bind(authManager: authManager, accountManager: accountManager)
-        presentFolderSheet(ManageFavoriteFoldersController(model: model))
-    }
+	private func switchTo(_ controller: UIViewController) {
+		guard activeContent !== controller else { return }
+		activeContent?.view.isHidden = true
+		controller.view.isHidden = false
+		activeContent = controller
+	}
 
-    private func presentEditor(_ mode: FavoriteFolderEditorController.Mode) {
-        guard !model.isMutating else { return }
-        model.bind(authManager: authManager, accountManager: accountManager)
-        presentFolderSheet(FavoriteFolderEditorController(mode: mode, model: model))
-    }
+	private func presentManageFolders() {
+		guard !model.isMutating else { return }
+		model.bind(authManager: authManager, accountManager: accountManager)
+		presentFolderSheet(ManageFavoriteFoldersController(model: model))
+	}
 
-    private func confirmDelete(_ folder: FavoriteFolderResult.FavoriteFolder) {
-        let alert = UIAlertController(
-            title: String(format: String(localized: "Delete “%@”?"), folder.title),
-            message: String(localized: "The folder and its saved list are removed from your account."),
-            preferredStyle: .actionSheet
-        )
-        alert.addAction(UIAlertAction(title: String(localized: "Delete Folder"), style: .destructive) { [weak self] _ in
-            self?.model.deleteFolder(folder)
-        })
-        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
-        presentPopover(alert, folderID: folder.id)
-    }
+	private func presentEditor(_ mode: FavoriteFolderEditorController.Mode) {
+		guard !model.isMutating else { return }
+		model.bind(authManager: authManager, accountManager: accountManager)
+		presentFolderSheet(FavoriteFolderEditorController(mode: mode, model: model))
+	}
 
-    private func confirmUnsubscribe(_ folder: FavoriteFolderResult.FavoriteFolder) {
-        let alert = UIAlertController(
-            title: String(format: String(localized: "Unsubscribe from “%@”?"), folder.title),
-            message: nil,
-            preferredStyle: .actionSheet
-        )
-        alert.addAction(UIAlertAction(title: String(localized: "Unsubscribe"), style: .destructive) { [weak self] _ in
-            self?.model.unsubscribe(folder)
-        })
-        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
-        presentPopover(alert, folderID: folder.id)
-    }
+	private func confirmDelete(_ folder: FavoriteFolderResult.FavoriteFolder) {
+		let alert = UIAlertController(
+			title: String(format: String(localized: "Delete “%@”?"), folder.title),
+			message: String(localized: "The folder and its saved list are removed from your account."),
+			preferredStyle: .actionSheet
+		)
+		alert.addAction(UIAlertAction(title: String(localized: "Delete Folder"), style: .destructive) { [weak self] _ in
+			self?.model.deleteFolder(folder)
+		})
+		alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+		presentPopover(alert, folderID: folder.id)
+	}
 
-    private func presentPopover(_ alert: UIAlertController, folderID: Int) {
-        if let popover = alert.popoverPresentationController {
-            let anchor = folderController?.actionAnchor(for: folderID)
-            popover.sourceView = anchor ?? view
-            popover.sourceRect = anchor?.bounds ?? view.bounds
-            if anchor == nil { popover.permittedArrowDirections = [] }
-        }
-        present(alert, animated: true)
-    }
+	private func confirmUnsubscribe(_ folder: FavoriteFolderResult.FavoriteFolder) {
+		let alert = UIAlertController(
+			title: String(format: String(localized: "Unsubscribe from “%@”?"), folder.title),
+			message: nil,
+			preferredStyle: .actionSheet
+		)
+		alert.addAction(UIAlertAction(title: String(localized: "Unsubscribe"), style: .destructive) { [weak self] _ in
+			self?.model.unsubscribe(folder)
+		})
+		alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+		presentPopover(alert, folderID: folder.id)
+	}
 
-    private func presentErrorIfNeeded(_ text: String?) {
-        guard let text, !text.isEmpty, text != lastPresentedError else { return }
-        lastPresentedError = text
-        let alert = UIAlertController(
-            title: String(localized: "Operation Failed"),
-            message: text,
-            preferredStyle: .alert
-        )
-        alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default) { [weak self] _ in
-            self?.model.errorText = nil
-            self?.lastPresentedError = nil
-        })
-        present(alert, animated: true)
-    }
+	private func presentPopover(_ alert: UIAlertController, folderID: Int) {
+		if let popover = alert.popoverPresentationController {
+			let anchor = folderController?.actionAnchor(for: folderID)
+			popover.sourceView = anchor ?? view
+			popover.sourceRect = anchor?.bounds ?? view.bounds
+			if anchor == nil { popover.permittedArrowDirections = [] }
+		}
+		present(alert, animated: true)
+	}
+
+	private func presentErrorIfNeeded(_ text: String?) {
+		guard let text, !text.isEmpty, text != lastPresentedError else { return }
+		lastPresentedError = text
+		let alert = UIAlertController(
+			title: String(localized: "Operation Failed"),
+			message: text,
+			preferredStyle: .alert
+		)
+		alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default) { [weak self] _ in
+			self?.model.errorText = nil
+			self?.lastPresentedError = nil
+		})
+		present(alert, animated: true)
+	}
 }
 
 extension FavoritesPageController: UISearchResultsUpdating, UISearchBarDelegate {
-    func updateSearchResults(for searchController: UISearchController) {}
+	func updateSearchResults(for searchController: UISearchController) {}
 
-    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
-        model.submitSearch(searchBar.text ?? "")
-    }
+	func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+		model.submitSearch(searchBar.text ?? "")
+	}
 
-    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
-        if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            model.clearSearch()
-        }
-    }
+	func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+		if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+			model.clearSearch()
+		}
+	}
 
-    func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
-        model.clearSearch()
-    }
+	func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+		model.clearSearch()
+	}
 }
 

@@ -2,329 +2,349 @@ import Observation
 import UIKit
 
 enum LibraryToolbar {
-    case history(paused: Bool, updating: Bool, canClear: Bool, toggle: () -> Void, clear: () -> Void)
-    case watchLater(canPlay: Bool, canManage: Bool, hasWatched: Bool,
-                    play: () -> Void, removeWatched: () -> Void, clear: () -> Void)
+	case history(paused: Bool, updating: Bool, canClear: Bool, toggle: () -> Void, clear: () -> Void)
+	case watchLater(canPlay: Bool, canManage: Bool, hasWatched: Bool,
+					play: () -> Void, removeWatched: () -> Void, clear: () -> Void)
 }
 
 @MainActor
 final class LibraryPageController: UIViewController, UIKitCollectionControllable, UISearchBarDelegate {
-    private let feed = MineLibraryRowFeedController()
-    private let feedback = LibraryPageFeedbackView()
-    private let stack = UIStackView()
-    private var historyBar: LibraryPageHistoryBar?
-    private weak var owner: UIViewController?
-    private lazy var navigationSearch = LibraryNavigationSearch()
-    private var search: UISearchController { navigationSearch.controller }
-    private let primary = UIBarButtonItem()
-    private let secondary = UIBarButtonItem()
-    private var onSearch: ((String) -> Void)?
-    private let toast = NativeToastView()
-    private var toastBottom: NSLayoutConstraint?
-    private var actionError: String?
-    private var clearError: (() -> Void)?
-    private weak var errorAlert: UIAlertController?
-    private let tasks = LibraryPageTasks()
-    private var source: (any LibraryPageSource)?
+	private let feed = MineLibraryRowFeedController()
+	private let feedback = LibraryPageFeedbackView()
+	private let stack = UIStackView()
+	private var historyBar: LibraryPageHistoryBar?
+	private weak var owner: UIViewController?
+	private lazy var navigationSearch = LibraryNavigationSearch()
+	private var search: UISearchController { navigationSearch.controller }
+	private let primary = UIBarButtonItem()
+	private let secondary = UIBarButtonItem()
+	private var onSearch: ((String) -> Void)?
+	private let toast = NativeToastView()
+	private var toastBottom: NSLayoutConstraint?
+	private var actionError: String?
+	private var clearError: (() -> Void)?
+	private weak var errorAlert: UIAlertController?
+	private let tasks = LibraryPageTasks()
+	private var source: (any LibraryPageSource)?
 
-    init(source: (any LibraryPageSource)? = nil) {
-        self.source = source
-        super.init(nibName: nil, bundle: nil)
-    }
+	init(source: (any LibraryPageSource)? = nil) {
+		self.source = source
+		super.init(nibName: nil, bundle: nil)
+	}
 
-    func zoomSource(for id: MineRowID) -> RouteZoomSource {
-        feed.registerZoomSource(for: id)
-    }
+	func zoomSource(for id: MineRowID) -> RouteZoomSource {
+		feed.registerZoomSource(for: id)
+	}
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        stack.axis = .vertical
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        addChild(feed)
-        stack.addArrangedSubview(feed.view)
-        feed.didMove(toParent: self)
-        feedback.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(feedback)
-        toast.isHidden = true
-        toast.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(toast)
-        let bottom = toast.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16)
-        toastBottom = bottom
-        let safe = feed.view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toast.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 16),
-            toast.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
-            bottom,
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            feedback.topAnchor.constraint(equalTo: safe.topAnchor),
-            feedback.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
-            feedback.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-            feedback.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
-        ])
-        observePage()
-    }
+	override func viewDidLoad() {
+		super.viewDidLoad()
+		view.backgroundColor = .systemBackground
+		stack.axis = .vertical
+		stack.translatesAutoresizingMaskIntoConstraints = false
+		view.addSubview(stack)
+		addChild(feed)
+		stack.addArrangedSubview(feed.view)
+		feed.didMove(toParent: self)
+		feedback.translatesAutoresizingMaskIntoConstraints = false
+		view.addSubview(feedback)
+		toast.isHidden = true
+		toast.translatesAutoresizingMaskIntoConstraints = false
+		view.addSubview(toast)
+		let bottom = toast.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16)
+		toastBottom = bottom
+		let safe = feed.view.safeAreaLayoutGuide
+		NSLayoutConstraint.activate([
+			toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+			toast.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 16),
+			toast.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
+			bottom,
+			stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+			stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+			stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+			stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+			feedback.topAnchor.constraint(equalTo: safe.topAnchor),
+			feedback.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+			feedback.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+			feedback.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+		])
+		observePage()
+	}
 
-    private func observePage() {
-        guard let source else { return }
-        let page = withObservationTracking {
-            _ = CoverPresentationStore.shared.presentation
-            _ = AccentStore.shared.semanticAccent
-            return source.page
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.source != nil else { return }
-                self.observePage()
-                self.didFinishHostUpdate()
-            }
-        }
-        page.apply(to: self)
-        tasks.updateNotice(page.notice?.id, clear: source.clearNotice)
-    }
+	private func observePage() {
+		guard let source else { return }
+		let page = withObservationTracking {
+			_ = CoverPresentationStore.shared.presentation
+			_ = AccentStore.shared.semanticAccent
+			return source.page
+		} onChange: { [weak self] in
+			Task { @MainActor in
+				guard let self, self.source != nil else { return }
+				self.observePage()
+				self.didFinishHostUpdate()
+			}
+		}
+		page.apply(to: self)
+		tasks.updateNotice(page.notice?.id, clear: source.clearNotice)
+	}
 
-    func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
-        loadViewIfNeeded()
-        toastBottom?.constant = -(16 + environment.bottomSafeAreaInset)
-        var feedEnvironment = environment
-        if let source {
-            feedEnvironment.onRefresh = {
-                await source.refresh()
-                return false
-            }
-        }
-        feed.applyHostEnvironment(feedEnvironment)
-        feedback.keyboardDismissMode = environment.keyboardDismissMode
-    }
+	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
+		loadViewIfNeeded()
+		toastBottom?.constant = -(16 + environment.bottomSafeAreaInset)
+		var feedEnvironment = environment
+		if let source {
+			feedEnvironment.onRefresh = {
+				await source.refresh()
+				return false
+			}
+		}
+		feed.applyHostEnvironment(feedEnvironment)
+		feedback.keyboardDismissMode = environment.keyboardDismissMode
+	}
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        installNavigation()
-        if let source { tasks.appear(source.loadOnAppearance) }
-    }
+	override func didMove(toParent parent: UIViewController?) {
+		super.didMove(toParent: parent)
+		// Joining the host happens before the push, so the search row is there on the first frame.
+		if parent != nil { installNavigation() }
+	}
 
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if presentedViewController == nil { tasks.disappear() }
-    }
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		installNavigation()
+		if let source { tasks.appear(source.loadOnAppearance) }
+	}
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        installNavigation()
-        presentErrorIfNeeded()
-    }
+	override func viewDidDisappear(_ animated: Bool) {
+		super.viewDidDisappear(animated)
+		if presentedViewController == nil { tasks.disappear() }
+	}
 
-    // The embedded favorites results use only update(config:...), never this page's navigation.
-    func configurePage(
-        title: String, query: String, onSearch: @escaping (String) -> Void, toolbar: LibraryToolbar,
-        notice: ToastMessage?, error: String?, clearError: @escaping () -> Void
-    ) {
-        loadViewIfNeeded()
-        self.title = title
-        if self.onSearch == nil {
-            search.searchBar.delegate = self
-            search.searchBar.text = query
-            search.obscuresBackgroundDuringPresentation = false
-            search.hidesNavigationBarDuringPresentation = false
-        }
-        self.onSearch = onSearch
-        switch toolbar {
-        case let .history(paused, updating, canClear, toggle, clear):
-            search.searchBar.placeholder = String(localized: "Search history")
-            primary.primaryAction = UIAction(image: UIImage(systemName: paused ? "eye.slash.fill" : "eye.slash")) { _ in toggle() }
-            primary.tintColor = paused ? .biliAccent : .label
-            primary.accessibilityLabel = paused ? String(localized: "Resume Watch History") : String(localized: "Pause Watch History")
-            primary.isEnabled = !updating
-            secondary.primaryAction = UIAction(image: UIImage(systemName: "trash")) { [weak self] _ in
-                self?.confirm(title: String(localized: "Clear all watch history?"),
-                              action: String(localized: "Clear History"), perform: clear)
-            }
-            secondary.accessibilityLabel = String(localized: "Clear History")
-            secondary.isEnabled = canClear
-        case let .watchLater(canPlay, canManage, hasWatched, play, removeWatched, clear):
-            search.searchBar.placeholder = String(localized: "Search Watch Later")
-            primary.primaryAction = UIAction(image: UIImage(systemName: "play.fill")) { _ in play() }
-            primary.accessibilityIdentifier = "watchLater.playAll"
-            primary.accessibilityLabel = String(localized: "Play All")
-            primary.isEnabled = canPlay
-            secondary.image = UIImage(systemName: NavigationButtonStyle.more)
-            secondary.accessibilityLabel = NavigationButtonStyle.moreLabel
-            secondary.isEnabled = canManage
-            secondary.menu = UIMenu(children: [
-                UIAction(title: String(localized: "Remove Watched"), image: UIImage(systemName: "checkmark.circle"),
-                         attributes: hasWatched ? [] : .disabled) { [weak self] action in
-                    self?.confirm(title: String(localized: "Remove all watched videos from Watch Later?"),
-                                  action: action.title, perform: removeWatched)
-                },
-                UIAction(title: String(localized: "Clear All"), image: UIImage(systemName: "trash"),
-                         attributes: .destructive) { [weak self] action in
-                    self?.confirm(title: String(localized: "Clear the entire Watch Later list?"),
-                                  action: action.title, perform: clear)
-                },
-            ])
-        }
-        installNavigation()
-        configureFeedback(notice: notice, error: error, clearError: clearError)
-    }
+	override func viewDidAppear(_ animated: Bool) {
+		super.viewDidAppear(animated)
+		installNavigation()
+		presentErrorIfNeeded()
+	}
 
-    func configureFeedback(notice: ToastMessage?, error: String?, clearError: @escaping () -> Void) {
-        toast.configure(notice)
-        toast.isHidden = notice == nil
-        actionError = error
-        self.clearError = clearError
-        presentErrorIfNeeded()
-    }
+	// The embedded favorites results use only update(config:...), never this page's navigation.
+	func configurePage(
+		title: String, query: String, onSearch: @escaping (String) -> Void, toolbar: LibraryToolbar,
+		notice: ToastMessage?, error: String?, clearError: @escaping () -> Void
+	) {
+		loadViewIfNeeded()
+		self.title = title
+		if self.onSearch == nil {
+			search.searchBar.delegate = self
+			search.searchBar.text = query
+			search.obscuresBackgroundDuringPresentation = false
+			search.hidesNavigationBarDuringPresentation = false
+		}
+		self.onSearch = onSearch
+		switch toolbar {
+		case let .history(paused, updating, canClear, toggle, clear):
+			search.searchBar.placeholder = String(localized: "Search history")
+			primary.primaryAction = UIAction(image: UIImage(systemName: paused ? "eye.slash.fill" : "eye.slash")) { _ in toggle() }
+			primary.tintColor = paused ? .biliAccent : .label
+			primary.accessibilityLabel = paused ? String(localized: "Resume Watch History") : String(localized: "Pause Watch History")
+			primary.isEnabled = !updating
+			secondary.primaryAction = nil
+			secondary.image = UIImage(systemName: NavigationButtonStyle.more)
+			secondary.accessibilityLabel = NavigationButtonStyle.moreLabel
+			secondary.isEnabled = true
+			secondary.menu = UIMenu(children: [
+				UIAction(title: String(localized: "Watch Statistics"), image: UIImage(systemName: "chart.bar.xaxis")) {
+					[weak self] _ in self?.openWatchStatistics()
+				},
+				UIAction(title: String(localized: "Clear History"), image: UIImage(systemName: "trash"),
+						 attributes: canClear ? .destructive : [.destructive, .disabled]) { [weak self] _ in
+					self?.confirm(title: String(localized: "Clear all watch history?"),
+								  action: String(localized: "Clear History"), perform: clear)
+				},
+			])
+		case let .watchLater(canPlay, canManage, hasWatched, play, removeWatched, clear):
+			search.searchBar.placeholder = String(localized: "Search Watch Later")
+			primary.primaryAction = UIAction(image: UIImage(systemName: "play.fill")) { _ in play() }
+			primary.accessibilityIdentifier = "watchLater.playAll"
+			primary.accessibilityLabel = String(localized: "Play All")
+			primary.isEnabled = canPlay
+			secondary.image = UIImage(systemName: NavigationButtonStyle.more)
+			secondary.accessibilityLabel = NavigationButtonStyle.moreLabel
+			secondary.isEnabled = canManage
+			secondary.menu = UIMenu(children: [
+				UIAction(title: String(localized: "Remove Watched"), image: UIImage(systemName: "checkmark.circle"),
+						 attributes: hasWatched ? [] : .disabled) { [weak self] action in
+					self?.confirm(title: String(localized: "Remove all watched videos from Watch Later?"),
+								  action: action.title, perform: removeWatched)
+				},
+				UIAction(title: String(localized: "Clear All"), image: UIImage(systemName: "trash"),
+						 attributes: .destructive) { [weak self] action in
+					self?.confirm(title: String(localized: "Clear the entire Watch Later list?"),
+								  action: action.title, perform: clear)
+				},
+			])
+		}
+		installNavigation()
+		configureFeedback(notice: notice, error: error, clearError: clearError)
+	}
 
-    private func installNavigation() {
-        guard onSearch != nil, let candidate = libraryChromeOwner else { return }
-        if candidate !== owner { removeNavigation() }
-        owner = candidate
-        let item = candidate.navigationItem
-        item.title = title
-        item.largeTitleDisplayMode = .never
-        navigationSearch.install(on: candidate)
-        if item.rightBarButtonItems != [secondary, primary] { item.rightBarButtonItems = [secondary, primary] }
-    }
+	func configureFeedback(notice: ToastMessage?, error: String?, clearError: @escaping () -> Void) {
+		toast.configure(notice)
+		toast.isHidden = notice == nil
+		actionError = error
+		self.clearError = clearError
+		presentErrorIfNeeded()
+	}
 
-    private func removeNavigation() {
-        navigationSearch.remove()
-        guard let item = owner?.navigationItem else { return }
-        item.rightBarButtonItems?.removeAll { $0 === primary || $0 === secondary }
-        owner = nil
-    }
+	private func openWatchStatistics() {
+		guard let nav = owner?.navigationController ?? navigationController, nav.transitionCoordinator == nil,
+			  !(nav.topViewController is WatchStatsPageController) else { return }
+		nav.pushViewController(WatchStatsPageController(), animated: true)
+	}
 
-    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) { onSearch?(searchText) }
-    func searchBarCancelButtonClicked(_ searchBar: UISearchBar) { onSearch?("") }
+	private func installNavigation() {
+		guard onSearch != nil, let candidate = libraryChromeOwner else { return }
+		if candidate !== owner { removeNavigation() }
+		owner = candidate
+		let item = candidate.navigationItem
+		item.title = title
+		item.largeTitleDisplayMode = .never
+		navigationSearch.install(on: candidate)
+		if item.rightBarButtonItems != [secondary, primary] { item.rightBarButtonItems = [secondary, primary] }
+	}
 
-    func confirm(title: String, action: String, source: UIView? = nil, perform: @escaping () -> Void) {
-        let alert = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
-        alert.addAction(UIAlertAction(title: action, style: .destructive) { _ in perform() })
-        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
-        if let source, source.window != nil {
-            alert.popoverPresentationController?.sourceView = source
-            alert.popoverPresentationController?.sourceRect = source.bounds
-        } else {
-            alert.popoverPresentationController?.barButtonItem = secondary
-        }
-        present(alert, animated: true)
-    }
+	private func removeNavigation() {
+		navigationSearch.remove()
+		guard let item = owner?.navigationItem else { return }
+		item.rightBarButtonItems?.removeAll { $0 === primary || $0 === secondary }
+		owner = nil
+	}
 
-    private func presentErrorIfNeeded() {
-        guard let actionError, errorAlert == nil, view.window != nil, presentedViewController == nil,
-              let owner = libraryNavigationOwner, owner.navigationController?.topViewController === owner else { return }
-        let alert = UIAlertController(title: String(localized: "Operation Failed"), message: actionError, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default) { [weak self] _ in
-            self?.clearError?()
-        })
-        errorAlert = alert
-        present(alert, animated: true)
-    }
+	func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) { onSearch?(searchText) }
+	func searchBarCancelButtonClicked(_ searchBar: UISearchBar) { onSearch?("") }
 
-    func update(
-        config: MineLibrarySectionedFeedConfig, state: LibraryPageState,
-        history: LibraryPageHistoryHeader?, accent: UIColor
-    ) {
-        loadViewIfNeeded()
-        if let history {
-            let bar = historyBar ?? LibraryPageHistoryBar()
-            if historyBar == nil {
-                stack.insertArrangedSubview(bar, at: 0)
-                historyBar = bar
-            }
-            bar.configure(history, accent: accent)
-        } else {
-            historyBar?.removeFromSuperview()
-            historyBar = nil
-        }
-        feed.updateSectioned(config)
-        let action = state == .continueLoading ? history?.onContinue ?? config.onFooterAction : config.onFooterAction
-        feedback.configure(state, accent: accent) { action?() }
-    }
+	func confirm(title: String, action: String, source: UIView? = nil, perform: @escaping () -> Void) {
+		let alert = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
+		alert.addAction(UIAlertAction(title: action, style: .destructive) { _ in perform() })
+		alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+		if let source, source.window != nil {
+			alert.popoverPresentationController?.sourceView = source
+			alert.popoverPresentationController?.sourceRect = source.bounds
+		} else {
+			alert.popoverPresentationController?.barButtonItem = secondary
+		}
+		present(alert, animated: true)
+	}
 
-    func didFinishHostUpdate() { feed.didFinishHostUpdate() }
+	private func presentErrorIfNeeded() {
+		guard let actionError, errorAlert == nil, view.window != nil, presentedViewController == nil,
+			  let owner = libraryNavigationOwner, owner.navigationController?.topViewController === owner else { return }
+		let alert = UIAlertController(title: String(localized: "Operation Failed"), message: actionError, preferredStyle: .alert)
+		alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default) { [weak self] _ in
+			self?.clearError?()
+		})
+		errorAlert = alert
+		present(alert, animated: true)
+	}
 
-    func tearDown() {
-        tasks.cancel()
-        source = nil
-        search.searchBar.delegate = nil
-        onSearch = nil
-        clearError = nil
-        removeNavigation()
-        feed.tearDown()
-        feed.willMove(toParent: nil)
-        feed.view.removeFromSuperview()
-        feed.removeFromParent()
-        historyBar?.removeFromSuperview()
-        historyBar = nil
-        feedback.removeFromSuperview()
-        stack.removeFromSuperview()
-    }
+	func update(
+		config: MineLibrarySectionedFeedConfig, state: LibraryPageState,
+		history: LibraryPageHistoryHeader?, accent: UIColor
+	) {
+		loadViewIfNeeded()
+		if let history {
+			let bar = historyBar ?? LibraryPageHistoryBar()
+			if historyBar == nil {
+				stack.insertArrangedSubview(bar, at: 0)
+				historyBar = bar
+			}
+			bar.configure(history, accent: accent)
+		} else {
+			historyBar?.removeFromSuperview()
+			historyBar = nil
+		}
+		feed.updateSectioned(config)
+		let action = state == .continueLoading ? history?.onContinue ?? config.onFooterAction : config.onFooterAction
+		feedback.configure(state, accent: accent) { action?() }
+	}
+
+	func didFinishHostUpdate() { feed.didFinishHostUpdate() }
+
+	func tearDown() {
+		tasks.cancel()
+		source = nil
+		search.searchBar.delegate = nil
+		onSearch = nil
+		clearError = nil
+		removeNavigation()
+		feed.tearDown()
+		feed.willMove(toParent: nil)
+		feed.view.removeFromSuperview()
+		feed.removeFromParent()
+		historyBar?.removeFromSuperview()
+		historyBar = nil
+		feedback.removeFromSuperview()
+		stack.removeFromSuperview()
+	}
 }
 
 @MainActor
 final class LibraryPageFeedbackView: UIScrollView {
-    private var state: LibraryPageState?
-    private var content: UIContentUnavailableView?
-    private var onAction: (() -> Void)?
+	private var state: LibraryPageState?
+	private var content: UIContentUnavailableView?
+	private var onAction: (() -> Void)?
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        scrollsToTop = false
-        contentInsetAdjustmentBehavior = .never
-        keyboardDismissMode = .onDrag
-    }
+	override init(frame: CGRect) {
+		super.init(frame: frame)
+		scrollsToTop = false
+		contentInsetAdjustmentBehavior = .never
+		keyboardDismissMode = .onDrag
+	}
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(_ state: LibraryPageState, accent: UIColor, onAction: @escaping () -> Void) {
-        tintColor = accent
-        self.onAction = onAction
-        guard self.state != state else {
-            isHidden = state.configuration(traits: traitCollection, onAction: {}) == nil
-            return
-        }
-        self.state = state
-        content?.removeFromSuperview()
-        content = nil
-        guard let config = state.configuration(traits: traitCollection, onAction: { [weak self] in
-            guard self?.state == state else { return }
-            self?.onAction?()
-        }) else {
-            isHidden = true
-            return
-        }
-        isHidden = false
-        contentOffset = .zero
-        let message = UIContentUnavailableView(configuration: config)
-        content = message
-        message.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(message)
-        let guide = contentLayoutGuide
-        NSLayoutConstraint.activate([
-            message.topAnchor.constraint(equalTo: guide.topAnchor),
-            message.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
-            message.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
-            message.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
-            message.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor),
-            message.heightAnchor.constraint(greaterThanOrEqualTo: frameLayoutGuide.heightAnchor),
-        ])
-    }
+	func configure(_ state: LibraryPageState, accent: UIColor, onAction: @escaping () -> Void) {
+		tintColor = accent
+		self.onAction = onAction
+		guard self.state != state else {
+			isHidden = state.configuration(traits: traitCollection, onAction: {}) == nil
+			return
+		}
+		self.state = state
+		content?.removeFromSuperview()
+		content = nil
+		guard let config = state.configuration(traits: traitCollection, onAction: { [weak self] in
+			guard self?.state == state else { return }
+			self?.onAction?()
+		}) else {
+			isHidden = true
+			return
+		}
+		isHidden = false
+		contentOffset = .zero
+		let message = UIContentUnavailableView(configuration: config)
+		content = message
+		message.translatesAutoresizingMaskIntoConstraints = false
+		addSubview(message)
+		let guide = contentLayoutGuide
+		NSLayoutConstraint.activate([
+			message.topAnchor.constraint(equalTo: guide.topAnchor),
+			message.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+			message.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+			message.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+			message.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor),
+			message.heightAnchor.constraint(greaterThanOrEqualTo: frameLayoutGuide.heightAnchor),
+		])
+	}
 
-    // Let the feed handle pull-to-refresh unless a button or an overflowing message needs the touch.
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let hit = super.hitTest(point, with: event)
-        if contentSize.height > bounds.height + 0.5 { return hit }
-        var target = hit
-        while let view = target, view !== self {
-            if view is UIControl { return hit }
-            target = view.superview
-        }
-        return nil
-    }
+	// Let the feed handle pull-to-refresh unless a button or an overflowing message needs the touch.
+	override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+		let hit = super.hitTest(point, with: event)
+		if contentSize.height > bounds.height + 0.5 { return hit }
+		var target = hit
+		while let view = target, view !== self {
+			if view is UIControl { return hit }
+			target = view.superview
+		}
+		return nil
+	}
 }

@@ -56,6 +56,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>processing</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
@@ -92,6 +93,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.swiftpili.app.export.*</string>
+		<string>com.swiftpili.app.autocache</string>
 	</array>
 	<key>NSUserActivityTypes</key>
 	<array>
