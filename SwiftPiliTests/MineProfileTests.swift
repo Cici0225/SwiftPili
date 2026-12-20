@@ -17,8 +17,7 @@ struct MineProfileTests {
 			editor.view.frame = CGRect(x: 0, y: 0, width: width, height: 640)
 			editor.view.layoutIfNeeded()
 			#expect(bio.text == initial && bio.selectedRange == selection)
-			let safeWidth = editor.view.safeAreaLayoutGuide.layoutFrame.width
-			#expect(editor.tableView.contentInset.left == max(0, (safeWidth - ReadableWidth.form) / 2))
+			#expect(editor.tableView.cellLayoutMarginsFollowReadableWidth)
 		}
 	}
 

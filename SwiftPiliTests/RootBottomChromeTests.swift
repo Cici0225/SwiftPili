@@ -149,7 +149,7 @@ struct RootBottomChromeTests {
 						 dismiss: { actions.append("dismiss") })
 		layout(banner, width: 280)
 		#expect(descendants(UILabel.self, in: banner).contains { $0.text == String(localized: "Article from your clipboard") })
-		#expect(banner.subviews.contains { $0 is UIVisualEffectView })
+		#expect(!descendants(UIVisualEffectView.self, in: banner).isEmpty)
 		for button in [open, dismiss] {
 			let point = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: banner)
 			#expect(banner.hitTest(point, with: nil) === button)

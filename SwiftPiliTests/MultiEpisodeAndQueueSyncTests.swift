@@ -193,9 +193,41 @@ struct MultiEpisodeAndQueueSyncTests {
 		#expect(!drawer.isEditing)
 	}
 
-	@Test func drawerRejectsStaleActionsAndClosesOnceOnSelection() {
+	@Test func drawerRejectsStaleActionsAndClosesOnceOnSelection() throws {
 		let player = PlayerViewModel.shared
-		let items = Self.makeOfflineQueueItems(count: 3)
+		let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PlaylistDrawerTest-\(UUID().uuidString)")
+		try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let items: [PlaybackQueueItem] = try (0..<3).map { index in
+			let downloadID = "dl-\(index + 1)"
+			let videoURL = tempDir.appendingPathComponent("video-\(index + 1).m4s")
+			let audioURL = tempDir.appendingPathComponent("audio-\(index + 1).m4s")
+			try Data([0x01, 0x02]).write(to: videoURL)
+			try Data([0x03, 0x04]).write(to: audioURL)
+			let payload = OfflinePlaybackQueuePayload(
+				downloadID: downloadID,
+				videoURL: videoURL,
+				audioURL: audioURL,
+				quality: 80,
+				codecs: "hev1",
+				durationSeconds: 180 + index * 30,
+				isBangumi: false
+			)
+			return PlaybackQueueItem(
+				id: "offline-\(downloadID)",
+				aid: 8000 + index,
+				cid: 80001 + index,
+				bvid: "BV1offline0\(index + 1)",
+				title: "Offline Video \(index + 1)",
+				artist: "Offline UP",
+				coverURL: nil,
+				duration: TimeInterval(payload.durationSeconds),
+				source: .ugc,
+				originRoute: .offlinePlayer(downloadID, zoom: .none),
+				originScreenRoute: .offline(.single(downloadID)),
+				offlinePayload: payload
+			)
+		}
 		let queue = PlaybackQueueContext(kind: .offline(name: "Downloads"), items: items)
 		player.setPlaybackQueue(queue)
 		let drawer = PlaylistDrawerController(player: player)

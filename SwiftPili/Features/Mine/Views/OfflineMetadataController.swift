@@ -387,7 +387,7 @@ final class OfflineMetadataController: UIViewController {
 		if data.hasOfflineDanmaku { extras.append(String(localized: "Local Danmaku")) }
 		if data.hasOfflineSubtitles { extras.append(String(localized: "Local Subtitles")) }
 		if !extras.isEmpty {
-			rows.append((String(localized: "Offline Tracks"), extras.joined(separator: " · ")))
+			rows.append((String(localized: "Offline Tracks"), ListFormatter.localizedString(byJoining: extras)))
 		}
 		if let addedAt = data.addedAt {
 			rows.append((String(localized: "Downloaded"), addedAt.formatted(date: .abbreviated, time: .shortened)))

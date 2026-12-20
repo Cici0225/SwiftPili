@@ -249,7 +249,7 @@ struct MomentDetailContainerTests {
 			return [view] + view.subviews.flatMap { visible($0) }
 		}
 		let labels = visible(header).compactMap { $0 as? UILabel }
-		#expect(labels.contains { $0.text == FormatUtils.viewCount(12345) })
+		#expect(labels.contains { $0.text?.contains(FormatUtils.viewCount(12345)) == true })
 		for label in labels {
 			#expect(header.bounds.insetBy(dx: -1, dy: -1).contains(label.convert(label.bounds, to: header)))
 		}

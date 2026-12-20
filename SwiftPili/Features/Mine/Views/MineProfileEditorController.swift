@@ -72,6 +72,7 @@ final class MineProfileEditorController: UITableViewController, UITextViewDelega
 			title: String(localized: "Done"), style: .done, target: self, action: #selector(done))
 		tableView.keyboardDismissMode = .interactive
 		tableView.allowsSelection = false
+		tableView.cellLayoutMarginsFollowReadableWidth = true
 		tableView.rowHeight = UITableView.automaticDimension
 		tableView.estimatedRowHeight = 48
 
