@@ -110,10 +110,15 @@
 发布的都是**未签名的 Release IPA**，可以用 **SideStore、AltStore、Feather、TrollStore 或 Sideloadly** 自签安装或直接安装。
 
 - **订阅侧载源（自动更新）**：在 SideStore、AltStore 或 Feather 中添加下面的地址，应用内「设置 → 诊断与关于 → 关于」也可以复制：
-  ```text
-  https://raw.githubusercontent.com/haikiseven/SwiftPili/altsource/altsource.json
-  ```
-- **直接下载**：在 [Releases](https://github.com/haikiseven/SwiftPili/releases) 中选择版本，每次发布 `v*` 标签（包含 RC 预览版与正式版）都会自动同步更新上述侧载源。
+  - 正式版 / RC 订阅源（推荐）：
+    ```text
+    https://raw.githubusercontent.com/haikiseven/SwiftPili/altsource/altsource.json
+    ```
+  - 每日 Nightly 订阅源（`develop` 有新提交时每日凌晨 2 点自动更新）：
+    ```text
+    https://github.com/haikiseven/SwiftPili/releases/download/nightly/altsource.json
+    ```
+- **直接下载**：在 [Releases](https://github.com/haikiseven/SwiftPili/releases) 中选择版本，[`nightly`](https://github.com/haikiseven/SwiftPili/releases/tag/nightly) 为每日滚动构建，`v*` 为 RC 预览版与正式版。
 
 ## 从源码构建
 
@@ -198,6 +203,7 @@ xcodebuild build \
 ## GitHub Actions 与自动发布
 
 - [`build.yml`](.github/workflows/build.yml)：推送 `main` 或提交 PR 时归档未签名的 Release IPA 作为构建产物；推送 `v*` 标签时发布对应的 Release 并同步更新 `altsource` 分支的 `altsource.json`。
+- [`nightly.yml`](.github/workflows/nightly.yml)：每天凌晨 2 点（UTC+8）检查 `develop` 是否有新提交，有更新时自动构建并发布滚动的 `nightly` Pre-release 与 `altsource.json`。
 - [`tests.yml`](.github/workflows/tests.yml)：在模拟器上运行全部单元测试。
 - [`scripts/publish-nightly-local.sh`](scripts/publish-nightly-local.sh)：在本机归档 Release IPA，并发布到 `nightly`、`nightly-develop` 或指定的版本标签。
 
