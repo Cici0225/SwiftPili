@@ -571,6 +571,12 @@ final class BangumiActionBarView: UIView {
 		super.layoutSubviews()
 		if axis == .vertical {
 			verticalRail.frame = bounds
+		} else if horizontalStack.distribution == .fill {
+			let visible = horizontalStack.arrangedSubviews.filter { !$0.isHidden }
+			let contentWidth = visible.reduce(CGFloat(0)) { $0 + $1.intrinsicContentSize.width }
+				+ horizontalStack.spacing * CGFloat(max(0, visible.count - 1))
+			let width = min(bounds.width, ceil(contentWidth))
+			horizontalStack.frame = CGRect(x: bounds.minX, y: bounds.minY, width: width, height: bounds.height)
 		} else {
 			horizontalStack.frame = bounds
 		}
