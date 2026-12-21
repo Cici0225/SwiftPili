@@ -476,22 +476,25 @@ extension VideoDetailView {
 
 	private func threadDestination(_ target: CommentThreadTarget, isWide: Bool) -> CommentReplyDestination {
 		let lifetime = lifecycle.commentLinkLifetime.capture()
+		let model = viewModel
+		let requestedID = videoID
 		return CommentReplyDestination(
 			target: target,
 			header: .init(isWideLayout: isWide, anchors: lifecycle.replyPresentation.anchors,
 						  onBack: closeCommentThread, onClose: closeComments),
-			upMid: viewModel.videoInfo?.owner.mid,
+			upMid: model.videoInfo?.owner.mid,
 			retainedStore: lifecycle.composer.threadStore(for: target),
-			onAvatarTap: { mid in
-				navigateFromCommentThread(to: .userSpace(mid), target: target)
-			},
 			isCurrent: {
-				lifetime.isCurrent() && isActiveVideoRoute && !player.isFullscreen && lifecycle.showThread?.id == target.id
-					&& lifecycle.replyPresentation.isPresented
-					&& (isWide ? stagePresentation == .stage : lifecycle.commentPresentation.isPresented)
-					&& lifecycle.composer.replyCommentSource == viewModel.currentCommentSource
-			},
-			openLink: { url, context in _ = openCommentThreadURL(url, context: context, target: target) }
+				guard lifetime.isCurrent(), isActiveVideoRoute, !player.isFullscreen,
+					  viewModel === model, videoID == requestedID,
+					  lifecycle.showThread?.id == target.id, lifecycle.replyPresentation.isPresented,
+					  isWide ? stagePresentation == .stage : lifecycle.commentPresentation.isPresented,
+					  let source = model.currentCommentSource,
+					  source == lifecycle.composer.replyCommentSource,
+					  source.aid == target.oid, target.type == 1,
+					  model.hasCommentSource(for: requestedID) else { return false }
+				return true
+			}
 		)
 	}
 
@@ -674,45 +677,6 @@ extension VideoDetailView {
 		lifecycle.showThread = nil
 		lifecycle.composer.replyCommentSource = nil
 		lifecycle.replyPresentation.anchors.sourceProvider = nil
-	}
-
-	func openCommentThreadURL(
-		_ url: URL, context: ContentLinkContext, target: CommentThreadTarget
-	) -> OpenURLAction.Result {
-		if EmoteText.seekSeconds(from: url) != nil {
-			EmoteText.handleSeekURL(url)
-			return .handled
-		}
-		guard let origin = coordinator.contentLinkOrigin(context) else { return .discarded }
-		coordinator.contentLinks.open(url, context: origin) { route in
-			origin.beforeNavigate()
-			navigateFromCommentThread(to: route, target: target)
-		}
-		return .handled
-	}
-
-	func navigateFromCommentThread(to route: Route, target: CommentThreadTarget) {
-		let model = viewModel
-		let requestedID = videoID
-		guard isActiveVideoRoute, lifecycle.replyPresentation.isPresented, lifecycle.showThread?.id == target.id,
-			  let source = model.currentCommentSource, source == lifecycle.composer.replyCommentSource,
-			  source.aid == target.oid, target.type == 1,
-			  model.hasCommentSource(for: requestedID) else { return }
-		let navigationRevision = coordinator.contentLinkNavigationRevision
-		let accountRevision = AccountManager.shared.identityRevision
-		lifecycle.commentPresentation.cancelPendingAction()
-		lifecycle.replyPresentation.cancelPendingAction()
-		lifecycle.composer.collapse()
-		lifecycle.replyPresentation.dismissThenPerform {
-			finishCommentThreadDismissal(target.id)
-			lifecycle.commentPresentation.dismissThenPerform {
-				guard isActiveVideoRoute, viewModel === model, videoID == requestedID,
-					  model.currentCommentSource == source, model.hasCommentSource(for: requestedID),
-					  coordinator.contentLinkNavigationRevision == navigationRevision,
-					  AccountManager.shared.identityRevision == accountRevision else { return }
-				coordinator.navigate(to: route)
-			}
-		}
 	}
 
 	func revealAcceptedComment(

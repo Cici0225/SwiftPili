@@ -208,16 +208,18 @@ extension CommentReplyStack {
 		}
 
 		private func linkEnvironment(origin: ContentLinkContext,
-									 handoff: ((URL, ContentLinkContext) -> Void)? = nil) -> CommentFeedEnvironment {
+									 handoff: ((URL, ContentLinkContext) -> Void)? = nil,
+									 beforeNavigate: (@MainActor () -> Void)? = nil) -> CommentFeedEnvironment {
 			var result = environment
 			result.openURL = { [weak app = environment.coordinator, upstream = environment.openURL, defersLinks] url in
 				guard origin.isCurrent(), let app else { return }
 				if let handoff, BiliURLParser.handlesContent(url) || EmoteText.seekSeconds(from: url) != nil {
 					handoff(url, origin)
 				} else if !defersLinks && BiliURLParser.handlesContent(url) {
-					app.openContentURL(url, context: origin)
+					app.openContentURL(url, context: origin, beforeNavigate: beforeNavigate ?? {})
 				} else {
 					app.contentLinks.cancel()
+					if EmoteText.seekSeconds(from: url) == nil { beforeNavigate?() }
 					upstream?(url)
 				}
 			}
@@ -248,8 +250,16 @@ extension CommentReplyStack {
 				onComposerExpansionChanged: content.onComposerExpansionChanged, isNavigationCurrent: content.isCurrent,
 				navigationSession: session, presentsUndo: presentsThreadUndo
 			)
-			controller.display(input, environment: linkEnvironment(origin: origin, handoff: content.openLink),
-							   animated: !reducesMotion, window: navigation?.viewIfLoaded?.window)
+			controller.display(
+				input,
+				environment: linkEnvironment(
+					origin: origin,
+					handoff: content.openLink,
+					beforeNavigate: { [weak controller] in controller?.dismissComposer() }
+				),
+				animated: !reducesMotion,
+				window: navigation?.viewIfLoaded?.window
+			)
 		}
 
 		private func commitPop() {

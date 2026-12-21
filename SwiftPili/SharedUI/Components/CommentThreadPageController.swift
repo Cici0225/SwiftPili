@@ -93,11 +93,14 @@ final class CommentThreadPageController: CommentFeedPageController, UIKitCollect
 		ownsLinkScope = true
 
 		var scoped = environment
-		scoped.openURL = { [weak coordinator, upstream = environment.openURL, origin] url in
+		scoped.openURL = { [weak self, weak coordinator, upstream = environment.openURL, origin] url in
 			guard origin.isCurrent(), let coordinator else { return }
 			if BiliURLParser.handlesContent(url) {
-				_ = coordinator.openContentURL(url, context: origin)
+				_ = coordinator.openContentURL(url, context: origin) { [weak self] in
+					self?.dismissComposer()
+				}
 			} else {
+				if EmoteText.seekSeconds(from: url) == nil { self?.dismissComposer() }
 				upstream?(url)
 			}
 		}
@@ -151,6 +154,7 @@ final class CommentThreadPageController: CommentFeedPageController, UIKitCollect
 			if let avatarTap = self.avatarTap {
 				avatarTap(mid)
 			} else {
+				current.dismissComposer()
 				let root = current.threadContext.root
 				let comment = root.mid == mid ? root : current.thread.replies.first { $0.mid == mid }
 				if let comment, Int(comment.member.mid) == mid {
@@ -232,6 +236,10 @@ final class CommentThreadPageController: CommentFeedPageController, UIKitCollect
 				self.applyComposer(self.observeEditor(current), style: self.environment.snapshot.colorScheme)
 			}
 		}
+	}
+
+	func dismissComposer() {
+		content?.dismissComposer()
 	}
 
 	override func tearDown() {
@@ -474,7 +482,7 @@ struct CommentThreadContent {
 		if !wasExpanded { onComposerExpansionChanged?(true) }
 	}
 
-	private func dismissComposer() {
+	func dismissComposer() {
 		guard editor.isExpanded else { return }
 		editor.focus.dismiss()
 		onComposerExpansionChanged?(false)

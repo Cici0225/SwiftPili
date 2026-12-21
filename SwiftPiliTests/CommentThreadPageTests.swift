@@ -5,10 +5,10 @@ import UIKit
 @MainActor
 @Suite("Native comment thread page")
 struct CommentThreadPageTests {
-	private func comment(_ id: Int) throws -> CommentResult.CommentItem {
+	private func comment(_ id: Int, mid: Int = 8888, uname: String = "Author", avatar: String = "") throws -> CommentResult.CommentItem {
 		try JSONDecoder().decode(CommentResult.CommentItem.self, from: Data("""
-		{"rpid":\(id),"oid":123,"mid":8888,"rcount":1,"like":0,"ctime":1700000000,
-		 "member":{"mid":"8888","uname":"Author","avatar":""},"content":{"message":"Body"}}
+		{"rpid":\(id),"oid":123,"mid":\(mid),"rcount":1,"like":0,"ctime":1700000000,
+		 "member":{"mid":"\(mid)","uname":"\(uname)","avatar":"\(avatar)"},"content":{"message":"Body"}}
 		""".utf8))
 	}
 
@@ -112,5 +112,97 @@ struct CommentThreadPageTests {
 		replacement.onDelete?()
 		#expect(profiles == ["new", "latest"])
 		#expect(store.replies.map(\.rpid) == [52])
+	}
+
+	@Test func defaultAvatarTapSeedsProfileCollapsesComposerAndNavigates() async throws {
+		let replyMid = 771122
+		let replyFace = "https://i0.hdslb.com/bfs/face/seed_test.jpg"
+		let root = try comment(61, mid: 1001, uname: "RootUser")
+		let reply = try comment(62, mid: replyMid, uname: "ReplyUser", avatar: replyFace)
+		let context = CommentThreadStore.Context(oid: 123, root: root, type: 1)
+		let result = CommentResult(replies: [reply], page: .init(count: 1, num: nil, size: nil), cursorIsEnd: true)
+		let store = CommentThreadStore(requests: .init(getReplies: { _, _ in result }))
+		await store.loadMore(in: context)
+
+		let app = AppCoordinator(playbackHookProvider: { nil })
+		let editor = CommentThreadEditor()
+		editor.focus.request()
+		var expansionChanges: [Bool] = []
+		let page = CommentThreadPageController()
+		defer { page.tearDown() }
+		let content = CommentThreadContent(
+			thread: store,
+			threadContext: context,
+			onComposerExpansionChanged: { expansionChanges.append($0) },
+			editor: editor
+		)
+		page.update(content, environment: .init(coordinator: app))
+
+		let first = try #require(page.feed.config.items.first)
+		guard case .row(let make) = first.content else { Issue.record("Expected reply row"); return }
+		let row = make()
+		row.onAvatarTap?(replyMid)
+
+		#expect(!editor.isExpanded)
+		#expect(expansionChanges == [false])
+		#expect(app.stack(for: app.selectedTab) == [.userSpace(replyMid)])
+		let seed = try #require(UserSpaceSeedCache.profileSeed(for: replyMid))
+		#expect(seed.name == "ReplyUser")
+		#expect(seed.face == replyFace)
+	}
+
+	@Test func embeddedThreadNavigationKeepsReplyPresentationOpen() async throws {
+		let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+		let window = UIWindow(windowScene: scene)
+		let nav = CommentReplyNavigationController()
+		window.rootViewController = nav
+		window.isHidden = false
+		defer {
+			CommentPresentationBridge<CommentReplyNavigationController>.dismantleUIViewController(nav, coordinator: ())
+			window.isHidden = true
+		}
+
+		let replyMid = 882233
+		let replyFace = "https://i0.hdslb.com/bfs/face/embedded_seed.jpg"
+		let rootComment = try comment(71, mid: 2001, uname: "RootAuthor")
+		let reply = try comment(72, mid: replyMid, uname: "ThreadReplyAuthor", avatar: replyFace)
+		let target = CommentThreadTarget(oid: 456, type: 1, root: rootComment)
+		let storeContext = CommentThreadStore.Context(oid: 456, root: rootComment, type: 1)
+		let result = CommentResult(replies: [reply], page: .init(count: 1, num: nil, size: nil), cursorIsEnd: true)
+		let store = CommentThreadStore(requests: .init(getReplies: { _, _ in result }))
+		await store.loadMore(in: storeContext)
+
+		let app = AppCoordinator(playbackHookProvider: { nil })
+		let intent = CommentZoomPresentation()
+		intent.isPresented = true
+		let links = ContentLinkLifetime()
+		let root = CommentReplyRoot(config: .init(), linksCurrent: { true })
+		let destination = CommentReplyDestination(
+			target: target,
+			header: .init(isWideLayout: false, anchors: intent.anchors, onBack: {}, onClose: {}),
+			retainedStore: store,
+			isCurrent: { intent.isPresented }
+		)
+		let content = CommentReplyContent(presentation: intent, root: root, destination: destination, onDismissed: {})
+		nav.apply(.init(content: content, reducesMotion: true, environment: .init(coordinator: app),
+						parentLink: nil, defersLinks: false, threadLinks: links))
+
+		let threadPage = try #require(nav.topViewController as? CommentThreadPageController)
+		let first = try #require(threadPage.feed.config.items.first)
+		guard case .row(let make) = first.content else { Issue.record("Expected reply row"); return }
+		make().onAvatarTap?(replyMid)
+
+		#expect(intent.isPresented)
+		#expect(nav.topViewController === threadPage)
+		#expect(app.stack(for: app.selectedTab) == [.userSpace(replyMid)])
+		let seed = try #require(UserSpaceSeedCache.profileSeed(for: replyMid))
+		#expect(seed.name == "ThreadReplyAuthor")
+		#expect(seed.face == replyFace)
+
+		let linkURL = try #require(URL(string: "https://space.bilibili.com/99001"))
+		threadPage.feed.hostEnvironment.openURL?(linkURL)
+		#expect(intent.isPresented)
+		#expect(nav.topViewController === threadPage)
+		#expect(app.stack(for: app.selectedTab) == [.userSpace(replyMid), .userSpace(99001)])
 	}
 }
