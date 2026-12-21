@@ -403,7 +403,7 @@ private extension PGCFeedCollectionViewController {
 			widthDimension: .absolute(cardWidth),
 			heightDimension: .estimated(estimatedHeight)
 		)
-		let group = margins.divided ? posterGroup(contentWidth: contentWidth)
+		let group = margins.divided ? margins.posterGroup(contentWidth: contentWidth, traitCollection: traitCollection)
 			: NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, subitems: [item])
 
 		let section = NSCollectionLayoutSection(group: group)
@@ -430,45 +430,8 @@ private extension PGCFeedCollectionViewController {
 		return section
 	}
 
-	func posterGroup(contentWidth: CGFloat) -> NSCollectionLayoutGroup {
-		let count = posterCount(contentWidth)
-		let colWidth = margins.columnWidth(width: contentWidth, count: count)
-		let coverHeight = (colWidth * 4 / 3).rounded()
-		let titleFont = UIKitFeedFont.font(for: .cardTitle, weight: .semibold, traitCollection: traitCollection)
-		let metaFont = UIKitFeedFont.font(for: .cardMeta, traitCollection: traitCollection)
-		let exactHeight = max(80, coverHeight + 7 + ceil(titleFont.lineHeight * 2) + 3 + ceil(metaFont.lineHeight) + 2)
-		let isA11y = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-		let heightDim: NSCollectionLayoutDimension = isA11y ? .estimated(exactHeight) : .absolute(exactHeight)
-		let itemSize = NSCollectionLayoutSize(
-			widthDimension: margins.divided ? .absolute(colWidth) : .fractionalWidth(1.0 / CGFloat(count)),
-			heightDimension: heightDim
-		)
-		let item = NSCollectionLayoutItem(layoutSize: itemSize)
-		let groupSize = NSCollectionLayoutSize(
-			widthDimension: .fractionalWidth(1.0),
-			heightDimension: heightDim
-		)
-		if margins.divided {
-			let items = (0..<count).map { index in
-				let card = NSCollectionLayoutItem(layoutSize: itemSize)
-				let gap = index == count / 2 - 1 ? margins.spacing : AppSpacing.column
-				card.edgeSpacing = NSCollectionLayoutEdgeSpacing(leading: nil, top: nil,
-					trailing: .fixed(index == count - 1 ? 0 : gap), bottom: nil)
-				return card
-			}
-			return .horizontal(layoutSize: groupSize, subitems: items)
-		}
-		let group = NSCollectionLayoutGroup.horizontal(
-			layoutSize: groupSize,
-			repeatingSubitem: item,
-			count: count
-		)
-		group.interItemSpacing = .fixed(UIKitFeedLayoutMetrics.gridColumnSpacing)
-		return group
-	}
-
 	func makePosterGridSection(contentWidth: CGFloat) -> NSCollectionLayoutSection {
-		let group = posterGroup(contentWidth: contentWidth)
+		let group = margins.posterGroup(contentWidth: contentWidth, traitCollection: traitCollection)
 		let showsCatalogHeader = !followedItems.isEmpty && !catalogTitle.isEmpty
 		let section = NSCollectionLayoutSection(group: group)
 		section.interGroupSpacing = UIKitFeedLayoutMetrics.gridRowSpacing
@@ -571,5 +534,46 @@ private extension PGCFeedCollectionViewController {
 		case .skeleton:
 			return nil
 		}
+	}
+}
+
+@MainActor
+extension HomeFeedMargins {
+	func posterGroup(contentWidth: CGFloat, traitCollection: UITraitCollection) -> NSCollectionLayoutGroup {
+		let count = FeedColumnPolicy.posterColumns(width: contentWidth, divided: divided,
+			accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
+		let colWidth = self.columnWidth(width: contentWidth, count: count)
+		let coverHeight = (colWidth * 4 / 3).rounded()
+		let titleFont = UIKitFeedFont.font(for: .cardTitle, weight: .semibold, traitCollection: traitCollection)
+		let metaFont = UIKitFeedFont.font(for: .cardMeta, traitCollection: traitCollection)
+		let exactHeight = max(80, coverHeight + 7 + ceil(titleFont.lineHeight * 2) + 3 + ceil(metaFont.lineHeight) + 2)
+		let isA11y = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+		let heightDim: NSCollectionLayoutDimension = isA11y ? .estimated(exactHeight) : .absolute(exactHeight)
+		let itemSize = NSCollectionLayoutSize(
+			widthDimension: self.divided ? .absolute(colWidth) : .fractionalWidth(1.0 / CGFloat(count)),
+			heightDimension: heightDim
+		)
+		let item = NSCollectionLayoutItem(layoutSize: itemSize)
+		let groupSize = NSCollectionLayoutSize(
+			widthDimension: .fractionalWidth(1.0),
+			heightDimension: heightDim
+		)
+		if self.divided {
+			let items = (0..<count).map { index in
+				let card = NSCollectionLayoutItem(layoutSize: itemSize)
+				let gap = index == count / 2 - 1 ? self.spacing : AppSpacing.column
+				card.edgeSpacing = NSCollectionLayoutEdgeSpacing(leading: nil, top: nil,
+					trailing: .fixed(index == count - 1 ? 0 : gap), bottom: nil)
+				return card
+			}
+			return .horizontal(layoutSize: groupSize, subitems: items)
+		}
+		let group = NSCollectionLayoutGroup.horizontal(
+			layoutSize: groupSize,
+			repeatingSubitem: item,
+			count: count
+		)
+		group.interItemSpacing = .fixed(UIKitFeedLayoutMetrics.gridColumnSpacing)
+		return group
 	}
 }

@@ -61,8 +61,8 @@ final class LibraryPageController: UIViewController, UIKitCollectionControllable
 			toast.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
 			bottom,
 			stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-			stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-			stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+			stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+			stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
 			stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 			feedback.topAnchor.constraint(equalTo: safe.topAnchor),
 			feedback.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
@@ -303,6 +303,7 @@ final class LibraryPageFeedbackView: UIScrollView {
 		super.init(frame: frame)
 		scrollsToTop = false
 		contentInsetAdjustmentBehavior = .never
+		if #available(iOS 26.0, *) { topEdgeEffect.isHidden = true }
 		keyboardDismissMode = .onDrag
 	}
 

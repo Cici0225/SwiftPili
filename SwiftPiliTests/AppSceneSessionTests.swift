@@ -834,6 +834,99 @@ struct AppSceneSessionTests {
 		#expect(scene.coordinator.stack(for: .search) == [.history])
 	}
 
+	@Test(.serialized, arguments: [true, false])
+	func padResizeKeepsNativeTabsAndHistory(startWide: Bool) async throws {
+		let windowScene = try await activeMessageTestScene()
+		guard windowScene.traitCollection.userInterfaceIdiom == .pad else { return }
+		let window = UIWindow(windowScene: windowScene)
+		let scene = session()
+		let probe = AppSceneWindowView(session: scene)
+		scene.attach(account: 1, probe: probe)
+		let tabs = ShellTabController()
+		let sessions = ShellTabSessions()
+		let store = try ModelContainer(for: SearchHistoryItem.self,
+									   configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+		var env = AppServiceEnvironment()
+		env.modelContext = store.mainContext
+		let row = try #require(SidebarDestination.myContent.first { $0.root == .history })
+		scene.coordinator.select(.row(row))
+		window.rootViewController = tabs
+		defer {
+			tabs.detach()
+			probe.stop()
+			window.isHidden = true
+			window.rootViewController = nil
+		}
+		func resize(wide: Bool) {
+			tabs.traitOverrides.horizontalSizeClass = wide ? .regular : .compact
+			env.horizontalSizeClass = wide ? .regular : .compact
+			scene.updateShellWidth(wide ? .regular : .compact, probe: probe, supportsSidebar: true)
+			UIView.performWithoutAnimation {
+				tabs.update(session: scene, account: 1, showsSidebar: wide, sessions: sessions,
+							environment: env, motion: .current, bottom: 0)
+				window.isHidden = false
+				window.layoutIfNeeded()
+			}
+		}
+		resize(wide: startWide)
+		let original = tabs.tabs
+		let nav = try #require(tabs.selectedViewController as? UINavigationController)
+		let history = try #require(nav.topViewController as? LibraryPageHostController)
+		let search = try #require(history.navigationItem.searchController)
+		search.searchBar.text = "iPad"
+		for wide in [!startWide, startWide, !startWide, startWide] {
+			resize(wide: wide)
+			await Task.yield()
+			for tab in original {
+				#expect(tabs.tab(forIdentifier: tab.identifier) === tab)
+			}
+			let current = try #require(tabs.selectedViewController as? UINavigationController)
+			#expect(current.topViewController === history)
+			#expect(history.navigationItem.searchController?.searchBar.text == "iPad")
+			#expect(current.viewControllers.count == (wide ? 1 : 2))
+			if !wide {
+				let visible = try #require(tabs.compactTabIdentifiers)
+				let searchID = try #require(tabs.tabs.last).identifier
+				#expect(visible == AppTab.browse.map(\.sidebarCustomizationID)
+						+ [AppTab.mine.sidebarCustomizationID, searchID])
+				#expect(tabs.tabBar.items?.count == 5)
+				for id in visible {
+					let tab = try #require(tabs.tab(forIdentifier: id))
+					#expect(tab.viewController?.parent === tabs)
+				}
+			}
+		}
+	}
+
+	@Test func padResizeKeepsActiveEpisodeAndCover() async throws {
+		let scene = session()
+		let probe = AppSceneWindowView(session: scene)
+		scene.attach(account: 1, probe: probe)
+		defer { probe.stop() }
+		let row = try #require(SidebarDestination.myContent.first { $0.root == .history })
+		let selection = SidebarSelection.row(row)
+		scene.coordinator.select(selection)
+		scene.coordinator.updateShellStack([.videoDetail(.aid(542))], for: selection, hidingDetail: false)
+		scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
+		let state = scene.detailPresentation
+		let root = try #require(state.coverRoot)
+		let player = try #require(scene.coordinator.activePlayerDestination)
+		let cycle = state.coverCycle
+		let generation = state.generation
+		for width in [UIUserInterfaceSizeClass.compact, .regular, .compact] {
+			scene.updateShellWidth(width, probe: probe, supportsSidebar: true)
+			await Task.yield()
+			#expect(state.coverPresented && state.coverRoot == root)
+			#expect(state.coverCycle == cycle && state.generation == generation)
+			#expect(scene.coordinator.activePlayerDestination == player)
+			#expect(scene.projectedShellStack(for: scene.coordinator.shellSelection, account: 1,
+											  sidebar: width == .regular).allSatisfy { RouteColumn.of($0) == .content })
+		}
+		let request = scene.detailReturnRequest(account: 1, sidebar: false)
+		#expect(scene.returnDetail(.edge(root), request: request))
+		#expect(scene.coordinator.stack(for: .mine) == [.history])
+	}
+
 	@Test func detailSubscriptionFollowsWindowAndRetiresQueuedChanges() async {
 		let scene = session()
 		let probe = AppSceneWindowView(session: scene)
@@ -846,8 +939,8 @@ struct AppSceneSessionTests {
 		scene.coordinator.navigate(to: .userSpace(19))
 		scene.updateShellWidth(.compact, probe: probe, supportsSidebar: true)
 		await Task.yield()
-		#expect(detail.usesDetailCover == false)
-		#expect(detail.navigation == nil && !detail.projectionHeld)
+		#expect(detail.usesDetailCover == true)
+		#expect(detail.navigation == scene.coordinator.detailNavigation && detail.projectionHeld)
 		scene.updateShellWidth(.regular, probe: probe, supportsSidebar: true)
 		#expect(detail.isVisible)
 		scene.coordinator.navigate(to: .articleReader(42))

@@ -8,7 +8,6 @@ struct FollowingRowData: Identifiable, Equatable {
 	let isFollowing: Bool
 	let isFollowBusy: Bool
 	let showsGroupButton: Bool
-	let showsSeparator: Bool
 
 	var id: Int { mid }
 }
@@ -94,7 +93,7 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
 			let right = safe.maxX - rows.frame.maxX
 			let rtl = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
 			section.contentInsets = NSDirectionalEdgeInsets(
-				top: 0,
+				top: AppSpacing.xs,
 				leading: rtl ? right : left,
 				bottom: UIKitFeedLayoutMetrics.bottomInset,
 				trailing: rtl ? left : right
@@ -120,6 +119,7 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
+		if #available(iOS 26.0, *) { collectionView.topEdgeEffect.isHidden = true }
 		collectionView.prefetchDataSource = self
 		configureDataSource()
 		applySnapshot()
@@ -223,7 +223,7 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
 				  let row = rowByID[mid] else { return nil }
 			return UIKitCoverPipeline.avatarRequest(
 				urlString: row.face,
-				pointSize: 44,
+				pointSize: 52,
 				scale: traitCollection.displayScale
 			)
 		}
@@ -249,10 +249,9 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
 				title: row.uname,
 				subtitle: row.sign,
 				avatarURL: row.face,
-				avatarSize: 44,
+				avatarSize: 52,
 				horizontalPadding: AppSpacing.l,
-				verticalPadding: 10,
-				showsSeparator: row.showsSeparator,
+				verticalPadding: AppSpacing.m,
 				accessory: .followControls(
 					showsGroupButton: row.showsGroupButton,
 					isFollowing: row.isFollowing,
@@ -268,7 +267,7 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
 		> { [weak self] cell, _, index in
 			guard let self else { return }
 			cell.configure(
-				avatarSize: 44,
+				avatarSize: 52,
 				horizontalPadding: AppSpacing.l,
 				accessibilityLabel: index == 0 && !placeholderLabel.isEmpty ? placeholderLabel : nil
 			)

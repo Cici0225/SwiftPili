@@ -33,7 +33,7 @@ final class AppSceneSession {
 	private var refreshTicks: [SidebarSelection: Int] = [:]
 	private var observationID: UInt64 = 0
 	private weak var activeProbe: AppSceneWindowView?
-	private var hasResolvedShell = false
+	private var sidebarMode: Bool?
 	private var usesDetailCover = false
 	var onActivityChanged: (() -> Void)?
 	/// A window that has not attached its probe yet counts as active.
@@ -157,7 +157,7 @@ final class AppSceneSession {
 	}
 
 	func shellLayout(fallbackRegularWidth: Bool) -> ShellLayout {
-		ShellLayout(sidebar: detailPresentation.usesDetailCover ?? ShellNavigationPolicy.showsSidebar(
+		ShellLayout(sidebar: sidebarMode ?? ShellNavigationPolicy.showsSidebar(
 			isPad: DeviceCapability.supportsSidebarNavigation, isRegularWidth: fallbackRegularWidth
 		))
 	}
@@ -177,7 +177,7 @@ final class AppSceneSession {
 	func selectShell(_ selection: SidebarSelection, account: UInt64, sidebar: Bool, shellRevision: UInt64) {
 		guard shellRevision == detailPresentation.shellRevision, acceptsShellUpdate(account: account) else { return }
 		// A retiring TabView can write its previous selection after the window folds.
-		if let current = detailPresentation.usesDetailCover, current != sidebar { return }
+		if let current = sidebarMode, current != sidebar { return }
 		if case .row = selection, !sidebar { return }
 		recordScrollRequest()
 		coordinator.select(selection)
@@ -485,14 +485,15 @@ final class AppSceneSession {
 		let next = ShellNavigationPolicy.showsSidebar(isPad: supportsSidebar, isRegularWidth: width == .regular)
 		// A phone can cross size classes with the same tab stack. Retiring bindings
 		// in that case would invalidate pending pops and in-flight content links.
-		if hasResolvedShell {
-			guard next != usesDetailCover else { return }
+		if let sidebarMode {
+			guard next != sidebarMode else { return }
 			detailPresentation.retireShellBindings()
 			coordinator.noteContentLinkNavigationChange()
 		}
-		hasResolvedShell = true
-		usesDetailCover = next
-		if usesDetailCover {
+		sidebarMode = next
+		// Keep the same player host as the iPad window crosses size classes.
+		usesDetailCover = supportsSidebar
+		if next {
 			coordinator.unfoldSidebarSelection()
 		} else {
 			coordinator.foldSidebarSelection()
@@ -512,7 +513,7 @@ final class AppSceneSession {
 		retireLinks(rootLinks)
 		coordinator.activeCoverLinkContext = nil
 		activeProbe = nil
-		hasResolvedShell = false
+		sidebarMode = nil
 		usesDetailCover = false
 		detailPresentation.detach()
 		sheets.detach()

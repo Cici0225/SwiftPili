@@ -168,6 +168,21 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 	private typealias Reconciler = RouteStackReconciler<Route, EntryBindKey, AppSceneSession.ShellPathRequest>
 
 	private let reconciler = Reconciler()
+	private var needsMount = false
+	var libraryRoot: Route? { reconciler.entries.first?.route }
+
+	func movePages(to target: SidebarStackDriver) {
+		guard let navigation, !reconciler.isReturning, !target.reconciler.isReturning,
+			  !reconciler.isApplying, !target.reconciler.isApplying,
+			  navigation.topViewController === reconciler.entries.last?.controller else { return }
+		handoffBinder.detach()
+		target.handoffBinder.detach()
+		request = nil
+		target.request = nil
+		reconciler.moveEntries(to: target.reconciler, from: navigation, prefix: prefixController)
+		target.needsMount = true
+	}
+
 	private var tabRoot: ShellRootPage?
 	private var lastRootBindKey: RootBindKey?
 	private var mineColumn: WideMineColumn?
@@ -211,7 +226,7 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 		}
 		if reconciler.deferIfNeeded(in: nav, hasMountedControllers: !nav.viewControllers.isEmpty, action: {
 			[weak self, weak nav, weak session] in
-			guard let self, let nav, let session else { return }
+			guard let self, let nav, let session, session.detailPresentation.shellRevision == request.shellRevision else { return }
 			self.sync(nav, session: session, root: root, request: request, routes: routes,
 					  environment: environment, motion: motion, bottom: bottom, downloads: downloads)
 		}) {
@@ -285,12 +300,12 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 		let result = reconciler.reconcile(
 			in: nav,
 			prefixController: { self.prefixController },
-			prefixChanged: newRoot,
+			prefixChanged: newRoot || needsMount,
 			desired: desired,
 			motion: motion,
 			setsHidesBottomBarWhenPushed: true,
 			shouldAnimate: { _, _, _ in
-				nav.viewIfLoaded?.window != nil && nav.presentedViewController == nil
+				!self.needsMount && nav.viewIfLoaded?.window != nil && nav.presentedViewController == nil
 					&& !nav.isBeingDismissed && !motion.reducesGeometry && !nav.viewControllers.isEmpty
 			},
 			detachRetiredInReverse: false,
@@ -332,6 +347,7 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 			}
 		)
 		guard let result else { return }
+		needsMount = false
 		if (!result.didMutateStack || !result.didAnimate), let top = nav.topViewController {
 			reconciler.updateNavigationBar(
 				in: nav,
@@ -509,6 +525,20 @@ final class ShellTabSessions {
 		return stack
 	}
 
+	func moveLibraryPages(toSidebar: Bool, coordinator: AppCoordinator) {
+		let mine = SidebarSelection.tab(.mine)
+		if toSidebar {
+			guard coordinator.stack(for: .mine).isEmpty, let source = stacks[mine],
+				  let row = SidebarDestination.myContent.first(where: { $0.root == source.driver.libraryRoot })
+			else { return }
+			source.driver.movePages(to: stack(.row(row)).driver)
+		} else if coordinator.selectedTab == .mine,
+				  let row = SidebarDestination.selected(tab: .mine, stack: coordinator.stack(for: .mine)),
+				  let source = stacks[.row(row)], source.driver.libraryRoot == row.root {
+			source.driver.movePages(to: stack(mine).driver)
+		}
+	}
+
 	func retire(_ selection: SidebarSelection) {
 		guard let stack = stacks.removeValue(forKey: selection) else { return }
 		stack.history.cancelPending()
@@ -546,6 +576,7 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 	let profileSheet = PageNavigationSheet()
 	private var sessions: ShellTabSessions?
 	private var sidebarMode: Bool?
+	private var pendingSidebarTabs: [UITab]?
 	private var synchronizing = false
 	private var select: ((SidebarSelection) -> Void)?
 	private var bindStack: ((SidebarSelection, ShellTabSessions.Stack) -> Void)?
@@ -597,11 +628,12 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		select = { [weak session] selection in
 			session?.selectShell(selection, account: account, sidebar: showsSidebar, shellRevision: revision)
 		}
+		let supportsSidebar = DeviceCapability.supportsSidebarNavigation || showsSidebar
 		bindStack = { [weak session, weak profile] selection, stack in
 			guard let session else { return }
+			if case .row = selection, !showsSidebar { return }
 			let request = session.shellPathRequest(for: selection, account: account)
-			let path = showsSidebar ? NavigationProjection.contentStack(from: request.origin)
-									: request.origin
+			let path = supportsSidebar ? NavigationProjection.contentStack(from: request.origin) : request.origin
 			let nav = stack.controller
 			switch selection {
 			case .row(let row):
@@ -614,25 +646,35 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 			}
 			if showsSidebar, let owner = nav.viewControllers.first { profile?.install(on: owner) }
 		}
-		if sidebarMode != showsSidebar {
-			sidebarMode = showsSidebar
-			mode = showsSidebar ? .tabSidebar : .tabBar
-			if !showsSidebar { profile.detach() }
-			let items = NativeTabCatalog.make(sidebar: showsSidebar) { [weak self] selection in
+		let previousMode = sidebarMode
+		sidebarMode = showsSidebar
+		if previousMode == nil {
+			mode = supportsSidebar ? .tabSidebar : .tabBar
+			let items = NativeTabCatalog.make(sidebar: supportsSidebar) { [weak self] selection in
 				guard let self, let sessions = self.sessions else { return UIViewController() }
 				let stack = sessions.stack(selection)
 				stack.controller.view.backgroundColor = .systemBackground
 				self.bindStack?(selection, stack)
 				return stack.controller
 			}
-			setTabs(items, animated: false)
+			let compact = items.filter { tab in
+				if case .tab = NativeTabCatalog.selection(for: tab) { return true }
+				return false
+			}
+			if supportsSidebar { compactTabIdentifiers = compact.map(\.identifier) }
+			// UIKit can mount the first four unfiltered controllers on compact launch.
+			// Add sidebar rows on the first expansion, keeping the original root tabs.
+			if supportsSidebar && !showsSidebar { pendingSidebarTabs = items }
+			setTabs(pendingSidebarTabs == nil ? items : compact, animated: false)
 			if #unavailable(iOS 26.0) {
 				LegacyBarAppearance.applyTabBar(tabBar)
 			}
-			if !showsSidebar {
-				for key in Array(sessions.stacks.keys) {
-					if case .row = key { sessions.retire(key) }
-				}
+		} else if previousMode != showsSidebar {
+			if !showsSidebar { profile.detach() }
+			sessions.moveLibraryPages(toSidebar: showsSidebar, coordinator: session.coordinator)
+			if showsSidebar, let items = pendingSidebarTabs {
+				pendingSidebarTabs = nil
+				setTabs(items, animated: false)
 			}
 		}
 		if showsSidebar {
@@ -687,6 +729,7 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 	func detach() {
 		delegate = nil
 		sidebar.delegate = nil
+		pendingSidebarTabs = nil
 		profileSheet.dismiss(animated: false)
 		focusBinder.stop()
 		select = nil

@@ -68,14 +68,13 @@ final class LibraryPageHistoryBar: UIStackView {
 		banner.axis = large ? .vertical : .horizontal
 		banner.alignment = large ? .leading : .center
 		icon.isHidden = large
-		filterHeight.constant = max(44, filters.intrinsicBarHeight(for: .filterChip, verticalInset: 6))
+		filterHeight.constant = filters.libraryHeight(in: traitCollection)
 	}
 
 	func configure(_ header: LibraryPageHistoryHeader, accent: UIColor) {
-		filters.configure(
+		filters.configureLibraryTabs(
 			entries: HistoryItemKind.allCases.map { .init(id: $0, title: $0.label) },
-			selection: header.kind, style: .filterChip, horizontalInset: UnifiedFilterBarMetrics.horizontalInset,
-			verticalInset: 6
+			selection: header.kind
 		) { kind in
 			UISelectionFeedbackGenerator().selectionChanged()
 			header.onSelect(kind)

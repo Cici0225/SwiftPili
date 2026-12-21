@@ -136,6 +136,62 @@ struct ArticleReaderPageTests {
 		#expect(single.panel == .zero)
 	}
 
+	@Test func commentsClearNavigationAndArticleActionsAfterResizing() async throws {
+		let scene = try await activeMessageTestScene()
+		guard scene.traitCollection.userInterfaceIdiom == .pad else { return }
+		let reader = ArticleReaderPageController()
+		reader.title = String(localized: "Article")
+		let navigation = UINavigationController(rootViewController: reader)
+		let host = UIViewController()
+		let window = UIWindow(windowScene: scene)
+		window.rootViewController = host
+		host.addChild(navigation)
+		host.view.addSubview(navigation.view)
+		navigation.didMove(toParent: host)
+		window.isHidden = false
+		defer {
+			reader.tearDown()
+			window.isHidden = true
+			window.rootViewController = nil
+		}
+		let model = ArticleReaderViewModel()
+		let url = try #require(URL(string: "https://www.bilibili.com/read/cv123"))
+		let actions = NativeArticleActions(model: model, source: nil, url: url)
+		let actionRow = actions.makeView(model: model)
+		let inline = CommentSectionHeading.makeView(total: 42)
+		let content = ArticleReaderContent(
+			article: [.init(id: "actions", fingerprint: actions, nativeView: { actionRow })],
+			inlineHeading: .init(id: "heading", fingerprint: 42, nativeView: { inline }),
+			comments: .init(), composer: nil, total: 42, sort: .latest, onSort: { _ in })
+		reader.showReader(content, environment: .init(snapshot: .init(horizontalSizeClass: .regular)), preferences: .shared)
+		for size in [CGSize(width: 834, height: 570), CGSize(width: 390, height: 700), CGSize(width: 830, height: 530)] {
+			navigation.view.frame = CGRect(origin: .zero, size: size)
+			navigation.traitOverrides.horizontalSizeClass = size.width > 700 ? .regular : .compact
+			navigation.view.setNeedsLayout()
+			navigation.view.layoutIfNeeded()
+			await Task.yield()
+			reader.view.layoutIfNeeded()
+			reader.primary.collectionView.layoutIfNeeded()
+			let safe = reader.view.safeAreaLayoutGuide.layoutFrame
+			if size.width > 700 {
+				let bar = navigation.navigationBar.convert(navigation.navigationBar.bounds, to: reader.view)
+				#expect(!reader.panel.isHidden && reader.navigationItem.rightBarButtonItem != nil)
+				#expect(reader.panel.frame.minY >= max(bar.maxY, safe.minY) + AppSpacing.l)
+				#expect(reader.panel.frame.maxY <= safe.maxY)
+				#expect(reader.sortControl.convert(reader.sortControl.bounds, to: reader.view).minY >= bar.maxY)
+			} else {
+				#expect(reader.panel.isHidden)
+				try #require(inline.window != nil && actionRow.window != nil)
+				let actionsFrame = actionRow.convert(actionRow.bounds, to: reader.view)
+				#expect(actionsFrame.height >= ContentActionStyle.rowHeight)
+				#expect(actionsFrame.maxY < inline.convert(inline.bounds, to: reader.view).minY)
+			}
+			let image = UIGraphicsImageRenderer(bounds: CGRect(origin: .zero, size: CGSize(width: size.width, height: 244)))
+			Attachment.record(image.pngData { navigation.view.layer.render(in: $0.cgContext) },
+							  named: "Article-comments-\(Int(size.width)).png")
+		}
+	}
+
 	@Test("UIKit page owns the two feeds, fixed comment chrome, refresh and interactive keyboard dismissal")
 	func controllerContainment() throws {
 		let controller = ArticleReaderPageController()
@@ -445,6 +501,38 @@ struct ArticleReaderPageTests {
 
 	private func descendants(of view: UIView) -> [UIView] {
 		view.subviews + view.subviews.flatMap { descendants(of: $0) }
+	}
+
+	@Test func titleAndBylinePrecedeTheIllustrationAndQuote() throws {
+		let picture = try #require(ArticlePicture(source: "https://example.com/cover.jpg", width: 800, height: 320))
+		var previews = 0
+		let header = ArticleReaderHeader(content: .init(title: "散步时，街角的光是怎样变化的？", banner: picture,
+			author: .init(mid: 42, name: "山间摄影", avatarURL: nil), reads: 6200),
+			relationship: .ready(following: false, isMutating: false), onAuthor: {}, onFollow: {}, onRetry: {},
+			onBanner: { previews += 1 })
+		let stack = try #require(header.makeNativeView(accessibilitySize: false) as? UIStackView)
+		#expect(stack.arrangedSubviews.first is ArticleTextView)
+		let banner = try #require(stack.arrangedSubviews.last as? NativeArticleImage)
+		banner.sendActions(for: .touchUpInside)
+		#expect(previews == 1)
+		let style = ArticleTypographySnapshot()
+		let quote = ArticleBlock.quote(AttributedString("等到最后一束光落在街角，快门才有了意义。"))
+		for block in [ArticleBlock.heading(AttributedString("从黄昏开始")),
+					  .paragraph(AttributedString("出发的时候，雨刚停。沿着旧街向西走，屋檐的影子一点点爬上了墙。")), quote] {
+			stack.addArrangedSubview(ArticleBlockView.makeNativeView(block: block, typography: style, openURL: { _ in }, openImage: {}))
+		}
+		for width: CGFloat in [304, 680] {
+			let fitted = stack.systemLayoutSizeFitting(CGSize(width: width, height: 0), withHorizontalFittingPriority: .required,
+													  verticalFittingPriority: .fittingSizeLevel)
+			stack.frame = CGRect(origin: .zero, size: fitted)
+			stack.layoutIfNeeded()
+			let block = try #require(stack.arrangedSubviews.last as? ArticleTextView)
+			#expect(abs(block.bounds.height - ArticleBlockView.estimatedHeight(quote, typography: style, width: width)) < 3)
+			#expect(banner.frame.minY >= stack.arrangedSubviews[1].frame.maxY)
+			Attachment.record(UIGraphicsImageRenderer(bounds: stack.bounds).pngData {
+				stack.layer.render(in: $0.cgContext)
+			}, named: "Reader-\(Int(width)).png")
+		}
 	}
 
 }

@@ -344,7 +344,7 @@ final class AppCoordinator {
 		   stack.count < old.count {
 			videoNavigationAdmission.cancel()
 		}
-		let shouldPark = parkBeforeWrite
+		let shouldPark = parkBeforeWrite && layoutMigrationDepth == 0
 			&& selectedSidebarRow == nil
 			&& tab == selectedTab
 			&& stack.count < old.count
@@ -368,7 +368,7 @@ final class AppCoordinator {
 		if layoutMigrationDepth == 0, selectedSidebarRow?.id == row.id, stack.count < old.count {
 			videoNavigationAdmission.cancel()
 		}
-		let departedOwner = parkBeforeWrite
+		let departedOwner = parkBeforeWrite && layoutMigrationDepth == 0
 			&& selectedSidebarRow?.id == row.id
 			&& stack.count < old.count
 			? routePlayer?.parkOutgoingRouteStill()

@@ -18,21 +18,21 @@ struct MyBangumiPageTests {
 		bind(0)
 		defer { host.detach() }
 		let child = try #require(host.children.first as? MyBangumiPageController)
-		let table = try #require(child.view.subviews.compactMap { $0 as? UITableView }.first)
+		let grid = try #require(child.view.subviews.compactMap { $0 as? UICollectionView }.first)
 		child.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
 		child.view.layoutIfNeeded()
-		let baseline = table.contentInset.bottom
+		let baseline = grid.contentInset.bottom
 		host.applyHostEnvironment(.init(bottomSafeAreaInset: 80))
 		child.view.layoutIfNeeded()
-		let updated = table.contentInset.bottom
+		let updated = grid.contentInset.bottom
 		#expect(updated == 82 && updated > baseline)
 		host.navigationItem.title = "Updated"
 		bind(80)
 		child.view.layoutIfNeeded()
-		#expect(host.children.first === child && table.contentInset.bottom == updated)
+		#expect(host.children.first === child && grid.contentInset.bottom == updated)
 		bind(0)
 		child.view.layoutIfNeeded()
-		#expect(table.contentInset.bottom == baseline)
+		#expect(grid.contentInset.bottom == baseline)
 		host.detach()
 		#expect(nav.topViewController === host)
 		#expect(host.navigationItem.title == "Updated")
@@ -137,14 +137,14 @@ struct MyBangumiPageTests {
 		defer { page.tearDown() }
 		let views = page.view.subviews
 		let categories = try #require(views.compactMap { $0 as? PillBarView<BangumiFollowCategory> }.first)
-		let table = try #require(views.compactMap { $0 as? UITableView }.first)
-		let refresh = try #require(table.refreshControl)
+		let grid = try #require(views.compactMap { $0 as? UICollectionView }.first)
+		let refresh = try #require(grid.refreshControl)
 		#expect(views.contains { $0 is PillBarView<MyBangumiStatusFilter> })
 		let drama = try #require(categories.viewWithTag(1) as? UIButton)
 		#expect(model.category == .anime)
 		page.select(category: .anime, filter: .watching)
 		await page.loadTask?.value
-		#expect(table.numberOfRows(inSection: 0) == 1)
+		#expect(grid.numberOfItems(inSection: 0) == 1)
 		drama.sendActions(for: .touchUpInside)
 		#expect(model.items.isEmpty)
 		await page.loadTask?.value
@@ -199,12 +199,12 @@ struct MyBangumiPageTests {
 		let page = MyBangumiPageController(model: model) { _ in }
 		page.loadViewIfNeeded()
 		defer { page.tearDown() }
-		let table = try #require(page.view.subviews.compactMap { $0 as? UITableView }.first)
+		let grid = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
 		await model.loadInitial()
-		let cell = UITableViewCell()
-		page.tableView(table, willDisplay: cell, forRowAt: .init(row: 18, section: 0))
+		let cell = UICollectionViewCell(frame: .zero)
+		page.collectionView(grid, willDisplay: cell, forItemAt: .init(row: 18, section: 0))
 		#expect(page.loadTask == nil)
-		for index in 19...23 { page.tableView(table, willDisplay: cell, forRowAt: .init(row: index, section: 0)) }
+		for index in 19...23 { page.collectionView(grid, willDisplay: cell, forItemAt: .init(row: index, section: 0)) }
 		await page.loadTask?.value
 		#expect(model.items.count == 24)
 		#expect(page.footerState == .error(message: "offline", retryTitle: String(localized: "Retry")))
@@ -256,12 +256,16 @@ struct MyBangumiPageTests {
 		defer { page.tearDown() }
 		page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
 		page.view.layoutIfNeeded()
-		let table = try #require(page.view.subviews.compactMap { $0 as? UITableView }.first)
+		let grid = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
 		await model.loadInitial()
 		await model.loadInitial(force: true)
 		#expect(model.failedPage == 1)
-		#expect(table.numberOfRows(inSection: 0) == 24)
-		let footer = try #require(table.tableFooterView as? MineFeedFooterView)
+		#expect(grid.numberOfItems(inSection: 0) == 24)
+		grid.layoutIfNeeded()
+		grid.setContentOffset(CGPoint(x: 0, y: max(0, grid.contentSize.height - grid.bounds.height)), animated: false)
+		grid.layoutIfNeeded()
+		let footer = try #require(grid.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionFooter)
+			.first as? MineFeedFooterView)
 		let stack = try #require(footer.subviews.compactMap { $0 as? UIStackView }.first)
 		let retry = try #require(stack.arrangedSubviews.compactMap { $0 as? UIButton }.first)
 		retry.sendActions(for: .touchUpInside)
@@ -302,8 +306,10 @@ struct MyBangumiPageTests {
 		}
 		page.loadViewIfNeeded()
 		await model.loadInitial()
-		let table = try #require(page.view.subviews.compactMap { $0 as? UITableView }.first)
-		let cell = try #require(page.tableView(table, cellForRowAt: .init(row: 0, section: 0)) as? MyBangumiCell)
+		let grid = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+		page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+		page.view.layoutIfNeeded()
+		let cell = try #require(grid.cellForItem(at: .init(item: 0, section: 0)) as? MyBangumiCell)
 		#expect(cell.menuButton.showsMenuAsPrimaryAction)
 		let menu = try #require(cell.menuButton.menu)
 		let group = try #require(menu.children.first as? UIMenu)
@@ -387,11 +393,11 @@ struct MyBangumiPageTests {
 		page.loadViewIfNeeded()
 		defer { page.tearDown() }
 		page.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-		let table = try #require(page.view.subviews.compactMap { $0 as? UITableView }.first)
+		let grid = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
 		await model.loadInitial()
 		page.view.layoutIfNeeded()
 		func menu(_ row: Int) -> UIMenu? {
-			(table.cellForRow(at: IndexPath(row: row, section: 0)) as? MyBangumiCell)?.menuButton.menu
+			(grid.cellForItem(at: IndexPath(row: row, section: 0)) as? MyBangumiCell)?.menuButton.menu
 		}
 		let before = (0..<3).map(menu)
 		#expect(before.allSatisfy { $0 != nil })
@@ -401,4 +407,37 @@ struct MyBangumiPageTests {
 		#expect(after[0] === before[0] && after[2] === before[2])
 		#expect(after[1] !== before[1])
 	}
+	@Test func postersReflowWithoutLosingProgressOrTheMenu() async throws {
+		let titles = ["穿越漫长的夏天", "黎明之前", "归途", "远方来信", "夜航", "山与海"]
+		let items = titles.enumerated().map { index, title in
+			Item(seasonId: index + 1, title: title, newEpShow: "更新至第 12 集",
+				 progressText: index.isMultiple(of: 2) ? "看到第 3 集" : nil, followStatus: 2, badge: index == 0 ? "会员" : nil)
+		}
+		let model = MyBangumiViewModel(mid: 42, isCurrent: { true }, syncCenter: .init(),
+			fetch: { _, _, _, _, _ in .init(list: items, total: items.count) })
+		let page = MyBangumiPageController(model: model) { _ in }
+		defer { page.tearDown() }
+		let grid = try #require(page.view.subviews.compactMap { $0 as? UICollectionView }.first)
+		await model.loadInitial()
+		var lastWidth: CGFloat = 0
+		for width: CGFloat in [390, 834] {
+			page.view.frame = CGRect(x: 0, y: 0, width: width, height: 758)
+			page.view.layoutIfNeeded()
+			grid.layoutIfNeeded()
+			let first = try #require(grid.cellForItem(at: IndexPath(item: 0, section: 0)) as? MyBangumiCell)
+			let second = try #require(grid.cellForItem(at: IndexPath(item: 1, section: 0)) as? MyBangumiCell)
+			#expect(first.frame.minY == second.frame.minY && first.frame.maxX < second.frame.minX)
+			#expect(first.frame.width > lastWidth)
+			lastWidth = first.frame.width
+			first.layoutIfNeeded()
+			#expect(abs(first.zoomCoverView.bounds.height - first.bounds.width * 4 / 3) < 2)
+			#expect(first.openButton.accessibilityLabel?.contains("看到第 3 集") == true)
+			#expect(first.menuButton.menu != nil)
+			installOfflineSampleCovers(in: grid)
+			Attachment.record(UIGraphicsImageRenderer(bounds: page.view.bounds).pngData {
+				page.view.layer.render(in: $0.cgContext)
+			}, named: "MyBangumi-\(Int(width)).png")
+		}
+	}
+
 }

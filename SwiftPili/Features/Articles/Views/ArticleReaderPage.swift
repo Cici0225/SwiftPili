@@ -5,7 +5,8 @@ struct ArticleReaderSplitLayout {
 	let primary: CGRect
 	let panel: CGRect
 
-	init(bounds: CGRect, hasComments: Bool, rightToLeft: Bool, panes: DetailSplitPolicy.Panes? = nil) {
+	init(bounds: CGRect, hasComments: Bool, rightToLeft: Bool,
+		 panes: DetailSplitPolicy.Panes? = nil, topInset: CGFloat = 0) {
 		if let panes {
 			primary = panes.primary
 			panel = hasComments ? panes.companion.insetBy(dx: AppSpacing.l, dy: AppSpacing.l) : .zero
@@ -22,9 +23,10 @@ struct ArticleReaderSplitLayout {
 		let reserved = width + margin
 		primary = CGRect(x: bounds.minX + (rightToLeft ? reserved : 0), y: bounds.minY,
 						 width: max(0, bounds.width - reserved), height: bounds.height)
+		// The article scrolls under the navigation bar. The fixed comment header must clear it.
+		let top = bounds.minY + topInset + AppSpacing.l
 		panel = CGRect(x: rightToLeft ? bounds.minX + margin : bounds.maxX - reserved,
-					   y: bounds.minY + AppSpacing.l, width: width,
-					   height: max(0, bounds.height - margin - AppSpacing.l))
+					   y: top, width: width, height: max(0, bounds.maxY - margin - top))
 	}
 }
 
@@ -356,8 +358,8 @@ final class ArticleReaderPageController: UIViewController, UIKitCollectionContro
 		overrideUserInterfaceStyle = environment.snapshot.colorScheme == .dark ? .dark : .light
 		let margin = DetailStageLayout.outerMargin
 		let body = UIKitCommentFeedConfiguration(
-			headerItems: article, headerSpacing: AppSpacing.l, horizontalInset: margin + AppSpacing.xs,
-			topInset: margin, maxContentWidth: ReadableWidth.feed, bottomClearance: margin + AppSpacing.s,
+			headerItems: article, headerSpacing: AppSpacing.l, horizontalInset: ArticleFeedLayout.readingInset,
+			topInset: AppSpacing.l, maxContentWidth: ArticleFeedLayout.readingWidth, bottomClearance: margin + AppSpacing.s,
 			keyboardDismissMode: .interactive
 		)
 		primaryPage.apply(config: body, environment: environment, header: nil, locating: false, bottomInset: 0)
@@ -381,9 +383,10 @@ final class ArticleReaderPageController: UIViewController, UIKitCollectionContro
 		let safe = view.safeAreaLayoutGuide.layoutFrame
 		bounds.origin.x = safe.minX
 		bounds.size.width = safe.width
-		if split == true { bounds.size.height = max(0, bounds.height - view.safeAreaInsets.bottom) }
+		if !panel.isHidden { bounds.size.height = max(0, safe.maxY - bounds.minY) }
 		let layout = ArticleReaderSplitLayout(bounds: bounds, hasComments: !panel.isHidden,
-											  rightToLeft: rightToLeft, panes: split == true ? displayPanes : nil)
+											  rightToLeft: rightToLeft, panes: split == true ? displayPanes : nil,
+											  topInset: view.safeAreaInsets.top)
 		primaryPage.view.frame = layout.primary
 		guard !panel.isHidden else { return }
 		panel.frame = layout.panel

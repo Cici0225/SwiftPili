@@ -75,6 +75,17 @@ final class RouteStackReconciler<Key: Equatable, BindKey: Equatable, ReturnToken
 		update?()
 	}
 
+	// A library page changes navigation parents when its sidebar row folds into Mine.
+	func moveEntries(to target: RouteStackReconciler, from navigation: UINavigationController,
+					 prefix: UIViewController?) {
+		deferred = nil
+		target.detachAll(inReverse: true)
+		applyControllers(prefix.map { [$0] } ?? [], in: navigation, animated: false)
+		target.entries = entries
+		entries = []
+		for index in target.entries.indices { target.entries[index].bindKey = nil }
+	}
+
 	func clearDeferred() {
 		deferred = nil
 	}

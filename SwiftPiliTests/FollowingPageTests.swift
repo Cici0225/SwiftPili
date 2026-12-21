@@ -29,7 +29,7 @@ struct FollowingPageTests {
 		defer { window.isHidden = true }
 		func row(_ mid: Int) -> FollowingRowData {
 			FollowingRowData(mid: mid, uname: "u\(mid)", face: "", sign: nil, isFollowing: false,
-							 isFollowBusy: false, showsGroupButton: false, showsSeparator: true)
+							 isFollowBusy: false, showsGroupButton: false)
 		}
 		func show(_ rows: [FollowingRowData]) {
 			feed.update(FollowingCollectionConfig(
@@ -163,4 +163,36 @@ struct FollowingPageTests {
 		page.view.layoutIfNeeded()
 		#expect(feed.view.frame.minY == 0)
 	}
+	@Test func followingMenuAndDirectFollowDoNotLeakAcrossReuse() throws {
+		let cell = UIKitUserRowCell(frame: CGRect(x: 0, y: 0, width: 360, height: 84))
+		var actions: [String] = []
+		func show(_ name: String, following: Bool, groups: Bool, busy: Bool = false) {
+			cell.configure(.init(title: name, subtitle: "记录城市街巷与老建筑", avatarURL: nil, avatarSize: 52,
+				horizontalPadding: 16, verticalPadding: 12,
+				accessory: .followControls(showsGroupButton: groups, isFollowing: following, isFollowBusy: busy,
+										   onGroupTap: { actions.append("group " + name) },
+										   onFollowTap: { actions.append("follow " + name) })))
+			cell.layoutIfNeeded()
+		}
+		show("山间摄影", following: true, groups: true)
+		let stack = try #require(cell.contentView.subviews.compactMap { $0 as? UIStackView }.first)
+		let buttons = stack.arrangedSubviews.compactMap { $0 as? UIButton }
+		let more = try #require(buttons.first { $0.menu != nil })
+		let items = try #require(more.menu?.children.compactMap { $0 as? UIAction })
+		#expect(items.map(\.title) == [String(localized: "Manage Groups"), String(localized: "Unfollow")])
+		#expect(items.last?.attributes.contains(.destructive) == true)
+		Attachment.record(UIGraphicsImageRenderer(bounds: cell.bounds).pngData {
+			cell.layer.render(in: $0.cgContext)
+		}, named: "Following.png")
+		UIButton().sendAction(try #require(items.first))
+		show("山间摄影", following: true, groups: false, busy: true)
+		#expect(!more.isEnabled && more.menu?.children.count == 1)
+		cell.prepareForReuse()
+		show("Luna", following: false, groups: false)
+		#expect(more.menu == nil && more.isHidden)
+		let follow = try #require(buttons.first { !$0.isHidden })
+		follow.sendActions(for: .touchUpInside)
+		#expect(actions == ["group 山间摄影", "follow Luna"])
+	}
+
 }

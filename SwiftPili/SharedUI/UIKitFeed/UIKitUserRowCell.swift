@@ -31,7 +31,7 @@ final class UIKitUserRowCell: UICollectionViewCell {
 	private let titleLabel = UILabel()
 	private let subtitleLabel = UILabel()
 	private let chevronView = UIImageView(image: UIImage(systemName: "chevron.right"))
-	private let groupButton = UIButton(type: .system)
+	private let moreButton = UIButton(type: .system)
 	private let followButton = ContentActionButton(type: .custom)
 	private let separatorView = UIView()
 
@@ -44,18 +44,8 @@ final class UIKitUserRowCell: UICollectionViewCell {
 	private var separatorLeadingConstraint: NSLayoutConstraint?
 	private static let avatarPlaceholder = UIImage(systemName: "person.crop.circle.fill")
 
-	private struct FollowControlsStyleKey: Equatable {
-		let isFollowing: Bool
-		let showsGroup: Bool
-		let sizeCategory: UIContentSizeCategory
-		let accentTheme: AccentTheme?
-		let accentScope: AccentScope
-	}
-
 	private var activeAvatarRequest: UIKitCoverPipeline.CoverRequest?
-	private var lastFollowControlsKey: FollowControlsStyleKey?
 	private var lastChevronSizeCategory: UIContentSizeCategory?
-	private var onGroupTap: (() -> Void)?
 	private var onFollowTap: (() -> Void)?
 
 	override init(frame: CGRect) {
@@ -93,14 +83,15 @@ final class UIKitUserRowCell: UICollectionViewCell {
 
 		textStack.axis = .vertical
 		textStack.alignment = .fill
-		textStack.spacing = 3
+		textStack.spacing = AppSpacing.xs
+		textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
 		titleLabel.numberOfLines = 1
 		titleLabel.lineBreakMode = .byTruncatingTail
 		titleLabel.textColor = .label
 		titleLabel.adjustsFontForContentSizeCategory = true
 
-		subtitleLabel.numberOfLines = 1
+		subtitleLabel.numberOfLines = 2
 		subtitleLabel.lineBreakMode = .byTruncatingTail
 		subtitleLabel.textColor = .secondaryLabel
 		subtitleLabel.adjustsFontForContentSizeCategory = true
@@ -116,15 +107,11 @@ final class UIKitUserRowCell: UICollectionViewCell {
 		chevronView.setContentHuggingPriority(.required, for: .horizontal)
 		chevronView.isHidden = true
 
-		groupButton.tintColor = .secondaryLabel
-		var groupConfig = UIButton.Configuration.plain()
-		groupConfig.image = UIImage(systemName: "folder.badge.person.crop")
-		groupConfig.contentInsets = .zero
-		groupButton.configuration = groupConfig
-		groupButton.accessibilityLabel = String(localized: "Manage Groups")
-		groupButton.translatesAutoresizingMaskIntoConstraints = false
-		groupButton.addTarget(self, action: #selector(handleGroupTap), for: .touchUpInside)
-		groupButton.isHidden = true
+		moreButton.tintColor = .secondaryLabel
+		moreButton.setImage(NavigationButtonStyle.moreImage, for: .normal)
+		moreButton.showsMenuAsPrimaryAction = true
+		moreButton.translatesAutoresizingMaskIntoConstraints = false
+		moreButton.isHidden = true
 
 		followButton.translatesAutoresizingMaskIntoConstraints = false
 		followButton.layer.cornerCurve = .continuous
@@ -135,7 +122,7 @@ final class UIKitUserRowCell: UICollectionViewCell {
 
 		containerStack.addArrangedSubview(avatarView)
 		containerStack.addArrangedSubview(textStack)
-		containerStack.addArrangedSubview(groupButton)
+		containerStack.addArrangedSubview(moreButton)
 		containerStack.addArrangedSubview(followButton)
 		containerStack.addArrangedSubview(chevronView)
 
@@ -164,8 +151,8 @@ final class UIKitUserRowCell: UICollectionViewCell {
 		NSLayoutConstraint.activate([
 			avatarW,
 			avatarH,
-			groupButton.widthAnchor.constraint(equalToConstant: 44),
-			groupButton.heightAnchor.constraint(equalToConstant: 44),
+			moreButton.widthAnchor.constraint(equalToConstant: 44),
+			moreButton.heightAnchor.constraint(equalToConstant: 44),
 			top,
 			bottom,
 			leading,
@@ -205,22 +192,23 @@ final class UIKitUserRowCell: UICollectionViewCell {
 		titleLabel.text = model.title
 		titleLabel.font = UIKitFeedFont.font(for: .messageTitle, weight: .semibold, traitCollection: traits)
 
-		let hasSubtitle = model.subtitle.map { !$0.isEmpty } ?? false
-		subtitleLabel.isHidden = !hasSubtitle
-		subtitleLabel.text = model.subtitle
+		let subtitle = model.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+		subtitleLabel.isHidden = subtitle.isEmpty
+		subtitleLabel.text = subtitle
 		subtitleLabel.font = UIKitFeedFont.font(for: .messageMeta, traitCollection: traits)
 
+		moreButton.accessibilityLabel = String(localized: "More actions for \(model.title)")
 		configureAccessory(model.accessory, traits: traits)
-		accessibilityLabel = hasSubtitle ? "\(model.title), \(model.subtitle ?? "")" : model.title
+		accessibilityLabel = subtitle.isEmpty ? model.title : "\(model.title), \(subtitle)"
 	}
 
 	private func configureAccessory(_ accessory: Accessory, traits: UITraitCollection) {
 		switch accessory {
 		case .none:
 			chevronView.isHidden = true
-			groupButton.isHidden = true
+			moreButton.isHidden = true
 			followButton.isHidden = true
-			onGroupTap = nil
+			moreButton.menu = nil
 			onFollowTap = nil
 			isAccessibilityElement = true
 		case .chevron:
@@ -231,47 +219,34 @@ final class UIKitUserRowCell: UICollectionViewCell {
 					font: UIKitFeedFont.systemFont(textStyle: .caption, traitCollection: traits)
 				)
 			}
-			groupButton.isHidden = true
+			moreButton.isHidden = true
 			followButton.isHidden = true
-			onGroupTap = nil
+			moreButton.menu = nil
 			onFollowTap = nil
 			isAccessibilityElement = true
 		case .followControls(let showsGroup, let isFollowing, let isBusy, let groupAction, let followAction):
 			chevronView.isHidden = true
-			groupButton.isHidden = !showsGroup
-			followButton.isHidden = false
+			moreButton.isHidden = !isFollowing
+			moreButton.isEnabled = !isBusy
+			moreButton.accessibilityValue = isFollowing ? String(localized: "Following") : nil
+			followButton.isHidden = isFollowing
 			followButton.isEnabled = !isBusy
-			onGroupTap = groupAction
-			onFollowTap = followAction
 			isAccessibilityElement = false
-
-			let accentStore = AccentStore.shared
-			let styleKey = FollowControlsStyleKey(
-				isFollowing: isFollowing,
-				showsGroup: showsGroup,
-				sizeCategory: traits.preferredContentSizeCategory,
-				accentTheme: accentStore.theme,
-				accentScope: accentStore.scope
-			)
-			guard lastFollowControlsKey != styleKey else { return }
-			lastFollowControlsKey = styleKey
-
-			if showsGroup {
-				var updatedGroupConfig = groupButton.configuration
-				updatedGroupConfig?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
-					font: UIKitFeedFont.systemFont(textStyle: .subheadline, traitCollection: traits)
-				)
-				groupButton.configuration = updatedGroupConfig
+			onFollowTap = isFollowing ? nil : followAction
+			guard isFollowing else {
+				moreButton.menu = nil
+				followButton.configuration = FollowButtonStyle(following: false, traits: traits).configuration
+				return
 			}
-
-			followButton.configuration = FollowButtonStyle(
-				following: isFollowing, traits: traits, accent: UIColor(accentStore.semanticAccent)
-			).configuration
+			var actions: [UIAction] = []
+			if showsGroup {
+				actions.append(UIAction(title: String(localized: "Manage Groups"),
+										image: UIImage(systemName: "folder")) { _ in groupAction() })
+			}
+			actions.append(UIAction(title: String(localized: "Unfollow"), image: UIImage(systemName: "person.badge.minus"),
+									attributes: .destructive) { _ in followAction() })
+			moreButton.menu = UIMenu(children: actions)
 		}
-	}
-
-	@objc private func handleGroupTap() {
-		onGroupTap?()
 	}
 
 	@objc private func handleFollowTap() {
@@ -281,7 +256,7 @@ final class UIKitUserRowCell: UICollectionViewCell {
 	override func prepareForReuse() {
 		super.prepareForReuse()
 		UIKitCoverPipeline.cancel(on: avatarView, activeRequest: &activeAvatarRequest)
-		onGroupTap = nil
+		moreButton.menu = nil
 		onFollowTap = nil
 		titleLabel.text = nil
 		subtitleLabel.text = nil

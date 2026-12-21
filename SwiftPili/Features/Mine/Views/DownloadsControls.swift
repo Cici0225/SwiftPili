@@ -128,15 +128,14 @@ final class DownloadsModeControl: UIView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
 	func select(_ mode: DownloadBrowseMode) {
-		// The download table already provides the library's horizontal margins.
-		tabs.configure(entries: DownloadBrowseMode.allCases.map { .init(id: $0, title: $0.label) },
-					   selection: mode, style: .sectionTabs, horizontalInset: 0, verticalInset: 0) {
+		tabs.configureLibraryTabs(entries: DownloadBrowseMode.allCases.map { .init(id: $0, title: $0.label) },
+								  selection: mode) {
 			[weak self] selection in self?.onChange?(selection)
 		}
 	}
 
 	override func sizeThatFits(_ size: CGSize) -> CGSize {
-		CGSize(width: size.width, height: tabs.intrinsicBarHeight(for: .sectionTabs, verticalInset: 0))
+		CGSize(width: size.width, height: tabs.libraryHeight(in: traitCollection))
 	}
 
 	override func layoutSubviews() {

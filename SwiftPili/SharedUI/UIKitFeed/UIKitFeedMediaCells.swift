@@ -164,7 +164,7 @@ final class UIKitLiveGridCell: UICollectionViewCell, ZoomCoverCellProviding {
 }
 
 @MainActor
-final class UIKitPosterCardCell: UICollectionViewCell, ZoomCoverCellProviding {
+class UIKitPosterCardCell: UICollectionViewCell, ZoomCoverCellProviding {
 	var zoomCoverView: UIView { coverBox }
 	struct Model {
 		let title: String
@@ -177,7 +177,8 @@ final class UIKitPosterCardCell: UICollectionViewCell, ZoomCoverCellProviding {
 		var titleRole: AppTextRole = .cardTitle
 	}
 
-	private let coverBox = UIKitCoverBoxView()
+	let coverBox = UIKitCoverBoxView()
+	var textTrailingInset: CGFloat { 0 }
 	private let badgeView = UIKitMediaBadgeView()
 	private let titleLabel = UILabel()
 	private let metaLabel = UILabel()
@@ -236,10 +237,10 @@ final class UIKitPosterCardCell: UICollectionViewCell, ZoomCoverCellProviding {
 			badgeView.trailingAnchor.constraint(equalTo: coverBox.trailingAnchor, constant: -6),
 			titleLabel.topAnchor.constraint(equalTo: coverBox.bottomAnchor, constant: 6),
 			titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+			titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -textTrailingInset),
 			metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
 			metaLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			metaLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+			metaLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -textTrailingInset),
 			metaLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
 		])
 	}

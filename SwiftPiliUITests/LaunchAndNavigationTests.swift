@@ -143,6 +143,120 @@ final class LaunchAndNavigationTests: XCTestCase {
 		XCTAssertEqual(app.state, .runningForeground)
 	}
 
+	private func narrowPadWindow(_ window: XCUIElement) {
+		let handle = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1))
+			.withOffset(CGVector(dx: -8, dy: -8))
+		let target = window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+			.withOffset(CGVector(dx: 430, dy: 0))
+		handle.press(forDuration: 0.2, thenDragTo: target)
+	}
+
+	private func expandPadWindow(_ window: XCUIElement) {
+		window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+			.withOffset(CGVector(dx: 0, dy: 6)).doubleTap()
+	}
+
+	func testPadResizePausedVideo() throws {
+		guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip() }
+		let device = XCUIDevice.shared
+		let previous = device.orientation
+		defer { device.orientation = previous }
+		device.orientation = .portrait
+		let app = launch(["-setup_wizard_completed_v1", "YES", "-clipboard_link_detection_mode", "off"])
+		app.open(try XCTUnwrap(URL(string: "swiftpili://video/170001")))
+		let pause = app.buttons["Pause"].firstMatch
+		guard pause.waitForExistence(timeout: 15) else {
+			snapshot("Video unavailable", of: app)
+			throw XCTSkip("Requires playable online video")
+		}
+		let controls = app.buttons["player.playPause"].firstMatch
+		let window = app.windows.containing(.button, identifier: "videoDetail.share").firstMatch
+		let parts = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Parts,")).firstMatch
+		let episode = parts.label
+		func showControls() {
+			if controls.exists && controls.isHittable { return }
+			window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22)).tap()
+			XCTAssertTrue(controls.waitForExistence(timeout: 4))
+		}
+		showControls()
+		if controls.label == "Pause" { controls.tap() }
+		let initial = window.frame
+		snapshot("Paused video", of: app)
+		narrowPadWindow(window)
+		guard window.frame.width < initial.width - 100 else {
+			throw XCTSkip("Requires iPad windowed apps.")
+		}
+		showControls()
+		snapshot("Paused in narrow window", of: app)
+		XCTAssertEqual(controls.label, "Play")
+		controls.tap()
+		XCTAssertEqual(parts.label, episode)
+		XCTAssertTrue(pause.waitForExistence(timeout: 5))
+		expandPadWindow(window)
+		XCTAssertTrue(window.wait(for: \.frame, toEqual: initial, timeout: 5))
+		showControls()
+		XCTAssertEqual(controls.label, "Pause")
+		XCTAssertEqual(parts.label, episode)
+		snapshot("Playing after resize", of: app)
+		XCTAssertEqual(app.state, .runningForeground)
+	}
+
+	func testPadWindowResizeFromHistory() throws {
+		guard #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip() }
+		let device = XCUIDevice.shared
+		let previous = device.orientation
+		defer { device.orientation = previous }
+		device.orientation = .portrait
+		let app = launch(["-setup_wizard_completed_v1", "YES", "-clipboard_link_detection_mode", "off"])
+		let hide = app.buttons["ToggleSidebar"].firstMatch
+		if hide.exists && hide.isHittable { tap(hide) }
+		tap(app.buttons["sidebar.history"].firstMatch)
+		let videos = app.buttons["Videos"].firstMatch
+		tap(videos)
+		let window = app.windows.containing(.navigationBar, identifier: "Watch History").firstMatch
+		let initial = window.frame
+		narrowPadWindow(window)
+		XCTAssertEqual(app.state, .runningForeground)
+		let mine = tab("Mine", in: app)
+		guard mine.waitForExistence(timeout: 5) else {
+			if window.frame == initial { throw XCTSkip("Requires iPad windowed apps.") }
+			return XCTFail("The narrow window lost its Mine tab")
+		}
+		XCTAssertTrue(videos.isSelected)
+		snapshot("Narrow history", of: app)
+		expandPadWindow(window)
+		XCTAssertTrue(app.buttons["sidebar.history"].firstMatch.waitForExistence(timeout: 5))
+		snapshot("Restored history", of: app)
+		XCTAssertTrue(videos.isSelected)
+	}
+
+	func testPadHistoryFiltersStayVisibleBesideSidebar() throws {
+		guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip() }
+		let device = XCUIDevice.shared
+		let original = device.orientation
+		defer { device.orientation = original }
+		device.orientation = .landscapeLeft
+		let app = launch(["-setup_wizard_completed_v1", "YES", "-clipboard_link_detection_mode", "off"])
+		let hide = app.buttons["ToggleSidebar"].firstMatch
+		let sidebar = app.cells["sidebar.history"].firstMatch
+		if !sidebar.waitForExistence(timeout: 2) { tap(app.buttons["ToggleSideBar"].firstMatch) }
+		tap(sidebar)
+		let videos = app.buttons["Videos"].firstMatch
+		tap(videos)
+		if hide.exists && hide.isHittable { tap(hide) }
+		XCTAssertTrue(videos.isSelected)
+		tap(app.buttons["ToggleSideBar"].firstMatch)
+		XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
+		let all = app.buttons["All"].firstMatch
+		XCTAssertTrue(all.wait(for: \.isHittable, toEqual: true, timeout: 5))
+		XCTAssertGreaterThanOrEqual(all.frame.minX, sidebar.frame.maxX)
+		XCTAssertTrue(videos.isSelected)
+		snapshot("History beside sidebar", of: app)
+		tap(hide)
+		XCTAssertTrue(all.wait(for: \.isHittable, toEqual: true, timeout: 5))
+		XCTAssertTrue(videos.isSelected)
+	}
+
 	func testPadLibraryTabs() throws {
 		guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip() }
 		let app = launch(["-setup_wizard_completed_v1", "YES", "-clipboard_link_detection_mode", "off"])

@@ -86,7 +86,7 @@ enum MineDestination: Hashable { case login, accounts, settings }
 @MainActor
 final class MinePageController: UIViewController, UITableViewDataSource, UITableViewDelegate, UIKitCollectionControllable {
 	enum Row: Equatable {
-		case profile, stats, grid, shortcut(MineQuickAccessItem), history(Int), emptyHistory
+		case profile, grid, shortcut(MineQuickAccessItem), history(Int), emptyHistory
 		case destination(MineDestination), logout
 	}
 
@@ -343,7 +343,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	}
 
 	static func sections(signedIn: Bool, hasAccounts: Bool, sidebar: Bool, accessible: Bool, historyCount: Int) -> [[Row]] {
-		var result: [[Row]] = [signedIn ? [.profile, .stats] : [.destination(.login)]]
+		var result: [[Row]] = [signedIn ? [.profile] : [.destination(.login)]]
 		if !sidebar {
 			let items = MineQuickAccessPolicy.items(isLoggedIn: signedIn)
 			result.append(accessible || items.count == 1 ? items.map(Row.shortcut) : [.grid])
@@ -447,21 +447,27 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		switch row {
 		case .profile:
 			if let user = profile {
-				cell.installMineContent(MinePageContent.profile(user, traits: traitCollection))
-				if !sidebar {
-					let edit = UIButton(type: .system, primaryAction: UIAction(
-						image: UIImage(systemName: "square.and.pencil")
-					) { [weak self, weak cell] _ in
+				cell.accessoryType = .none
+				cell.selectionStyle = .none
+				cell.isAccessibilityElement = false
+				let edit = sidebar ? nil : UIButton(type: .system, primaryAction: UIAction(
+					image: UIImage(systemName: "square.and.pencil")
+				) { [weak self, weak cell] _ in
+					guard let self, let cell, self.tableView.indexPath(for: cell) != nil,
+						  profile?.mid == user.mid else { return }
+					editProfile()
+				})
+				edit?.accessibilityLabel = String(localized: "Edit Profile")
+				let content = MinePageContent.profile(user, stats: model.userStat, traits: traitCollection,
+					edit: edit, open: { [weak self, weak cell] in
 						guard let self, let cell, self.tableView.indexPath(for: cell) != nil,
 							  profile?.mid == user.mid else { return }
-						editProfile()
+						openProfile()
+					}, navigate: { [weak self, weak cell] route in
+						guard let self, let cell, self.tableView.indexPath(for: cell) != nil else { return }
+						self.open(route)
 					})
-					edit.frame.size = CGSize(width: 44, height: 44)
-					edit.accessibilityLabel = String(localized: "Edit Profile")
-					cell.accessoryView = edit
-				}
-				cell.accessibilityLabel = user.name
-				cell.accessibilityHint = String(localized: "View Personal Space")
+				cell.installMineContent(content)
 				return cell
 			}
 			if model.isLoading || load != nil {
@@ -474,19 +480,17 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 			}
 			config.text = String(localized: "Retry")
 			config.image = UIImage(systemName: "arrow.clockwise")
-		case .stats, .grid:
+		case .grid:
 			cell.accessoryType = .none
 			cell.selectionStyle = .none
-			if row == .grid {
-				cell.preservesSuperviewLayoutMargins = false
-				cell.directionalLayoutMargins.leading = 8
-				cell.directionalLayoutMargins.trailing = 8
-			}
+			cell.preservesSuperviewLayoutMargins = false
+			cell.directionalLayoutMargins.leading = AppSpacing.s
+			cell.directionalLayoutMargins.trailing = AppSpacing.s
 			let navigate: (Route) -> Void = { [weak self, weak cell] route in
 				guard let self, let cell, self.tableView.indexPath(for: cell) != nil else { return }
 				open(route)
 			}
-			let content = row == .grid ? MinePageContent.shortcuts(navigate) : MinePageContent.stats(model.userStat, navigate: navigate)
+			let content = MinePageContent.shortcuts(navigate)
 			cell.installMineContent(content)
 			return cell
 		case .shortcut(let item):
@@ -529,15 +533,19 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		return cell
 	}
 
+	private func openProfile() {
+		guard canInteract else { return }
+		guard let user = profile else { if load == nil { reload() }; return }
+		UserSpaceSeedCache.seedProfile(mid: user.mid, name: user.name, face: user.face)
+		open(.userSpace(user.mid))
+	}
+
 	func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
 		let rows = sections(for: tableView)
 		guard canInteract, rows.indices.contains(path.section), rows[path.section].indices.contains(path.row) else { return }
 		tableView.deselectRow(at: path, animated: true)
 		switch rows[path.section][path.row] {
-		case .profile:
-			guard let user = profile else { if load == nil { reload() }; return }
-			UserSpaceSeedCache.seedProfile(mid: user.mid, name: user.name, face: user.face)
-			open(.userSpace(user.mid))
+		case .profile: openProfile()
 		case .shortcut(let item): open(item.route)
 		case .destination(let destination):
 			if let onDestination { onDestination(destination) }

@@ -13,6 +13,7 @@ struct ArticleReaderHeader {
 	let onAuthor: () -> Void
 	let onFollow: () -> Void
 	let onRetry: () -> Void
+	var onBanner: (() -> Void)?
 
 	@MainActor
 	func makeNativeView(accessibilitySize: Bool) -> UIView {
@@ -20,31 +21,31 @@ struct ArticleReaderHeader {
 		stack.axis = .vertical
 		stack.spacing = AppSpacing.l
 
-		if let banner = content.banner {
-			stack.addArrangedSubview(NativeArticleImage(picture: banner, fallbackAspect: 2.5))
-		}
 		if let title = content.title, !title.isEmpty {
-			let font = UIKitFeedFont.systemFont(textStyle: .title2, weight: .bold, traitCollection: stack.traitCollection)
-			let titleLabel = ArticleTextView(AttributedString(title), font: font)
+			let font = UIKitFeedFont.systemFont(textStyle: .title1, weight: .bold, traitCollection: stack.traitCollection)
+			let titleLabel = ArticleTextView(AttributedString(title), font: font, spacing: AppSpacing.xs)
 			titleLabel.accessibilityTraits.insert(.header)
 			stack.addArrangedSubview(titleLabel)
 		}
 		if let author = content.author {
 			stack.addArrangedSubview(makeAuthorRow(author, vertical: accessibilitySize))
+		} else if let views = content.reads {
+			stack.addArrangedSubview(readCount(views))
 		}
-		if let views = content.reads {
-			let reads = UILabel()
-			reads.text = String(localized: "\(FormatUtils.viewCount(views)) reads")
-			reads.font = .preferredFont(forTextStyle: .caption1)
-			reads.textColor = .secondaryLabel
-			reads.adjustsFontForContentSizeCategory = true
-			stack.addArrangedSubview(reads)
+		if let banner = content.banner {
+			stack.addArrangedSubview(NativeArticleImage(picture: banner, fallbackAspect: 2.5, openImage: onBanner))
 		}
-		let divider = UIView()
-		divider.backgroundColor = AppDivider.standard.color
-		AppDivider.constraint(for: divider).isActive = true
-		stack.addArrangedSubview(divider)
 		return stack
+	}
+
+	@MainActor
+	private func readCount(_ views: Int) -> UILabel {
+		let reads = UILabel()
+		reads.text = String(localized: "\(FormatUtils.viewCount(views)) reads")
+		reads.font = UIKitFeedFont.font(for: .cardMeta, traitCollection: reads.traitCollection)
+		reads.textColor = .secondaryLabel
+		reads.adjustsFontForContentSizeCategory = true
+		return reads
 	}
 
 	@MainActor
@@ -56,9 +57,12 @@ struct ArticleReaderHeader {
 		profile.accessibilityLabel = author.name
 		profile.isEnabled = author.mid > 0
 		let avatar = UIImageView()
-		avatar.layer.cornerRadius = 18
+		avatar.layer.cornerRadius = 20
+		avatar.clipsToBounds = true
+		avatar.contentMode = .scaleAspectFill
+		avatar.tintColor = .tertiaryLabel
 		let request = UIKitCoverPipeline.avatarRequest(
-			urlString: author.avatarURL, pointSize: 36, scale: UIKitCoverPipeline.resolvedDisplayScale(for: avatar)
+			urlString: author.avatarURL, pointSize: 40, scale: UIKitCoverPipeline.resolvedDisplayScale(for: avatar)
 		)
 		var activeRequest: UIKitCoverPipeline.CoverRequest?
 		UIKitCoverPipeline.apply(to: avatar, request: request, activeRequest: &activeRequest,
@@ -69,7 +73,15 @@ struct ArticleReaderHeader {
 		name.textColor = .label
 		name.numberOfLines = 0
 		name.adjustsFontForContentSizeCategory = true
-		let profileStack = UIStackView(arrangedSubviews: [avatar, name])
+		let byline = UIStackView(arrangedSubviews: [name])
+		byline.axis = .vertical
+		byline.spacing = AppSpacing.xs
+		if let views = content.reads {
+			let reads = readCount(views)
+			byline.addArrangedSubview(reads)
+			profile.accessibilityValue = reads.text
+		}
+		let profileStack = UIStackView(arrangedSubviews: [avatar, byline])
 		profileStack.isUserInteractionEnabled = false
 		profileStack.spacing = 10
 		profileStack.alignment = .center
@@ -80,7 +92,7 @@ struct ArticleReaderHeader {
 			profileStack.trailingAnchor.constraint(equalTo: profile.trailingAnchor),
 			profileStack.topAnchor.constraint(equalTo: profile.topAnchor),
 			profileStack.bottomAnchor.constraint(equalTo: profile.bottomAnchor),
-			avatar.widthAnchor.constraint(equalToConstant: 36), avatar.heightAnchor.constraint(equalToConstant: 36),
+			avatar.widthAnchor.constraint(equalToConstant: 40), avatar.heightAnchor.constraint(equalToConstant: 40),
 			profile.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
 		])
 		var config = UIButton.Configuration.plain()

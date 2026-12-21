@@ -489,6 +489,18 @@ final class PillBarView<Item: Hashable>: UIView {
 		}
 	}
 
+	func configureLibraryTabs(entries: [UIKitPillBar<Item>.Entry], selection: Item,
+							  onSelect: @escaping (Item) -> Void) {
+		// This row is already below the navigation bar, outside the scrolling content.
+		if #available(iOS 26.0, *) { scrollView.topEdgeEffect.isHidden = true }
+		configure(entries: entries, selection: selection, style: .sectionTabs,
+				  horizontalInset: AppSpacing.l, verticalInset: 0, onSelect: onSelect)
+	}
+
+	func libraryHeight(in traits: UITraitCollection) -> CGFloat {
+		intrinsicBarHeight(for: .sectionTabs, verticalInset: 0, compatibleWith: traits)
+	}
+
 	var idealContentWidth: CGFloat {
 		if let cachedIdealWidth { return cachedIdealWidth }
 		let horizontalInsets = max(0, stackLeading.constant) + max(0, -stackTrailing.constant)

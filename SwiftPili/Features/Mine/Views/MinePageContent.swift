@@ -17,15 +17,19 @@ extension UITableViewCell {
 
 @MainActor
 enum MinePageContent {
-	static func profile(_ user: UserInfo, traits: UITraitCollection) -> UIView {
+	static func profile(_ user: UserInfo, stats counts: UserStatResult?, traits: UITraitCollection,
+						edit: UIButton?, open: @escaping () -> Void, navigate: @escaping (Route) -> Void) -> UIView {
 		let accessible = traits.preferredContentSizeCategory.isAccessibilityCategory
-		let avatar = UIKitMessageAvatarView(size: 64)
+		let avatar = UIKitMessageAvatarView(size: 72)
 		avatar.configure(urlString: user.face, onTap: nil)
-		let name = label(user.name, style: .title3)
-		name.font = UIKitFeedFont.systemFont(textStyle: .title3, weight: .bold, traitCollection: traits)
+		let name = label(user.name, style: .title2)
+		name.numberOfLines = 2
+		name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+		name.font = UIKitFeedFont.systemFont(textStyle: .title2, weight: .bold, traitCollection: traits)
 		let summary = UIStackView(arrangedSubviews: [name])
 		summary.axis = .vertical
-		summary.spacing = 5
+		summary.spacing = AppSpacing.tight
+		summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 		let badges = UIStackView()
 		badges.axis = accessible ? .vertical : .horizontal
 		badges.spacing = 6
@@ -53,14 +57,44 @@ enum MinePageContent {
 		}
 		if let sign = user.sign?.trimmingCharacters(in: .whitespacesAndNewlines), !sign.isEmpty {
 			let text = label(sign, style: .footnote, tint: .secondaryLabel)
-			text.numberOfLines = accessible ? 2 : 1
+			text.numberOfLines = 2
 			summary.addArrangedSubview(text)
 		}
 		let row = UIStackView(arrangedSubviews: [avatar, summary])
 		row.axis = accessible ? .vertical : .horizontal
 		row.alignment = accessible ? .leading : .center
-		row.spacing = 14
-		return row
+		row.spacing = AppSpacing.l
+		row.isUserInteractionEnabled = false
+		row.translatesAutoresizingMaskIntoConstraints = false
+		let identity = UIControl()
+		identity.addSubview(row)
+		identity.isAccessibilityElement = true
+		identity.accessibilityTraits = .button
+		identity.accessibilityLabel = user.name
+		let details = badges.arrangedSubviews.compactMap { ($0 as? UILabel)?.text }
+		identity.accessibilityValue = (details + [user.sign ?? ""]).filter { !$0.isEmpty }.joined(separator: ", ")
+		identity.accessibilityHint = String(localized: "View Personal Space")
+		identity.addAction(UIAction { _ in open() }, for: .touchUpInside)
+		NSLayoutConstraint.activate([
+			row.leadingAnchor.constraint(equalTo: identity.leadingAnchor),
+			row.trailingAnchor.constraint(equalTo: identity.trailingAnchor),
+			row.topAnchor.constraint(equalTo: identity.topAnchor),
+			row.bottomAnchor.constraint(equalTo: identity.bottomAnchor),
+		])
+		let top = UIStackView(arrangedSubviews: [identity])
+		top.alignment = .center
+		top.spacing = AppSpacing.s
+		if let edit {
+			edit.widthAnchor.constraint(equalToConstant: 44).isActive = true
+			edit.heightAnchor.constraint(equalToConstant: 44).isActive = true
+			top.addArrangedSubview(edit)
+		}
+		let content = UIStackView(arrangedSubviews: [top, stats(counts, navigate: navigate)])
+		content.axis = .vertical
+		content.spacing = AppSpacing.l
+		content.isLayoutMarginsRelativeArrangement = true
+		content.directionalLayoutMargins = .init(top: AppSpacing.s, leading: 0, bottom: AppSpacing.xs, trailing: 0)
+		return content
 	}
 
 	static func label(_ text: String, style: UIFont.TextStyle, tint: UIColor = .label, symbol: String? = nil) -> UILabel {

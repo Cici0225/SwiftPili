@@ -1,13 +1,13 @@
 import UIKit
 
 @MainActor
-final class MyBangumiPageController: UIViewController, UIKitCollectionControllable, UITableViewDataSource, UITableViewDelegate, ZoomTransitionSourceProviding {
+final class MyBangumiPageController: UIViewController, UIKitCollectionControllable, UICollectionViewDataSource, UICollectionViewDelegate, ZoomTransitionSourceProviding {
 	private let zoomRegistry = ZoomSourceRegistry<Int>()
 
 	func zoomTransitionSourceView(for token: UUID) -> UIView? {
 		zoomRegistry.resolve(token: token) { [weak self] seasonID in
 			guard let self, let row = rows.firstIndex(where: { $0.seasonId == seasonID }),
-				  let cell = table.cellForRow(at: IndexPath(row: row, section: 0)) else { return nil }
+				  let cell = grid.cellForItem(at: IndexPath(row: row, section: 0)) else { return nil }
 			return (cell as? ZoomCoverCellProviding)?.zoomCoverView ?? cell.contentView
 		}
 	}
@@ -17,18 +17,15 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 	private let categories = PillBarView<BangumiFollowCategory>()
 	private lazy var categoryHeight = categories.heightAnchor.constraint(equalToConstant: 44)
 	private let filters = PillBarView<MyBangumiStatusFilter>()
-	private lazy var filterHeight = filters.heightAnchor.constraint(equalToConstant: UnifiedFilterBarMetrics.barHeight)
-	private let table = UITableView(frame: .zero, style: .plain)
+	private lazy var filterHeight = filters.heightAnchor.constraint(equalToConstant: 44)
+	private lazy var grid = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
 	private let refresh = UIRefreshControl()
 	private let feedback = UIContentUnavailableView(configuration: UIContentUnavailableConfiguration.loading())
-	private let footer = MineFeedFooterView(frame: .zero)
+	private var displayedFooter: MineFeedFooterState = .none
 	private var rows: [MyBangumiViewModel.Item] = []
 	private(set) var loadTask: Task<Void, Never>?
 	private var closed = false
 	private var bottomInset: CGFloat = 0
-	private lazy var tableLeading = table.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor)
-	private lazy var tableTrailing = table.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor)
-	private var pageMargin = AppSpacing.inset
 
 	init(model: MyBangumiViewModel, jump: BangumiEpisodeJumpRequest = .shared, navigate: @escaping (Route) -> Void) {
 		self.model = model
@@ -44,19 +41,19 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 		view.backgroundColor = .systemBackground
 		categories.accessibilityLabel = String(localized: "Category")
 		view.trackDivisionLayout()
-		table.backgroundColor = .clear
-		table.separatorStyle = .none
-		table.allowsSelection = false
-		table.estimatedRowHeight = 140
-		table.rowHeight = UITableView.automaticDimension
-		table.contentInset.top = 2
-		table.contentInsetAdjustmentBehavior = .never
-		table.register(MyBangumiCell.self, forCellReuseIdentifier: MyBangumiCell.reuseID)
-		table.dataSource = self
-		table.delegate = self
+		grid.backgroundColor = .clear
+		grid.alwaysBounceVertical = true
+		grid.allowsSelection = false
+		grid.contentInsetAdjustmentBehavior = .never
+		if #available(iOS 26.0, *) { grid.topEdgeEffect.isHidden = true }
+		grid.register(MyBangumiCell.self, forCellWithReuseIdentifier: MyBangumiCell.reuseID)
+		grid.register(MineFeedFooterView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter,
+					   withReuseIdentifier: "footer")
+		grid.dataSource = self
+		grid.delegate = self
 		refresh.addAction(UIAction { [weak self] _ in self?.reload(force: true) }, for: .valueChanged)
-		table.refreshControl = refresh
-		for child in [categories, filters, table, feedback] {
+		grid.refreshControl = refresh
+		for child in [categories, filters, grid, feedback] {
 			child.translatesAutoresizingMaskIntoConstraints = false
 			view.addSubview(child)
 		}
@@ -70,17 +67,21 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 			filters.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
 			filters.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
 			filterHeight,
-			table.topAnchor.constraint(equalTo: filters.bottomAnchor, constant: 4),
-			tableLeading, tableTrailing,
-			table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-			feedback.topAnchor.constraint(equalTo: table.topAnchor),
-			feedback.leadingAnchor.constraint(equalTo: table.leadingAnchor),
-			feedback.trailingAnchor.constraint(equalTo: table.trailingAnchor),
+			grid.topAnchor.constraint(equalTo: filters.bottomAnchor),
+			grid.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+			grid.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+			grid.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+			feedback.topAnchor.constraint(equalTo: grid.topAnchor),
+			feedback.leadingAnchor.constraint(equalTo: grid.leadingAnchor),
+			feedback.trailingAnchor.constraint(equalTo: grid.trailingAnchor),
 			feedback.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
 		])
 		model.onChange = { [weak self] in self?.render() }
 		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self]) {
-			(page: MyBangumiPageController, _) in page.configureFilters()
+			(page: MyBangumiPageController, _) in
+			page.configureFilters()
+			page.grid.collectionViewLayout.invalidateLayout()
+			page.grid.reconfigureItems(at: page.grid.indexPathsForVisibleItems)
 		}
 		configureFilters()
 		render()
@@ -91,31 +92,43 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 		if loadTask == nil { reload(force: false) }
 	}
 
-	override func viewWillLayoutSubviews() {
-		super.viewWillLayoutSubviews()
-		let margin = FeedColumnPolicy.feedMargin(for: view.safeAreaLayoutGuide.layoutFrame.width,
-												 divided: view.activeVerticalDivision != nil)
-		guard !closed, pageMargin != margin else { return }
-		pageMargin = margin
-		// The row owns the base inset even when measured outside this table.
-		tableLeading.constant = margin - AppSpacing.inset
-		tableTrailing.constant = -tableLeading.constant
-		configureFilters()
+	private func makeLayout() -> UICollectionViewLayout {
+		UICollectionViewCompositionalLayout { [weak self] _, environment in
+			guard let self else { return nil }
+			let width = environment.container.effectiveContentSize.width
+			let inset = FeedColumnPolicy.feedMargin(for: width, divided: view.activeVerticalDivision != nil)
+			let available = max(1, width - 2 * inset)
+			let margins = HomeFeedMargins(in: grid, width: available, inset: inset)
+			let group = margins.posterGroup(contentWidth: margins.contentWidth(available),
+											traitCollection: environment.traitCollection)
+			let section = NSCollectionLayoutSection(group: group)
+			let rtl = grid.effectiveUserInterfaceLayoutDirection == .rightToLeft
+			section.interGroupSpacing = UIKitFeedLayoutMetrics.gridRowSpacing
+			section.contentInsets = .init(top: UIKitFeedLayoutMetrics.topInset,
+				leading: inset + (rtl ? margins.right : margins.left), bottom: UIKitFeedLayoutMetrics.bottomInset,
+				trailing: inset + (rtl ? margins.left : margins.right))
+			if displayedFooter != .none {
+				section.boundarySupplementaryItems = [
+					.init(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .estimated(76)),
+						  elementKind: UICollectionView.elementKindSectionFooter, alignment: .bottom)
+				]
+			}
+			return section
+		}
 	}
 
 	override func viewDidLayoutSubviews() {
 		super.viewDidLayoutSubviews()
 		let inset = max(bottomInset, view.safeAreaInsets.bottom)
-		if table.contentInset.bottom != inset + 2 {
-			table.contentInset.bottom = inset + 2
-			table.verticalScrollIndicatorInsets.bottom = inset
+		if grid.contentInset.bottom != inset + 2 {
+			grid.contentInset.bottom = inset + 2
+			grid.verticalScrollIndicatorInsets.bottom = inset
 		}
-		if !rows.isEmpty, footerState != .none { sizeFooter() }
 	}
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
 		bottomInset = environment.bottomSafeAreaInset
-		table.scrollsToTop = environment.isActive && environment.isTabSelected
+		grid.scrollsToTop = environment.isActive && environment.isTabSelected
 		viewIfLoaded?.setNeedsLayout()
 	}
 
@@ -125,28 +138,28 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 		loadTask = nil
 		model.onChange = nil
 		refresh.endRefreshing()
-		table.delegate = nil
-		table.dataSource = nil
+		grid.delegate = nil
+		grid.dataSource = nil
 	}
 
 	private func configureFilters() {
-		categories.configure(
+		categories.configureLibraryTabs(
 			entries: BangumiFollowCategory.allCases.map { .init(id: $0, title: $0.label) },
-			selection: model.category, style: .sectionTabs, horizontalInset: pageMargin, verticalInset: 0
+			selection: model.category
 		) { [weak self] category in
 			guard let self else { return }
 			select(category: category, filter: model.statusFilter)
 		}
-		categoryHeight.constant = categories.intrinsicBarHeight(for: .sectionTabs, verticalInset: 0, compatibleWith: traitCollection)
-		filters.configure(
+		categoryHeight.constant = categories.libraryHeight(in: traitCollection)
+		filters.configureLibraryTabs(
 			entries: MyBangumiStatusFilter.allCases.map { .init(id: $0, title: $0.label) },
-			selection: model.statusFilter, style: .filterChip, horizontalInset: pageMargin
+			selection: model.statusFilter
 		) { [weak self] filter in
 			guard let self, filter != model.statusFilter else { return }
 			UISelectionFeedbackGenerator().selectionChanged()
 			select(category: model.category, filter: filter)
 		}
-		filterHeight.constant = max(UnifiedFilterBarMetrics.barHeight, filters.intrinsicBarHeight(for: .filterChip, verticalInset: 2))
+		filterHeight.constant = filters.libraryHeight(in: traitCollection)
 	}
 
 	func select(category: BangumiFollowCategory, filter: MyBangumiStatusFilter) {
@@ -154,7 +167,7 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 		model.select(category: category, filter: filter)
 		configureFilters()
 		refresh.endRefreshing()
-		table.setContentOffset(CGPoint(x: 0, y: -table.contentInset.top), animated: false)
+		grid.setContentOffset(CGPoint(x: 0, y: -grid.contentInset.top), animated: false)
 		reload(force: true)
 	}
 
@@ -187,43 +200,37 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 
 	private func render() {
 		guard !closed, model.isCurrent() else { return }
-		if rows != model.items {
-			let old = rows
-			let count = old.count
-			let appending = count > 0 && model.items.count > count && model.items.starts(with: old)
-			// Read before `rows` changes, so the table holds the old rows the batch update starts from.
-			let tableHoldsOld = table.numberOfSections == 1 && table.numberOfRows(inSection: 0) == count
-			let next = model.items
-			if !tableHoldsOld {
-				rows = next
-				table.reloadData()
-			} else if appending {
-				UIView.performWithoutAnimation {
-					table.performBatchUpdates {
+		let old = rows
+		let next = model.items
+		let state = next.isEmpty ? MineFeedFooterState.none : footerState
+		if displayedFooter != state {
+			displayedFooter = state
+			grid.collectionViewLayout.invalidateLayout()
+			for footer in grid.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionFooter) {
+				(footer as? MineFeedFooterView)?.configure(state: state) { [weak self] in self?.retry() }
+			}
+		}
+		if old != next {
+			UIView.performWithoutAnimation {
+				if !old.isEmpty && next.count > old.count && next.starts(with: old) {
+					grid.performBatchUpdates {
 						self.rows = next
-						self.table.insertRows(at: (count..<next.count).map { IndexPath(row: $0, section: 0) }, with: .none)
+						self.grid.insertItems(at: (old.count..<next.count).map { IndexPath(item: $0, section: 0) })
 					}
+				} else if old.count == next.count && zip(old, next).allSatisfy({ $0.seasonId == $1.seasonId }) {
+					rows = next
+					let edits = rows.indices.filter { old[$0] != rows[$0] }
+					grid.reconfigureItems(at: edits.map { IndexPath(item: $0, section: 0) })
+				} else {
+					rows = next
+					grid.reloadData()
 				}
-			} else if count == next.count, zip(old, next).allSatisfy({ $0.seasonId == $1.seasonId }) {
-				rows = next
-				// Same titles in the same order: a status edit only touches its own row.
-				let edited = rows.indices.filter { old[$0] != rows[$0] }.map { IndexPath(row: $0, section: 0) }
-				UIView.performWithoutAnimation { table.reconfigureRows(at: edited) }
-			} else {
-				rows = next
-				table.reloadData()
 			}
 		}
 		feedback.isHidden = !rows.isEmpty
 		if rows.isEmpty {
-			table.tableFooterView = nil
 			feedback.configuration = feedbackConfiguration()
 			feedback.tintColor = .biliAccent
-		} else if footerState == .none {
-			table.tableFooterView = nil
-		} else {
-			footer.configure(state: footerState) { [weak self] in self?.retry() }
-			sizeFooter()
 		}
 	}
 
@@ -234,16 +241,11 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 		return .none
 	}
 
-	private func sizeFooter() {
-		let width = table.bounds.width
-		guard width > 0 else { return }
-		let size = footer.systemLayoutSizeFitting(CGSize(width: width, height: 0),
-												 withHorizontalFittingPriority: .required,
-												 verticalFittingPriority: .fittingSizeLevel)
-		let target = CGSize(width: width, height: ceil(size.height))
-		guard table.tableFooterView == nil || footer.frame.size != target else { return }
-		footer.frame.size = target
-		table.tableFooterView = footer
+	func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String,
+						at indexPath: IndexPath) -> UICollectionReusableView {
+		let footer = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: "footer", for: indexPath)
+		(footer as? MineFeedFooterView)?.configure(state: displayedFooter) { [weak self] in self?.retry() }
+		return footer
 	}
 
 	func feedbackConfiguration() -> UIContentUnavailableConfiguration {
@@ -264,16 +266,16 @@ final class MyBangumiPageController: UIViewController, UIKitCollectionControllab
 		return config
 	}
 
-	func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }
+	func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { rows.count }
 
-	func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-		guard rows.indices.contains(indexPath.row), indexPath.row >= rows.count - 5, model.error == nil else { return }
-		loadMore(near: rows[indexPath.row])
+	func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+		guard rows.indices.contains(indexPath.item), indexPath.item >= rows.count - 5, model.error == nil else { return }
+		loadMore(near: rows[indexPath.item])
 	}
 
-	func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-		let cell = tableView.dequeueReusableCell(withIdentifier: MyBangumiCell.reuseID, for: indexPath)
-		let item = rows[indexPath.row]
+	func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+		let cell = collectionView.dequeueReusableCell(withReuseIdentifier: MyBangumiCell.reuseID, for: indexPath)
+		let item = rows[indexPath.item]
 		(cell as? MyBangumiCell)?.configure(item, menu: menu(for: item)) { [weak self] in
 			self?.openSeason(item)
 		}

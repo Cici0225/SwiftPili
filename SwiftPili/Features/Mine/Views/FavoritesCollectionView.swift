@@ -200,6 +200,7 @@ final class FavoritesCollectionViewController: UIKitBaseCollectionViewController
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
+		if #available(iOS 26.0, *) { collectionView.topEdgeEffect.isHidden = true }
 		configureDataSource()
 		applySnapshot(reconfigureAll: false)
 	}

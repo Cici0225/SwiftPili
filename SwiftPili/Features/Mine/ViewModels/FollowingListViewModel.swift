@@ -225,9 +225,7 @@ final class FollowingListViewModel {
 	}
 
 	var rowModels: [FollowingRowData] {
-		let visible = displayedItems
-		let lastIndex = visible.count - 1
-		return visible.enumerated().map { index, user in
+		displayedItems.map { user in
 			FollowingRowData(
 				mid: user.mid,
 				uname: user.uname,
@@ -235,8 +233,7 @@ final class FollowingListViewModel {
 				sign: user.sign,
 				isFollowing: user.isFollowing,
 				isFollowBusy: followOperations[user.mid] != nil,
-				showsGroupButton: supportsGroups,
-				showsSeparator: index < lastIndex
+				showsGroupButton: supportsGroups
 			)
 		}
 	}

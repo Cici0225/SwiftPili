@@ -224,7 +224,7 @@ struct MinePageTests {
 	@Test("Recent history stops at three and sidebar shortcuts do not appear twice")
 	func content() {
 		let rows = MinePageController.sections(signedIn: true, hasAccounts: true, sidebar: false, accessible: false, historyCount: 9)
-		#expect(rows == [[.profile, .stats], [.grid], [.history(0), .history(1), .history(2)],
+		#expect(rows == [[.profile], [.grid], [.history(0), .history(1), .history(2)],
 						 [.destination(.accounts), .destination(.settings)], [.logout]])
 		let wide = MinePageController.sections(signedIn: true, hasAccounts: true, sidebar: true, accessible: false, historyCount: 0)
 		#expect(wide[1] == [.emptyHistory])
@@ -385,4 +385,33 @@ struct MinePageTests {
 		for case let button as UIButton in shortcuts.subviews { button.sendActions(for: .touchUpInside) }
 		#expect(opened == MineQuickAccessItem.allCases.map(\.route))
 	}
+	@Test func profileCombinesIdentityAndStatsWithIndependentActions() throws {
+		let data = Data(#"{"mid":42,"name":"白昼放映室","face":"","sign":"记录日常，也分享喜欢的电影。","level":5,"coins":72}"#.utf8)
+		let user = try JSONDecoder().decode(UserInfo.self, from: data)
+		let stats = UserStatResult(following: 123, follower: 18400, dynamicCount: 252)
+		for size in [UIContentSizeCategory.large, .accessibilityLarge] {
+			var space = false
+			var routes: [Route] = []
+			let traits = UITraitCollection(preferredContentSizeCategory: size)
+			let edit = UIButton(type: .system)
+			edit.setImage(UIImage(systemName: "square.and.pencil"), for: .normal)
+			let view = try #require(MinePageContent.profile(user, stats: stats, traits: traits, edit: edit,
+				open: { space = true }, navigate: { routes.append($0) }) as? UIStackView)
+			let top = try #require(view.arrangedSubviews.first as? UIStackView)
+			let identity = try #require(top.arrangedSubviews.first as? UIControl)
+			let counts = try #require(view.arrangedSubviews.last as? UIStackView)
+			identity.sendActions(for: .touchUpInside)
+			for case let button as UIControl in counts.arrangedSubviews { button.sendActions(for: .touchUpInside) }
+			#expect(space && routes == [.following(mid: nil), .followers(mid: nil)])
+			let fitted = view.systemLayoutSizeFitting(CGSize(width: 306, height: 0), withHorizontalFittingPriority: .required,
+													 verticalFittingPriority: .fittingSizeLevel)
+			view.frame = CGRect(origin: .zero, size: fitted)
+			view.layoutIfNeeded()
+			#expect(top.frame.maxY < counts.frame.minY && identity.frame.maxX <= edit.frame.minX)
+			Attachment.record(UIGraphicsImageRenderer(bounds: view.bounds).pngData {
+				view.layer.render(in: $0.cgContext)
+			}, named: "Profile-\(size.rawValue).png")
+		}
+	}
+
 }

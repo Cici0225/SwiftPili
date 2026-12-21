@@ -290,6 +290,30 @@ struct DownloadsCompletedTests {
 		}
 	}
 
+	@Test func browseModesStayBelowSearchWhenScrollingAndCollapseWithEmptyLibrary() throws {
+		let page = DownloadsPageController()
+		defer { page.tearDown() }
+		page.view.frame = CGRect(x: 0, y: 0, width: 900, height: 530)
+		page.additionalSafeAreaInsets = UIEdgeInsets(top: 110, left: 270, bottom: 0, right: 0)
+		let table = try #require(page.view.subviews.compactMap { $0 as? UITableView }.first)
+		func render(_ videos: [DownloadedVideo]) {
+			page.configure(list: list(videos), tasks: [],
+						   metrics: .init(offlineBytes: 0, completedCount: videos.count, availableBytes: nil),
+						   browseMode: .all, exports: .init(status: nil, artifacts: [], savingID: nil),
+						   summary: nil, notice: nil, bottomClearance: 0, presentation: presentation, accent: .systemBlue)
+			page.view.layoutIfNeeded()
+		}
+		render((1...20).map { video($0) })
+		let safe = page.view.safeAreaLayoutGuide.layoutFrame
+		let bar = page.mode.convert(page.mode.bounds, to: page.view)
+		#expect(!page.mode.isHidden && bar.minY == safe.minY && bar.height >= 44)
+		#expect(bar.minX >= safe.minX && bar.maxX <= safe.maxX && bar.maxY == table.frame.minY)
+		table.contentOffset.y = 160
+		#expect(page.mode.convert(page.mode.bounds, to: page.view) == bar)
+		render([])
+		#expect(page.mode.isHidden && table.frame.minY == safe.minY)
+	}
+
 	@Test func pageRoutesCurrentRowAndDisconnectsOnTeardown() async throws {
 		let item = video(1)
 		let page = DownloadsPageController()
@@ -360,7 +384,7 @@ struct DownloadsCompletedTests {
 			Attachment.record(image, named: mode == .all ? "Downloads-Library.png" : "Downloads-Uploaders.png")
 		}
 		render(selecting: false)
-		#expect(page.mode.superview === table.tableHeaderView)
+		#expect(page.mode.superview === page.view && page.mode.frame.maxY == table.frame.minY)
 		#expect(!page.mode.isHidden && page.active.isHidden && page.batch.isHidden)
 		let baseline = table.contentInset.bottom
 		try firstCard().primary.sendActions(for: .touchUpInside)

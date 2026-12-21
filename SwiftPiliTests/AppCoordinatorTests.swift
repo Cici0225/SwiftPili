@@ -92,6 +92,7 @@ struct AppCoordinatorTests {
 		coordinator.settleVideoNavigation(video.videoID)
 		hook.routeChanges.removeAll()
 
+		let parks = hook.parkCount
 		// Unfolding extracts the sidebar row and keeps activePlayerDestination identical.
 		coordinator.unfoldSidebarSelection()
 		#expect(coordinator.selectedSidebarRow == favoritesRow)
@@ -105,7 +106,7 @@ struct AppCoordinatorTests {
 		#expect(coordinator.selectedTab == .mine)
 		#expect(coordinator.stack(for: .mine) == [favoritesRow.root, .videoDetail(video)])
 		#expect(coordinator.sidebarRowStack(for: favoritesRow).isEmpty)
-		#expect(hook.routeChanges.isEmpty)
+		#expect(hook.routeChanges.isEmpty && hook.parkCount == parks && hook.endPlaybackCount == 0)
 	}
 
 	@Test("resetForAccountChange clears all stacks, sidebar state, pending admission, comments, and login")

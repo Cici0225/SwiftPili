@@ -190,13 +190,13 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 	}
 
 	private func configureTabs() {
-		tabs.configure(
+		tabs.configureLibraryTabs(
 			entries: FavoritesViewModel.FolderTab.allCases.map { .init(id: $0, title: $0.title) },
-			selection: model.selectedTab, style: .sectionTabs, horizontalInset: AppSpacing.l, verticalInset: 0
+			selection: model.selectedTab
 		) { [weak self] selection in
 			self?.model.selectedTab = selection
 		}
-		tabsHeight.constant = tabs.intrinsicBarHeight(for: .sectionTabs, verticalInset: 0)
+		tabsHeight.constant = tabs.libraryHeight(in: traitCollection)
 	}
 
 	private func render(_ state: FavoritesPageState) {
@@ -212,8 +212,8 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 
 		let showTabs = !state.isSearchMode
 		tabs.isHidden = !showTabs
-		contentTopBelowTabs?.isActive = showTabs
-		contentTopSafe?.isActive = !showTabs
+		(showTabs ? contentTopSafe : contentTopBelowTabs)?.isActive = false
+		(showTabs ? contentTopBelowTabs : contentTopSafe)?.isActive = true
 
 		if state.isSearchMode {
 			let controller = installSearchControllerIfNeeded()

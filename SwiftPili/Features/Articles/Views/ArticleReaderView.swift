@@ -159,7 +159,11 @@ private extension ArticleReaderPageController {
 				if let author = content.author { capture.coordinator.navigate(to: .userSpace(author.mid)) }
 			},
 			onFollow: { capture.relationship.toggle(scope, isCurrent: { capture.isCurrent && capture.authorScope == scope }) },
-			onRetry: { Task { await refreshAuthorRelationship(scope, capture: capture) } }
+			onRetry: { Task { await refreshAuthorRelationship(scope, capture: capture) } },
+			onBanner: {
+				guard sourceIsCurrent(capture), let banner = content.banner else { return }
+				capture.presentation.page?.showPreview(ImagePreviewItem(urls: [banner.url], index: 0))
+			}
 		)
 	}
 
@@ -170,7 +174,8 @@ private extension ArticleReaderPageController {
 		let accessibilitySize = capture.accessibilitySize
 		let accent = AccentStore.shared.semanticAccent
 		let headerFP = ArticleHeaderFingerprint(
-			content: header.content, relationship: header.relationship, scope: capture.authorScope, accent: accent
+			content: header.content, relationship: header.relationship, scope: capture.authorScope, accent: accent,
+			source: capture.source, accessibilitySize: accessibilitySize
 		)
 		headerItems.append(UIKitCommentFeedItem(
 			id: "article-header", fingerprint: headerFP,
@@ -546,6 +551,8 @@ private struct ArticleHeaderFingerprint: Hashable, Sendable {
 	let relationship: DetailAuthorRelationship.Presentation
 	let scope: DetailAuthorRelationship.Scope?
 	let accent: Color
+	let source: ArticleReaderViewModel.SourceReceipt?
+	let accessibilitySize: Bool
 }
 
 private struct ArticleBlockFingerprint: Hashable, Sendable {
@@ -570,6 +577,9 @@ private struct ArticleFooterFingerprint: Hashable, Sendable {
 // MARK: - Comment feed and iPad landscape split
 
 struct ArticleFeedLayout {
+	static let readingWidth: CGFloat = 680
+	static let readingInset = AppSpacing.row
+
 	var maxContentWidth: CGFloat?
 	var horizontalInset: CGFloat
 	var bottomClearance: CGFloat
@@ -579,12 +589,12 @@ struct ArticleFeedLayout {
 
 	static func singleColumn(composerVisible: Bool, composerExpanded: Bool = false) -> ArticleFeedLayout {
 		ArticleFeedLayout(
-			maxContentWidth: ReadableWidth.feed,
-			horizontalInset: AppSpacing.l,
+			maxContentWidth: readingWidth,
+			horizontalInset: readingInset,
 			bottomClearance: composerVisible ? (composerExpanded ? 140 : 88) : AppSpacing.l,
 			ignoresBottomSafeArea: true,
-			headerSpacing: 14,
-			topInset: AppSpacing.m
+			headerSpacing: AppSpacing.l,
+			topInset: AppSpacing.l
 		)
 	}
 

@@ -18,11 +18,11 @@ enum ArticleBlockView {
 		}
 		switch block {
 		case .heading(let text):
-			return 8 + measure(text, style.headingPointSize, .title3, style.quoteLineSpacing, weight: .semibold)
+			return AppSpacing.m + measure(text, style.headingPointSize, .title3, style.quoteLineSpacing, weight: .semibold)
 		case .paragraph(let text):
 			return measure(text, style.bodyPointSize, .body, style.paragraphLineSpacing)
 		case .quote(let text):
-			return 4 + measure(text, style.quotePointSize, .callout, style.quoteLineSpacing, inset: 13)
+			return 2 * AppSpacing.m + measure(text, style.quotePointSize, .callout, style.quoteLineSpacing, inset: 2 * AppSpacing.l)
 		case .listItem(let text):
 			let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: style.bodyPointSize))
 			let inset = ceil(("•" as NSString).size(withAttributes: [.font: font]).width) + 8
@@ -50,7 +50,7 @@ enum ArticleBlockView {
 		case .heading(let text):
 			let heading = textView(text, size: style.headingPointSize, style: .title3,
 								   spacing: style.quoteLineSpacing, weight: .semibold)
-			heading.textContainerInset.top = 8
+			heading.textContainerInset.top = AppSpacing.m
 			heading.accessibilityTraits.insert(.header)
 			return heading
 		case .paragraph(let text):
@@ -58,15 +58,12 @@ enum ArticleBlockView {
 		case .quote(let text):
 			let quote = textView(text, size: style.quotePointSize, style: .callout,
 								 spacing: style.quoteLineSpacing, color: .secondaryLabel)
-			let rule = UIView()
-			rule.backgroundColor = UIColor.biliAccent.withAlphaComponent(0.5)
-			rule.layer.cornerRadius = 1.5
-			rule.widthAnchor.constraint(equalToConstant: 3).isActive = true
-			let row = UIStackView(arrangedSubviews: [rule, quote])
-			row.spacing = 10
-			row.isLayoutMarginsRelativeArrangement = true
-			row.directionalLayoutMargins = .init(top: 2, leading: 0, bottom: 2, trailing: 0)
-			return row
+			quote.backgroundColor = .secondarySystemBackground
+			quote.layer.cornerRadius = AppRadius.control
+			quote.layer.cornerCurve = .continuous
+			quote.textContainerInset = UIEdgeInsets(top: AppSpacing.m, left: AppSpacing.l,
+												   bottom: AppSpacing.m, right: AppSpacing.l)
+			return quote
 		case .listItem(let text):
 			let item = textView(text, size: style.bodyPointSize, style: .body, spacing: style.listItemLineSpacing)
 			let bullet = UILabel()

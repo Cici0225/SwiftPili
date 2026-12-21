@@ -565,7 +565,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 	private let exporting = UILabel()
 	private let empty = UIContentUnavailableView(configuration: UIContentUnavailableConfiguration.empty())
 	private var headerSections: [UIView] {
-		[active, exporting, exportProgress.view, mode, libraryBar, empty]
+		[active, exporting, exportProgress.view, libraryBar, empty]
 	}
 	private let toast = NativeToastView()
 	private let refresh = UIRefreshControl()
@@ -723,11 +723,12 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		table.estimatedRowHeight = 120
 		table.rowHeight = UITableView.automaticDimension
 		table.contentInsetAdjustmentBehavior = .never
+		if #available(iOS 26.0, *) { table.topEdgeEffect.isHidden = true }
 		table.register(DownloadsLineCell.self, forCellReuseIdentifier: DownloadsLineCell.reuseID)
 		table.dataSource = self
 		table.refreshControl = refresh
 		refresh.addAction(UIAction { [weak self] _ in self?.refreshPage() }, for: .valueChanged)
-		for child in [table, batch, toast] { view.addSubview(child) }
+		for child in [table, mode, batch, toast] { view.addSubview(child) }
 		addChild(exportProgress)
 		active.collapsesMultipleTasks = true
 		active.onToggleExpanded = { [weak self] in
@@ -739,6 +740,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		exporting.accessibilityTraits.insert(.header)
 		exporting.textColor = .label
 		exporting.numberOfLines = 0
+		mode.isHidden = true
 		libraryBar.isHidden = true
 		empty.isHidden = true
 		batch.isHidden = true
@@ -926,9 +928,12 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		let resized = table.bounds.width != content || columns != count || groupedColumns != groupCount
 			|| active.columnGap != rowsLayout.gap
 		active.columnGap = rowsLayout.gap
-		table.frame = CGRect(x: rowFrame.minX, y: safe.minY, width: content,
-							 height: max(0, view.bounds.maxY - safe.minY))
 		let controls = rowsLayout.controlsFrame(rtl: view.effectiveUserInterfaceLayoutDirection == .rightToLeft)
+		let bar = rowsLayout.columns == nil ? safe : controls
+		let height = mode.isHidden ? 0 : mode.sizeThatFits(bar.size).height
+		mode.frame = CGRect(x: bar.minX, y: safe.minY, width: bar.width, height: height)
+		table.frame = CGRect(x: rowFrame.minX, y: mode.frame.maxY, width: content,
+							 height: max(0, view.bounds.maxY - mode.frame.maxY))
 		let controlsInTable = controls.offsetBy(dx: -rowFrame.minX, dy: 0)
 		layoutHeader(width: content, controls: controlsInTable)
 		if resized || needsReload || needsReconfigure {
@@ -994,12 +999,8 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 			let gap: CGFloat
 			if child is UILabel {
 				gap = AppSpacing.s
-			} else if child === mode {
-				gap = AppSpacing.m
 			} else if child === libraryBar {
 				gap = AppSpacing.s
-			} else if child === active {
-				gap = AppSpacing.l
 			} else {
 				gap = AppSpacing.l
 			}

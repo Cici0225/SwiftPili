@@ -9,7 +9,6 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 	private let feedback = LibraryPageFeedbackView()
 	private let groups = PillBarView<Int>()
 	private var groupHeight: NSLayoutConstraint!
-	private var groupWidth: NSLayoutConstraint!
 	private let tasks = LibraryPageTasks()
 	private let sheet = PageNavigationSheet()
 	private let navigationSearch = LibraryNavigationSearch()
@@ -60,14 +59,12 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 		}
 		feed.didMove(toParent: self)
 		let safe = feed.view.safeAreaLayoutGuide
-		let width = groups.widthAnchor.constraint(equalTo: view.safeAreaLayoutGuide.widthAnchor)
-		width.priority = .defaultHigh
 		groupHeight = groups.heightAnchor.constraint(equalToConstant: 0)
-		groupWidth = groups.widthAnchor.constraint(lessThanOrEqualToConstant: ReadableWidth.feed)
 		NSLayoutConstraint.activate([
 			groups.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-			groups.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
-			groupWidth, width, groupHeight,
+			groups.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+			groups.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+			groupHeight,
 			feed.view.topAnchor.constraint(equalTo: groups.bottomAnchor),
 			feed.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
 			feed.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -81,14 +78,6 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 			self.configureGroups()
 		}
 		observe()
-	}
-
-	override func viewDidLayoutSubviews() {
-		super.viewDidLayoutSubviews()
-		let size = feed.view.safeAreaLayoutGuide.layoutFrame.size
-		let wide = PadColumnLayout.allowsColumns(in: size, traits: traitCollection, minimumWidth: 820)
-		let limit = wide ? LibraryRowMetrics.maximumContentWidth : ReadableWidth.feed
-		if groupWidth.constant != limit { groupWidth.constant = limit }
 	}
 
 	override func didMove(toParent parent: UIViewController?) {
@@ -163,13 +152,15 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 			let title = (tag.tagid == -10 ? "★ " : "") + label + (tag.count.map { " \($0)" } ?? "")
 			return UIKitPillBar<Int>.Entry(id: tag.tagid, title: title)
 		}
-		groups.configure(entries: [.init(id: all, title: String(localized: "All"))] + entries,
-						 selection: model.selectedTag ?? all, horizontalInset: AppSpacing.l, verticalInset: 6) { [weak self] id in
+		groups.configureLibraryTabs(
+			entries: [.init(id: all, title: String(localized: "All"))] + entries,
+			selection: model.selectedTag ?? all
+		) { [weak self] id in
 			guard let self, model.supportsGroups else { return }
 			UISelectionFeedbackGenerator().selectionChanged()
 			model.selectTag(id == all ? nil : id)
 		}
-		groupHeight.constant = groups.intrinsicBarHeight(for: .filterChip, verticalInset: 6)
+		groupHeight.constant = groups.libraryHeight(in: traitCollection)
 	}
 
 	private func installNavigation() {
