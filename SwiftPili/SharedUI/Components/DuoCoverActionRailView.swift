@@ -62,6 +62,7 @@ final class DuoCoverActionRailView: UIView {
 final class VideoCoverActionRailView: UIView {
 	private let rail = DuoCoverActionRailView()
 	private let likePill = TripleComboPillControl()
+	private let dislikePill = DetailActionPillControl()
 	private let coinPill = DetailActionPillControl()
 	private let favPill = DetailActionPillControl()
 	private let sharePill = DetailActionPillControl()
@@ -78,8 +79,8 @@ final class VideoCoverActionRailView: UIView {
 	override init(frame: CGRect) {
 		super.init(frame: frame)
 		addSubview(rail)
-		rail.setButtons([likePill, coinPill, favPill, sharePill, watchPill])
-		for button in [coinPill, favPill, sharePill, watchPill] {
+		rail.setButtons([likePill, dislikePill, coinPill, favPill, sharePill, watchPill])
+		for button in [dislikePill, coinPill, favPill, sharePill, watchPill] {
 			button.setHorizontalPill(false)
 		}
 		likePill.setHorizontalPill(false)
@@ -88,6 +89,9 @@ final class VideoCoverActionRailView: UIView {
 		likePill.onHoldProgressChanged = { [weak self] progress in
 			self?.applyTripleChargePreview(progress: progress)
 		}
+		dislikePill.addAction(UIAction { [weak self] _ in
+			self?.actions?.onToggleDislike?()
+		}, for: .touchUpInside)
 		coinPill.addAction(UIAction { [weak self] _ in
 			guard let self else { return }
 			self.onCoinTap?(self.coinPill)
@@ -143,6 +147,16 @@ final class VideoCoverActionRailView: UIView {
 			isActive: model.isLiked,
 			compact: true,
 			bounce: sameVideo && previous?.isLiked != model.isLiked
+		)
+		dislikePill.configure(
+			icon: model.isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown",
+			label: String(localized: "Dislike"),
+			isActive: model.isDisliked,
+			showsCaption: true,
+			compact: true,
+			bounce: sameVideo && previous?.isDisliked != model.isDisliked,
+			accessibilityLabel: model.isDisliked ? String(localized: "Remove Dislike") : String(localized: "Dislike"),
+			accessibilityValue: nil
 		)
 		coinPill.configure(
 			icon: ContentActionKind.coin.symbol(active: model.isCoined),

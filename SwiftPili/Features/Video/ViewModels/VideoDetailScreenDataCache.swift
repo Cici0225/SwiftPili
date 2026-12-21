@@ -15,6 +15,7 @@ struct VideoDetailScreenDataSnapshot: Sendable {
 	struct InteractionSnapshot: Sendable, Equatable {
 		let isFollowingUp: Bool?
 		let isLiked: Bool
+		var isDisliked: Bool = false
 		let coinCount: Int
 		let isFavorited: Bool
 		let isInWatchLater: Bool

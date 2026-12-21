@@ -221,6 +221,11 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 		}
 	}
 
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		refresh()
+	}
+
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		appeared = true
@@ -237,6 +242,7 @@ final class VideoRouteController: UIViewController, UIKitCollectionControllable 
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		routeBinder.suspend()
 		if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
 			// Defer fallback teardown so navigation didShow / presentationControllerDidDismiss
 			// can commit the route change and hand playback off to the in-app mini-player first.
@@ -647,7 +653,7 @@ private final class VideoDetailLayoutController: UIViewController {
 	}
 
 	private func updateBackdrop(_ page: VideoDetailStageState, context: VideoStageUpdate) {
-		backdrop.isHidden = page.immersive
+		backdrop.isHidden = page.immersive || page.backdropSource == nil
 		let env = context.environment
 		backdrop.showBackdrop(source: page.backdropSource,
 			style: .cinematic(safeTop: view.safeAreaInsets.top, playerHeight: page.backdropHeight),
@@ -1049,9 +1055,10 @@ private struct VideoDetailStageState {
 		let isImmersiveStage = detail.rendersFullBleedImmersiveStage
 		immersive = isImmersiveStage
 		backdropHeight = detail.expandedInlineVideoHeight
+		let coveredByFullscreen = player.matchesScene(detail.playbackSceneID) && player.isFullscreenPresentationActive
 		let artwork = CinematicBackdrop(coverURL: detail.placeholderCoverURL, player: player,
-			ownerLease: detail.viewModel.playerLease, isRouteActive: comments.active)
-		backdropSource = isImmersiveStage ? nil : artwork.sourceForDisplay
+			ownerLease: detail.viewModel.playerLease, isRouteActive: comments.active && !coveredByFullscreen)
+		backdropSource = (isImmersiveStage || coveredByFullscreen) ? nil : artwork.sourceForDisplay
 		configureColumn = detail.columnUpdate(immersive: isImmersiveStage)
 		let compact = detail.isWideLayout ? nil : detail.compactCommentsOverlayConfiguration
 		drawer = compact?.drawer(reducesMotion: detail.motion.reducesGeometry, interfaceStyle: .dark)
@@ -2718,6 +2725,7 @@ struct VideoDetailView {
 			favoriteCount: info.stat.favorite,
 			shareCount: info.stat.share,
 			isLiked: viewModel.isLiked,
+			isDisliked: viewModel.isDisliked,
 			isCoined: viewModel.isCoined,
 			isFavorited: viewModel.isFavorited,
 			hasShared: viewModel.hasShared,
@@ -2858,6 +2866,12 @@ struct VideoDetailView {
 				guard let aid = snapshot.payload.info?.aid else { return }
 				lifecycle.partsPage.requests.start(.like, current: actionIsCurrent(for: aid)) { [model = viewModel] in
 					await model.toggleLike()
+				}
+			},
+			onToggleDislike: {
+				guard let aid = snapshot.payload.info?.aid else { return }
+				lifecycle.partsPage.requests.start(.dislike, current: actionIsCurrent(for: aid)) { [model = viewModel] in
+					await model.toggleDislike()
 				}
 			},
 			onTripleCombo: {

@@ -186,4 +186,36 @@ struct DynamicsFollowingPickerTests {
 		#expect(!cell.accessibilityTraits.contains(.selected))
 		#expect(cell.accessoryType == .none)
 	}
+
+	@Test("UP sort orders sort updates, activity, unread, and names and persist cleanly")
+	func upSortOrdersAndMenu() throws {
+		let suiteName = "com.swiftpili.tests.dynamicsUpSort.\(UUID().uuidString)"
+		let defaults = try #require(UserDefaults(suiteName: suiteName))
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+
+		#expect(DynamicsUpSortOrder.load(from: defaults) == .updatesFirst)
+		DynamicsUpSortOrder.unreadFirst.save(to: defaults)
+		#expect(DynamicsUpSortOrder.load(from: defaults) == .unreadFirst)
+
+		let a = DynamicFollowingPerson(updateItem: try JSONDecoder().decode(
+			DynamicUpItem.self, from: Data(#"{"mid":1,"uname":"Charlie","has_update":false}"#.utf8)
+		))
+		let b = DynamicFollowingPerson(updateItem: try JSONDecoder().decode(
+			DynamicUpItem.self, from: Data(#"{"mid":2,"uname":"Alpha","has_update":true}"#.utf8)
+		))
+		let c = DynamicFollowingPerson(updateItem: try JSONDecoder().decode(
+			DynamicUpItem.self, from: Data(#"{"mid":3,"uname":"Bravo","has_update":true}"#.utf8)
+		))
+		let input = [a, b, c]
+
+		#expect(DynamicsUpSortOrder.recentActivity.sorted(input).map(\.mid) == [1, 2, 3])
+		#expect(DynamicsUpSortOrder.updatesFirst.sorted(input).map(\.mid) == [2, 3, 1])
+		#expect(DynamicsUpSortOrder.unreadFirst.sorted(input, viewedMIDs: [2]).map(\.mid) == [3, 2, 1])
+		#expect(DynamicsUpSortOrder.byName.sorted(input).map(\.mid) == [2, 3, 1])
+
+		let picker = controller(State(recent: .init(people: input, hasLoaded: true), following: .init(), selectedMID: nil, sortOrder: .byName))
+		let sortItem = try #require(picker.navigationItem.rightBarButtonItem)
+		let menu = try #require(sortItem.menu)
+		#expect(menu.children.count == DynamicsUpSortOrder.allCases.count)
+	}
 }

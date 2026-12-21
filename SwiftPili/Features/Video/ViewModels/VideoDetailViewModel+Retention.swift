@@ -353,6 +353,7 @@ extension VideoDetailViewModel {
 				VideoDetailScreenDataSnapshot.InteractionSnapshot(
 					isFollowingUp: isFollowingUp,
 					isLiked: isLiked,
+					isDisliked: isDisliked,
 					coinCount: coinCount,
 					isFavorited: isFavorited,
 					isInWatchLater: isInWatchLater,
@@ -396,6 +397,7 @@ extension VideoDetailViewModel {
 				VideoDetailScreenDataSnapshot.InteractionSnapshot(
 					isFollowingUp: isFollowingUp,
 					isLiked: isLiked,
+					isDisliked: isDisliked,
 					coinCount: coinCount,
 					isFavorited: isFavorited,
 					isInWatchLater: isInWatchLater,

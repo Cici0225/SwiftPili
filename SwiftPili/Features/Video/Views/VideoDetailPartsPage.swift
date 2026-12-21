@@ -10,7 +10,7 @@ final class VideoDetailPartsPage {
 	private(set) var actionsEnabled = false
 	@MainActor @Observable
 	final class Requests {
-		enum Action: Hashable { case follow, like, triple, coin, watchLater, folders, favorite, retry }
+		enum Action: Hashable { case follow, like, dislike, triple, coin, watchLater, folders, favorite, retry }
 		private var pending: [Action: UUID] = [:]
 		var following: Bool { pending[.follow] != nil }
 
@@ -18,7 +18,7 @@ final class VideoDetailPartsPage {
 				   perform: @escaping @MainActor () async -> Void) {
 			guard current(), pending[action] == nil else { return }
 			switch action {
-			case .like, .coin, .folders:
+			case .like, .dislike, .coin, .folders:
 				guard pending[.triple] == nil else { return }
 			default: break
 			}

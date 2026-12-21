@@ -51,18 +51,20 @@ struct DynamicsFollowingPickerState: Equatable {
 	var recent: Page
 	var following: Page
 	var selectedMID: Int?
+	var sortOrder: DynamicsUpSortOrder = .updatesFirst
 }
 
 extension DynamicsFollowingPickerState {
 	@MainActor
 	init(catalog: DynamicsFollowingPeopleCatalog, selectedMID: Int?) {
-		recent = Page(people: catalog.recentPeople, isLoading: catalog.isLoadingRecent,
+		recent = Page(people: catalog.sortedRecentPeople, isLoading: catalog.isLoadingRecent,
 					  hasLoaded: catalog.recentHasLoaded, hasMore: catalog.recentHasMore,
 					  failure: catalog.recentFailure)
-		following = Page(people: catalog.followingPeople, isLoading: catalog.isLoadingFollowing,
+		following = Page(people: catalog.sortedFollowingPeople, isLoading: catalog.isLoadingFollowing,
 						 hasLoaded: catalog.followingHasLoaded, hasMore: catalog.followingHasMore,
 						 failure: catalog.followingFailure)
 		self.selectedMID = selectedMID
+		sortOrder = catalog.sortOrder
 	}
 }
 
@@ -71,6 +73,7 @@ final class DynamicsFollowingPickerController: UITableViewController, UISearchRe
 	var onLoadRecent: () -> Void = {}
 	var onLoadFollowing: () -> Void = {}
 	var onSelect: (Int?) -> Void = { _ in }
+	var onSelectSort: (DynamicsUpSortOrder) -> Void = { _ in }
 	var onClose: () -> Void = {}
 
 	private var state = State(recent: .init(), following: .init(), selectedMID: nil)
@@ -102,6 +105,7 @@ final class DynamicsFollowingPickerController: UITableViewController, UISearchRe
 		onLoadRecent = {}
 		onLoadFollowing = {}
 		onSelect = { _ in }
+		onSelectSort = { _ in }
 		onClose = {}
 	}
 	private let recentCell = DynamicsFollowingPickerRecentCell(style: .default, reuseIdentifier: nil)
@@ -117,6 +121,7 @@ final class DynamicsFollowingPickerController: UITableViewController, UISearchRe
 		navigationItem.leftBarButtonItem = UIBarButtonItem(
 			barButtonSystemItem: .close, target: self, action: #selector(close)
 		)
+		updateSortMenu()
 		let search = UISearchController(searchResultsController: nil)
 		search.obscuresBackgroundDuringPresentation = false
 		search.hidesNavigationBarDuringPresentation = false
@@ -139,7 +144,29 @@ final class DynamicsFollowingPickerController: UITableViewController, UISearchRe
 		guard next != state else { return }
 		if next.following.people.last?.mid != state.following.people.last?.mid { lastAutoLoadMID = nil }
 		state = next
+		if isViewLoaded { updateSortMenu() }
 		refresh()
+	}
+
+	private func updateSortMenu() {
+		let menu = UIMenu(
+			title: String(localized: "Sort Following"),
+			children: DynamicsUpSortOrder.allCases.map { order in
+				UIAction(
+					title: order.title,
+					image: UIImage(systemName: order.symbolName),
+					state: order == state.sortOrder ? .on : .off
+				) { [weak self] _ in
+					guard let self, !self.finished, self.state.sortOrder != order else { return }
+					UISelectionFeedbackGenerator().selectionChanged()
+					self.onSelectSort(order)
+				}
+			}
+		)
+		let item = UIBarButtonItem(image: UIImage(systemName: "arrow.up.arrow.down"), menu: menu)
+		item.accessibilityLabel = String(localized: "Sort Following")
+		item.accessibilityValue = state.sortOrder.title
+		navigationItem.rightBarButtonItem = item
 	}
 
 	func updateSearchResults(for searchController: UISearchController) {

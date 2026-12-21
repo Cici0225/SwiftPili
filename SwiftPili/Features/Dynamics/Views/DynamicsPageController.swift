@@ -23,8 +23,11 @@ struct DynamicsPageHeader {
 	let tags: [RelationTag]
 	let selectedTag: RelationTag?
 	let loading: Bool
+	var showsSort = false
+	var sortOrder: DynamicsUpSortOrder = .updatesFirst
 	let onSelectTab: (DynamicsPrimaryTab) -> Void
 	let onSelectGroup: (RelationTag?) -> Void
+	var onSelectSort: (DynamicsUpSortOrder) -> Void = { _ in }
 	var onCompose: () -> Void = {}
 }
 
@@ -78,6 +81,10 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 		let picker = DynamicsFollowingPickerController(style: .insetGrouped)
 		picker.apply(pickerState)
 		picker.onSelect = { if account.isCurrent { onSelect($0) } }
+		picker.onSelectSort = { [weak catalog] order in
+			guard account.isCurrent else { return }
+			catalog?.sortOrder = order
+		}
 		picker.onClose = { [weak self] in self?.sheet.dismiss() }
 		if sheet.present(picker, from: self, detents: [.medium()], cleanup: { picker.stopLoading() }) {
 			picker.load(catalog: catalog)
@@ -225,11 +232,13 @@ final class DynamicsPageController: UIViewController, UIKitCollectionControllabl
 @MainActor
 private final class DynamicsHeaderView: UIStackView {
 	private let tabs = PillBarView<DynamicsPrimaryTab>()
+	private let sort = UIButton(type: .system)
 	private let group = UIButton(type: .system)
 	private let compose = UIButton(type: .system)
 	private let material = UIVisualEffectView()
 	private var state: DynamicsPageHeader?
 	private var lastGroupButtonKey: (tagID: Int?, title: String, loading: Bool, accent: UIColor)?
+	private var lastSortButtonKey: (order: DynamicsUpSortOrder, accent: UIColor)?
 	private var reducedTransparency: Bool?
 	private lazy var tabHeight = tabs.heightAnchor.constraint(equalToConstant: 42)
 
@@ -238,8 +247,14 @@ private final class DynamicsHeaderView: UIStackView {
 		alignment = .center
 		spacing = 12
 		addArrangedSubview(tabs)
+		addArrangedSubview(sort)
 		addArrangedSubview(group)
 		addArrangedSubview(compose)
+		sort.showsMenuAsPrimaryAction = true
+		sort.setContentHuggingPriority(.required, for: .horizontal)
+		sort.setContentCompressionResistancePriority(.required, for: .horizontal)
+		sort.accessibilityIdentifier = "dynamics.sort"
+		sort.accessibilityLabel = String(localized: "Sort Following")
 		group.showsMenuAsPrimaryAction = true
 		group.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 		group.accessibilityIdentifier = "dynamics.group"
@@ -264,6 +279,8 @@ private final class DynamicsHeaderView: UIStackView {
 		groupWidth.priority = UILayoutPriority(999)
 		NSLayoutConstraint.activate([
 			tabHeight, composeWidth, compose.heightAnchor.constraint(equalToConstant: target),
+			sort.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
+			sort.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 			material.centerXAnchor.constraint(equalTo: compose.centerXAnchor),
 			material.centerYAnchor.constraint(equalTo: compose.centerYAnchor),
 			material.widthAnchor.constraint(equalToConstant: diameter),
@@ -320,6 +337,42 @@ private final class DynamicsHeaderView: UIStackView {
 			} else {
 				material.effect = UIBlurEffect(style: .systemUltraThinMaterial)
 			}
+		}
+		sort.isHidden = !state.showsSort
+		if !sort.isHidden {
+			let needsSortUpdate = lastSortButtonKey == nil
+				|| lastSortButtonKey?.order != state.sortOrder
+				|| lastSortButtonKey?.accent !== accent
+			if needsSortUpdate {
+				lastSortButtonKey = (state.sortOrder, accent)
+				var config = UIButton.Configuration.plain()
+				config.contentInsets = .init(top: 6, leading: 4, bottom: 6, trailing: 4)
+				config.baseForegroundColor = state.sortOrder == .updatesFirst ? .secondaryLabel : accent
+				config.image = UIImage(
+					systemName: "arrow.up.arrow.down",
+					withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
+				)
+				sort.configuration = config
+				sort.accessibilityValue = state.sortOrder.title
+			}
+			if previous == nil || sort.menu == nil || previous?.sortOrder != state.sortOrder {
+				sort.menu = UIMenu(
+					title: String(localized: "Sort Following"),
+					children: DynamicsUpSortOrder.allCases.map { order in
+						UIAction(
+							title: order.title,
+							image: UIImage(systemName: order.symbolName),
+							state: order == state.sortOrder ? .on : .off
+						) { [weak self] _ in
+							guard let current = self?.state, current.sortOrder != order else { return }
+							UISelectionFeedbackGenerator().selectionChanged()
+							current.onSelectSort(order)
+						}
+					}
+				)
+			}
+		} else {
+			sort.menu = nil
 		}
 		group.isHidden = !state.tags.contains { $0.tagid != 0 }
 		guard !group.isHidden else { group.menu = nil; return }

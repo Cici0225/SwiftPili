@@ -10,6 +10,7 @@ struct UIKitVideoDetailActions {
 	let onOpenUser: (Int) -> Void
 	let onToggleFollow: () -> Void
 	let onToggleLike: () -> Void
+	var onToggleDislike: (() -> Void)? = nil
 	let onTripleCombo: () -> Void
 	let onCoin: (Int) -> Void
 	let onPresentFavorite: () -> Void
@@ -445,6 +446,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		let favoriteCount: Int
 		let shareCount: Int
 		let isLiked: Bool
+		var isDisliked: Bool = false
 		let isCoined: Bool
 		let isFavorited: Bool
 		let hasShared: Bool
@@ -482,11 +484,12 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 	private let actionSurface = UIView()
 	private let actionStack = UIStackView()
 	private let likePill = TripleComboPillControl()
+	private let dislikePill = DetailActionPillControl()
 	private let coinPill = DetailActionPillControl()
 	private let favPill = DetailActionPillControl()
 	private let sharePill = DetailActionPillControl()
 	private let watchPill = DetailActionPillControl()
-	private var onlinePills: [UIView] { [likePill, coinPill, favPill, sharePill, watchPill] }
+	private var onlinePills: [UIView] { [likePill, dislikePill, coinPill, favPill, sharePill, watchPill] }
 	private var offlineActions: OfflineActions?
 	private var presentation: DetailStagePresentation?
 
@@ -496,6 +499,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 	private var onOpenUser: (() -> Void)?
 	private var onToggleFollow: (() -> Void)?
 	private var onToggleLike: (() -> Void)?
+	private var onToggleDislike: (() -> Void)?
 	private var onTripleCombo: (() -> Void)?
 	private var onTapCoin: (() -> Void)?
 	private var onTapFavorite: (() -> Void)?
@@ -586,6 +590,8 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		likePill.onHoldProgressChanged = { [weak self] progress in
 			self?.applyTripleChargePreview(progress: progress)
 		}
+		dislikePill.accessibilityIdentifier = "videoDetail.dislike"
+		dislikePill.addTarget(self, action: #selector(handleDislike), for: .touchUpInside)
 		coinPill.addTarget(self, action: #selector(handleCoin), for: .touchUpInside)
 		favPill.addTarget(self, action: #selector(handleFavorite), for: .touchUpInside)
 		let favHold = UILongPressGestureRecognizer(target: self, action: #selector(handleFavoriteLongPress(_:)))
@@ -724,7 +730,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 			for button in offlineActions.buttons { button.setHorizontalPill(wide) }
 		} else {
 			likePill.setHorizontalPill(wide)
-			for button in [coinPill, favPill, sharePill, watchPill] { button.setHorizontalPill(wide) }
+			for button in [dislikePill, coinPill, favPill, sharePill, watchPill] { button.setHorizontalPill(wide) }
 		}
 	}
 
@@ -774,6 +780,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		onOpenUser = nil
 		onToggleFollow = nil
 		onToggleLike = nil
+		onToggleDislike = nil
 		onTripleCombo = nil
 		onTapCoin = nil
 		onTapFavorite = nil
@@ -790,6 +797,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		onOpenUser: @escaping () -> Void,
 		onToggleFollow: @escaping () -> Void,
 		onToggleLike: @escaping () -> Void,
+		onToggleDislike: (() -> Void)? = nil,
 		onTripleCombo: @escaping () -> Void,
 		onTapCoin: @escaping () -> Void,
 		onTapFavorite: @escaping () -> Void,
@@ -813,6 +821,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 		self.onOpenUser = onOpenUser
 		self.onToggleFollow = onToggleFollow
 		self.onToggleLike = onToggleLike
+		self.onToggleDislike = onToggleDislike
 		self.onTripleCombo = onTripleCombo
 		self.onTapCoin = onTapCoin
 		self.onTapFavorite = onTapFavorite
@@ -909,6 +918,19 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 				bounce: animated && sameVideo && previous?.isLiked != model.isLiked
 			)
 		}
+		if forceConfigure || compactChanged
+			|| previous?.isDisliked != model.isDisliked {
+			dislikePill.configure(
+				icon: model.isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown",
+				label: String(localized: "Dislike"),
+				isActive: model.isDisliked,
+				showsCaption: true,
+				compact: model.compactActions,
+				bounce: animated && sameVideo && previous?.isDisliked != model.isDisliked,
+				accessibilityLabel: model.isDisliked ? String(localized: "Remove Dislike") : String(localized: "Dislike"),
+				accessibilityValue: nil
+			)
+		}
 		if forceConfigure || compactChanged || isPreviewingTripleCharge
 			|| previous?.coinCount != model.coinCount
 			|| previous?.isCoined != model.isCoined {
@@ -993,6 +1015,7 @@ final class UIKitVideoCreatorActionsCell: UICollectionViewCell {
 
 	@objc private func handleOpenUser() { onOpenUser?() }
 	@objc private func handleToggleFollow() { onToggleFollow?() }
+	@objc private func handleDislike() { onToggleDislike?() }
 	@objc private func handleCoin() { onTapCoin?() }
 	@objc private func handleFavorite() { onTapFavorite?() }
 	@objc private func handleFavoriteLongPress(_ gesture: UILongPressGestureRecognizer) {

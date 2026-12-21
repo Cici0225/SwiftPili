@@ -623,6 +623,7 @@ extension VideoDetailViewModel {
 					isLiked = true
 					videoInfo?.stat.adjust(\.like, by: 1)
 				}
+				isDisliked = false
 			}
 			if didCoin {
 				let addedCoins = max(1, result.multiply ?? maxCoins)

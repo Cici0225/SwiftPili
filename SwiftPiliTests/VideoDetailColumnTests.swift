@@ -1060,4 +1060,43 @@ struct VideoDetailColumnTests {
 		#expect(capsule.window != nil && capsule.bounds.height > 0)
 		#expect(capsule.convert(capsule.bounds, to: cell).maxY <= cell.bounds.height + 0.5)
 	}
+
+	@Test func creatorActionsRendersAndTogglesDislikeButton() throws {
+		let cell = UIKitVideoCreatorActionsCell(frame: CGRect(x: 0, y: 0, width: 375, height: 120))
+		var dislikes = 0
+		var model = creator(nil, width: 375)
+		cell.configure(
+			model: model,
+			onOpenUser: {},
+			onToggleFollow: {},
+			onToggleLike: {},
+			onToggleDislike: { dislikes += 1 },
+			onTripleCombo: {},
+			onTapCoin: {},
+			onTapFavorite: {},
+			onTapShare: {},
+			onToggleWatchLater: {}
+		)
+		cell.layoutIfNeeded()
+		let dislike = try #require(button("videoDetail.dislike", in: cell))
+		#expect(dislike.bounds.width >= 44)
+		#expect(dislike.accessibilityLabel == String(localized: "Dislike"))
+		dislike.sendActions(for: .touchUpInside)
+		#expect(dislikes == 1)
+
+		model.isDisliked = true
+		cell.configure(
+			model: model,
+			onOpenUser: {},
+			onToggleFollow: {},
+			onToggleLike: {},
+			onToggleDislike: { dislikes += 1 },
+			onTripleCombo: {},
+			onTapCoin: {},
+			onTapFavorite: {},
+			onTapShare: {},
+			onToggleWatchLater: {}
+		)
+		#expect(dislike.accessibilityLabel == String(localized: "Remove Dislike"))
+	}
 }

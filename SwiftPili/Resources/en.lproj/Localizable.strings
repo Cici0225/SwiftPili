@@ -2648,3 +2648,12 @@
 "Talks in LLM terms like tokens or prompts" = "Talks in LLM terms like tokens or prompts";
 "Same account repeatedly shows AI traits in this thread" = "Same account repeatedly shows AI traits in this thread";
 "Account banned" = "Account banned";
+
+/* Video dislike & Dynamics UP sorting */
+"Remove Dislike" = "Remove Dislike";
+"Dislike failed (%lld): %@" = "Dislike failed (%lld): %@";
+"Sort Following" = "Sort Following";
+"Updates First" = "Updates First";
+"Recent Activity" = "Recent Activity";
+"Unread First" = "Unread First";
+"By Name" = "By Name";

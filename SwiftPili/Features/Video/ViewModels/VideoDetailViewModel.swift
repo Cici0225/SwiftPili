@@ -74,6 +74,7 @@ final class VideoDetailViewModel {
 		commentDeletionRevision &+= 1
 	}
 	var isLiked = false
+	var isDisliked = false
 	var coinCount = 0
 	var isCoined: Bool { coinCount > 0 }
 	var maxCoins: Int { videoInfo?.copyright == 1 ? 2 : 1 }
@@ -128,6 +129,7 @@ final class VideoDetailViewModel {
 			if let interaction = snapshot.interaction {
 				self.isFollowingUp = interaction.isFollowingUp
 				self.isLiked = interaction.isLiked
+				self.isDisliked = interaction.isDisliked
 				self.coinCount = interaction.coinCount
 				self.isFavorited = interaction.isFavorited
 				self.isInWatchLater = interaction.isInWatchLater
@@ -509,6 +511,7 @@ final class VideoDetailViewModel {
 			if let interaction = cachedData.interaction {
 				isFollowingUp = interaction.isFollowingUp
 				isLiked = interaction.isLiked
+				isDisliked = interaction.isDisliked
 				coinCount = interaction.coinCount
 				isFavorited = interaction.isFavorited
 				isInWatchLater = interaction.isInWatchLater
@@ -517,6 +520,7 @@ final class VideoDetailViewModel {
 			} else if !sameAid {
 				isFollowingUp = nil
 				isLiked = false
+				isDisliked = false
 				coinCount = 0
 				isFavorited = false
 				isInWatchLater = false
@@ -535,6 +539,7 @@ final class VideoDetailViewModel {
 			cachedPreviewComments = nil
 			isFollowingUp = nil
 			isLiked = false
+			isDisliked = false
 			coinCount = 0
 			isFavorited = false
 			isInWatchLater = false
@@ -1522,6 +1527,7 @@ final class VideoDetailViewModel {
 			_ = try await VideoAPI.like(aid: aid, like: requestedLike)
 			guard current(), isLiked != requestedLike else { return }
 			isLiked = requestedLike
+			if requestedLike { isDisliked = false }
 			videoInfo?.stat.adjust(\.like, by: requestedLike ? 1 : -1)
 		} catch {
 			PlayerLog.log("[VideoDetailVM] like failed: \(error)")
@@ -1530,6 +1536,35 @@ final class VideoDetailViewModel {
 				showToast(String(localized: "Like failed (\(code)): \(message)"), style: .error)
 			} else {
 				showToast(String(localized: "Like failed"), style: .error)
+			}
+		}
+	}
+
+	func toggleDislike() async {
+		guard let info = videoInfo else { return }
+		let aid = info.aid
+		let bvid = info.bvid
+		let current = actionStillCurrent(aid: aid)
+		let requestedDislike = !isDisliked
+		let hadLike = isLiked
+		do {
+			if requestedDislike && hadLike {
+				_ = try? await VideoAPI.like(aid: aid, like: false)
+			}
+			_ = try await VideoAPI.dislikeArchive(aid: aid, bvid: bvid, dislike: requestedDislike)
+			guard current(), isDisliked != requestedDislike else { return }
+			isDisliked = requestedDislike
+			if requestedDislike && isLiked {
+				isLiked = false
+				videoInfo?.stat.adjust(\.like, by: -1)
+			}
+		} catch {
+			PlayerLog.log("[VideoDetailVM] dislike failed: \(error)")
+			guard current(), !error.isCancellation else { return }
+			if case let .apiError(code, message) = error {
+				showToast(String(localized: "Dislike failed (\(code)): \(message)"), style: .error)
+			} else {
+				showToast(String(localized: "Dislike failed"), style: .error)
 			}
 		}
 	}

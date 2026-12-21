@@ -30,7 +30,7 @@ private extension DynamicsFeedSnapshot {
 			let activeMID = tabSelection.authorMID
 			let selectedPerson = peopleCatalog.person(for: activeMID)
 			peopleHeader = DynamicsPeopleHeaderState(
-				people: peopleCatalog.recentPeople,
+				people: peopleCatalog.sortedRecentPeople,
 				selectedMID: activeMID,
 				selectedPerson: selectedPerson,
 				viewingPersonName: nil,
@@ -147,8 +147,11 @@ final class DynamicsPageSession {
 				),
 				tags: account.loggedIn && tab == .all && author.mid == nil ? groups.tags : [],
 				selectedTag: groups.selectedTag, loading: groups.isLoadingMembers,
+				showsSort: account.loggedIn && tab == .all,
+				sortOrder: people.sortOrder,
 				onSelectTab: { [weak self] in self?.selectTab($0) },
 				onSelectGroup: { [weak self] in self?.selectGroup($0) },
+				onSelectSort: { [weak self] in self?.people.sortOrder = $0 },
 				onCompose: { [weak page] in page?.compose() }
 			)
 			let picker = DynamicsFollowingPickerState(catalog: people, selectedMID: selection.authorMID)
@@ -187,6 +190,7 @@ final class DynamicsPageSession {
 	}
 
 	private func selectAuthor(_ mid: Int?) {
+		if let mid { people.markAuthorViewed(mid) }
 		let target = author.selectAuthor(mid)
 		select(target)
 	}

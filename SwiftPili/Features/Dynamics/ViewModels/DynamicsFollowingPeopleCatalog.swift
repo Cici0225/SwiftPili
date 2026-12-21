@@ -1,6 +1,86 @@
 import Foundation
 import Observation
 
+enum DynamicsUpSortOrder: String, CaseIterable, Hashable, Sendable {
+	case updatesFirst
+	case recentActivity
+	case unreadFirst
+	case byName
+
+	static let defaultsKey = "dynamics_up_sort_order"
+
+	static func load(from defaults: UserDefaults = .standard) -> Self {
+		guard let raw = defaults.string(forKey: defaultsKey),
+			  let value = Self(rawValue: raw) else { return .updatesFirst }
+		return value
+	}
+
+	func save(to defaults: UserDefaults = .standard) {
+		defaults.set(rawValue, forKey: Self.defaultsKey)
+	}
+
+	var title: String {
+		switch self {
+		case .updatesFirst: String(localized: "Updates First")
+		case .recentActivity: String(localized: "Recent Activity")
+		case .unreadFirst: String(localized: "Unread First")
+		case .byName: String(localized: "By Name")
+		}
+	}
+
+	var symbolName: String {
+		switch self {
+		case .updatesFirst: "sparkles"
+		case .recentActivity: "clock"
+		case .unreadFirst: "bell.badge"
+		case .byName: "textformat.abc"
+		}
+	}
+
+	func sorted(
+		_ people: [DynamicFollowingPerson],
+		viewedMIDs: Set<Int> = []
+	) -> [DynamicFollowingPerson] {
+		guard people.count > 1 else { return people }
+		switch self {
+		case .recentActivity:
+			return people
+		case .updatesFirst:
+			var updated: [DynamicFollowingPerson] = []
+			var rest: [DynamicFollowingPerson] = []
+			updated.reserveCapacity(people.count)
+			rest.reserveCapacity(people.count)
+			for person in people {
+				if person.hasUpdate { updated.append(person) }
+				else { rest.append(person) }
+			}
+			return updated + rest
+		case .unreadFirst:
+			var unread: [DynamicFollowingPerson] = []
+			var viewed: [DynamicFollowingPerson] = []
+			var rest: [DynamicFollowingPerson] = []
+			unread.reserveCapacity(people.count)
+			viewed.reserveCapacity(people.count)
+			rest.reserveCapacity(people.count)
+			for person in people {
+				if person.hasUpdate {
+					if viewedMIDs.contains(person.mid) { viewed.append(person) }
+					else { unread.append(person) }
+				} else {
+					rest.append(person)
+				}
+			}
+			return unread + viewed + rest
+		case .byName:
+			return people.enumerated().sorted { lhs, rhs in
+				let cmp = lhs.element.displayName.localizedStandardCompare(rhs.element.displayName)
+				if cmp != .orderedSame { return cmp == .orderedAscending }
+				return lhs.offset < rhs.offset
+			}.map(\.element)
+		}
+	}
+}
+
 struct DynamicFollowingPerson: Hashable, Sendable, Identifiable {
 	let mid: Int
 	let name: String
@@ -44,6 +124,27 @@ final class DynamicsFollowingPeopleCatalog {
 	private(set) var followingHasLoaded = false
 	private(set) var followingHasMore = false
 	private(set) var followingFailure: String?
+
+	var sortOrder: DynamicsUpSortOrder = DynamicsUpSortOrder.load() {
+		didSet {
+			guard sortOrder != oldValue else { return }
+			sortOrder.save()
+		}
+	}
+	private(set) var viewedAuthorMIDs: Set<Int> = []
+
+	var sortedRecentPeople: [DynamicFollowingPerson] {
+		sortOrder.sorted(recentPeople, viewedMIDs: viewedAuthorMIDs)
+	}
+
+	var sortedFollowingPeople: [DynamicFollowingPerson] {
+		sortOrder.sorted(followingPeople, viewedMIDs: viewedAuthorMIDs)
+	}
+
+	func markAuthorViewed(_ mid: Int) {
+		guard mid > 0, !viewedAuthorMIDs.contains(mid) else { return }
+		viewedAuthorMIDs.insert(mid)
+	}
 
 	@ObservationIgnored private var ownerAccountMID: Int?
 	@ObservationIgnored private var recentByMID: [Int: DynamicFollowingPerson] = [:]
@@ -222,6 +323,7 @@ final class DynamicsFollowingPeopleCatalog {
 
 		let people = items.map(DynamicFollowingPerson.init(updateItem:))
 		if loadsPortal {
+			viewedAuthorMIDs.removeAll()
 			recentPeople = FeedCollectionPolicy.replaceDeduplicated(people, id: \.id)
 			recentByMID = Dictionary(uniqueKeysWithValues: recentPeople.map { ($0.mid, $0) })
 		} else {
