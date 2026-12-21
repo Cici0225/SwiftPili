@@ -143,8 +143,8 @@ struct AboutReleaseCheckerTests {
 		let altStoreURL = SideloadInstallerTarget.altStore.deepLinkURL()?.absoluteString ?? ""
 		let featherURL = SideloadInstallerTarget.feather.deepLinkURL()?.absoluteString ?? ""
 
-		#expect(sideStoreURL.hasPrefix("sidestore://source?url=https%3A%2F%2Fgithub.com%2Fhaikiseven%2FSwiftPili"))
-		#expect(altStoreURL.hasPrefix("altstore://source?url=https%3A%2F%2Fgithub.com%2Fhaikiseven%2FSwiftPili"))
+		#expect(sideStoreURL == "sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fhaikiseven%2FSwiftPili%2Faltsource%2Faltsource.json")
+		#expect(altStoreURL == "altstore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fhaikiseven%2FSwiftPili%2Faltsource%2Faltsource.json")
 		#expect(featherURL == "feather://source/\(SwiftPiliProjectLinks.altSourceURLString)")
 
 		#expect(SwiftPiliProjectLinks.openSourceCredits.count == 10)

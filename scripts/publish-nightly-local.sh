@@ -80,8 +80,8 @@ IPA_BYTES="$(wc -c < "build/${IPA_NAME}" | tr -d ' ')"
 IPA_SHA256="$(awk '{print $1}' "build/${IPA_NAME}.sha256")"
 
 RECENT_LOG="$(git log -n 8 --pretty=format:'- %h %s')"
-if [[ "$RELEASE_TAG" == v* && "$RELEASE_TAG" != *-* ]]; then
-	ALTSOURCE_URL="https://github.com/${REPO_SLUG}/releases/latest/download/altsource.json"
+if [[ "$RELEASE_TAG" == v* ]]; then
+	ALTSOURCE_URL="https://raw.githubusercontent.com/${REPO_SLUG}/altsource/altsource.json"
 else
 	ALTSOURCE_URL="https://github.com/${REPO_SLUG}/releases/download/${RELEASE_TAG}/altsource.json"
 fi
@@ -144,6 +144,10 @@ else
 		--title "SwiftPili ${RELEASE_TAG}" \
 		--notes-file build/release-notes.md \
 		"${RELEASE_ARGS[@]}"
+	BLOB_SHA="$(git hash-object -w build/altsource.json)"
+	TREE_SHA="$(printf '100644 blob %s\taltsource.json\n' "$BLOB_SHA" | git mktree)"
+	COMMIT_SHA="$(git commit-tree "$TREE_SHA" -m "chore(altsource): publish ${RELEASE_TAG}")"
+	git push origin "${COMMIT_SHA}:refs/heads/altsource" --force
 fi
 
 echo "==> Published ${RELEASE_TAG} (${IPA_SIZE}, sha256=${IPA_SHA256})"

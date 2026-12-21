@@ -45,7 +45,7 @@ enum SwiftPiliProjectLinks {
 	static let issuesURL = URL(string: "https://github.com/haikiseven/SwiftPili/issues")!
 	static let licenseURL = URL(string: "https://github.com/haikiseven/SwiftPili/blob/main/LICENSE")!
 	static let releasesAPIURL = URL(string: "https://api.github.com/repos/haikiseven/SwiftPili/releases?per_page=10")!
-	static let altSourceURLString = "https://github.com/haikiseven/SwiftPili/releases/download/nightly/altsource.json"
+	static let altSourceURLString = "https://raw.githubusercontent.com/haikiseven/SwiftPili/altsource/altsource.json"
 
 	static let openSourceCredits: [OpenSourceCreditItem] = [
 		OpenSourceCreditItem(
