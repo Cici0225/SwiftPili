@@ -30,11 +30,28 @@
 
 ## 界面预览
 
+### iPhone
+
 <p align="center">
-  <img src="docs/images/screen-home.png" alt="首页推荐" width="24%">
-  <img src="docs/images/screen-player.png" alt="视频播放与弹幕详情页" width="24%">
-  <img src="docs/images/screen-bangumi.png" alt="番剧播放与多季选集" width="24%">
-  <img src="docs/images/screen-downloads.png" alt="按 UP 分类离线中心" width="24%">
+  <img src="docs/images/screen-home.png" alt="iPhone 首页推荐" width="31%">
+  <img src="docs/images/screen-player.png" alt="iPhone 视频播放与详情页" width="31%">
+  <img src="docs/images/screen-bangumi.png" alt="iPhone 番剧播放详情页" width="31%">
+</p>
+
+### iPad
+
+<p align="center">
+  <img src="docs/images/screen-ipad-home.png" alt="iPad 首页推荐" width="31%">
+  <img src="docs/images/screen-ipad-player.png" alt="iPad 视频播放与详情页" width="31%">
+  <img src="docs/images/screen-ipad-bangumi.png" alt="iPad 番剧播放详情页" width="31%">
+</p>
+
+### iPhone Duo
+
+<p align="center">
+  <img src="docs/images/screen-duo-home.png" alt="iPhone Duo 首页推荐" width="32%">
+  <img src="docs/images/screen-duo-player.png" alt="iPhone Duo 视频播放与评论分栏" width="32%">
+  <img src="docs/images/screen-duo-bangumi.png" alt="iPhone Duo 番剧播放与评论分栏" width="32%">
 </p>
 
 ## 特色功能
