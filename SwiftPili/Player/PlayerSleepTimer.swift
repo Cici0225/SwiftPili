@@ -127,8 +127,18 @@ final class PlayerSleepTimer {
 			deadline = now.advanced(by: .seconds(totalSeconds))
 			countdownTask = Task { @MainActor [weak self] in
 				while !Task.isCancelled {
-					try? await Task.sleep(for: .seconds(1))
-					guard !Task.isCancelled, let self, self.timerGeneration == generation else {
+					guard let self, self.timerGeneration == generation, let deadline = self.deadline else {
+						return
+					}
+					let remaining = Self.ceilSeconds(ContinuousClock.Instant.now.duration(to: deadline))
+					let sleepSeconds: Int
+					if UIApplication.shared.applicationState != .active {
+						sleepSeconds = max(1, min(remaining, 30))
+					} else {
+						sleepSeconds = 1
+					}
+					try? await Task.sleep(for: .seconds(sleepSeconds))
+					guard !Task.isCancelled, self.timerGeneration == generation else {
 						return
 					}
 					if self.reconcile(now: .now, onCountdownExpired: onCountdownExpired) {

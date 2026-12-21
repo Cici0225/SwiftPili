@@ -82,6 +82,11 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 		}
 	}
 
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		refresh()
+	}
+
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		appeared = true
@@ -99,6 +104,7 @@ final class LiveRouteController: UIViewController, UIKitCollectionControllable {
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
 		appeared = false
+		routeBinder.suspend()
 		if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
 			Task { @MainActor [weak self] in
 				guard let self, self.parent == nil, self.viewIfLoaded?.window == nil else { return }

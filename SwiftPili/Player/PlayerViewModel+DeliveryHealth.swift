@@ -40,9 +40,9 @@ extension PlayerViewModel {
 							await Self.waitUntilAppBecomesActive()
 							continue
 						}
-						sleepDuration = .seconds(5)
+						sleepDuration = .seconds(15)
 					} else if !player.isPlaying && !player.isBuffering && !player.isSeekInFlight {
-						sleepDuration = .seconds(5)
+						sleepDuration = .seconds(10)
 					} else if player.shouldUseFastSpeedSampling(
 						now: CACurrentMediaTime(),
 						startedAt: samplingStartedAt
@@ -105,8 +105,7 @@ extension PlayerViewModel {
 		guard isPlaying else { return false }
 		if now - startedAt < 4.0 { return true }
 		if lastStreamStartAt > 0, now - lastStreamStartAt < 4.0 { return true }
-		guard PlayerPlaybackPreferences.loadingDisplayMode == .seekBarCapsule
-				|| UserDefaults.standard.bool(forKey: "show_network_speed") else {
+		guard PlayerStagePreferences.shared.currentControls().resolvedShowNetworkSpeed else {
 			return false
 		}
 		return showControls || PlayerPlaybackPreferences.speedCapsulePersistence == .alwaysPinned

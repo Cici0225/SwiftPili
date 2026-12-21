@@ -88,7 +88,7 @@ final class AmbientLiveLayerHostView: UIView {
 				let transition = CATransition()
 				transition.type = .fade
 				transition.duration = PlayerAmbientPolicy.crossFadeDuration
-				transition.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
+				transition.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 20)
 				layer.add(transition, forKey: "ambientFade")
 			} else {
 				layer.removeAnimation(forKey: "ambientFade")
@@ -156,8 +156,8 @@ final class PlayerAmbientArtworkView: UIView {
 	private let fallback = UIImageView()
 	private let preview = UIImageView()
 	private let live = AmbientLiveLayerHostView()
-	private let radial = CAGradientLayer()
-	private let vertical = CAGradientLayer()
+	let radialScrim = CAGradientLayer()
+	let verticalScrim = CAGradientLayer()
 	private var style = Style.fullscreen(portrait: false)
 	private var source: PlayerAmbientSource?
 	private var loadedCover: String?
@@ -173,11 +173,12 @@ final class PlayerAmbientArtworkView: UIView {
 		accessibilityElementsHidden = true
 		clipsToBounds = true
 		content.clipsToBounds = true
-		radial.type = .radial
-		content.layer.mask = radial
 		addSubview(content)
 		content.addSubview(fallback)
 		content.addSubview(preview)
+		radialScrim.type = .radial
+		layer.addSublayer(radialScrim)
+		layer.addSublayer(verticalScrim)
 		let center = NotificationCenter.default
 		for name in [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification,
 					 UIApplication.didEnterBackgroundNotification] {
@@ -191,6 +192,12 @@ final class PlayerAmbientArtworkView: UIView {
 		foreground = notice.name != UIApplication.didEnterBackgroundNotification
 		syncVisibility()
 		setNeedsLayout()
+	}
+
+	override var isHidden: Bool {
+		didSet {
+			if oldValue != isHidden { syncVisibility() }
+		}
 	}
 
 	override func didMoveToWindow() {
@@ -227,7 +234,10 @@ final class PlayerAmbientArtworkView: UIView {
 	}
 
 	private func syncVisibility() {
-		content.isHidden = window == nil || !foreground || source == nil || retired || bounds.isEmpty
+		let hidden = isHidden || window == nil || !foreground || source == nil || retired || bounds.isEmpty
+		content.isHidden = hidden
+		radialScrim.isHidden = hidden
+		if hidden { verticalScrim.isHidden = true }
 		// Invalidate obsolete requests immediately, even if layout is deferred.
 		if loadedCover != nil, content.isHidden || loadedCover != source?.fallbackCover {
 			clear(fallback)
@@ -262,7 +272,7 @@ final class PlayerAmbientArtworkView: UIView {
 		guard let url else { return }
 		var options: KingfisherOptionsInfo = [
 			.processor(AmbientImageProcessor(tile: artwork.tile, radius: PlayerAmbientPolicy.blurRadius)), .scaleFactor(1),
-			.onlyLoadFirstFrame, .backgroundDecode
+			.onlyLoadFirstFrame
 		]
 		if artwork.tile != nil { options.append(.cacheOriginalImage) }
 		if !live.reduceMotion { options.append(contentsOf: [.transition(.fade(PlayerAmbientPolicy.crossFadeDuration)), .forceTransition]) }
@@ -288,21 +298,22 @@ final class PlayerAmbientArtworkView: UIView {
 		CATransaction.setDisableActions(true)
 		defer { CATransaction.commit() }
 		let imageRect: CGRect
+		let ground = PlayerAmbientPolicy.groundColor
 		switch style {
 		case .fullscreen(let portrait):
 			content.frame = bounds
 			content.alpha = portrait ? PlayerAmbientPolicy.storyImmersiveOpacity(isIncreasedContrast: increasedContrast)
 				: PlayerAmbientPolicy.unifiedOpacity(isIncreasedContrast: increasedContrast)
-			radial.mask = nil
-			radial.frame = content.bounds
-			radial.startPoint = CGPoint(x: 0.5, y: 0.5)
+			radialScrim.frame = content.frame
+			radialScrim.startPoint = CGPoint(x: 0.5, y: 0.5)
 			let edge = max(bounds.width, bounds.height) * 0.66
-			radial.endPoint = CGPoint(x: 0.5 + edge / bounds.width, y: 0.5 + edge / bounds.height)
+			radialScrim.endPoint = CGPoint(x: 0.5 + edge / bounds.width, y: 0.5 + edge / bounds.height)
 			let stops: [CGFloat] = portrait ? [0, 0.75, 1] : [0, 0.68, 0.92, 1]
 			let alpha: [CGFloat] = portrait ? [1, 0.96, 0.86] : [1, 0.92, 0.58, 0.32]
 			let start = min(1, 16 / edge)
-			radial.locations = stops.map { NSNumber(value: start + (1 - start) * $0) }
-			radial.colors = alpha.map { UIColor.white.withAlphaComponent($0).cgColor }
+			radialScrim.locations = stops.map { NSNumber(value: start + (1 - start) * $0) }
+			radialScrim.colors = alpha.map { ground.withAlphaComponent(1 - $0).cgColor }
+			verticalScrim.isHidden = true
 			let box = PlayerAmbientPolicy.analysisBox
 			let scale = PlayerAmbientPolicy.scale(from: box, toCover: bounds.size)
 			imageRect = CGRect(x: content.bounds.midX - box.width * scale / 2, y: content.bounds.midY - box.height * scale / 2,
@@ -312,16 +323,16 @@ final class PlayerAmbientArtworkView: UIView {
 			let envelope = CinematicBackdropEnvelope.make(for: bounds.size, safeTop: safeTop, inlinePlayerHeight: playerHeight)
 			content.frame = CGRect(x: 0, y: 0, width: bounds.width, height: envelope.height)
 			content.alpha = PlayerAmbientPolicy.unifiedOpacity(isIncreasedContrast: increasedContrast)
-			radial.frame = content.bounds
-			radial.startPoint = CGPoint(x: 0.5, y: envelope.playerCenterFraction)
-			radial.endPoint = CGPoint(x: 0.5 + envelope.radialRadiusX / bounds.width,
-									  y: envelope.playerCenterFraction + envelope.radialRadiusY / envelope.height)
-			radial.locations = envelope.radialStops.map { NSNumber(value: $0.location) }
-			radial.colors = envelope.radialStops.map { UIColor.white.withAlphaComponent($0.opacity).cgColor }
-			vertical.frame = radial.bounds
-			vertical.locations = envelope.verticalStops.map { NSNumber(value: $0.location) }
-			vertical.colors = envelope.verticalStops.map { UIColor.white.withAlphaComponent($0.opacity).cgColor }
-			radial.mask = vertical
+			radialScrim.frame = content.frame
+			radialScrim.startPoint = CGPoint(x: 0.5, y: envelope.playerCenterFraction)
+			radialScrim.endPoint = CGPoint(x: 0.5 + envelope.radialRadiusX / bounds.width,
+										   y: envelope.playerCenterFraction + envelope.radialRadiusY / envelope.height)
+			radialScrim.locations = envelope.radialStops.map { NSNumber(value: $0.location) }
+			radialScrim.colors = envelope.radialStops.map { ground.withAlphaComponent(1 - $0.opacity).cgColor }
+			verticalScrim.isHidden = false
+			verticalScrim.frame = content.frame
+			verticalScrim.locations = envelope.verticalStops.map { NSNumber(value: $0.location) }
+			verticalScrim.colors = envelope.verticalStops.map { ground.withAlphaComponent(1 - $0.opacity).cgColor }
 			imageRect = content.bounds.insetBy(dx: -(bounds.width * 0.19 + 48), dy: -48)
 			live.frame = imageRect
 		}

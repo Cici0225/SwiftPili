@@ -80,6 +80,13 @@ final class PlayerLandscapeStatusView: UIStackView {
 	private let battery = UIImageView()
 	private let percent = UILabel()
 	private var timer: Timer?
+	private var isActive = true
+
+	func setActive(_ active: Bool) {
+		guard isActive != active else { return }
+		isActive = active
+		syncMonitoring()
+	}
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -116,7 +123,12 @@ final class PlayerLandscapeStatusView: UIStackView {
 
 	override func didMoveToWindow() {
 		super.didMoveToWindow()
-		if window != nil, timer == nil {
+		syncMonitoring()
+	}
+
+	private func syncMonitoring() {
+		let shouldRun = window != nil && isActive
+		if shouldRun, timer == nil {
 			if Self.monitorCount == 0 {
 				Self.ownsMonitoring = !UIDevice.current.isBatteryMonitoringEnabled
 				if Self.ownsMonitoring { UIDevice.current.isBatteryMonitoringEnabled = true }
@@ -130,7 +142,7 @@ final class PlayerLandscapeStatusView: UIStackView {
 			scheduled.tolerance = 5.0
 			timer = scheduled
 			refresh()
-		} else if window == nil, let timer {
+		} else if !shouldRun, let timer {
 			timer.invalidate()
 			self.timer = nil
 			NotificationCenter.default.removeObserver(self, name: UIDevice.batteryLevelDidChangeNotification, object: nil)

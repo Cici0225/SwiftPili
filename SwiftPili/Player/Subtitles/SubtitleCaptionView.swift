@@ -71,13 +71,14 @@ final class SubtitleCaptionView: UIView {
 private final class CaptionLine {
 	let label = UILabel()
 	private let weight: UIFont.Weight
+	private let alpha: CGFloat
 	private var fontSize: CGFloat?
-	private lazy var tight = shadowContainer(opacity: 0.9, radius: 0.6)
-	private lazy var halo = shadowContainer(opacity: 0.75, radius: 3)
 	private var unboxed = false
+	private var renderedText: String?
 
 	init(weight: UIFont.Weight, alpha: CGFloat) {
 		self.weight = weight
+		self.alpha = alpha
 		label.isAccessibilityElement = true
 		label.accessibilityTraits = .staticText
 		label.textColor = UIColor.white.withAlphaComponent(alpha)
@@ -85,61 +86,45 @@ private final class CaptionLine {
 		label.numberOfLines = 0
 		label.textAlignment = .center
 		label.lineBreakMode = .byWordWrapping
-		label.layer.shadowColor = UIColor.black.cgColor
-		label.layer.shadowOpacity = 0.45
-		label.layer.shadowRadius = 1
-		label.layer.shadowOffset = CGSize(width: 0, height: 0.5)
-	}
-
-	private func shadowContainer(opacity: Float, radius: CGFloat) -> UIView {
-		let view = UIView()
-		view.isAccessibilityElement = false
-		view.isOpaque = false
-		view.layer.shadowColor = UIColor.black.cgColor
-		view.layer.shadowOpacity = opacity
-		view.layer.shadowRadius = radius
-		view.layer.shadowOffset = .zero
-		return view
 	}
 
 	func update(in parent: UIView, unboxed: Bool, text: String?, size: CGFloat) {
-		if self.unboxed != unboxed {
-			self.unboxed = unboxed
-			// Each outer shadow uses the preceding composite's alpha, with just one text layer.
-			if unboxed {
-				tight.addSubview(label)
-				halo.addSubview(tight)
-				parent.addSubview(halo)
-			} else {
-				halo.removeFromSuperview()
-				parent.addSubview(label)
-			}
-			label.layer.shadowOpacity = unboxed ? 0.95 : 0.45
-			label.layer.shadowRadius = unboxed ? 1.2 : 1
-			label.layer.shadowOffset = CGSize(width: 0, height: unboxed ? 1 : 0.5)
-		}
+		if label.superview !== parent { parent.addSubview(label) }
+		let styleChanged = self.unboxed != unboxed
+		self.unboxed = unboxed
 		let content = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 		label.isHidden = content.isEmpty
-		if unboxed { halo.isHidden = content.isEmpty }
 		guard !content.isEmpty else {
+			renderedText = nil
+			label.attributedText = nil
 			label.text = nil
 			layout(in: .zero)
 			return
 		}
-		if fontSize != size {
+		let sizeChanged = fontSize != size
+		if sizeChanged {
 			fontSize = size
 			label.font = .systemFont(ofSize: size, weight: weight)
 		}
-		if label.text != content { label.text = content }
+		guard styleChanged || sizeChanged || renderedText != content else { return }
+		renderedText = content
+		// Bake shadow into the text bitmap once per cue instead of per-frame CALayer offscreen shadow passes.
+		let shadow = NSShadow()
+		shadow.shadowColor = UIColor.black.withAlphaComponent(unboxed ? 0.92 : 0.45)
+		shadow.shadowBlurRadius = unboxed ? 2.8 : 1.0
+		shadow.shadowOffset = CGSize(width: 0, height: unboxed ? 1.0 : 0.5)
+		let paragraph = NSMutableParagraphStyle()
+		paragraph.alignment = .center
+		paragraph.lineBreakMode = .byWordWrapping
+		label.attributedText = NSAttributedString(string: content, attributes: [
+			.font: label.font as Any,
+			.foregroundColor: UIColor.white.withAlphaComponent(alpha),
+			.shadow: shadow,
+			.paragraphStyle: paragraph
+		])
 	}
 
 	func layout(in frame: CGRect) {
-		if unboxed {
-			halo.frame = frame
-			tight.frame = halo.bounds
-			label.frame = tight.bounds
-		} else {
-			label.frame = frame
-		}
+		label.frame = frame
 	}
 }

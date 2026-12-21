@@ -1618,4 +1618,58 @@ struct SeekBarAndBufferingPolishTests {
 			) == false
 		)
 	}
+
+	@Test @MainActor
+	func bufferingViewTearsDownBlurAndHidesWhenIdle() async throws {
+		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+		let view = PlayerBufferingView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+		window.addSubview(view)
+		let material = try #require(view.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+		#expect(view.isHidden && material.effect == nil)
+		view.configure(style: .center, buffering: true, suppressed: false, speed: nil,
+					   reports: false, reduceMotion: true, accent: .orange)
+		try await Task.sleep(for: .milliseconds(260))
+		#expect(view.isPresented && !view.isHidden && material.effect != nil)
+		view.configure(style: .center, buffering: true, suppressed: true, speed: nil,
+					   reports: false, reduceMotion: true, accent: .orange)
+		#expect(!view.isPresented && view.isHidden && material.effect == nil)
+	}
+
+	@Test @MainActor
+	func sampleBufferHostViewFramesOpaqueVideoRectInsidePillarboxBounds() {
+		let display = SampleBufferDisplayView(frame: .zero)
+		let hold = PresentationImageHoldView(frame: .zero)
+		let host = SampleBufferHostView(displayView: display, holdView: hold)
+		host.frame = CGRect(x: 0, y: 0, width: 852, height: 393)
+		host.layoutIfNeeded()
+		#expect(!display.isOpaque && display.frame == host.bounds)
+		host.updateVideoNaturalSize(CGSize(width: 1920, height: 1080))
+		host.layoutIfNeeded()
+		#expect(display.isOpaque && display.backgroundColor == .black)
+		#expect(display.frame.width < host.bounds.width && abs(display.frame.height - host.bounds.height) <= 1)
+		#expect(abs(display.frame.midX - host.bounds.midX) <= 1)
+		host.updateScaleMode(.fill)
+		host.layoutIfNeeded()
+		#expect(display.isOpaque && display.frame == host.bounds)
+	}
+
+	@Test @MainActor
+	func ambientHiddenViewUnregistersLiveSinkAndDanmakuDisablesGroupOpacity() throws {
+		#expect(PlayerAmbientPolicy.sampleInterval > PlayerAmbientPolicy.crossFadeDuration)
+		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+		let ambient = PlayerAmbientArtworkView(frame: window.bounds)
+		window.addSubview(ambient)
+		defer { ambient.detach() }
+		let source = PlayerAmbientSource(artwork: .init(url: "ambient://live-frame"), fallbackCover: nil)
+		ambient.configure(source: source, style: .fullscreen(portrait: false), increasedContrast: false, reduceMotion: true)
+		ambient.layoutIfNeeded()
+		let content = try #require(ambient.subviews.first)
+		let live = try #require(content.subviews.compactMap { $0 as? AmbientLiveLayerHostView }.first)
+		#expect(live.window === window)
+		ambient.isHidden = true
+		#expect(content.isHidden && live.window == nil)
+
+		let danmaku = DanmakuRenderController(viewport: CGSize(width: 852, height: 393))
+		#expect(!danmaku.container.allowsGroupOpacity)
+	}
 }

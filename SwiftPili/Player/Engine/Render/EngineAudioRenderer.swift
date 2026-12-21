@@ -2,6 +2,9 @@ import AVFoundation
 import Foundation
 import Observation
 import Synchronization
+#if canImport(UIKit)
+import UIKit
+#endif
 import os
 
 enum PathAPitchFlag {
@@ -314,7 +317,7 @@ final class PCMFloatRingRouter: @unchecked Sendable {
 final class EngineAudioRenderer: MediaAudioRendering {
 	nonisolated static let engineSampleRate: Double = 48_000
 	nonisolated static let engineChannels: Int = 2
-	static let defaultFillPeriod: TimeInterval = 0.02
+	static let defaultFillPeriod: TimeInterval = 0.08
 	nonisolated static let maxRenderScratchFloats: Int = 48_000 * 2 * 2
 
 	private var engine: AVAudioEngine?
@@ -2543,11 +2546,21 @@ final class EngineAudioRenderer: MediaAudioRendering {
 		}
 	}
 
+	private var activeDrainPeriod: TimeInterval {
+		let base = max(fillPeriod, 0.01)
+		#if canImport(UIKit)
+		if UIApplication.shared.applicationState == .background {
+			return max(base, 0.20)
+		}
+		#endif
+		return base
+	}
+
 	private func startDrainReportTask() {
 		drainReportTask?.cancel()
-		let period = max(fillPeriod, 0.01)
 		drainReportTask = Task { @MainActor [weak self] in
 			while let self, !Task.isCancelled, self.isRunning {
+				let period = self.activeDrainPeriod
 				try? await Task.sleep(for: .seconds(period))
 				guard !Task.isCancelled, self.isRunning else { break }
 				self.reportDrain()
@@ -2719,7 +2732,8 @@ final class EngineAudioRenderer: MediaAudioRendering {
 		let gap = now - lastDrainReportAt
 		let gapMilliseconds = gap.components.seconds * 1000
 			+ gap.components.attoseconds / 1_000_000_000_000_000
-		guard gapMilliseconds >= 60 else { return }
+		let thresholdMs = Int64(max(60, (activeDrainPeriod * 1000 * 3).rounded()))
+		guard gapMilliseconds >= thresholdMs else { return }
 		drainReportGapLogCount += 1
 		let callbackDelta = nonWrappingCounterDelta(
 			current: snapshot.callbackCount,

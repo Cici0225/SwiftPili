@@ -42,10 +42,12 @@ final class WatchStatsPageController: UITableViewController {
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		store.flush()
+		binder.resume()
 	}
 
 	override func viewWillDisappear(_ animated: Bool) {
 		super.viewWillDisappear(animated)
+		binder.suspend()
 		store.save(force: true)
 	}
 

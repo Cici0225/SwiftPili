@@ -4,10 +4,10 @@ enum PlayerAmbientPolicy {
 	static let analysisBox = CGSize(width: 64, height: 36)
 	// Blur in the fixed analysis space, independent of window or panel width.
 	static let blurRadius: CGFloat = 10
-	static let sampleInterval: TimeInterval = 0.30
+	static let sampleInterval: TimeInterval = 1.50
 	static let saturation: Double = 1.14
 	static let groundColor = UIColor(white: 0.035, alpha: 1)
-	static let crossFadeDuration: Double = 0.45
+	static let crossFadeDuration: Double = 0.50
 
 	static func unifiedOpacity(isIncreasedContrast: Bool) -> Double {
 		isIncreasedContrast ? 0.22 : 0.34

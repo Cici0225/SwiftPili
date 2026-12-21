@@ -257,6 +257,7 @@ extension PlayerViewModel {
 					self.noteDanmakuSeekSettled(at: settledPosition)
 				}
 				self.pushNowPlayingPlayback()
+				if !isRestore { self.reportHistoryNow() }
 				self.isBuffering = false
 				if self.rebaseDemandVideoSuspensionAfterSeek(resumesPlayback: self.canAutoRevive) {
 				} else if self.canAutoRevive {

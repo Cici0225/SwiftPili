@@ -24,6 +24,12 @@ final class DanmakuMaskRenderer {
 	private var appliedCanvas: CGSize?
 	private(set) var isEnabled: Bool
 	private var hasLiveBullets = false
+	nonisolated(unsafe) private var powerObservers: [NSObjectProtocol] = []
+
+	static var isPowerOrThermalConstrained: Bool {
+		let info = ProcessInfo.processInfo
+		return info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
+	}
 
 	init(container: CALayer, enabled: Bool) {
 		self.container = container
@@ -46,6 +52,19 @@ final class DanmakuMaskRenderer {
 		for bar in letterboxLayers {
 			maskLayer.addSublayer(bar)
 		}
+		let center = NotificationCenter.default
+		for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
+			powerObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+				Task { @MainActor [weak self] in
+					self?.withoutActions { self?.updateAttachment() }
+				}
+			})
+		}
+	}
+
+	deinit {
+		let center = NotificationCenter.default
+		for observer in powerObservers { center.removeObserver(observer) }
 	}
 
 	var segmentCount: Int { segments.count }
@@ -99,7 +118,7 @@ final class DanmakuMaskRenderer {
 	private func updateAttachment() {
 		let wanted = isEnabled && hasLiveBullets && !segments.isEmpty
 			&& bounds.width > 0 && bounds.height > 0
-			&& !ProcessInfo.processInfo.isLowPowerModeEnabled
+			&& !Self.isPowerOrThermalConstrained
 		if wanted, container.mask !== maskLayer {
 			updateGeometryLayout()
 			container.mask = maskLayer
@@ -149,6 +168,7 @@ final class DanmakuMaskRenderer {
 		animation.duration = timing.duration
 		animation.fillMode = .removed
 		animation.isRemovedOnCompletion = false
+		animation.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 24)
 		maskContentLayer.add(animation, forKey: Self.key(segment.index))
 	}
 

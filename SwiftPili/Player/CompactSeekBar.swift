@@ -678,35 +678,34 @@ private final class SeekBarShimmer {
 
 	func start(in rect: CGRect, accent: UIColor, reduced: Bool) {
 		guard layer.isHidden || layer.frame != rect || self.accent != accent || self.reduced != reduced
-				|| gradient.animation(forKey: "buffering") == nil else { return }
+				|| (!reduced && gradient.animation(forKey: "buffering") == nil) else { return }
 		self.accent = accent
 		self.reduced = reduced
 		layer.isHidden = false
 		layer.frame = rect
-		let animation = CABasicAnimation(keyPath: reduced ? "opacity" : "position.x")
-		animation.repeatCount = .infinity
 		let white = UIColor.white
 		if reduced {
+			gradient.removeAllAnimations()
 			layer.backgroundColor = nil
 			gradient.frame = rect
 			gradient.locations = nil
 			gradient.colors = [white.cgColor, accent.withAlphaComponent(0.72).cgColor, white.cgColor]
-			animation.duration = 1
-			animation.autoreverses = true
-			animation.fromValue = 0.14
-			animation.toValue = 0.36
-			animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-		} else {
-			let width = max(48, rect.width * 0.42)
-			layer.backgroundColor = white.withAlphaComponent(0.08).cgColor
-			gradient.frame = CGRect(x: -width, y: 0, width: width, height: rect.height)
-			gradient.locations = [0, 0.28, 0.5, 0.64, 0.8, 1]
-			gradient.colors = [UIColor.clear, white.withAlphaComponent(0.20), white.withAlphaComponent(0.68),
-							   accent.withAlphaComponent(0.42), white.withAlphaComponent(0.18), .clear].map(\.cgColor)
-			animation.duration = 1.35
-			animation.fromValue = -width / 2
-			animation.toValue = rect.width + width / 2
+			gradient.opacity = 0.24
+			return
 		}
+		gradient.opacity = 1
+		let animation = CABasicAnimation(keyPath: "position.x")
+		animation.repeatCount = .infinity
+		animation.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
+		let width = max(48, rect.width * 0.42)
+		layer.backgroundColor = white.withAlphaComponent(0.08).cgColor
+		gradient.frame = CGRect(x: -width, y: 0, width: width, height: rect.height)
+		gradient.locations = [0, 0.28, 0.5, 0.64, 0.8, 1]
+		gradient.colors = [UIColor.clear, white.withAlphaComponent(0.20), white.withAlphaComponent(0.68),
+						   accent.withAlphaComponent(0.42), white.withAlphaComponent(0.18), .clear].map(\.cgColor)
+		animation.duration = 1.35
+		animation.fromValue = -width / 2
+		animation.toValue = rect.width + width / 2
 		gradient.add(animation, forKey: "buffering")
 	}
 }

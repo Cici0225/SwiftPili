@@ -87,7 +87,9 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 	private var pendingOutputDrainWake: (@MainActor () -> Void)?
 	private var demandOutputFloor: TimeInterval = 0
 	private var enhancementDiagnostics = EnhancementDiagnostics()
-	private let thumbnailContext = CIContext()
+	private lazy var thumbnailContext = CIContext()
+	private var cachedVideoFormatDescription: CMVideoFormatDescription?
+	private let hostSurfaceView: SampleBufferHostView
 	private var presentedFrames = PresentedFrameHistory()
 	private var latestAmbientPixelBuffer: CVPixelBuffer? { presentedFrames.latest }
 	private var isRendererAttached = false
@@ -245,31 +247,15 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 		view.backgroundColor = .clear
 		view.isOpaque = false
 		view.sampleBufferLayer.backgroundColor = UIColor.clear.cgColor
-		view.translatesAutoresizingMaskIntoConstraints = false
-		let vc = UIViewController()
-		vc.view.backgroundColor = .clear
-		vc.view.isOpaque = false
-		vc.view.addSubview(view)
-		NSLayoutConstraint.activate([
-			view.topAnchor.constraint(equalTo: vc.view.topAnchor),
-			view.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor),
-			view.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
-			view.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
-		])
 		let holdView = PresentationImageHoldView(frame: .zero)
 		holdView.backgroundColor = .clear
 		holdView.isOpaque = false
 		holdView.sampleBufferLayer.backgroundColor = UIColor.clear.cgColor
 		holdView.isHidden = true
 		holdView.isUserInteractionEnabled = false
-		holdView.translatesAutoresizingMaskIntoConstraints = false
-		vc.view.addSubview(holdView)
-		NSLayoutConstraint.activate([
-			holdView.topAnchor.constraint(equalTo: vc.view.topAnchor),
-			holdView.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor),
-			holdView.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
-			holdView.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
-		])
+		let surfaceHost = SampleBufferHostView(displayView: view, holdView: holdView)
+		let vc = SampleBufferHostViewController(surfaceView: surfaceHost)
+		hostSurfaceView = surfaceHost
 		hostViewController = vc
 		displayView = view
 		presentationHoldView = holdView
@@ -581,6 +567,7 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 			view.layer.masksToBounds = radius > 0
 			view.clipsToBounds = radius > 0
 		}
+		hostSurfaceView.setNeedsLayout()
 		guard presentationCornerRadius != radius else { return }
 		presentationCornerRadius = radius
 		logPiPSurfaceBoundary("mask radius=\(Int(radius.rounded()))")
@@ -743,7 +730,11 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 		guard !recoverFaultedRenderer(renderer) else { return .rendererFault }
 		let isReadyForMoreMediaData = renderer.isReadyForMoreMediaData
 		guard isReadyForMoreMediaData else { return .blocked }
-		let sample = try Self.makeSampleBuffer(
+		let naturalSize = CVImageBufferGetDisplaySize(frame.pixelBuffer)
+		if naturalSize.width > 0, naturalSize.height > 0 {
+			hostSurfaceView.updateVideoNaturalSize(naturalSize)
+		}
+		let sample = try makeEnqueuedSampleBuffer(
 			pixelBuffer: frame.pixelBuffer,
 			pts: frame.pts,
 			duration: sampleDurationOverride ?? frame.duration,
@@ -1423,6 +1414,7 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 		}
 		displayView.sampleBufferLayer.videoGravity = gravity
 		presentationHoldView.sampleBufferLayer.videoGravity = gravity
+		hostSurfaceView.updateScaleMode(scaleMode)
 		updateEnhancementDisplaySurface()
 	}
 
@@ -1671,6 +1663,40 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 		presentationHoldRecoveryOperation = nil
 	}
 
+	private func makeEnqueuedSampleBuffer(
+		pixelBuffer: CVPixelBuffer,
+		pts: TimeInterval,
+		duration: TimeInterval,
+		timescale: CMTimeScale
+	) throws -> CMSampleBuffer {
+		let formatDescription: CMVideoFormatDescription
+		if let cached = cachedVideoFormatDescription,
+		   CMVideoFormatDescriptionMatchesImageBuffer(cached, imageBuffer: pixelBuffer) {
+			formatDescription = cached
+		} else {
+			var created: CMVideoFormatDescription?
+			let fdStatus = CMVideoFormatDescriptionCreateForImageBuffer(
+				allocator: kCFAllocatorDefault,
+				imageBuffer: pixelBuffer,
+				formatDescriptionOut: &created
+			)
+			guard fdStatus == noErr, let created else {
+				throw MediaEngineError.renderFailed(
+					"CMVideoFormatDescriptionCreateForImageBuffer status=\(fdStatus)"
+				)
+			}
+			cachedVideoFormatDescription = created
+			formatDescription = created
+		}
+		return try Self.makeSampleBuffer(
+			pixelBuffer: pixelBuffer,
+			formatDescription: formatDescription,
+			pts: pts,
+			duration: duration,
+			timescale: timescale
+		)
+	}
+
 	static func makeSampleBuffer(
 		pixelBuffer: CVPixelBuffer,
 		pts: TimeInterval,
@@ -1688,7 +1714,22 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 				"CMVideoFormatDescriptionCreateForImageBuffer status=\(fdStatus)"
 			)
 		}
+		return try makeSampleBuffer(
+			pixelBuffer: pixelBuffer,
+			formatDescription: formatDescription,
+			pts: pts,
+			duration: duration,
+			timescale: timescale
+		)
+	}
 
+	private static func makeSampleBuffer(
+		pixelBuffer: CVPixelBuffer,
+		formatDescription: CMVideoFormatDescription,
+		pts: TimeInterval,
+		duration: TimeInterval,
+		timescale: CMTimeScale
+	) throws -> CMSampleBuffer {
 		let ptsCM = CMTime(seconds: max(0, pts), preferredTimescale: timescale)
 		let durCM = CMTime(seconds: max(duration, 0.001), preferredTimescale: timescale)
 		var timing = CMSampleTimingInfo(
@@ -3077,6 +3118,99 @@ private struct SuperResolutionDiagnostics {
 		return "srConfigured=\(configuredMode.rawValue) srOutput=\(output) " +
 			"srOriginalProcessed=\(originalsProcessed) srOriginalEnqueued=\(originalsEnqueued) srSize=\(size) " +
 			"srBypass=\(bypasses) srLate=\(late) srRejected=\(rejected) srLastBypass=\"\(lastBypass ?? "none")\""
+	}
+}
+
+@MainActor
+private final class SampleBufferHostViewController: UIViewController {
+	private let surfaceView: SampleBufferHostView
+
+	init(surfaceView: SampleBufferHostView) {
+		self.surfaceView = surfaceView
+		super.init(nibName: nil, bundle: nil)
+	}
+
+	@available(*, unavailable)
+	required init?(coder: NSCoder) { fatalError() }
+
+	override func loadView() {
+		view = surfaceView
+	}
+}
+
+@MainActor
+final class SampleBufferHostView: UIView {
+	private weak var displayView: SampleBufferDisplayView?
+	private weak var holdView: PresentationImageHoldView?
+	private var videoNaturalSize: CGSize?
+	private var scaleMode: VideoScaleMode = .fit
+
+	init(displayView: SampleBufferDisplayView, holdView: PresentationImageHoldView) {
+		self.displayView = displayView
+		self.holdView = holdView
+		super.init(frame: .zero)
+		backgroundColor = .clear
+		isOpaque = false
+		addSubview(displayView)
+		addSubview(holdView)
+	}
+
+	@available(*, unavailable)
+	required init?(coder: NSCoder) { fatalError() }
+
+	func updateVideoNaturalSize(_ size: CGSize) {
+		guard size.width > 0, size.height > 0 else { return }
+		if let current = videoNaturalSize,
+		   abs(current.width - size.width) < 0.5,
+		   abs(current.height - size.height) < 0.5 {
+			return
+		}
+		videoNaturalSize = size
+		setNeedsLayout()
+		if window != nil { layoutIfNeeded() }
+	}
+
+	func updateScaleMode(_ mode: VideoScaleMode) {
+		guard scaleMode != mode else { return }
+		scaleMode = mode
+		setNeedsLayout()
+	}
+
+	override func layoutSubviews() {
+		super.layoutSubviews()
+		let targetFrame: CGRect
+		if scaleMode == .fit, let natural = videoNaturalSize,
+		   natural.width > 0, natural.height > 0,
+		   bounds.width > 0, bounds.height > 0 {
+			let fitted = AVMakeRect(aspectRatio: natural, insideRect: bounds)
+			let scale = max(window?.screen.scale ?? traitCollection.displayScale, 1)
+			let minX = (fitted.minX * scale).rounded() / scale
+			let minY = (fitted.minY * scale).rounded() / scale
+			let maxX = (fitted.maxX * scale).rounded() / scale
+			let maxY = (fitted.maxY * scale).rounded() / scale
+			targetFrame = CGRect(
+				x: minX,
+				y: minY,
+				width: max(0, maxX - minX),
+				height: max(0, maxY - minY)
+			)
+		} else {
+			targetFrame = bounds
+		}
+		let hasVideo = videoNaturalSize != nil
+		if let displayView {
+			if displayView.frame != targetFrame { displayView.frame = targetFrame }
+			let opaque = hasVideo && displayView.layer.cornerRadius <= 0
+			if displayView.isOpaque != opaque {
+				displayView.isOpaque = opaque
+				let bg: UIColor = opaque ? .black : .clear
+				displayView.backgroundColor = bg
+				displayView.sampleBufferLayer.backgroundColor = bg.cgColor
+			}
+		}
+		if let holdView, holdView.frame != targetFrame {
+			holdView.frame = targetFrame
+		}
 	}
 }
 

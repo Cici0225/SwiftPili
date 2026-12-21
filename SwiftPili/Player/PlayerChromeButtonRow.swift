@@ -414,6 +414,13 @@ final class PlayerChromeButtonRow: UIView {
 	private var reservedLeading: CGFloat = 0
 	private let overflow = PlayerChromeButton(frame: .zero)
 	private var status: PlayerLandscapeStatusView?
+	private var statusActive = true
+
+	func setStatusActive(_ active: Bool) {
+		guard statusActive != active else { return }
+		statusActive = active
+		status?.setActive(active)
+	}
 	private var showsStatus = false
 	private var collapsedIDs: [String] = []
 
@@ -537,7 +544,11 @@ final class PlayerChromeButtonRow: UIView {
 			place(overflow, end - 44 * scale, 44 * scale)
 			end -= 44 * scale + gap
 		}
-		if showsStatus, status == nil { status = PlayerLandscapeStatusView() }
+		if showsStatus, status == nil {
+			let view = PlayerLandscapeStatusView()
+			view.setActive(statusActive)
+			status = view
+		}
 		if showsStatus, let status, end - start >= status.reservedWidth {
 			if status.superview == nil { addSubview(status) }
 			place(status, start, status.intrinsicContentSize.width)

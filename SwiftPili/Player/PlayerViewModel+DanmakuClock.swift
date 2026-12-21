@@ -219,7 +219,11 @@ extension PlayerViewModel {
 		_ items: [DanmakuElem], at mediaTime: TimeInterval, replacingServerCopy: Bool = false
 	) {
 		let oldestVisible = mediaTime - Self.danmakuVisibleLookback()
-		danmakuAdmittedIDs = danmakuAdmittedIDs.filter { $0.value.progress >= oldestVisible }
+		if !danmakuAdmittedIDs.isEmpty,
+		   danmakuAdmittedIDs.values.contains(where: { $0.progress < oldestVisible }) {
+			danmakuAdmittedIDs = danmakuAdmittedIDs.filter { $0.value.progress >= oldestVisible }
+		}
+		guard !items.isEmpty else { return }
 		let unique = items.filter { item in
 			guard let key = item.identityKey else { return true }
 			if let admitted = danmakuAdmittedIDs[key] {
@@ -253,6 +257,7 @@ extension PlayerViewModel {
 	private func advanceDanmakuMask(oid: Int, mediaTime: TimeInterval) {
 		guard danmakuCanDoVisibleWork else { return }
 		guard DanmakuRenderPreferences.smartMaskEnabled(),
+			  !DanmakuMaskRenderer.isPowerOrThermalConstrained,
 			  let source = danmakuMaskSource, source.cid == oid else {
 			if danmakuMaskStore != nil { releaseDanmakuMask() }
 			return

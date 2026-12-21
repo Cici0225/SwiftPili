@@ -270,7 +270,7 @@ struct GIFHapticsAndAmbientPolishTests {
 		#expect(live.window == nil)
 	}
 
-	@MainActor @Test("Cinematic mask follows resizing and is removed when switching to fullscreen")
+	@MainActor @Test("Cinematic scrim follows resizing without offscreen CALayer.mask and hides vertical scrim in fullscreen")
 	func ambientMaskAndContrast() throws {
 		let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
 		let view = PlayerAmbientArtworkView(frame: window.bounds)
@@ -278,14 +278,17 @@ struct GIFHapticsAndAmbientPolishTests {
 		defer { view.detach() }
 		let source = PlayerAmbientSource(artwork: .init(url: "ambient://live-frame"), fallbackCover: nil)
 		let content = try #require(view.subviews.first)
-		let radial = try #require(content.layer.mask as? CAGradientLayer)
+		#expect(content.layer.mask == nil)
+		let radial = view.radialScrim
+		let vertical = view.verticalScrim
 		view.configure(source: source, style: .cinematic(safeTop: 54, playerHeight: 230),
 					   increasedContrast: false, reduceMotion: false)
 		for size in [window.bounds.size, CGSize(width: 844, height: 390)] {
 			view.frame.size = size
 			view.layoutIfNeeded()
 			let envelope = CinematicBackdropEnvelope.make(for: size, safeTop: 54, inlinePlayerHeight: 230)
-			let vertical = try #require(radial.mask as? CAGradientLayer)
+			#expect(content.layer.mask == nil && radial.mask == nil)
+			#expect(!vertical.isHidden)
 			#expect(Self.approxEqual(content.bounds.height, envelope.height))
 			#expect(Self.approxEqual(radial.startPoint.y, envelope.playerCenterFraction))
 			#expect(vertical.locations == envelope.verticalStops.map { NSNumber(value: $0.location) })
@@ -294,7 +297,7 @@ struct GIFHapticsAndAmbientPolishTests {
 		for portrait in [false, true] {
 			view.configure(source: source, style: .fullscreen(portrait: portrait), increasedContrast: true, reduceMotion: true)
 			view.layoutIfNeeded()
-			#expect(radial.mask == nil)
+			#expect(content.layer.mask == nil && vertical.isHidden)
 			#expect(content.frame == view.bounds)
 			#expect(Self.approxEqual(content.alpha, portrait ? 0.68 : 0.22))
 		}

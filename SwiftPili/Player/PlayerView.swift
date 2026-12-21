@@ -259,6 +259,7 @@ final class PlayerStageController: UIViewController {
 			let controls = standard ?? PlayerControlsContainer(frame: view.bounds)
 			let fresh = standard == nil
 			if fresh { standard = controls; install(controls) }
+			controls.setControlsVisible(visible)
 			controls.bind(configuration, display: .init(environment, motion: motion), panels: panels,
 						  preferences: preferences)
 			if fade { controls.alpha = 0 }
@@ -352,16 +353,24 @@ final class PlayerStageController: UIViewController {
 		controls.isUserInteractionEnabled = enabled && visible
 		controls.accessibilityElementsHidden = !visible
 		let target: CGFloat = visible ? 1 : 0
+		if visible { controls.isHidden = false }
 		guard animated else {
 			controls.layer.removeAnimation(forKey: "opacity")
 			controls.alpha = target
+			controls.isHidden = !visible
 			return
 		}
-		guard controls.alpha != target else { return }
-		UIView.animate(withDuration: AppMotionPolicy.duration(for: .control, reduceMotion: false),
-					   delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseInOut]) {
-			controls.alpha = target
+		guard controls.alpha != target else {
+			if !visible { controls.isHidden = true }
+			return
 		}
+		UIView.animate(withDuration: AppMotionPolicy.duration(for: .control, reduceMotion: false),
+					   delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseInOut],
+					   animations: {
+			controls.alpha = target
+		}, completion: { _ in
+			if controls.alpha < 0.01 { controls.isHidden = true }
+		})
 	}
 
 	private func removeStandard() {

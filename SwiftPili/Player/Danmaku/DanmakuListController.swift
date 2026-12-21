@@ -75,6 +75,19 @@ final class DanmakuListController: UITableViewController, UISearchResultsUpdatin
 		model.load()
 	}
 
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		guard !closed else { return }
+		rowsBinder.resume()
+		clockBinder.resume()
+	}
+
+	override func viewWillDisappear(_ animated: Bool) {
+		super.viewWillDisappear(animated)
+		rowsBinder.suspend()
+		clockBinder.suspend()
+	}
+
 	func detach() {
 		closed = true
 		onClose = nil

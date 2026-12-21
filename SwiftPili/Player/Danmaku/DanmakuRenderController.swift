@@ -111,6 +111,7 @@ final class DanmakuRenderController: DanmakuTimelineSink {
 		allocator = DanmakuTrackLayout.Allocator(metrics: metrics)
 		updateRasterClock(0)
 		container.masksToBounds = true
+		container.allowsGroupOpacity = false
 		container.contentsScale = resolvedScale
 		container.actions = Self.disabledLayerActions
 		pool.reserveCapacity(min(64, Self.poolCapacity))
@@ -796,14 +797,17 @@ extension DanmakuRenderController {
 		return progress - width / speed
 	}
 
-	private static var scrollPreferredFrameRateRange: CAFrameRateRange {
-		if ProcessInfo.processInfo.isLowPowerModeEnabled {
+	private static var isPowerOrThermalConstrained: Bool {
+		let info = ProcessInfo.processInfo
+		return info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
+	}
+
+	fileprivate static var scrollPreferredFrameRateRange: CAFrameRateRange {
+		if isPowerOrThermalConstrained {
 			return CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
 		}
 		return CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
 	}
-
-	private static let staticPreferredFrameRateRange = CAFrameRateRange(minimum: 1, maximum: 10, preferred: 1)
 
 	private func attachMotion(
 		_ layer: CALayer,
@@ -823,11 +827,7 @@ extension DanmakuRenderController {
 			animation.fromValue = CGPoint(x: from, y: y)
 			animation.toValue = CGPoint(x: to, y: y)
 			animation.preferredFrameRateRange = Self.scrollPreferredFrameRateRange
-		case .top, .bottom:
-			animation.fromValue = layer.position
-			animation.toValue = layer.position
-			animation.preferredFrameRateRange = Self.staticPreferredFrameRateRange
-		case .advanced, .unsupported:
+		case .top, .bottom, .advanced, .unsupported:
 			return
 		}
 		animation.duration = lifetime
@@ -1110,9 +1110,7 @@ private enum DanmakuAdvancedMotion {
 		animation.isRemovedOnCompletion = false
 		animation.fillMode = .forwards
 		animation.timingFunction = linearTiming
-		animation.preferredFrameRateRange = ProcessInfo.processInfo.isLowPowerModeEnabled
-			? CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
-			: CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+		animation.preferredFrameRateRange = DanmakuRenderController.scrollPreferredFrameRateRange
 		return animation
 	}
 }

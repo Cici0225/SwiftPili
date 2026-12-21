@@ -168,7 +168,15 @@ extension PlayerViewModel {
 	}
 
 	func admitsAmbientStoryboard(_ request: PlayerAmbientStoryboardLoader.Request) -> Bool {
-		admitsAmbientStoryboardContent(request)
+		let info = ProcessInfo.processInfo
+		guard !info.isLowPowerModeEnabled,
+			  info.thermalState != .serious, info.thermalState != .critical else { return false }
+		// Live pixel-buffer sampling sits above storyboard artwork; skip duplicate sprite fetches and blurs.
+		if AmbientLiveFrameBroadcaster.shared.currentFrame != nil
+			|| backend.currentAmbientPixelBufferSource() != nil {
+			return false
+		}
+		return admitsAmbientStoryboardContent(request)
 			&& UIApplication.shared.applicationState == .active
 			&& ambientSystemSurfaceAllowsWork
 	}
@@ -234,7 +242,7 @@ extension PlayerViewModel {
 			  !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
 
 		let thermal = ProcessInfo.processInfo.thermalState
-		guard thermal != .critical, force || thermal != .serious || elapsed >= 1.25,
+		guard thermal != .critical, force || thermal != .serious || elapsed >= 3.0,
 			  broadcaster.hasVisibleSink else { return }
 		if let source = backend.currentAmbientPixelBufferSource() {
 			broadcaster.submit(.pixelBuffer(source))

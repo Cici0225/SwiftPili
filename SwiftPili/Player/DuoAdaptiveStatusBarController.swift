@@ -205,7 +205,7 @@ final class DuoAdaptiveStatusBarController {
 			return
 		}
 		guard !isSampling else { return }
-		guard force || (now - lastSampleAt) >= DuoStatusBarLuminancePolicy.sampleInterval else { return }
+		guard force || (player.isPlaying && (now - lastSampleAt) >= DuoStatusBarLuminancePolicy.sampleInterval) else { return }
 		guard !ProcessInfo.processInfo.isLowPowerModeEnabled,
 			  ProcessInfo.processInfo.thermalState != .critical else {
 			return

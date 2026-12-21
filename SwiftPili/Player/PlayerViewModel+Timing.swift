@@ -44,17 +44,28 @@ extension PlayerViewModel {
 	}
 
 	var seekStripBufferedEnd: TimeInterval? {
+		seekStripBufferedEnd(samplingClock: false)
+	}
+
+	func seekStripBufferedEnd(samplingClock: Bool) -> TimeInterval? {
 		if reversePlayback != nil {
-			let floor = reverseBufferedFloor ?? displayTime
-			return clampedSeekableDisplayTime(min(floor, displayTime))
+			let position = samplingClock && canSampleSeekStripClock && nativeSeekSettledPosition.isFinite
+				? resolvedDisplayTime(mediaTime: nativeSeekSettledPosition) : displayTime
+			let floor = reverseBufferedFloor ?? position
+			return clampedSeekableDisplayTime(min(floor, position))
 		}
 		guard canPublishBufferedDisplay else { return nil }
 		let published = displayedBufferedRange.map { clampedSeekableDisplayTime($0.end) }
 		guard !isSeekInFlight, pendingSeekTarget == nil else { return published }
-		let actualMediaPosition = max(
-			displayTime,
-			canSampleSeekStripClock && nativeSeekSettledPosition.isFinite ? nativeSeekSettledPosition : 0
-		)
+		let actualMediaPosition: TimeInterval
+		if samplingClock, canSampleSeekStripClock, nativeSeekSettledPosition.isFinite {
+			actualMediaPosition = resolvedDisplayTime(mediaTime: nativeSeekSettledPosition)
+		} else {
+			actualMediaPosition = max(
+				displayTime,
+				canSampleSeekStripClock && nativeSeekSettledPosition.isFinite ? nativeSeekSettledPosition : 0
+			)
+		}
 		let floor = clampedSeekableDisplayTime(actualMediaPosition)
 		guard let published else { return floor > 0 ? floor : nil }
 		return max(published, floor)

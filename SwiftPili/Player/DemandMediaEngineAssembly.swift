@@ -35,7 +35,7 @@ enum DemandMediaEngineAssembly {
 	static func makeDemandBringUp() -> MediaEngineSession {
 		let audio = EngineAudioRenderer()
 		audio.preferHardwareGraph = true
-		audio.fillPeriod = 0.02
+		audio.fillPeriod = EngineAudioRenderer.defaultFillPeriod
 		switch demuxSelection {
 		case .fmp4:
 			PlayerLog.log(

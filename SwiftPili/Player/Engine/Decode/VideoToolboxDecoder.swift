@@ -591,10 +591,12 @@ final class VideoToolboxDecoder: MediaVideoDecoding, MediaVideoDecodeTimingRepor
 	}
 
 	func prepareSessionForPacketOnQueue(
-		_ data: Data
+		_ data: Data,
+		isKeyframe: Bool = true
 	) throws -> (session: VTDecompressionSession, formatDescription: CMFormatDescription, drainedEntries: [VideoToolboxOutputRouter.Entry])? {
 		var drainedEntries: [VideoToolboxOutputRouter.Entry] = []
-		if let codec = pendingInBandCodec {
+		if let codec = pendingInBandCodec,
+		   session == nil || currentParameterSets.isEmpty || isKeyframe {
 			let nalLength = nalUnitHeaderLength ?? 4
 			if let parameterSets = PathACodecConfig.extractInBandParameterSets(
 				from: data, nalLengthSize: nalLength, codec: codec
@@ -858,7 +860,7 @@ final class VideoToolboxDecoder: MediaVideoDecoding, MediaVideoDecodeTimingRepor
 		noteSubmissionOrder(packet)
 		noteSubmittedTiling(packet.data, packet: packet)
 
-		guard let prepared = try prepareSessionForPacketOnQueue(packet.data) else {
+		guard let prepared = try prepareSessionForPacketOnQueue(packet.data, isKeyframe: packet.isKeyframe) else {
 			trace?.value.failures = 0
 			return []
 		}

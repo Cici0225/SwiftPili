@@ -30,6 +30,21 @@ final class PlayerControlsContainer: UIView {
 	private let controlsBinder = ObservationBinder<(PlayerTopControlContainer.Layout, PlayerBottomChromeContent)>()
 	private let stripBinder = ObservationBinder<(SeekStripRuntime.Session.Plan, PlayerBottomChromeView.Strip?)>()
 	private var stripStartGeneration: UInt64 = 0
+	private var controlsVisible = true
+
+	func setControlsVisible(_ visible: Bool) {
+		guard controlsVisible != visible else { return }
+		controlsVisible = visible
+		top?.setControlsVisible(visible)
+		if visible, window != nil {
+			controlsBinder.resume()
+			stripBinder.resume()
+		} else if !visible {
+			controlsBinder.suspend()
+			stripBinder.suspend()
+			seekRuntime.sample(every: nil)
+		}
+	}
 
 	struct Preferences {
 		let danmaku: Binding<Bool>
@@ -70,19 +85,22 @@ final class PlayerControlsContainer: UIView {
 			let (layout, content) = snapshot
 			let bar = input.topInput(sceneID: display.sceneID, enabled: toggle, panels: panels)
 			self.inlineControls = !layout.fullscreen
-			self.installTop(height: layout.height).bind(bar, layout: layout)
+			let installedTop = self.installTop(height: layout.height)
+			installedTop.setControlsVisible(self.controlsVisible)
+			installedTop.bind(bar, layout: layout)
 			let session = SeekStripRuntime.Session(runtime: self.seekRuntime, player: player, owner: input.owner,
 				isCurrentOwner: input.isCurrentOwner, gestureDisplay: input.gestureDisplay, chromeInsets: input.chromeInsets,
 				containerHeight: input.containerHeight, suppressScrubPreview: input.suppressScrubPreview,
-				embeddedInBottomBar: true, controlAnimation: input.controlAnimation, bottomChrome: content,
+				embeddedInBottomBar: true, controlsVisible: self.controlsVisible,
+				controlAnimation: input.controlAnimation, bottomChrome: content,
 				highEnergyBarEnabled: preferences.highEnergy, loadingDisplayModeRaw: preferences.loading,
 				speedCapsulePersistenceRaw: preferences.persistence, legacyShowNetworkSpeed: preferences.legacySpeed)
 			// Subscribe the mounted strip to playback time outside the parent
 			// page's observation scope. A newer bind or reset supersedes this one.
 			self.stripStartGeneration &+= 1
 			let startToken = self.stripStartGeneration
-			let shouldDefer = display.active && input.isCurrentOwner && self.window != nil
-			if shouldDefer { self.stripBinder.suspend() }
+			let shouldDefer = display.active && input.isCurrentOwner && self.window != nil && self.controlsVisible
+			if shouldDefer || !self.controlsVisible || self.window == nil { self.stripBinder.suspend() }
 			self.stripBinder.start(derive: {
 				let plan = session.plan(active: display.active, scale: display.scale)
 				return (plan, plan.bottomStrip())
@@ -92,15 +110,24 @@ final class PlayerControlsContainer: UIView {
 				self.bindBottom(player: player, gestureDisplay: input.gestureDisplay, content: content,
 								layout: plan.layout, strip: strip, lifecycle: plan.lifecycle, display: display)
 			})
-			if shouldDefer {
+			if !self.controlsVisible || self.window == nil {
+				self.stripBinder.suspend()
+				self.seekRuntime.sample(every: nil)
+			} else if shouldDefer {
 				Task { @MainActor [weak self] in
-					guard let self, self.stripStartGeneration == startToken, self.window != nil else { return }
+					guard let self, self.stripStartGeneration == startToken,
+						  self.window != nil, self.controlsVisible else { return }
 					self.stripBinder.resume()
 				}
 			} else if self.window != nil {
 				self.stripBinder.resume()
 			}
 		})
+		if !controlsVisible || window == nil {
+			controlsBinder.suspend()
+			stripBinder.suspend()
+			seekRuntime.sample(every: nil)
+		}
 	}
 
 	func bindBottom(player: PlayerViewModel, gestureDisplay: PlayerGestureDisplay,
@@ -173,9 +200,10 @@ final class PlayerControlsContainer: UIView {
 
 	override func didMoveToWindow() {
 		super.didMoveToWindow()
-		if window == nil {
+		if window == nil || !controlsVisible {
 			controlsBinder.suspend()
 			stripBinder.suspend()
+			seekRuntime.sample(every: nil)
 		} else {
 			controlsBinder.resume()
 			stripBinder.resume()

@@ -208,6 +208,11 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 		lifecycle.view.clipsToBounds = pane != nil
 	}
 
+	override func viewWillAppear(_ animated: Bool) {
+		super.viewWillAppear(animated)
+		refresh()
+	}
+
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		DuoAdaptiveStatusBarController.shared.register(host: self)
@@ -216,6 +221,7 @@ final class BangumiRouteController: UIViewController, UIKitCollectionControllabl
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
+		routeBinder.suspend()
 		DuoAdaptiveStatusBarController.shared.unregister(host: self)
 		handoff.detach()
 		if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
@@ -609,7 +615,6 @@ private struct BangumiPageConfiguration {
 				CommentReplyDestination(
 					target: target, header: .init(isWideLayout: isWide, anchors: replyPresentation.anchors,
 												 onBack: closeCommentThread, onClose: closeComments),
-					onAvatarTap: { coordinator.navigate(to: .userSpace($0)) },
 					isCurrent: {
 						isActiveBangumiRoute && activeSeasonId == season && source?.aid == target.oid
 							&& viewModel.currentCommentSource == source

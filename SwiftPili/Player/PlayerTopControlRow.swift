@@ -130,16 +130,33 @@ final class PlayerTopControlContainer: UIView {
 	private var moreExpanded: Bool?
 	private var controlsRevision: UInt64 = 0
 	private var refresh: ((PlayerTopControlContainer) -> Void)?
+	private var controlsVisible = true
+
+	func setControlsVisible(_ visible: Bool) {
+		guard controlsVisible != visible else { return }
+		controlsVisible = visible
+		row.setControlsVisible(visible)
+		if !visible {
+			controlsRevision &+= 1
+		} else if let refresh {
+			observeControls(refresh)
+		}
+	}
 
 	func observeControls(_ update: @escaping (PlayerTopControlContainer) -> Void) {
 		refresh = update
 		controlsRevision &+= 1
+		guard controlsVisible else {
+			update(self)
+			return
+		}
 		let token = controlsRevision
 		withObservationTracking {
 			update(self)
 		} onChange: { [weak self] in
 			Task { @MainActor in
-				guard let self, self.controlsRevision == token, let refresh = self.refresh else { return }
+				guard let self, self.controlsVisible, self.controlsRevision == token,
+					  let refresh = self.refresh else { return }
 				self.observeControls(refresh)
 			}
 		}
@@ -287,6 +304,10 @@ final class PlayerTopControlRow: UIView {
 		lastWidth = nil
 		layoutControls(content)
 		setNeedsLayout()
+	}
+
+	func setControlsVisible(_ visible: Bool) {
+		toolbar.setStatusActive(visible)
 	}
 
 	func reset() {

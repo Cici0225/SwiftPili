@@ -241,7 +241,11 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
 	var showStats: Bool {
 		get { chrome.showStats }
-		set { chrome.showStats = newValue }
+		set {
+			let opening = !chrome.showStats && newValue
+			chrome.showStats = newValue
+			if opening { updateDynamicStats() }
+		}
 	}
 
 	var isCenterBufferingOverlayPresented: Bool {
@@ -1853,8 +1857,12 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 		updateDemandVideoLivenessContext()
 		if mode == .vod {
 			reportHistoryNow()
+			historyReportTask?.cancel()
+			historyReportTask = nil
 		} else if mode == .offline {
 			persistOfflineProgressNow()
+			offlineProgressTask?.cancel()
+			offlineProgressTask = nil
 		}
 		suspendPlayback()
 		if alignReverse { seek(to: mediaTime) }

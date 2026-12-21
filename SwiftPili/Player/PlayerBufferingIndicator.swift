@@ -171,7 +171,7 @@ final class PlayerBufferingView: UIView {
 	enum Style { case center, mini, corner }
 
 	private let overlayID = UUID()
-	private let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+	private let material = UIVisualEffectView(effect: nil)
 	private let ring = UIView()
 	private let track = CAShapeLayer()
 	private let gradient = CAGradientLayer()
@@ -190,6 +190,7 @@ final class PlayerBufferingView: UIView {
 	override init(frame: CGRect) {
 		super.init(frame: frame)
 		isUserInteractionEnabled = false
+		isHidden = true
 		material.clipsToBounds = true
 		material.layer.cornerCurve = .continuous
 		material.alpha = 0
@@ -278,7 +279,9 @@ final class PlayerBufferingView: UIView {
 		isAccessibilityElement = false
 		material.layer.removeAllAnimations()
 		material.alpha = 0
+		material.effect = nil
 		material.transform = .identity
+		isHidden = true
 		updateRotation()
 		updateReporting()
 	}
@@ -310,6 +313,12 @@ final class PlayerBufferingView: UIView {
 	private func setPresented(_ visible: Bool) {
 		presentedAt = visible ? .now : nil
 		isAccessibilityElement = visible
+		if visible {
+			isHidden = false
+			if material.effect == nil {
+				material.effect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+			}
+		}
 		updateReporting()
 		updateRotation()
 		let cornerScale = Self.cornerTransition(size: bounds.size,
@@ -318,10 +327,15 @@ final class PlayerBufferingView: UIView {
 			material.transform = style == .corner ? cornerScale : CGAffineTransform(scaleX: 0.92, y: 0.92)
 		}
 		UIView.animate(withDuration: reduceMotion ? 0 : (visible ? 0.28 : 0.18), delay: 0,
-					   options: [.beginFromCurrentState, .curveEaseOut]) {
+					   options: [.beginFromCurrentState, .curveEaseOut], animations: {
 			self.material.alpha = visible ? 1 : 0
 			self.material.transform = self.style == .corner && !visible && !self.reduceMotion ? cornerScale : .identity
-		}
+		}, completion: { _ in
+			if !self.isPresented {
+				self.isHidden = true
+				self.material.effect = nil
+			}
+		})
 	}
 
 	static func cornerTransition(size: CGSize, rtl: Bool) -> CGAffineTransform {
@@ -357,6 +371,7 @@ final class PlayerBufferingView: UIView {
 		spin.toValue = 2 * Double.pi
 		spin.duration = 0.92
 		spin.repeatCount = .infinity
+		spin.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
 		gradient.add(spin, forKey: "spin")
 	}
 
@@ -376,6 +391,7 @@ final class PlayerBufferingView: UIView {
 		material.bounds = bounds
 		material.center = CGPoint(x: bounds.midX, y: bounds.midY)
 		material.layer.cornerRadius = bounds.height / 2
+		layer.shadowPath = bounds.isEmpty ? nil : UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height / 2).cgPath
 		let side = ringSize
 		let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
 		let leading = rtl ? bounds.width - inset - side : inset

@@ -163,16 +163,22 @@ final class AudioRingFeeder: @unchecked Sendable {
 
 	// MARK: - MainActor control surface
 
+	private static func timerLeeway(for interval: TimeInterval) -> DispatchTimeInterval {
+		let ms = min(25, max(6, Int((interval * 250).rounded())))
+		return .milliseconds(ms)
+	}
+
 	func resume(supply: any AudioSupplySource, slot: Int, targetFrames: Int, period: TimeInterval) {
 		guard gate.admit(slot: slot, targetFrames: targetFrames) else { return }
 		supplyBox.withLock { $0 = supply }
 		let interval = max(period, 0.005)
 		timerInterval = interval
+		let leeway = Self.timerLeeway(for: interval)
 		if let timer {
 			timer.schedule(
 				deadline: .now() + interval,
 				repeating: interval,
-				leeway: .milliseconds(6)
+				leeway: leeway
 			)
 			return
 		}
@@ -180,7 +186,7 @@ final class AudioRingFeeder: @unchecked Sendable {
 		source.schedule(
 			deadline: .now() + interval,
 			repeating: interval,
-			leeway: .milliseconds(6)
+			leeway: leeway
 		)
 		source.setEventHandler { [weak self] in self?.runPass() }
 		timer = source
@@ -216,7 +222,7 @@ final class AudioRingFeeder: @unchecked Sendable {
 			timer.schedule(
 				deadline: .now() + timerInterval,
 				repeating: timerInterval,
-				leeway: .milliseconds(6)
+				leeway: Self.timerLeeway(for: timerInterval)
 			)
 		}
 		return admitted

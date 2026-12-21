@@ -386,14 +386,21 @@ extension PlayerViewModel {
 				self.noteWatchTime(now: now)
 				self.lastDisplayUpdate = now
 				if !backgroundAudioOnly {
-					// Faster cadence while the stats overlay is visible; enhancement telemetry is a cheap
-					// window summary, so it refreshes at 4 Hz there.
-					if now - (self.lastDropSample?.at ?? 0) >= (self.showStats ? 0.5 : 1.0) {
-						self.lastEnhancementTelemetryRefresh = now
-						self.updateDynamicStats()
-					} else if self.showStats, now - self.lastEnhancementTelemetryRefresh >= 0.25 {
-						self.lastEnhancementTelemetryRefresh = now
-						self.refreshVideoEnhancementTelemetry()
+					if self.showStats || self.backendKind != .demandPaced {
+						// Faster cadence while the stats overlay is visible; enhancement telemetry is a cheap
+						// window summary, so it refreshes at 4 Hz there.
+						if now - (self.lastDropSample?.at ?? 0) >= (self.showStats ? 0.5 : 1.0) {
+							self.lastEnhancementTelemetryRefresh = now
+							self.updateDynamicStats()
+						} else if self.showStats, now - self.lastEnhancementTelemetryRefresh >= 0.25 {
+							self.lastEnhancementTelemetryRefresh = now
+							self.refreshVideoEnhancementTelemetry()
+						}
+					} else if self.cachedResolutionSize == nil,
+							  let size = self.backend.videoTracks().first?.naturalSize,
+							  size.width > 0, size.height > 0 {
+						self.applyVideoGeometry(size)
+						self.cachedResolutionSize = size
 					}
 				}
 			}

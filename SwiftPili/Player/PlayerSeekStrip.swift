@@ -480,6 +480,7 @@ extension SeekStripRuntime {
 		var containerHeight: CGFloat = 0
 		var suppressScrubPreview = false
 		var embeddedInBottomBar = false
+		var controlsVisible = true
 		let controlAnimation: Animation?
 		var bottomChrome: PlayerBottomChromeContent? = nil
 		let highEnergyBarEnabled: Bool
@@ -557,7 +558,7 @@ extension SeekStripRuntime {
 
 		private var isStripVisible: Bool {
 			if embeddedInBottomBar {
-				return true
+				return controlsVisible || player.showControls || gestureDisplay.isSeeking || loadingCapsule
 			}
 			return player.showControls
 				|| gestureDisplay.isSeeking
@@ -710,7 +711,7 @@ extension SeekStripRuntime {
 				return Projection(progress: 0, buffered: 0)
 			}
 			let position = player.seekStripDisplayPosition(gestureDisplay: gestureDisplay, samplingClock: samplingClock)
-			let end = player.seekStripBufferedEnd ?? 0
+			let end = player.seekStripBufferedEnd(samplingClock: samplingClock) ?? 0
 			return Projection(progress: position / player.duration, buffered: end / player.duration)
 		}
 
@@ -752,13 +753,13 @@ extension SeekStripRuntime {
 
 		func track(samplingClock: Bool) -> CompactSeekBar.Configuration {
 			let progress = displayedProgress(samplingClock: samplingClock)
-			return .init(progress: progress, buffered: displayedBuffered(progress: progress),
+			return .init(progress: progress, buffered: displayedBuffered(progress: progress, samplingClock: samplingClock),
 						 reverseBuffered: player.reversePlayback != nil,
 						 segments: runtime.segments, buffering: player.isBuffering, style: .ambient,
 								 sampling: samplingClock ? .init(runtime: runtime) {
 				guard isOwner else { return nil }
 				let position = displayedProgress(samplingClock: true)
-				return (position, displayedBuffered(progress: position))
+				return (position, displayedBuffered(progress: position, samplingClock: true))
 			} : nil)
 		}
 
@@ -774,9 +775,9 @@ extension SeekStripRuntime {
 			return raw.isFinite ? min(max(raw, 0), 1) : 0
 		}
 
-		private func displayedBuffered(progress: Double) -> Double {
+		private func displayedBuffered(progress: Double, samplingClock: Bool) -> Double {
 			guard isOwner, player.duration.isFinite, player.duration > 0 else { return progress }
-			let end = player.seekStripBufferedEnd ?? 0
+			let end = player.seekStripBufferedEnd(samplingClock: samplingClock) ?? 0
 			let raw = end / player.duration
 			return raw.isFinite ? min(max(raw, 0), 1) : progress
 		}

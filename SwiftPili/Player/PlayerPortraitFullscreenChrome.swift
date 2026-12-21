@@ -1629,7 +1629,7 @@ private extension PortraitChromeInputs {
 		let scale = displayScale
 		// Read observable clock eligibility even when UIKit has not measured the bar yet.
 		let cadence = samplingCadence(sceneIsActive: active, displayScale: scale)
-		let resting = projection(samplingClock: false)
+		let resting = projection(samplingClock: cadence(1) != nil)
 		let generation = player.loadGeneration
 		let live = liveSpeedCapsuleText
 		let enabled = highEnergyBarEnabled && isOwner
@@ -1683,7 +1683,7 @@ private extension PortraitChromeInputs {
 			gestureDisplay: gestureDisplay,
 			samplingClock: samplingClock
 		)
-		let end = player.seekStripBufferedEnd ?? 0
+		let end = player.seekStripBufferedEnd(samplingClock: samplingClock) ?? 0
 		return Projection(progress: position / player.duration, buffered: end / player.duration)
 	}
 
@@ -1697,11 +1697,13 @@ private extension PortraitChromeInputs {
 		else { return { _ in nil } }
 		let duration = player.duration
 		let rate = Double(player.playbackRate)
+		let minInterval = ProcessInfo.processInfo.isLowPowerModeEnabled
+			? BufferedTimeUIProjection.defaultCadence : (1.0 / 15)
 		return { width in
 			guard width.isFinite, width > 0 else { return nil }
 			if seeking { return BufferedTimeUIProjection.defaultCadence }
-			let interval = duration / Double(width * displayScale) / rate
-			return min(max(interval, 1.0 / 60), BufferedTimeUIProjection.defaultCadence)
+			let interval = duration / Double(width) / rate
+			return min(max(interval, minInterval), BufferedTimeUIProjection.defaultCadence)
 		}
 	}
 }

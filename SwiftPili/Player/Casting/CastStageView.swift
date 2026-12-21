@@ -141,6 +141,7 @@ final class CastStageView: UIView {
 			pulse.duration = connecting ? 0.5 : 1.2
 			pulse.autoreverses = true
 			pulse.repeatCount = .infinity
+			pulse.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 20)
 			pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
 			glyph.layer.add(pulse, forKey: "cast.pulse")
 		}
@@ -154,6 +155,11 @@ final class CastStageView: UIView {
 	}
 
 	func stopPulse() { glyph.layer.removeAnimation(forKey: "cast.pulse") }
+
+	override func didMoveToWindow() {
+		super.didMoveToWindow()
+		if window == nil { stopPulse() }
+	}
 
 	func displayVolume(_ value: Int) {
 		let symbol = switch value {
