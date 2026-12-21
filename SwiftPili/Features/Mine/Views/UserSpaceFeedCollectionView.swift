@@ -659,7 +659,8 @@ private extension UserSpaceFeedCollectionViewController {
 		case .profileBio:
 			let bio = trigger.profile.bio
 			let model = UIKitUserSpaceBioModel(isPlaceholder: bio.isPlaceholder, sign: bio.sign,
-											  isExpanded: isHeaderExpanded, horizontalInset: layoutHorizontalInset)
+											  isExpanded: isHeaderExpanded, horizontalInset: layoutHorizontalInset,
+										   isBanned: bio.isBanned, notice: bio.notice)
 			return collection.dequeueConfiguredReusableCell(using: regs.profileBio, for: indexPath, item: model)
 		case .profileMetadata:
 			guard let metadata = trigger.profile.metadata else { return nil }

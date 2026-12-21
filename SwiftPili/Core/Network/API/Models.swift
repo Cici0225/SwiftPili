@@ -1399,6 +1399,10 @@ struct UserInfo: Decodable, Sendable {
 	let cardFollowers: Int?
 	let cardLikes: Int?
 	let liveRoom: LiveRoom?
+	let isBanned: Bool
+	let notice: String?
+
+	private struct SysNotice: Decodable { let content: String? }
 
 	struct LiveRoom: Decodable, Sendable, Equatable {
 		let roomStatus: Int?
@@ -1489,6 +1493,8 @@ struct UserInfo: Decodable, Sendable {
 		case ipLocation = "ip_location"
 		case topPhoto = "top_photo"
 		case liveRoom = "live_room"
+		case silence
+		case sysNotice = "sys_notice"
 	}
 
 	init(from decoder: Decoder) throws {
@@ -1516,6 +1522,10 @@ struct UserInfo: Decodable, Sendable {
 		cardFollowers = nil
 		cardLikes = nil
 		liveRoom = (try? container.decodeIfPresent(LiveRoom.self, forKey: .liveRoom)) ?? nil
+		isBanned = ((try? container.decodeIfPresent(Int.self, forKey: .silence)) ?? nil) == 1
+		let text = ((try? container.decodeIfPresent(SysNotice.self, forKey: .sysNotice)) ?? nil)?.content?
+			.trimmingCharacters(in: .whitespacesAndNewlines)
+		notice = text?.isEmpty == false ? text : nil
 	}
 
 	private static func decodeBirthday(_ container: KeyedDecodingContainer<CodingKeys>) -> String? {
@@ -1555,9 +1565,10 @@ struct UserCardPayload: Decodable, Sendable {
 	let official: UserInfo.OfficialInfo?
 	let fans: Int?
 	let friend: Int?
+	let isBanned: Bool
 
 	enum CodingKeys: String, CodingKey {
-		case mid, name, face, sign, sex, birthday, vip, fans, friend
+		case mid, name, face, sign, sex, birthday, vip, fans, friend, spacesta
 		case levelInfo = "level_info"
 		case official = "Official"
 	}
@@ -1585,6 +1596,7 @@ struct UserCardPayload: Decodable, Sendable {
 		official = (try? container.decodeIfPresent(UserInfo.OfficialInfo.self, forKey: .official)) ?? nil
 		fans = (try? container.decodeIfPresent(Int.self, forKey: .fans)) ?? nil
 		friend = (try? container.decodeIfPresent(Int.self, forKey: .friend)) ?? nil
+		isBanned = (((try? container.decodeIfPresent(Int.self, forKey: .spacesta)) ?? nil) ?? 0) < 0
 	}
 }
 
@@ -1620,6 +1632,8 @@ extension UserInfo {
 		cardFollowers = result.follower ?? card.fans
 		cardLikes = result.likeNum
 		liveRoom = nil
+		isBanned = card.isBanned
+		notice = nil
 	}
 }
 

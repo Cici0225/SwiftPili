@@ -2645,3 +2645,6 @@
 /* iPad profile menu */
 "Personal Space" = "Personal Space";
 "Switch Account" = "Switch Account";
+"Talks in LLM terms like tokens or prompts" = "Talks in LLM terms like tokens or prompts";
+"Same account repeatedly shows AI traits in this thread" = "Same account repeatedly shows AI traits in this thread";
+"Account banned" = "Account banned";

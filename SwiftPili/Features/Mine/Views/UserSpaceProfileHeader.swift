@@ -6,6 +6,8 @@ struct UIKitUserSpaceBioModel: Equatable {
 	let sign: String?
 	let isExpanded: Bool
 	let horizontalInset: CGFloat
+	var isBanned = false
+	var notice: String? = nil
 }
 
 @MainActor
@@ -22,6 +24,7 @@ final class UIKitUserSpaceBioCell: UICollectionViewCell {
 
 	private let stack = UIStackView()
 	private let signLabel = UILabel()
+	private let statusLabel = UILabel()
 	private let toggleRow = UIStackView()
 	private let toggleButton = UIButton(type: .custom)
 	private let toggleTitleLabel = UILabel()
@@ -43,6 +46,9 @@ final class UIKitUserSpaceBioCell: UICollectionViewCell {
 		signLabel.lineBreakMode = .byTruncatingTail
 		signLabel.contentMode = .topLeft
 		signLabel.adjustsFontForContentSizeCategory = true
+
+		statusLabel.numberOfLines = 0
+		statusLabel.adjustsFontForContentSizeCategory = true
 
 		toggleTitleLabel.numberOfLines = 0
 		toggleTitleLabel.adjustsFontForContentSizeCategory = true
@@ -106,6 +112,7 @@ final class UIKitUserSpaceBioCell: UICollectionViewCell {
 		stack.alignment = .fill
 		stack.spacing = AppSpacing.xs
 		stack.translatesAutoresizingMaskIntoConstraints = false
+		stack.addArrangedSubview(statusLabel)
 		stack.addArrangedSubview(signLabel)
 		stack.addArrangedSubview(toggleRow)
 		stack.addArrangedSubview(placeholderRow)
@@ -167,12 +174,23 @@ final class UIKitUserSpaceBioCell: UICollectionViewCell {
 
 		if model.isPlaceholder {
 			signLabel.isHidden = true
+			statusLabel.isHidden = true
 			toggleRow.isHidden = true
 			placeholderRow.isHidden = false
 			return
 		}
 
 		placeholderRow.isHidden = true
+		let font = UIKitFeedFont.font(for: .rowMeta, weight: .semibold, traitCollection: traits)
+		let parts: [(String, UIColor)] = (model.isBanned ? [(String(localized: "Account banned"), .systemRed)] : [])
+			+ (model.notice.map { [($0, .systemOrange)] } ?? [])
+		statusLabel.isHidden = parts.isEmpty
+		let status = NSMutableAttributedString()
+		for (text, color) in parts {
+			if status.length > 0 { status.append(NSAttributedString(string: "  ")) }
+			status.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
+		}
+		statusLabel.attributedText = status
 		let hasSign = model.sign.map { !$0.isEmpty } ?? false
 		signLabel.isHidden = !hasSign
 		signLabel.text = model.sign
@@ -186,7 +204,9 @@ final class UIKitUserSpaceBioCell: UICollectionViewCell {
 				isPlaceholder: model.isPlaceholder,
 				sign: model.sign,
 				isExpanded: expanded,
-				horizontalInset: model.horizontalInset
+				horizontalInset: model.horizontalInset,
+				isBanned: model.isBanned,
+				notice: model.notice
 			)
 		}
 		applyExpanded(expanded, animated: animated)

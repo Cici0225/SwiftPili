@@ -271,6 +271,9 @@ enum CommentAIHeuristicScorer {
 		) {
 			signals.add(36, reason: String(localized: "Uses AI bot or whale persona self-reference"), isText: true)
 		}
+		if CommentAIHeuristicPatterns.containsAny(in: lower, phrases: CommentAIHeuristicDictionaries.llmContextTerms) {
+			signals.add(45, reason: String(localized: "Talks in LLM terms like tokens or prompts"), isText: true)
+		}
 		if CommentAIHeuristicPatterns.hasRoleplayActionParenthetical(text) {
 			signals.add(30, reason: String(localized: "Contains roleplay action stage directions"), isText: true)
 		}

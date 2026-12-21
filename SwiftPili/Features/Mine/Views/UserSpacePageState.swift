@@ -419,7 +419,9 @@ extension UserSpacePage {
 			isPlaceholder: info == nil,
 			sign: trimmed?.isEmpty == false ? trimmed : nil,
 			isExpanded: isExpanded,
-			horizontalInset: horizontalInset
+			horizontalInset: horizontalInset,
+			isBanned: info?.isBanned ?? false,
+			notice: info?.notice
 		)
 	}
 

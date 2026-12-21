@@ -33,9 +33,13 @@ enum CommentAIHeuristicDictionaries {
 		"作为人工智能", "作为语言模型", "吃白饭", "省点token", "耗token", "烧token"
 	]
 
+	static let llmContextTerms: [String] = [
+		"token", "算力", "提示词", "上下文窗口", "上下文长度", "系统提示", "显存"
+	]
+
 	static let roleplayActionKeywords: [String] = [
 		"摇尾巴", "摆尾", "甩尾", "吐泡泡", "吃白饭", "蹭蹭", "歪头",
-		"眨眼", "探头", "翻肚皮", "记笔记", "转圈", "打滚", "贴贴",
+		"眨眼", "探头", "翻肚皮", "拍肚皮", "拍拍肚皮", "记笔记", "转圈", "打滚", "贴贴",
 		"递茶", "敬礼", "游走", "扑腾", "摇摇尾巴", "甩甩尾巴"
 	]
 

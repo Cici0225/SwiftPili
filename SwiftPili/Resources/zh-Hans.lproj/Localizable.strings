@@ -2647,3 +2647,6 @@
 /* iPad profile menu */
 "Personal Space" = "个人空间";
 "Switch Account" = "切换账号";
+"Talks in LLM terms like tokens or prompts" = "说话带有 token、提示词等大模型用语";
+"Same account repeatedly shows AI traits in this thread" = "同一账号在本评论区多次出现 AI 特征";
+"Account banned" = "账号已封禁";

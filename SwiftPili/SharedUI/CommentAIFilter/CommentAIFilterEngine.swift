@@ -49,6 +49,8 @@ final class CommentAIFilterEngine {
 	@ObservationIgnored private var pendingAvatarComments: [String: [Int: (comment: CommentResult.CommentItem, upMid: Int?)]] = [:]
 	@ObservationIgnored private var inFlightTasks: [Int: Task<Void, Never>] = [:]
 	@ObservationIgnored private var inFlightAvatarTasks: [String: Task<Void, Never>] = [:]
+	@ObservationIgnored private var authorScores: [Int: [Int: Int]] = [:]
+	@ObservationIgnored private var authorOrder: [Int] = []
 	@ObservationIgnored private var lastAppliedRules: CommentAIFilterRuleSet
 
 	private let settings = ExperimentalSettingsStore.shared
@@ -90,6 +92,45 @@ final class CommentAIFilterEngine {
 		upMid: Int?,
 		revision: ReplyRevision? = nil
 	) -> CommentAIAssessment? {
+		guard let raw = rawAssessment(for: comment, upMid: upMid, revision: revision) else { return nil }
+		return accountBoosted(raw, mid: comment.mid)
+	}
+
+	/// First comment counts fully, each further one at half.
+	private func accountTotal(mid: Int) -> Int {
+		let scores = (authorScores[mid] ?? [:]).values.filter { $0 >= 20 }.sorted(by: >)
+		guard scores.count >= 2 else { return 0 }
+		return scores[0] + scores.dropFirst().reduce(0) { $0 + $1 / 2 }
+	}
+
+	private func accountBoosted(_ a: CommentAIAssessment, mid: Int) -> CommentAIAssessment {
+		let t = config.effectiveThreshold
+		guard a.score < t, accountTotal(mid: mid) >= t else { return a }
+		let reason = String(localized: "Same account repeatedly shows AI traits in this thread")
+		return CommentAIAssessment(score: t, reasons: Array(([reason] + a.reasons).prefix(4)), stage: a.stage)
+	}
+
+	private func recordAuthorScore(_ score: Int, mid: Int, rpid: Int) {
+		let wasHit = accountTotal(mid: mid) >= config.effectiveThreshold
+		if authorScores[mid] == nil {
+			authorOrder.append(mid)
+			if authorOrder.count > Self.maxCacheEntries {
+				authorScores.removeValue(forKey: authorOrder.removeFirst())
+			}
+		}
+		authorScores[mid, default: [:]][rpid] = score
+		guard !wasHit, accountTotal(mid: mid) >= config.effectiveThreshold else { return }
+		let rpids = authorScores[mid]?.keys.filter { $0 != rpid } ?? []
+		Task { @MainActor [weak self] in
+			for r in rpids { self?.publishRefinement(for: r) }
+		}
+	}
+
+	private func rawAssessment(
+		for comment: CommentResult.CommentItem,
+		upMid: Int?,
+		revision: ReplyRevision? = nil
+	) -> CommentAIAssessment? {
 		guard isEnabled, !isAllowedAuthor(mid: comment.mid) else { return nil }
 		if let revision {
 			_ = revision.value
@@ -121,6 +162,7 @@ final class CommentAIFilterEngine {
 			avatarBlue: avatarBlue
 		)
 		storeHeuristic(scored, for: comment.rpid)
+		recordAuthorScore(scored.score, mid: comment.mid, rpid: comment.rpid)
 		return scored
 	}
 
@@ -135,6 +177,7 @@ final class CommentAIFilterEngine {
 		upMid: Int?
 	) -> [CommentResult.CommentItem] {
 		guard isEnabled, config.mode == .hideCompletely else { return comments }
+		for c in comments { _ = assessment(for: c, upMid: upMid) }
 		return comments.filter { !shouldHide($0, upMid: upMid) }
 	}
 
@@ -263,6 +306,8 @@ final class CommentAIFilterEngine {
 		refinedOrder.removeAll()
 		rpidsByAvatarKey.removeAll()
 		avatarKeyByRpid.removeAll()
+		authorScores.removeAll()
+		authorOrder.removeAll()
 		scoreCacheRevision &+= 1
 		refinementVersion &+= 1
 	}
