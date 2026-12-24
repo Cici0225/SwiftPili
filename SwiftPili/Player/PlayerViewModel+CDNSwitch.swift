@@ -74,7 +74,7 @@ extension PlayerViewModel {
 	// MARK: - CDN switch (in place)
 
 	private static func url(_ url: URL, movedToHostOf other: URL) -> URL? {
-		guard let host = other.host() else { return nil }
+		guard let host = other.host(), CDNHostPolicy.canRewriteAsUPOS(url) else { return nil }
 		return CDNHostPolicy.replacingAuthority(
 			of: url,
 			withHost: host,
@@ -212,8 +212,12 @@ extension PlayerViewModel {
 			if let next,
 			   let admittedNext = Self.admittedNetworkURL(next, stage: "cdn-failover"),
 			   CDNHostPolicy.canonicalHost(admittedNext.host()) != failedHost {
+				// Audio whose signature is host-bound stays on its original
+				// host instead of aborting the video switch.
 				let nextAudio: URL? = isDASHMode
-					? currentDASHAudioURL.flatMap { Self.url($0, movedToHostOf: admittedNext) }
+					? currentDASHAudioURL.map {
+						Self.url($0, movedToHostOf: admittedNext) ?? $0
+					}
 					: nil
 				guard !isDASHMode || currentDASHAudioURL == nil || nextAudio != nil,
 					  nextAudio.map({ Self.admittedNetworkURL($0, stage: "cdn-audio-failover") != nil }) ?? true

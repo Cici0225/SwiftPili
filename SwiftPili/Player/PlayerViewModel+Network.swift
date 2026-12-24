@@ -168,6 +168,9 @@ enum MultiConnectionVODCandidates {
 		guard primaryHost != "akamaized.net", !primaryHost.hasSuffix(".akamaized.net") else {
 			return candidates
 		}
+		// Host-bound signed URLs (MCDN edge path / incomplete uparams) 403 on
+		// any mirror; only API-provided hosts may serve as helpers.
+		guard CDNHostPolicy.canRewriteAsUPOS(primary) else { return candidates }
 		var providers: Set<CDNProvider> = []
 		for service in catalogue where !service.isOverseas {
 			guard let provider = service.provider, !providers.contains(provider),

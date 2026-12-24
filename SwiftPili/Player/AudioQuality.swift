@@ -114,6 +114,7 @@ enum AudioStreamSelection {
 		for raw in rawURLs {
 			guard let parsed = URL(string: raw),
 				  CDNHostPolicy.allows(parsed),
+				  CDNHostPolicy.canRewriteAsUPOS(parsed),
 				  let rewritten = CDNHostPolicy.replacingAuthority(
 					  of: parsed,
 					  withHost: provenHost,

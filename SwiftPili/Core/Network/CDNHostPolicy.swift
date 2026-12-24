@@ -125,6 +125,32 @@ enum CDNHostPolicy {
 		return URL(string: "\(replacementScheme)://\(userInfo)\(replacementHost)\(suffix)")
 	}
 
+	// MARK: - UPOS mirror rewrite eligibility
+
+	/// Mirrors PiliPlus `_canReplaceAsUpos`: only a standard `/upgcxcode/`
+	/// root path whose `uparams`-declared signature parameters are all present
+	/// may be moved to a UPOS mirror host. MCDN edge paths such as
+	/// `/v1/resource/upgcxcode/...`, or URLs missing a declared parameter
+	/// (e.g. `trid`), are signed for the original host only — rewriting them
+	/// deterministically earns a 403 from the mirror.
+	static func canRewriteAsUPOS(_ url: URL) -> Bool {
+		guard decision(for: url).isAllowed, url.path.hasPrefix("/upgcxcode/") else {
+			return false
+		}
+		let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+		var values: [String: String] = [:]
+		for item in queryItems {
+			values[item.name] = item.value ?? ""
+		}
+		guard let uparams = values["uparams"], !uparams.isEmpty else { return true }
+		for rawKey in uparams.split(separator: ",") {
+			let key = rawKey.trimmingCharacters(in: .whitespaces)
+			if key.isEmpty { continue }
+			guard let value = values[key], !value.isEmpty else { return false }
+		}
+		return true
+	}
+
 	// MARK: - VOD CDN trust (VOD playback only — never a general host check)
 
 	static var blockPCDN: Bool {

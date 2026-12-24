@@ -128,10 +128,25 @@ extension PlayerViewModel {
 			return trusted
 		}
 		if trusted.count < urls.count {
-			if trusted.isEmpty, let first = urls.compactMap({ URL(string: $0) }).first {
-				PlayerLog.log("[Player] all \(urls.count) URLs are PCDN — racing standard mirrors")
-				urls = Self.fallbackMirrors.compactMap {
-					$0.safeRewriteURL(first)?.absoluteString
+			if trusted.isEmpty {
+				let parsed = urls.compactMap { URL(string: $0) }
+				// Rewrite from the first candidate whose signature survives a
+				// host move; MCDN edge URLs are host-bound (see
+				// CDNHostPolicy.canRewriteAsUPOS) and would 403 on a mirror.
+				let mirrors = parsed.first(where: CDNHostPolicy.canRewriteAsUPOS).map { base in
+					Self.fallbackMirrors.compactMap { $0.safeRewriteURL(base)?.absoluteString }
+				} ?? []
+				if mirrors.isEmpty {
+					// No candidate can move to a mirror, so blocking PCDN would
+					// leave nothing playable. Keep the original PCDN URLs as
+					// the fallback — same result as turning the block off.
+					PlayerLog.log(
+						"[Player] all \(urls.count) URLs are PCDN and none can rewrite " +
+							"to a UPOS mirror — keeping original PCDN URLs"
+					)
+				} else {
+					PlayerLog.log("[Player] all \(urls.count) URLs are PCDN — racing standard mirrors")
+					urls = mirrors
 				}
 			} else {
 				PlayerLog.log("[Player] dropped \(urls.count - trusted.count) PCDN candidate(s)")
@@ -402,7 +417,11 @@ extension PlayerViewModel {
 			if let node = SmartCDNSelector.shared.nodeForPlayback(), let base = parsed.first {
 				guard let url = node.service.safeRewriteURL(base),
 					  let admitted = Self.admittedNetworkURL(url, stage: "smart-rewrite")
-				else { return nil }
+				else {
+					// Host-bound signed URL (e.g. MCDN edge): no mirror can
+					// serve it, so keep the API-provided original.
+					return Self.admittedNetworkURL(base, stage: "smart-original")
+				}
 				if lastCDNLogGeneration != loadGeneration {
 					lastCDNLogGeneration = loadGeneration
 					let selector = SmartCDNSelector.shared
@@ -434,9 +453,11 @@ extension PlayerViewModel {
 			}
 		default:
 			if let base = parsed.first {
-				return cdn.safeRewriteURL(base).flatMap {
-					Self.admittedNetworkURL($0, stage: "manual-rewrite")
+				if let rewritten = cdn.safeRewriteURL(base) {
+					return Self.admittedNetworkURL(rewritten, stage: "manual-rewrite")
 				}
+				// Host-bound signed URL: keep the API-provided original.
+				return Self.admittedNetworkURL(base, stage: "manual-original")
 			}
 			return nil
 		}

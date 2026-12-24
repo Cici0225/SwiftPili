@@ -1866,9 +1866,13 @@ final class DownloadManager {
 				let rewriteServices: [CDNService] = smartEnabled
 					? (selector.failoverServices(excluding: nil) + Self.fallbackCDNMirrors)
 					: Self.fallbackCDNMirrors
+				// Only a candidate whose signature survives a host move may
+				// seed mirrors; host-bound MCDN URLs 403 there, and with no
+				// rewriteable candidate the originals below stay the pool.
+				let rewriteBase = parsedAll.first(where: CDNHostPolicy.canRewriteAsUPOS) ?? first
 				var seenMirrors: Set<String> = []
 				trustedPool = rewriteServices.compactMap { service -> URL? in
-					guard let rewritten = service.safeRewriteURL(first),
+					guard let rewritten = service.safeRewriteURL(rewriteBase),
 						  CDNHostPolicy.admitsVODHost(rewritten),
 						  seenMirrors.insert(rewritten.absoluteString).inserted
 					else { return nil }

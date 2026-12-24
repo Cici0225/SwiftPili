@@ -122,6 +122,10 @@ enum CDNService: String, CaseIterable, Sendable, Identifiable {
 	func safeRewriteURL(_ originalURL: URL) -> URL? {
 		guard CDNHostPolicy.allows(originalURL) else { return nil }
 		guard let cdnHost = host else { return originalURL }
+		// Never move a host-bound signed URL (MCDN edge path or incomplete
+		// uparams) to a mirror: the mirror can only answer 403. Callers fall
+		// back to the original URL instead.
+		guard CDNHostPolicy.canRewriteAsUPOS(originalURL) else { return nil }
 		return CDNHostPolicy.replacingAuthority(of: originalURL, withHost: cdnHost, scheme: "https")
 	}
 

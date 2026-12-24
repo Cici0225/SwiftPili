@@ -15,10 +15,14 @@ extension PlayerViewModel {
 		_ urls: [String], resume: DemandDASHRouteResume, evidence: StreamProbeEvidence,
 		requestAdmission: @escaping @MainActor @Sendable () -> Bool
 	) async -> URL? {
-		let admits: StreamRouteProbe.Admission = { [weak self] url in
-			!Task.isCancelled && requestAdmission() && self?.admitsResumeCandidate(url, resume: resume) == true
-		}
 		let candidates = resumeCandidates(urls, resume: resume)
+		let admits: StreamRouteProbe.Admission = { [weak self] url in
+			!Task.isCancelled && requestAdmission()
+				&& self?.admitsResumeCandidate(
+					url, resume: resume,
+					allowPCDNOriginals: candidates.allowPCDNOriginals
+				) == true
+		}
 		guard !candidates.preference.isEmpty, requestAdmission(), !Task.isCancelled else { return nil }
 		let quietToken = beginMultiConnectionQuietWindow()
 		defer { endMultiConnectionQuietWindow(quietToken) }
@@ -65,6 +69,9 @@ extension PlayerViewModel {
 	private struct CandidatePlan {
 		let preference: [URL]
 		let compatibility: [URL]
+		/// True when every API candidate is PCDN and none can rewrite to a
+		/// UPOS mirror, so the original PCDN URLs are the only playable route.
+		var allowPCDNOriginals = false
 	}
 
 	private func resumeCandidates(_ urls: [String], resume: DemandDASHRouteResume) -> CandidatePlan {
@@ -81,10 +88,13 @@ extension PlayerViewModel {
 			let host = CDNHostPolicy.canonicalHost(candidate.host())
 			return api.first { CDNHostPolicy.canonicalHost($0.host()) == host } ?? candidate
 		}
+		let allowPCDNOriginals = !api.contains(where: CDNHostPolicy.admitsVODHost)
+			&& !api.contains(where: CDNHostPolicy.canRewriteAsUPOS)
 		func admit(_ urls: [URL]) -> [URL] {
 			var seen = Set<String>()
 			return urls.filter {
-				admitsResumeCandidate($0, resume: resume) && seen.insert($0.absoluteString).inserted
+				admitsResumeCandidate($0, resume: resume, allowPCDNOriginals: allowPCDNOriginals)
+					&& seen.insert($0.absoluteString).inserted
 			}
 		}
 		let preferred = applyCDN(urls).map { [$0] } ?? []
@@ -95,12 +105,16 @@ extension PlayerViewModel {
 		let rankedHead = Array(admit((preferred + rankedURLs).map { actualURL(for: $0) }).prefix(4))
 		return CandidatePlan(
 			preference: admit(rankedHead + api + bootstrapMirrors),
-			compatibility: admit(preferred + Array(admit(rankedURLs).prefix(4)) + api + bootstrapMirrors)
+			compatibility: admit(preferred + Array(admit(rankedURLs).prefix(4)) + api + bootstrapMirrors),
+			allowPCDNOriginals: allowPCDNOriginals
 		)
 	}
 
-	private func admitsResumeCandidate(_ url: URL, resume: DemandDASHRouteResume) -> Bool {
-		guard CDNHostPolicy.allows(url), CDNHostPolicy.admitsVODHost(url),
+	private func admitsResumeCandidate(
+		_ url: URL, resume: DemandDASHRouteResume, allowPCDNOriginals: Bool = false
+	) -> Bool {
+		guard CDNHostPolicy.allows(url),
+			  CDNHostPolicy.admitsVODHost(url) || allowPCDNOriginals,
 			  let host = CDNHostPolicy.canonicalHost(url.host()), host != resume.failedHost,
 			  isVideoHostHealthyOrUnknown(host) else { return false }
 		return !SmartCDNSelector.isEnabled || !SmartCDNSelector.shared.excludesPrefetchHost(host)
