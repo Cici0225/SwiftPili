@@ -102,6 +102,7 @@ extension SettingsCategoryController {
 				  values: LiveImmersivePresentationMode.allCases, selected: Prefs.liveImmersiveMode, label: \.localizedTitle) {
 				Prefs.liveImmersiveMode = $0
 			},
+			.init(String(localized: "Autoplay on Open"), "play.circle", .toggle(Prefs.autoplayOnOpen) { Prefs.autoplayOnOpen = $0 }),
 			.init(String(localized: "Resume Last Position"), "clock.arrow.circlepath", .toggle(Prefs.resumePlayback) { Prefs.resumePlayback = $0 }),
 			.init(String(localized: "Skip Anime Intro & Outro"), "forward.frame", .toggle(Prefs.animeSkipIntroOutro) { Prefs.animeSkipIntroOutro = $0 }),
 		])

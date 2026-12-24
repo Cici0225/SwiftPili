@@ -333,7 +333,14 @@ extension PlayerViewModel {
 			initialIsPortrait: isPortraitContent
 		)
 		if !preservePlayState {
-			playbackIntent = offlinePoint?.playing == false ? .pausedByUser : .playing
+			// Autoplay switch: when off (or Focus stops autoplay), opening a
+			// video loads paused at the resume point instead of playing.
+			let autoplayAllowed = isAutonomousQueueAdvanceInFlight
+				|| isInteractiveBranchTransitionInFlight
+				|| (PlayerPlaybackPreferences.autoplayOnOpen
+					&& !FocusFilterState.shared.configuration.stopsAutoplay)
+			playbackIntent = (offlinePoint?.playing == false || !autoplayAllowed)
+				? .pausedByUser : .playing
 		}
 		let resumeAt = offlinePoint?.position ?? resumeAt
 		pendingHistoryResumeNotice = nil

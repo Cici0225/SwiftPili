@@ -950,6 +950,7 @@ extension PlayerViewModel {
 				cid: cid,
 				quality: self.currentQuality,
 				source: self.currentSource,
+				preservePlayState: true,
 				ownerLease: reloadOwnerLease
 			)
 		}
@@ -990,6 +991,7 @@ extension PlayerViewModel {
 					bvid: self.currentBvid,
 					quality: self.currentQuality,
 					source: self.currentSource,
+					preservePlayState: true,
 					ownerLease: reloadOwnerLease
 				)
 			}

@@ -5,9 +5,13 @@ final class PlayerPlaybackErrorView: UIView {
 	let heading = UILabel()
 	let detail = UILabel()
 	let retry = UIButton(type: .system)
+	let switchCDN = UIButton(type: .system)
+	let lowerQuality = UIButton(type: .system)
 	private var fullscreen = false
 	private var chrome = PlayerChromeInsets.zero
 	private var onRetry: (() -> Void)?
+	private var onSwitchCDN: (() -> Void)?
+	private var onLowerQuality: (() -> Void)?
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -22,10 +26,16 @@ final class PlayerPlaybackErrorView: UIView {
 		detail.textAlignment = .center
 		retry.accessibilityIdentifier = "player.retryButton"
 		retry.addAction(UIAction { [weak self] _ in self?.onRetry?() }, for: .touchUpInside)
+		switchCDN.accessibilityIdentifier = "player.switchCDNButton"
+		switchCDN.addAction(UIAction { [weak self] _ in self?.onSwitchCDN?() }, for: .touchUpInside)
+		lowerQuality.accessibilityIdentifier = "player.lowerQualityButton"
+		lowerQuality.addAction(UIAction { [weak self] _ in self?.onLowerQuality?() }, for: .touchUpInside)
 		addSubview(symbol)
 		addSubview(heading)
 		addSubview(detail)
 		addSubview(retry)
+		addSubview(switchCDN)
+		addSubview(lowerQuality)
 		registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: PlayerPlaybackErrorView, _) in
 			view.updateStyle()
 		}
@@ -34,7 +44,8 @@ final class PlayerPlaybackErrorView: UIView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
 	func configure(message: String, unavailability: PlaybackUnavailability?, fullscreen: Bool,
-				   chrome: PlayerChromeInsets, accent: UIColor, onRetry: @escaping () -> Void) {
+				   chrome: PlayerChromeInsets, accent: UIColor, onRetry: @escaping () -> Void,
+				   onSwitchCDN: (() -> Void)? = nil, onLowerQuality: (() -> Void)? = nil) {
 		self.fullscreen = fullscreen
 		self.chrome = chrome
 		let canRetry = unavailability?.isRetryable ?? true
@@ -42,6 +53,14 @@ final class PlayerPlaybackErrorView: UIView {
 		retry.isHidden = !canRetry
 		retry.isEnabled = canRetry
 		retry.tintColor = accent
+		// Downgrade exits: only for retryable failures, so a dead stream is
+		// never a full-screen dead end with Retry as the only way out.
+		self.onSwitchCDN = canRetry ? onSwitchCDN : nil
+		self.onLowerQuality = canRetry ? onLowerQuality : nil
+		switchCDN.isHidden = self.onSwitchCDN == nil
+		lowerQuality.isHidden = self.onLowerQuality == nil
+		switchCDN.tintColor = accent
+		lowerQuality.tintColor = accent
 		heading.text = unavailability == nil ? String(localized: "Playback Failed") : String(localized: "Playback Unavailable")
 		symbol.image = UIImage(systemName: unavailability?.symbolName ?? "exclamationmark.triangle.fill")
 		symbol.tintColor = unavailability == nil ? .systemYellow : .white.withAlphaComponent(0.85)
@@ -51,6 +70,8 @@ final class PlayerPlaybackErrorView: UIView {
 
 	func detach() {
 		onRetry = nil
+		onSwitchCDN = nil
+		onLowerQuality = nil
 		retry.isEnabled = false
 	}
 
@@ -72,6 +93,20 @@ final class PlayerPlaybackErrorView: UIView {
 		let padding: CGFloat = fullscreen ? 16 : 12
 		config.contentInsets = .init(top: 0, leading: padding, bottom: 0, trailing: padding)
 		retry.configuration = config
+		for (button, title, symbolName) in [
+			(switchCDN, String(localized: "Switch CDN"), "arrow.triangle.2.circlepath"),
+			(lowerQuality, String(localized: "Lower Quality"), "arrow.down.circle"),
+		] {
+			var secondary = UIButton.Configuration.glass()
+			secondary.cornerStyle = .capsule
+			secondary.image = UIImage(systemName: symbolName)
+			secondary.preferredSymbolConfigurationForImage = .init(font: subheadline)
+			secondary.imagePadding = 6
+			secondary.baseForegroundColor = .white
+			secondary.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: subheadline]))
+			secondary.contentInsets = .init(top: 0, leading: padding, bottom: 0, trailing: padding)
+			button.configuration = secondary
+		}
 		setNeedsLayout()
 	}
 
@@ -84,7 +119,8 @@ final class PlayerPlaybackErrorView: UIView {
 		let gap: CGFloat = fullscreen ? 10 : 6
 		let icon = symbol.intrinsicContentSize
 		let titleHeight = ceil(heading.font.lineHeight)
-		let actionHeight: CGFloat = retry.isHidden ? 0 : 44
+		let hasDowngrade = !switchCDN.isHidden || !lowerQuality.isHidden
+		let actionHeight: CGFloat = (retry.isHidden ? 0 : 44) + (hasDowngrade ? 44 + gap : 0)
 		let line = ceil(detail.font.lineHeight)
 		// Keep retry reachable when a short landscape stage or large text leaves little room.
 		let vertical = fullscreen && available >= icon.height + titleHeight + line + actionHeight + 3 * gap
@@ -110,6 +146,17 @@ final class PlayerPlaybackErrorView: UIView {
 		}
 		detail.frame = CGRect(x: mid - textWidth / 2, y: y + headerHeight + gap, width: textWidth, height: textHeight)
 		let actionWidth = min(width, max(44, ceil(retry.intrinsicContentSize.width)))
-		retry.frame = CGRect(x: mid - actionWidth / 2, y: detail.frame.maxY + actionGap, width: actionWidth, height: actionHeight)
+		retry.frame = CGRect(x: mid - actionWidth / 2, y: detail.frame.maxY + actionGap, width: actionWidth, height: retry.isHidden ? 0 : 44)
+		if hasDowngrade {
+			let buttons = [switchCDN, lowerQuality].filter { !$0.isHidden }
+			let widths = buttons.map { min(width, max(44, ceil($0.intrinsicContentSize.width))) }
+			let total = widths.reduce(0, +) + gap * CGFloat(max(0, buttons.count - 1))
+			var x = mid - total / 2
+			let y = retry.frame.maxY + gap
+			for (button, buttonWidth) in zip(buttons, widths) {
+				button.frame = CGRect(x: x, y: y, width: buttonWidth, height: 44)
+				x += buttonWidth + gap
+			}
+		}
 	}
 }

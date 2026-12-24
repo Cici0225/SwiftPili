@@ -23,6 +23,10 @@ struct StreamTransportFailure: Error, Sendable, Equatable, LocalizedError {
 					.cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet]
 				.contains(URLError.Code(rawValue: code))
 		case .http(let status):
+			// Probe-stage 403/404/410 usually means an expired signature or
+			// a cache miss on that host; a refetch with a fresh playurl can
+			// succeed, so let stream recovery retry instead of ending here.
+			if stage == .probe, [403, 404, 410].contains(status) { return true }
 			return [408, 429, 500, 502, 503, 504].contains(status)
 		}
 	}

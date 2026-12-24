@@ -76,7 +76,7 @@ final class PlayerControlsContainer: UIView {
 			let scope = PlayerBottomChromeOwner(owner: input.owner,
 				lease: input.isCurrentOwner ? (input.screenLease ?? player.currentOwnerLease) : nil,
 				sceneID: display.sceneID, receipt: input.presentationReceipt, hostIdentity: input.fullscreenHostIdentity)
-			let actions = PlayerBottomChromeActions(player: player, scope: scope, danmakuEnabled: toggle.wrappedValue)
+			let actions = PlayerBottomChromeActions(player: player, scope: scope, danmakuEnabled: toggle.wrappedValue, playlistPanelPresented: input.$playlistPanelPresented, subtitlePanelPresented: input.$subtitlePanelPresented)
 			return (layout, PlayerBottomChromeContent(actions: actions,
 				showsTransport: input.transportPlacement == .playerBottomEdge && !input.suppressTransportRow,
 				showNetworkSpeed: preferences.resolvedShowNetworkSpeed))
@@ -228,6 +228,8 @@ struct PlayerBottomChromeActions {
 	let player: PlayerViewModel
 	let scope: PlayerBottomChromeOwner
 	let danmakuEnabled: Bool
+	@Binding var playlistPanelPresented: Bool
+	@Binding var subtitlePanelPresented: Bool
 
 	static func button(_ id: String, _ label: String, _ symbol: String, enabled: Bool = true,
 					   required: Bool = false, title: String? = nil, style: PlayerChromeItem.Style = .transport,
@@ -305,6 +307,22 @@ struct PlayerBottomChromeActions {
 					  AuthManager.shared.isLoggedIn == send else { return }
 				if send { player.fullscreenDanmakuComposerPresented = true }
 				else { player.requestLoginFromFullscreen(sceneID: scope.sceneID) }
+			})
+		}
+		// Layout (batch 1): playlist and subtitles (CC) live in the row
+		// under the progress bar, not duplicated in the top bar / more menu.
+		if player.hasDrawerQueue, let queue = player.activeDrawerQueue {
+			let position = "\(queue.displayIndex)/\(queue.totalCount)"
+			let label = queue.isPlaylist ? String(localized: "Playlist") : String(localized: "Episodes")
+			items.append(transportItem("playlist", label, "list.bullet.rectangle", title: position, style: .count) {
+				guard player.hasDrawerQueue else { return }
+				playlistPanelPresented = true
+			})
+		}
+		if player.mode.usesOnlineVODServices || player.mode == .offline {
+			items.append(transportItem("subtitles", String(localized: "Subtitles"),
+									   player.hasAnyActiveSubtitle ? "captions.bubble.fill" : "captions.bubble") {
+				subtitlePanelPresented.toggle()
 			})
 		}
 		return items

@@ -241,6 +241,16 @@ enum PlayerPlaybackPreferences {
 		set { UserDefaults.standard.set(newValue, forKey: ambientModeDefaultsKey) }
 	}
 
+	static let autoplayOnOpenKey = "player.autoplayOnOpen"
+
+	/// Whether opening a video starts playback immediately. Default on to
+	/// preserve upstream behaviour; turning it off leaves the video paused
+	/// at the resume point until the user taps play.
+	static var autoplayOnOpen: Bool {
+		get { PlayerDefaultBool.resolve(key: autoplayOnOpenKey, defaultValue: true) }
+		set { UserDefaults.standard.set(newValue, forKey: autoplayOnOpenKey) }
+	}
+
 	static var animeSkipIntroOutro: Bool {
 		get { UserDefaults.standard.bool(forKey: "anime_skip_op_ed") }
 		set { UserDefaults.standard.set(newValue, forKey: "anime_skip_op_ed") }

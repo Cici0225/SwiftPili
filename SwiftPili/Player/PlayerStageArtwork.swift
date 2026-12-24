@@ -178,7 +178,7 @@ final class PlayerMediaStageView: UIView {
 	}
 
 	enum Status {
-		case error(String, PlaybackUnavailability?, Bool, PlayerChromeInsets, () -> Void)
+		case error(String, PlaybackUnavailability?, Bool, PlayerChromeInsets, () -> Void, (() -> Void)?, (() -> Void)?)
 		case ended(PlayerEndedOverlayView.Configuration)
 	}
 
@@ -312,14 +312,15 @@ final class PlayerMediaStageView: UIView {
 	}
 
 	private func updateStatus(_ status: Status?, reduceMotion: Bool) {
-		if case let .error(message, unavailable, fullscreen, chrome, retry) = status {
+		if case let .error(message, unavailable, fullscreen, chrome, retry, switchCDN, lowerQuality) = status {
 			let view = failure ?? PlayerPlaybackErrorView(frame: bounds)
 			if failure == nil {
 				failure = view
 				addSubview(view)
 			}
 			view.configure(message: message, unavailability: unavailable, fullscreen: fullscreen,
-						   chrome: chrome, accent: .biliAccent, onRetry: retry)
+						   chrome: chrome, accent: .biliAccent, onRetry: retry,
+						   onSwitchCDN: switchCDN, onLowerQuality: lowerQuality)
 		} else {
 			failure?.detach()
 			failure?.removeFromSuperview()

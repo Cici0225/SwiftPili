@@ -210,7 +210,8 @@ extension PlayerViewModel {
 		inlineCondensed = false
 		portraitCondenseLocked = false
 		if !preservePlayState {
-			playbackIntent = explicitPlaying == false ? .pausedByUser : .playing
+			playbackIntent = (explicitPlaying == false || (!isAutonomousQueueAdvanceInFlight && !PlayerPlaybackPreferences.autoplayOnOpen))
+				? .pausedByUser : .playing
 		}
 		error = nil
 		unavailability = nil

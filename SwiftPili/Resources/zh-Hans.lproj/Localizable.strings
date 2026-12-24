@@ -2557,6 +2557,9 @@
 "Hide Live" = "隐藏直播";
 "Stop Autoplay" = "停止自动连播";
 "Autoplay" = "自动连播";
+"Switch CDN" = "换 CDN";
+"Lower Quality" = "降低画质";
+"Autoplay on Open" = "打开视频自动播放";
 "No changes" = "不做更改";
 "Anime & Series" = "番剧与影视";
 "Remind Only" = "仅提醒";

@@ -56,9 +56,6 @@ struct PlayerTopControlsInput {
 	let morePanels: PlayerMorePanelController
 	var onOpenDanmakuList: (() -> Void)? = nil
 
-	private var activeFullscreenDrawerQueue: PlaybackQueueContext? {
-		player.isFullscreen && player.hasDrawerQueue ? player.activeDrawerQueue : nil
-	}
 
 	private var hasDanmakuSupport: Bool {
 		player.supportsDanmakuControls
@@ -134,9 +131,6 @@ struct PlayerTopControlsInput {
 		player.mode.usesOnlineVODServices && SponsorBlockManager.shared.isEnabled
 	}
 
-	private var activeSubtitleAccessibilityValue: String {
-		player.activeSubtitleSummaryLabel ?? String(localized: "Off")
-	}
 
 	private func toggleDanmakuSettingsPanel() {
 		danmakuPanelPresented.toggle()
@@ -232,23 +226,6 @@ struct PlayerTopControlsInput {
 							   symbol: "shield.lefthalf.filled", action: .tap {
 				guard admit(), showsSponsorBlockControl else { return }
 				showSponsorBlock = true
-			}))
-		}
-		if let queue = activeFullscreenDrawerQueue {
-			let position = "\(queue.displayIndex)/\(queue.totalCount)"
-			let label = queue.isPlaylist ? String(localized: "Playlist") : String(localized: "Episodes")
-			tools.append(.init(id: "player.topBarPlaylist", label: label, symbol: "list.bullet.rectangle",
-							   title: position, value: position, style: .count, action: .tap {
-				guard admit(), player.hasDrawerQueue else { return }
-				playlistPanelPresented = true
-			}))
-		}
-		if player.isFullscreen {
-			tools.append(.init(id: "player.topBarSubtitles", label: String(localized: "Subtitles"),
-							   symbol: player.hasAnyActiveSubtitle ? "captions.bubble.fill" : "captions.bubble",
-							   value: activeSubtitleAccessibilityValue, action: .menu {
-				PlayerMoreUIMenuBuilder.buildSubtitleSubmenu(player: player, actionAdmission: admit,
-					onOpenSubtitleSettings: toggleSubtitleSettingsPanel).children
 			}))
 		}
 		return tools

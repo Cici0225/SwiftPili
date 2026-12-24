@@ -1286,11 +1286,23 @@ struct PlayerStageInput {
 		guard !isActiveCastingForOwner, let lease = surfaceLease else { return nil }
 		let generation = vm.loadGeneration
 		if let error = ownerPlaybackError {
-			return .error(error, vm.unavailability, isImmersiveStagePresentation, insets) {
-				guard surfaceLease == lease, vm.loadGeneration == generation, ownerPlaybackError == error,
-					  !isActiveCastingForOwner, vm.unavailability?.isRetryable != false else { return }
-				vm.retryPlayback()
+			let validFailure = {
+				surfaceLease == lease && vm.loadGeneration == generation && ownerPlaybackError == error
+					&& !isActiveCastingForOwner && vm.unavailability?.isRetryable != false
 			}
+			let lowerQuality = vm.availableQualities.map(\.id).filter { $0 < vm.currentQuality }.max()
+			return .error(error, vm.unavailability, isImmersiveStagePresentation, insets, {
+				guard validFailure() else { return }
+				vm.retryPlayback()
+			}, vm.mode.usesOnlineVODServices ? {
+				guard validFailure() else { return }
+				Task { _ = await vm.switchCDN(reason: "manual failure downgrade") }
+			} : nil, lowerQuality.map { quality in
+				{
+					guard validFailure() else { return }
+					Task { await vm.switchQuality(quality) }
+				}
+			})
 		}
 		guard isPlaybackEnded else { return nil }
 		let valid = {
