@@ -14,7 +14,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$HERE/.." && pwd)"
 
-REPO="${GITHUB_REPOSITORY:-haikiseven/SwiftPili}"
+# deps-v1 lives on upstream; forks have no such release, so do not use GITHUB_REPOSITORY here.
+REPO="haikiseven/SwiftPili"
 TAG="deps-v1"
 SWIFTVLC_DIR="${REPO_ROOT}/../SwiftVLC"
 FORCE=0
