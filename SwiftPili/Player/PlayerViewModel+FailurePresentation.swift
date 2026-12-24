@@ -13,6 +13,21 @@ extension PlayerViewModel {
 	}
 
 	func settleTerminalFailure(_ payload: TerminalFailurePayload) {
+		// PiliPlus-style auto retry: 3s later, throttled, max 2 attempts,
+		// only for retryable failures; then surface terminal page.
+		let retryable = payload.unavailability?.isRetryable ?? true
+		if retryable, mode != .offline, autoRetryAttempts < 2, autoRetryTask == nil {
+			autoRetryAttempts += 1
+			isBuffering = true
+			PlayerLog.log("[Player] auto-retry \(autoRetryAttempts)/2 in 3s")
+			autoRetryTask = Task { @MainActor [weak self] in
+				try? await Task.sleep(for: .seconds(3))
+				guard let self, !Task.isCancelled else { return }
+				self.autoRetryTask = nil
+				self.retryPlayback()
+			}
+			return
+		}
 		if let abortLabel = payload.startupTraceAbortLabel {
 			StartupTrace.abort(
 				abortLabel,

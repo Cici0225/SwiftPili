@@ -60,7 +60,10 @@ enum PGCAPI {
 					"cid": String(cid),
 					"qn": String(quality),
 					"fnval": String(fnval),
-					"fourk": "1",
+					"fourk": "1", "fnver": "0", "voice_balance": "0",
+					"gaia_source": "pre-load", "isGaiaAvoided": "true",
+					"web_location": "1315873", "biz_type": "1",
+					"scene": "normal", "from_client": "BROWSER",
 				]
 			),
 			type: PlayURLResult.self

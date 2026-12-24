@@ -107,6 +107,8 @@ enum PUGVAPI {
 				params: [
 					"avid": String(aid), "cid": String(cid), "ep_id": String(epId),
 					"qn": String(quality), "fnval": String(fnval), "fnver": "0", "fourk": "1",
+					"voice_balance": "0", "gaia_source": "pre-load",
+					"isGaiaAvoided": "true", "web_location": "1315873",
 				],
 				signType: .none
 			),

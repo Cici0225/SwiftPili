@@ -455,6 +455,8 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 		}
 	}
 	@ObservationIgnored
+	@ObservationIgnored var autoRetryAttempts = 0
+	@ObservationIgnored var autoRetryTask: Task<Void, Never>?
 	var terminalOpenFailure = false {
 		willSet { if newValue { revokeEqualizerMaintenancePermission() } }
 	}

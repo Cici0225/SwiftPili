@@ -44,6 +44,11 @@ enum VideoAPI {
 		params["fnval"] = String(fnval)
 		params["fourk"] = "1"
 		params["web_location"] = "1315873"
+		params["fnver"] = "0"
+		params["voice_balance"] = "0"
+		params["gaia_source"] = "pre-load"
+		params["isGaiaAvoided"] = "true"
+		if AuthManager.shared.biliJct == nil { params["try_look"] = "1" }
 		return try await BiliAPIClient.shared.request(
 			BiliEndpoint(path: "/x/player/wbi/playurl", params: params, signType: .wbi),
 			type: PlayURLResult.self
