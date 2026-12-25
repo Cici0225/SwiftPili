@@ -553,11 +553,15 @@ final class EngineAudioRenderer: MediaAudioRendering {
 	}
 	var volume: Float = 1 {
 		didSet {
-			let v = max(0, min(volume, 1))
-			volumeBox.withLock { $0 = v }
+			// 0...1 rides the mixer; 1...2 (volume boost) rides EQ global gain.
+			let v = max(0, min(volume, 2))
+			volumeBox.withLock { $0 = min(v, 1) }
+			volumeBoostDB = v > 1 ? 20 * log10(v) : 0
 			applyMixerGain()
+			applyEqualizerToCurrentGraph()
 		}
 	}
+	private var volumeBoostDB: Float = 0
 	var isMuted = false {
 		didSet {
 			let m = isMuted
@@ -601,12 +605,13 @@ final class EngineAudioRenderer: MediaAudioRendering {
 		pullSource = source
 		pitchCorrectionActive = PathAPitchFlag.isEnabled()
 		let initialRate = max(0, playbackRate)
-		let initialVolume = max(0, min(volume, 1))
+		let initialVolume = max(0, min(volume, 2))
 		let initialMute = isMuted
 		setRenderRate(pitchCorrectionActive
 			? (initialRate <= 0.000_1 ? 0 : 1)
 			: initialRate)
-		volumeBox.withLock { $0 = initialVolume }
+		volumeBox.withLock { $0 = min(initialVolume, 1) }
+		volumeBoostDB = initialVolume > 1 ? 20 * log10(initialVolume) : 0
 		muteBox.withLock { $0 = initialMute }
 		renderDiagnostics.reset()
 		sourceUnderflowCount = 0
@@ -2077,8 +2082,8 @@ final class EngineAudioRenderer: MediaAudioRendering {
 			band.gain = desired.bandGains[index]
 			band.bypass = false
 		}
-		node.globalGain = desired.effectivePreamp
-		node.bypass = desired.isBypassed
+		node.globalGain = desired.effectivePreamp + volumeBoostDB
+		node.bypass = desired.isBypassed && volumeBoostDB == 0
 		configuredEqualizerBypassed = desired.isBypassed
 		configuredEqualizerRevision = equalizerRevision
 		equalizerStatus = desired.isBypassed ? .bypassed : .configuredCurrentGraph

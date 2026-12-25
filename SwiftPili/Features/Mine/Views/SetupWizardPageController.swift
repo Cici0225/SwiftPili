@@ -428,12 +428,9 @@ private extension SetupWizardPageController {
 				settings.appearance = mode
 			}
 		}
-		var colors: [UIView] = AccentTheme.allCases.map { theme in
+		let colors: [UIView] = AccentTheme.allCases.map { theme in
 			choice(String(localized: String.LocalizationValue(theme.rawValue)), swatch: UIColor(theme.color),
 				   selected: settings.theme == theme) { [settings] in settings.theme = theme }
-		}
-		if settings.supportsAlternateIcons {
-			colors.append(toggle(String(localized: "Sync App Icon"), "app.badge", \.syncAppIcon))
 		}
 		var cards: [UIView] = [
 			preview,

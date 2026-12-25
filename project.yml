@@ -1,6 +1,6 @@
 name: SwiftPili
 options:
-  bundleIdPrefix: com.swiftpili
+  bundleIdPrefix: com.pilift
   deploymentTarget:
     iOS: "18.0"
   xcodeVersion: "16.0"
@@ -47,6 +47,8 @@ targets:
       - path: SwiftPili/Resources/AppIcons/AppIconOrange.icon
         buildPhase: resources
       - path: SwiftPili/Resources/AppIcons/AppIconRed.icon
+        buildPhase: resources
+      - path: SwiftPili/Resources/ShortcutIcons
         buildPhase: resources
     configFiles:
       Debug: Configuration/Signing.xcconfig

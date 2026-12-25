@@ -1241,7 +1241,7 @@ struct PlayerStageInput {
 		}
 		guard surfaceRole == .inline || vm.isFullscreen else { return .none }
 		let visible = !isFullscreenTransitioning &&
-			(isHovering || vm.showControls || gestureDisplay.isSeeking || isPlaybackUnavailable || isPlaybackEnded)
+			(isHovering || vm.showControls || vm.controlsLocked || gestureDisplay.isSeeking || isPlaybackUnavailable || isPlaybackEnded)
 		return .standard(.init(
 				player: vm,
 				owner: owner,
@@ -1701,7 +1701,7 @@ struct PlayerStageInput {
 	}
 
 	private func handleSurfacePinch(_ scale: CGFloat) {
-		guard isOwner, surfaceLease != nil, surfaceInputEnabled, vm.mode != .live,
+		guard !vm.controlsLocked, isOwner, surfaceLease != nil, surfaceInputEnabled, vm.mode != .live,
 			  isPortraitImmersiveFullscreen || vm.isPortraitContent,
 			  let action = surfaceGestures.pinch(scale: scale, immersive: isPortraitImmersiveFullscreen,
 												 pureView: vm.portraitPureViewEnabled) else { return }
@@ -1766,7 +1766,8 @@ struct PlayerStageInput {
 	}
 
 	private func beginSurfaceTouch(at location: CGPoint) {
-		guard surfaceInputEnabled, let lease = surfaceLease else { return }
+		// Layout v4 lock: surface gestures are inert; only the lock button acts.
+		guard !vm.controlsLocked, surfaceInputEnabled, let lease = surfaceLease else { return }
 		if surfaceGestures.phase != .idle { resetSurfaceTouch(reason: "stale touch") }
 		surfaceGestures.begin(at: location, canHold: {
 			surfaceLease == lease && surfaceInputEnabled && vm.supportsHoldFastForward && vm.isPlaying

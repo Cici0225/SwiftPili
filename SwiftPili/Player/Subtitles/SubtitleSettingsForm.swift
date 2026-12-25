@@ -6,13 +6,23 @@ extension PlayerFormSection {
 			identifier: "settings.subtitles.autoEnableCloud", control: .toggle(prefs.autoEnableCloudSubtitles) {
 				prefs.autoEnableCloudSubtitles = $0
 			})]
-		if prefs.autoEnableCloudSubtitles {
+		if prefs.autoEnableCloudSubtitles || prefs.preferredSecondaryLanguageFamily != nil {
 			defaults.append(.menu(String(localized: "Primary Language"), symbol: "globe",
 				identifier: "settings.subtitles.primaryLanguage", values: SubtitlePreferredLanguage.allCases,
 				selected: prefs.preferredPrimaryLanguage, label: \.label) { prefs.preferredPrimaryLanguage = $0 })
+			// Legacy four families plus whatever arbitrary family (e.g. ko)
+			// is currently remembered, so it stays visible and selectable.
+			var families = ["none", "zh-Hans", "zh-Hant", "en", "ja"]
+			if let current = prefs.preferredSecondaryLanguageFamily, !families.contains(current) {
+				families.append(current)
+			}
 			defaults.append(.menu(String(localized: "Secondary Language"), symbol: "captions.bubble.fill",
-				identifier: "settings.subtitles.secondaryLanguage", values: SubtitlePreferredSecondaryLanguage.allCases,
-				selected: prefs.preferredSecondaryLanguage, label: \.label) { prefs.preferredSecondaryLanguage = $0 })
+				identifier: "settings.subtitles.secondaryLanguage", values: families,
+				selected: prefs.preferredSecondaryLanguageFamily ?? "none",
+				label: { $0 == "none" ? String(localized: "Off") : SubtitleLanguageFamily.label(for: $0) }) { value in
+				prefs.preferredSecondaryLanguageFamily = value == "none" ? nil : value
+				if value != "none" { prefs.autoEnableCloudSubtitles = true }
+			})
 		}
 		defaults.append(.menu(String(localized: "Live Speech"), symbol: "waveform", identifier: "settings.subtitles.autoSpeechMode",
 			values: SubtitleAutoSpeechMode.allCases, selected: prefs.autoSpeechMode, label: \.label) { prefs.autoSpeechMode = $0 })

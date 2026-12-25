@@ -792,6 +792,7 @@ struct PlayerMoreSheetPolicyTests {
 		)
 		#expect(
 			PlayerMoreSheetPolicy.displayAudioFeatures(for: context) == [
+				.colorAndAudioDelay,
 				.aspectMode,
 				.videoEnhancement,
 				.equalizer,
@@ -885,7 +886,7 @@ struct PlayerMoreSheetPolicyTests {
 		#expect(items == [.displayAndAudio, .sleepTimer])
 
 		let displayFeatures = PlayerMoreSheetPolicy.displayAudioFeatures(for: context)
-		#expect(displayFeatures == [.aspectMode])
+		#expect(displayFeatures == [.colorAndAudioDelay, .aspectMode])
 
 		let sleepOptions = PlayerMoreSheetPolicy.sleepTimerOptions(for: .live)
 		#expect(!sleepOptions.contains(.endOfVideo))

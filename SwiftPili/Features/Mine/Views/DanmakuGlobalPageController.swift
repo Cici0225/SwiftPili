@@ -3,7 +3,7 @@ import UIKit
 @MainActor
 final class DanmakuGlobalPageController: UITableViewController, UITextFieldDelegate {
 	typealias Prefs = DanmakuRenderPreferences
-	private enum Section: Int, CaseIterable { case master, display, keywords, senders, cloud }
+	private enum Section: Int, CaseIterable { case master, display, keywords, senders, whitelistKeywords, whitelistSenders, cloud }
 
 	private let defaults: UserDefaults
 	private let prune: @MainActor (String) -> Void
@@ -18,6 +18,15 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 	private let master = UISwitch()
 	private let smartMask = UISwitch()
 	private let overlap = UISwitch()
+	private let mergeDuplicates = UISwitch()
+	let whitelistKeyword = UITextField()
+	private let addWhitelistKeywordButton = UIButton(type: .system)
+	private lazy var whitelistKeywordInput = DanmakuGlobalCell(
+		DanmakuGlobalCell.stack([whitelistKeyword, addWhitelistKeywordButton]))
+	let whitelistSender = UITextField()
+	private let addWhitelistSenderButton = UIButton(type: .system)
+	private lazy var whitelistSenderInput = DanmakuGlobalCell(
+		DanmakuGlobalCell.stack([whitelistSender, addWhitelistSenderButton]))
 	let keyword = UITextField()
 	private let add = UIButton(type: .system)
 	private lazy var input = DanmakuGlobalCell(DanmakuGlobalCell.stack([keyword, add]))
@@ -52,7 +61,8 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 	private lazy var masterCell = toggle(master, String(localized: "Show Danmaku"), "bubble.left.and.text.bubble.right", DanmakuFeatureGate.defaultsKey)
 	private lazy var display: [UITableViewCell] = [types, area, speed, opacity, inline, fullscreen,
 		toggle(smartMask, String(localized: "Smart Anti-Occlusion"), "person.crop.rectangle", Prefs.smartMaskKey),
-		toggle(overlap, String(localized: "Keep Subtitles Clear"), "captions.bubble", Prefs.avoidOverlapKey)]
+		toggle(overlap, String(localized: "Keep Subtitles Clear"), "captions.bubble", Prefs.avoidOverlapKey),
+		toggle(mergeDuplicates, "合并重复弹幕", "rectangle.stack", Prefs.mergeDuplicatesKey)]
 
 	init(defaults: UserDefaults = .standard, client: DanmakuGlobalCloud.Client = .init(),
 		 prune: @escaping @MainActor (String) -> Void = { DanmakuTapCoordinator.shared.pruneMatchingKeyword($0) }) {
@@ -84,6 +94,18 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 		add.setContentCompressionResistancePriority(.required, for: .horizontal)
 		add.addTarget(self, action: #selector(addKeyword), for: .touchUpInside)
 		draftChanged()
+		for (field, button, placeholder, action) in [
+			(whitelistKeyword, addWhitelistKeywordButton, "白名单关键词（豁免屏蔽）", #selector(addWhitelistKeyword)),
+			(whitelistSender, addWhitelistSenderButton, "白名单发送者 hash / UID", #selector(addWhitelistSender)),
+		] {
+			field.placeholder = placeholder
+			field.autocapitalizationType = .none
+			field.returnKeyType = .done
+			field.delegate = self
+			button.setTitle(String(localized: "Add"), for: .normal)
+			button.setContentCompressionResistancePriority(.required, for: .horizontal)
+			button.addTarget(self, action: action, for: .touchUpInside)
+		}
 		cloud.changed = { [weak self] in self?.cloudChanged() }
 		cloud.didAdd = { [weak self] kind, value in
 			guard let self else { return }
@@ -156,6 +178,7 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 		prefs = Prefs.load(defaults)
 		smartMask.isOn = Prefs.smartMaskEnabled(defaults)
 		overlap.isOn = prefs.avoidsOverlap
+		mergeDuplicates.isOn = prefs.mergesDuplicates
 		if enabled && (!wasEnabled || previous != prefs) {
 			types.update([prefs.showsScroll, prefs.showsTop, prefs.showsBottom])
 			let matched = DanmakuAreaPreset.matching(prefs.displayArea)
@@ -178,6 +201,12 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 			var sections = IndexSet()
 			if previous.blockedKeywords != prefs.blockedKeywords { sections.insert(Section.keywords.rawValue) }
 			if previous.blockedSenderHashes != prefs.blockedSenderHashes { sections.insert(Section.senders.rawValue) }
+			if previous.whitelistKeywords != prefs.whitelistKeywords {
+				sections.insert(Section.whitelistKeywords.rawValue)
+			}
+			if previous.whitelistSenders != prefs.whitelistSenders {
+				sections.insert(Section.whitelistSenders.rawValue)
+			}
 			if !sections.isEmpty { tableView.reloadSections(sections, with: .none) }
 		}
 	}
@@ -204,8 +233,32 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 	}
 
 	func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-		addKeyword()
+		if textField === whitelistKeyword {
+			addWhitelistKeyword()
+		} else if textField === whitelistSender {
+			addWhitelistSender()
+		} else {
+			addKeyword()
+		}
 		return true
+	}
+
+	@objc private func addWhitelistKeyword() {
+		guard canEdit, whitelistKeyword.markedTextRange == nil,
+			  let value = whitelistKeyword.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+			  !value.isEmpty else { return }
+		whitelistKeyword.text = ""
+		Prefs.addWhitelistKeyword(value, in: defaults)
+		commitFilters()
+	}
+
+	@objc private func addWhitelistSender() {
+		guard canEdit, whitelistSender.markedTextRange == nil,
+			  let value = whitelistSender.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+			  !value.isEmpty else { return }
+		whitelistSender.text = ""
+		Prefs.addWhitelistSender(value, in: defaults)
+		commitFilters()
 	}
 
 	@objc private func addKeyword() {
@@ -267,6 +320,8 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 		case .master, .senders: 1
 		case .display: display.count
 		case .keywords: 1 + prefs.blockedKeywords.count
+		case .whitelistKeywords: 1 + prefs.whitelistKeywords.count
+		case .whitelistSenders: 1 + prefs.whitelistSenders.count
 		case .cloud: cloud.source == nil ? 1 : 1 + max(1, cloud.rules.count)
 		case nil: 0
 		}
@@ -276,6 +331,8 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 		switch Section(rawValue: section) {
 		case .display: String(localized: "Display")
 		case .keywords: String(localized: "Blocked Keywords")
+		case .whitelistKeywords: "白名单关键词"
+		case .whitelistSenders: "白名单发送者"
 		default: nil
 		}
 	}
@@ -324,6 +381,18 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 			let cell = tableView.dequeueReusableCell(withIdentifier: "keyword") ?? UITableViewCell(style: .default, reuseIdentifier: "keyword")
 			var content = cell.defaultContentConfiguration()
 			content.text = prefs.blockedKeywords[path.row - 1]
+			content.textProperties.numberOfLines = 0
+			cell.contentConfiguration = content
+			cell.selectionStyle = .none
+			return cell
+		case .whitelistKeywords, .whitelistSenders:
+			let isKeyword = Section(rawValue: path.section) == .whitelistKeywords
+			if path.row == 0 { return isKeyword ? whitelistKeywordInput : whitelistSenderInput }
+			let values = isKeyword ? prefs.whitelistKeywords : prefs.whitelistSenders
+			let cell = tableView.dequeueReusableCell(withIdentifier: "whitelist")
+				?? UITableViewCell(style: .default, reuseIdentifier: "whitelist")
+			var content = cell.defaultContentConfiguration()
+			content.text = values[path.row - 1]
 			content.textProperties.numberOfLines = 0
 			cell.contentConfiguration = content
 			cell.selectionStyle = .none
@@ -410,6 +479,22 @@ final class DanmakuGlobalPageController: UITableViewController, UITextFieldDeleg
 				defaults.set(keywords, forKey: Prefs.blockKeywordsKey)
 				commitFilters()
 				return true
+			}
+		case .whitelistKeywords where prefs.whitelistKeywords.indices.contains(index):
+			let value = prefs.whitelistKeywords[index]
+			remove = { [weak self] in
+				guard let self, canEdit else { return false }
+				let removed = Prefs.removeWhitelistKeyword(value, in: defaults)
+				if removed { commitFilters() }
+				return removed
+			}
+		case .whitelistSenders where prefs.whitelistSenders.indices.contains(index):
+			let value = prefs.whitelistSenders[index]
+			remove = { [weak self] in
+				guard let self, canEdit else { return false }
+				let removed = Prefs.removeWhitelistSender(value, in: defaults)
+				if removed { commitFilters() }
+				return removed
 			}
 		case .cloud where cloud.rules.indices.contains(index):
 			let rule = cloud.rules[index]

@@ -502,22 +502,20 @@ struct DownloadExportCoordinatorTests {
 	}
 }
 
-// MARK: - AccentTheme & AppIconSync Tests
+// MARK: - AccentTheme Tests
 
-@Suite("AccentTheme & AppIconSync", .serialized)
+@Suite("AccentTheme", .serialized)
 @MainActor
 struct ThemeAndAppIconTests {
-	@Test("AccentTheme.blue exposes System Blue identity and AppIconBlue alternate icon mapping")
-	func systemBlueThemeAndAppIconSync() {
+	@Test("AccentTheme.blue exposes System Blue identity; custom RGB color round-trips")
+	func systemBlueThemeAndCustomColor() {
 		#expect(AccentTheme.blue.rawValue == "System Blue")
 		#expect(AccentTheme.blue.id == "System Blue")
-		#expect(AccentTheme.blue.alternateIconName == "AppIconBlue")
-		#expect(AccentTheme.bilibiliPink.alternateIconName == nil)
 		#expect(AccentTheme.allCases.contains(.blue))
 
-		#expect(AppIconSync.targetIconName(for: .blue) == "AppIconBlue")
-		#expect(AppIconSync.targetIconName(for: .bilibiliPink) == nil)
-		#expect(AppIconSync.targetIconName(for: nil) == nil)
+		let custom = CustomAccentColor(red: 0.1, green: 0.5, blue: 1.2)
+		#expect(custom.blue == 1)
+		#expect(custom.hexString == "#1A80FF")
 	}
 
 	@Test("AccentTheme.current defaults to .bilibiliPink and round-trips .blue cleanly")

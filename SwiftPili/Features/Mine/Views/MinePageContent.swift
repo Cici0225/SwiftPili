@@ -18,7 +18,8 @@ extension UITableViewCell {
 @MainActor
 enum MinePageContent {
 	static func profile(_ user: UserInfo, stats counts: UserStatResult?, traits: UITraitCollection,
-						edit: UIButton?, open: @escaping () -> Void, navigate: @escaping (Route) -> Void) -> UIView {
+						edit: UIButton?, messages: UIButton? = nil,
+						open: @escaping () -> Void, navigate: @escaping (Route) -> Void) -> UIView {
 		let accessible = traits.preferredContentSizeCategory.isAccessibilityCategory
 		let avatar = UIKitMessageAvatarView(size: 72)
 		avatar.configure(urlString: user.face, onTap: nil)
@@ -59,6 +60,12 @@ enum MinePageContent {
 			let text = label(sign, style: .footnote, tint: .secondaryLabel)
 			text.numberOfLines = 2
 			summary.addArrangedSubview(text)
+		} else if edit != nil {
+			// Reserve the signature line so the edit button still drops to where
+			// the signature would sit instead of collapsing up to the badges.
+			let placeholder = label(" ", style: .footnote, tint: .secondaryLabel)
+			placeholder.isAccessibilityElement = false
+			summary.addArrangedSubview(placeholder)
 		}
 		let row = UIStackView(arrangedSubviews: [avatar, summary])
 		row.axis = accessible ? .vertical : .horizontal
@@ -82,12 +89,48 @@ enum MinePageContent {
 			row.bottomAnchor.constraint(equalTo: identity.bottomAnchor),
 		])
 		let top = UIStackView(arrangedSubviews: [identity])
-		top.alignment = .center
+		top.alignment = .fill
 		top.spacing = AppSpacing.s
-		if let edit {
-			edit.widthAnchor.constraint(equalToConstant: 44).isActive = true
-			edit.heightAnchor.constraint(equalToConstant: 44).isActive = true
-			top.addArrangedSubview(edit)
+		if edit != nil || messages != nil {
+			// The spacer reserves the trailing action column. The buttons overlay
+			// it, pinned to the stack's top and bottom edges: with both present
+			// their separation stretches the stack so the identity centers in it,
+			// putting messages on the name line and edit on the signature line.
+			let column = UIView()
+			column.isAccessibilityElement = false
+			column.setContentHuggingPriority(.required, for: .horizontal)
+			column.widthAnchor.constraint(equalToConstant: 44).isActive = true
+			top.addArrangedSubview(column)
+			var constraints: [NSLayoutConstraint] = []
+			if let messages {
+				messages.translatesAutoresizingMaskIntoConstraints = false
+				top.addSubview(messages)
+				constraints += [
+					messages.widthAnchor.constraint(equalToConstant: 44),
+					messages.heightAnchor.constraint(equalToConstant: 44),
+					messages.topAnchor.constraint(equalTo: top.topAnchor),
+					messages.trailingAnchor.constraint(equalTo: top.trailingAnchor),
+				]
+			}
+			if let edit {
+				edit.translatesAutoresizingMaskIntoConstraints = false
+				top.addSubview(edit)
+				constraints += [
+					edit.widthAnchor.constraint(equalToConstant: 44),
+					edit.heightAnchor.constraint(equalToConstant: 44),
+					edit.bottomAnchor.constraint(equalTo: top.bottomAnchor),
+					edit.trailingAnchor.constraint(equalTo: top.trailingAnchor),
+				]
+				if let messages {
+					constraints.append(edit.topAnchor.constraint(
+						greaterThanOrEqualTo: messages.bottomAnchor, constant: AppSpacing.s))
+					// Force the stack tall enough for both targets so the
+					// identity centers between the name and signature lines.
+					constraints.append(column.heightAnchor.constraint(
+						greaterThanOrEqualToConstant: 44 + AppSpacing.s + 44))
+				}
+			}
+			NSLayoutConstraint.activate(constraints)
 		}
 		let content = UIStackView(arrangedSubviews: [top, stats(counts, navigate: navigate)])
 		content.axis = .vertical

@@ -2660,3 +2660,25 @@
 "Recent Activity" = "Recent Activity";
 "Unread First" = "Unread First";
 "By Name" = "By Name";
+"Lock controls" = "Lock controls";
+"Unlock controls" = "Unlock controls";
+
+"Save Cover" = "Save Cover";
+"Cover saved to Photos" = "Cover saved to Photos";
+"Failed to save cover" = "Failed to save cover";
+"Video Notes" = "Video Notes";
+"No notes for this video" = "No notes for this video";
+"Failed to load notes" = "Failed to load notes";
+"Playback Address" = "Playback Address";
+"Playback address copied" = "Playback address copied";
+"Playback address unavailable" = "Playback address unavailable";
+"Volume Boost" = "Volume Boost";
+"OK" = "OK";
+"Subscriptions" = "Subscriptions";
+"Customize Bottom Bar" = "Customize Bottom Bar";
+"Bottom Bar Items" = "Bottom Bar Items";
+"Drag to reorder or toggle items off. Home always stays in the bottom bar." = "Drag to reorder or toggle items off. Home always stays in the bottom bar.";
+"Custom Color" = "Custom Color";
+"No Videos" = "No Videos";
+"Videos from people you follow will appear here." = "Videos from people you follow will appear here.";
+"Live streams from people you follow will appear here." = "Live streams from people you follow will appear here.";

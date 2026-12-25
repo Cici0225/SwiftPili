@@ -92,6 +92,14 @@ final class PlayerPortraitFullscreenContext {
 @Observable
 final class PlayerChromeState {
 	var showControls = true
+	/// Fullscreen layout v4: locked hides every control except the lock button.
+	var controlsLocked = false
+	/// Mirrors PlayerPlaybackPreferences.backgroundAudioEnabled for the top-bar listen toggle.
+	var listenModeEnabled = PlayerPlaybackPreferences.backgroundAudioEnabled
+	/// True while the bottom danmaku composer is collapsed for width; the more menu carries the entry instead.
+	var fullscreenComposeInMore = false
+	/// Volume boost multiplier 1...2 chosen in the fullscreen more menu.
+	var volumeBoost: Float = 1
 	var isFullscreen = false
 	var isPortraitContent = false
 	var videoAspectRatio: CGFloat? = nil

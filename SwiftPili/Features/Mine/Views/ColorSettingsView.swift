@@ -4,23 +4,24 @@ import UIKit
 @MainActor
 struct ColorSettingsPreferences {
 	var theme: AccentTheme?
+	var customColor: CustomAccentColor?
 	var scope: AccentScope
-	var syncIcon: Bool
-	let supportsIcons: Bool
 	let saveTheme: (AccentTheme) -> Void
+	let saveCustom: (CustomAccentColor?) -> Void
 	let saveScope: (AccentScope) -> Void
-	let saveSync: (Bool) -> Void
-	let syncIfEnabled: (AccentTheme?) -> Void
 
 	static var live: Self {
-		Self(theme: AccentTheme.current, scope: AccentScope.current, syncIcon: AppIconSync.isEnabled,
-			 supportsIcons: UIApplication.shared.supportsAlternateIcons,
-			 saveTheme: { AccentTheme.current = $0; AccentStore.shared.reload() },
-			 saveScope: { AccentScope.current = $0; AccentStore.shared.reload() },
-			 saveSync: { AppIconSync.isEnabled = $0 }, syncIfEnabled: AppIconSync.syncIfEnabled)
+		Self(theme: AccentTheme.current, customColor: CustomAccentColor.load(), scope: AccentScope.current,
+			 saveTheme: {
+				AccentTheme.current = $0
+				AccentStore.shared.setCustomColor(nil)
+				AccentStore.shared.reload()
+			 },
+			 saveCustom: { AccentStore.shared.setCustomColor($0) },
+			 saveScope: { AccentScope.current = $0; AccentStore.shared.reload() })
 	}
 
-	var navigationColor: UIColor { UIColor(theme?.color ?? .accentColor) }
+	var navigationColor: UIColor { customColor?.uiColor ?? UIColor(theme?.color ?? .accentColor) }
 	var controlColor: UIColor { scope.includesControls ? navigationColor : UIColor(Color.accentColor) }
 }
 
@@ -49,8 +50,8 @@ final class ColorSettingsPageController: UITableViewController {
 
 	override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
 		switch section {
-		case 0: AccentTheme.allCases.count
-		case 1: preferences.supportsIcons ? 2 : 1
+		case 0: AccentTheme.allCases.count + 1
+		case 1: 1
 		default: 1
 		}
 	}
@@ -65,7 +66,8 @@ final class ColorSettingsPageController: UITableViewController {
 
 	override func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
 		switch path.section {
-		case 0: return themeCell(AccentTheme.allCases[path.row])
+		case 0 where path.row < AccentTheme.allCases.count: return themeCell(AccentTheme.allCases[path.row])
+		case 0: return customColorCell()
 		case 1 where path.row == 0:
 			let selected = preferences.scope.pickerEquivalent
 			let actions = AccentScope.selectableCases.map { scope in
@@ -77,7 +79,7 @@ final class ColorSettingsPageController: UITableViewController {
 			cell.configure(title: String(localized: "Apply Color To"), symbol: "paintpalette", tint: .secondaryLabel,
 						   value: selected.label, actions: actions)
 			return cell
-		case 1: return syncCell()
+		case 1: return UITableViewCell()
 		default: return ColorSettingsPreviewCell(preferences: preferences)
 		}
 	}
@@ -87,8 +89,8 @@ final class ColorSettingsPageController: UITableViewController {
 		guard !retired, path.section == 0, AccentTheme.allCases.indices.contains(path.row) else { return }
 		let theme = AccentTheme.allCases[path.row]
 		preferences.theme = theme
+		preferences.customColor = nil
 		preferences.saveTheme(theme)
-		preferences.syncIfEnabled(theme)
 		refreshColors()
 	}
 
@@ -112,7 +114,7 @@ final class ColorSettingsPageController: UITableViewController {
 
 	private func themeCell(_ theme: AccentTheme) -> UITableViewCell {
 		let cell = UITableViewCell()
-		let selected = preferences.theme == theme
+		let selected = preferences.customColor == nil && preferences.theme == theme
 		let color = UIColor(theme.color)
 		var content = UIListContentConfiguration.cell()
 		content.text = String(localized: String.LocalizationValue(theme.rawValue))
@@ -142,28 +144,96 @@ final class ColorSettingsPageController: UITableViewController {
 		return cell
 	}
 
-	private func syncCell() -> UITableViewCell {
+	private func customColorCell() -> UITableViewCell {
 		let cell = UITableViewCell()
 		cell.selectionStyle = .none
-		var content = UIListContentConfiguration.cell()
-		content.text = String(localized: "Sync App Icon")
-		content.textProperties.numberOfLines = 0
-		content.image = UIImage(systemName: "app.badge")
-		content.imageProperties.tintColor = .secondaryLabel
-		cell.contentConfiguration = content
-		let toggle = UISwitch()
-		toggle.isOn = preferences.syncIcon
-		toggle.onTintColor = preferences.controlColor
-		toggle.accessibilityLabel = content.text
-		toggle.addAction(UIAction { [weak self, weak toggle] _ in
-			guard let self, !retired, let toggle, preferences.supportsIcons else { return }
-			preferences.syncIcon = toggle.isOn
-			preferences.saveSync(toggle.isOn)
-			if toggle.isOn { preferences.syncIfEnabled(preferences.theme) }
+		let current = preferences.customColor
+			?? CustomAccentColor(uiColor: preferences.navigationColor)
+		let title = UILabel()
+		title.text = String(localized: "Custom Color")
+		title.font = .preferredFont(forTextStyle: .body)
+		let hex = UILabel()
+		hex.text = preferences.customColor?.hexString
+		hex.font = .monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .regular)
+		hex.textColor = .secondaryLabel
+		let well = UIColorWell()
+		well.supportsAlpha = false
+		well.selectedColor = current.uiColor
+		well.accessibilityLabel = String(localized: "Custom Color")
+		well.addAction(UIAction { [weak self, weak well] _ in
+			guard let self, !retired, let color = well?.selectedColor else { return }
+			applyCustom(CustomAccentColor(uiColor: color), reload: true)
 		}, for: .valueChanged)
-		cell.accessoryView = toggle
+		let header = UIStackView(arrangedSubviews: [title, hex, well])
+		header.alignment = .center
+		header.spacing = AppSpacing.m
+		well.setContentHuggingPriority(.required, for: .horizontal)
+
+		var sliders: [UISlider] = []
+		var rows: [UIView] = [header]
+		let channels: [(String, Double, UIColor)] = [
+			("R", current.red, .systemRed), ("G", current.green, .systemGreen), ("B", current.blue, .systemBlue),
+		]
+		for (index, channel) in channels.enumerated() {
+			let label = UILabel()
+			label.text = channel.0
+			label.font = .monospacedSystemFont(ofSize: 13, weight: .semibold)
+			label.textColor = channel.2
+			label.widthAnchor.constraint(equalToConstant: 16).isActive = true
+			let slider = UISlider()
+			slider.minimumValue = 0
+			slider.maximumValue = 255
+			slider.value = Float(channel.1 * 255)
+			slider.minimumTrackTintColor = channel.2
+			slider.accessibilityLabel = channel.0
+			slider.tag = index
+			sliders.append(slider)
+			let row = UIStackView(arrangedSubviews: [label, slider])
+			row.alignment = .center
+			row.spacing = AppSpacing.s
+			rows.append(row)
+		}
+		for slider in sliders {
+			slider.addAction(UIAction { [weak self] _ in
+				guard let self, !retired else { return }
+				let custom = CustomAccentColor(
+					red: Double(sliders[0].value) / 255,
+					green: Double(sliders[1].value) / 255,
+					blue: Double(sliders[2].value) / 255)
+				hex.text = custom.hexString
+				well.selectedColor = custom.uiColor
+				applyCustom(custom, reload: false)
+			}, for: .valueChanged)
+			slider.addAction(UIAction { [weak self] _ in
+				self?.refreshColors()
+			}, for: [.editingDidEnd, .touchUpInside, .touchUpOutside])
+		}
+		let stack = UIStackView(arrangedSubviews: rows)
+		stack.axis = .vertical
+		stack.spacing = AppSpacing.s
+		stack.translatesAutoresizingMaskIntoConstraints = false
+		cell.contentView.addSubview(stack)
+		let margins = cell.contentView.layoutMarginsGuide
+		NSLayoutConstraint.activate([
+			stack.topAnchor.constraint(equalTo: margins.topAnchor),
+			stack.bottomAnchor.constraint(equalTo: margins.bottomAnchor),
+			stack.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
+			stack.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+		])
+		if preferences.customColor != nil {
+			cell.accessoryType = .checkmark
+			cell.tintColor = preferences.navigationColor
+		}
 		return cell
 	}
+
+	private func applyCustom(_ custom: CustomAccentColor, reload: Bool) {
+		preferences.customColor = custom
+		preferences.saveCustom(custom)
+		tableView.tintColor = preferences.controlColor
+		if reload { refreshColors() }
+	}
+
 }
 
 private final class ColorSettingsPreviewCell: UITableViewCell {

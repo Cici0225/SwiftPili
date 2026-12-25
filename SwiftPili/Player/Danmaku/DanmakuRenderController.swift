@@ -303,7 +303,7 @@ final class DanmakuRenderController: DanmakuTimelineSink {
 		}
 		guard let admissionTicket = claimRaster(for: item) else { return }
 		let key = DanmakuTextRasterizer.Key(
-			text: item.content,
+			text: item.displayText,
 			fontSize: item.fontSize,
 			colorRGB: item.color,
 			hasStroke: true,
@@ -367,7 +367,7 @@ final class DanmakuRenderController: DanmakuTimelineSink {
 		Task.detached(priority: .userInitiated) { [weak self] in
 			let script = DanmakuAdvancedScript.parse(content)
 			let admittedScript: DanmakuAdvancedScript? = script.flatMap { parsed in
-				guard !preferences.blocks(parsed.text) else { return nil }
+				guard !preferences.shouldHide(text: parsed.text, senderHash: item.midHash) else { return nil }
 				let placed = DanmakuAdvancedPlacement.place(parsed, viewport: viewport)
 				let live = work.accepts(generation: ticket, id: itemID, ticket: admissionTicket) { timing in
 					Self.animationIsLive(

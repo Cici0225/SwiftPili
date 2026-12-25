@@ -266,6 +266,10 @@ enum SubtitlePreferredSecondaryLanguage: String, Codable, CaseIterable, Identifi
 		}
 	}
 
+	var family: String? {
+		self == .none ? nil : rawValue
+	}
+
 	static func inferred(from bilibiliLan: String?) -> SubtitlePreferredSecondaryLanguage {
 		guard let bilibiliLan else { return .none }
 		switch SubtitlePreferredLanguage.inferred(from: bilibiliLan) {
@@ -275,6 +279,53 @@ enum SubtitlePreferredSecondaryLanguage: String, Codable, CaseIterable, Identifi
 		case .japanese: return .japanese
 		case .firstAvailable, nil: return .none
 		}
+	}
+}
+
+/// Arbitrary secondary-subtitle language family (e.g. "ko", "fr", "zh-Hant"),
+/// normalized from any Bilibili `lan` string so languages beyond the legacy
+/// four-value enum can be remembered and restored.
+enum SubtitleLanguageFamily {
+	static func normalize(_ lan: String?) -> String? {
+		guard var value = lan?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+			  !value.isEmpty else { return nil }
+		value = value.replacingOccurrences(of: "_", with: "-")
+		if value.hasPrefix("ai-") { value = String(value.dropFirst(3)) }
+		switch value {
+		case "chs", "cn", "zh-cn", "zh-hans": return "zh-Hans"
+		case "cht", "zh-hant": return "zh-Hant"
+		case "jp": return "ja"
+		case "kr": return "ko"
+		default: break
+		}
+		let parts = value.split(separator: "-").map(String.init)
+		guard let primary = parts.first, (2 ... 3).contains(primary.count),
+			  primary.allSatisfy({ $0.isLetter }) else { return nil }
+		if primary == "zh" {
+			let rest = parts.dropFirst()
+			if rest.contains(where: { ["hant", "tw", "hk", "mo"].contains($0) }) {
+				return "zh-Hant"
+			}
+			return "zh-Hans"
+		}
+		// Keep a script subtag (sr-Latn vs sr-Cyrl, uz-Latn) as part of the family.
+		if parts.count > 1, parts[1].count == 4, parts[1].allSatisfy({ $0.isLetter }) {
+			return "\(primary)-\(parts[1])"
+		}
+		return primary
+	}
+
+	static func matches(family: String?, bilibiliLan: String) -> Bool {
+		guard let family = normalize(family) else { return false }
+		return normalize(bilibiliLan) == family
+	}
+
+	static func label(for family: String) -> String {
+		let normalized = normalize(family) ?? family
+		let name = Locale.current.localizedString(forIdentifier: normalized)
+			?? Locale.current.localizedString(forLanguageCode: normalized)
+			?? normalized
+		return name == normalized ? normalized : "\(name) (\(normalized))"
 	}
 }
 
@@ -317,6 +368,7 @@ final class SubtitleStylePreferences {
 		static let autoEnableCloudSubtitles = "subtitle_pref_auto_enable_cloud"
 		static let preferredPrimaryLanguage = "subtitle_pref_primary_language"
 		static let preferredSecondaryLanguage = "subtitle_pref_secondary_language"
+		static let preferredSecondaryLanguageFamily = "subtitle_pref_secondary_language_family"
 		static let autoTranslateEnabled = "subtitle_pref_auto_translate_enabled"
 		static let autoSpeechMode = "subtitle_pref_auto_speech_mode"
 	}
@@ -384,8 +436,38 @@ final class SubtitleStylePreferences {
 	var preferredSecondaryLanguage: SubtitlePreferredSecondaryLanguage {
 		didSet {
 			defaults.set(preferredSecondaryLanguage.rawValue, forKey: Keys.preferredSecondaryLanguage)
+			guard !suppressSecondaryFamilySync else { return }
+			let family = preferredSecondaryLanguage.family
+			if preferredSecondaryLanguageFamily != family {
+				preferredSecondaryLanguageFamily = family
+			}
 		}
 	}
+
+	/// Remembered secondary language family for any language (legacy four
+	/// values migrate into this). `nil` means no secondary track is restored.
+	var preferredSecondaryLanguageFamily: String? {
+		didSet {
+			let normalized = SubtitleLanguageFamily.normalize(preferredSecondaryLanguageFamily)
+			if normalized != preferredSecondaryLanguageFamily {
+				preferredSecondaryLanguageFamily = normalized
+				return
+			}
+			if let normalized {
+				defaults.set(normalized, forKey: Keys.preferredSecondaryLanguageFamily)
+			} else {
+				defaults.removeObject(forKey: Keys.preferredSecondaryLanguageFamily)
+			}
+			let legacy = normalized.flatMap { SubtitlePreferredSecondaryLanguage(rawValue: $0) } ?? .none
+			if preferredSecondaryLanguage != legacy {
+				suppressSecondaryFamilySync = true
+				preferredSecondaryLanguage = legacy
+				suppressSecondaryFamilySync = false
+			}
+		}
+	}
+
+	@ObservationIgnored private var suppressSecondaryFamilySync = false
 
 	var autoTranslateEnabled: Bool {
 		didSet {
@@ -465,6 +547,22 @@ final class SubtitleStylePreferences {
 			preferredSecondaryLanguage = .none
 		}
 
+		if let rawFamily = defaults.string(forKey: Keys.preferredSecondaryLanguageFamily) {
+			let family = SubtitleLanguageFamily.normalize(rawFamily)
+			preferredSecondaryLanguageFamily = family
+			if let family, let legacy = SubtitlePreferredSecondaryLanguage(rawValue: family) {
+				preferredSecondaryLanguage = legacy
+			} else if family != nil {
+				preferredSecondaryLanguage = .none
+			}
+		} else if let migrated = (defaults.string(forKey: Keys.preferredSecondaryLanguage).flatMap(SubtitlePreferredSecondaryLanguage.init(rawValue:)) ?? .none).family {
+			// Migrate the legacy four-value preference to a language family.
+			preferredSecondaryLanguageFamily = migrated
+			defaults.set(migrated, forKey: Keys.preferredSecondaryLanguageFamily)
+		} else {
+			preferredSecondaryLanguageFamily = nil
+		}
+
 		if defaults.object(forKey: Keys.autoTranslateEnabled) != nil {
 			autoTranslateEnabled = defaults.bool(forKey: Keys.autoTranslateEnabled)
 		} else {
@@ -509,8 +607,10 @@ final class SubtitleStylePreferences {
 		   let parsedPrimary = SubtitlePreferredLanguage(rawValue: rawPrimary) {
 			preferredPrimaryLanguage = parsedPrimary
 		}
-		if let rawSecondary = defaults.string(forKey: Keys.preferredSecondaryLanguage),
-		   let parsedSecondary = SubtitlePreferredSecondaryLanguage(rawValue: rawSecondary) {
+		if let rawFamily = defaults.string(forKey: Keys.preferredSecondaryLanguageFamily) {
+			preferredSecondaryLanguageFamily = SubtitleLanguageFamily.normalize(rawFamily)
+		} else if let rawSecondary = defaults.string(forKey: Keys.preferredSecondaryLanguage),
+				  let parsedSecondary = SubtitlePreferredSecondaryLanguage(rawValue: rawSecondary) {
 			preferredSecondaryLanguage = parsedSecondary
 		}
 		if defaults.object(forKey: Keys.autoTranslateEnabled) != nil {
@@ -549,11 +649,17 @@ final class SubtitleStylePreferences {
 		}
 
 		let secondaryLan: String?
-		if preferredSecondaryLanguage != .none {
+		if let family = preferredSecondaryLanguageFamily {
 			let candidates = validItems.filter { $0.lan != primaryLan }
 			let secondaryMatch =
-				candidates.first(where: { !$0.item.isAIGenerated && preferredSecondaryLanguage.matches(bilibiliLan: $0.lan) })
-				?? candidates.first(where: { $0.item.isAIGenerated && preferredSecondaryLanguage.matches(bilibiliLan: $0.lan) })
+				candidates.first(where: {
+					!$0.item.isAIGenerated
+						&& SubtitleLanguageFamily.matches(family: family, bilibiliLan: $0.lan)
+				})
+				?? candidates.first(where: {
+					$0.item.isAIGenerated
+						&& SubtitleLanguageFamily.matches(family: family, bilibiliLan: $0.lan)
+				})
 			secondaryLan = secondaryMatch?.lan
 		} else {
 			secondaryLan = nil

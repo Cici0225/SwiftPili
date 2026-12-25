@@ -28,6 +28,11 @@ struct PlayerMoreSheetContext: Equatable, Sendable {
 	var hasBlockOwner: Bool = false
 	var hasReport: Bool = false
 	var omitsExpandedToolbarDuplicates: Bool = false
+	/// Fullscreen composer collapsed for width; carry the send entry here.
+	var hasSendDanmaku: Bool = false
+	/// Fullscreen more menu carries PiP / notes / cover / address / boost.
+	var isFullscreen: Bool = false
+	var sendDanmakuNeedsLogin: Bool = false
 }
 
 enum PlayerMorePortraitShortcut: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
@@ -50,6 +55,7 @@ enum PlayerMoreTopAction: String, CaseIterable, Identifiable, Equatable, Hashabl
 }
 
 enum PlayerMorePlaybackItem: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
+	case sendDanmaku
 	case playbackSpeed
 	case resolution
 	case subtitles
@@ -60,11 +66,18 @@ enum PlayerMorePlaybackItem: String, CaseIterable, Identifiable, Equatable, Hash
 	case danmakuList
 	case sponsorBlock
 	case sleepTimer
+	case pictureInPicture
+	case aiAssistant
+	case videoNotes
+	case saveCover
+	case playbackAddress
+	case volumeBoost
 
 	var id: String { rawValue }
 }
 
 enum PlayerMoreDisplayAudioFeature: String, CaseIterable, Identifiable, Equatable, Sendable {
+	case colorAndAudioDelay
 	case aspectMode
 	case mirror
 	case videoEnhancement
@@ -120,6 +133,9 @@ enum PlayerMoreSheetPolicy {
 
 	static func playbackItems(for context: PlayerMoreSheetContext) -> [PlayerMorePlaybackItem] {
 		var items: [PlayerMorePlaybackItem] = []
+		if context.hasSendDanmaku {
+			items.append(.sendDanmaku)
+		}
 		if context.mode.supportsPlaybackRate {
 			items.append(.playbackSpeed)
 		}
@@ -148,11 +164,23 @@ enum PlayerMoreSheetPolicy {
 			items.append(.sponsorBlock)
 		}
 		items.append(.sleepTimer)
+		if context.isFullscreen {
+			items.append(.pictureInPicture)
+			if context.mode.usesOnlineVODServices {
+				items.append(.aiAssistant)
+			}
+			if context.mode.usesOnlineVODServices {
+				items.append(.videoNotes)
+			}
+			items.append(.saveCover)
+			items.append(.playbackAddress)
+			items.append(.volumeBoost)
+		}
 		return items
 	}
 
 	static func displayAudioFeatures(for context: PlayerMoreSheetContext) -> [PlayerMoreDisplayAudioFeature] {
-		var features: [PlayerMoreDisplayAudioFeature] = [.aspectMode]
+		var features: [PlayerMoreDisplayAudioFeature] = [.colorAndAudioDelay, .aspectMode]
 		if context.canMirror {
 			features.append(.mirror)
 		}
@@ -270,10 +298,13 @@ struct PlayerMoreMenuActions {
 	var onOpenEqualizer: () -> Void
 	var onOpenDanmakuSettings: (() -> Void)?
 	var onOpenSponsorBlock: (() -> Void)?
+	var onOpenDisplayAudio: () -> Void = {}
+	var onOpenAIAssistant: () -> Void = {}
 	var onOpenDanmakuList: (() -> Void)?
 	var onHideVideo: (() -> Void)?
 	var onBlockOwner: (() -> Void)?
 	var onReport: (() -> Void)?
+	var onSendDanmaku: (() -> Void)?
 }
 
 @MainActor
@@ -470,6 +501,16 @@ enum PlayerMoreUIMenuBuilder {
 		actions: PlayerMoreMenuActions
 	) -> UIMenuElement {
 		switch item {
+		case .sendDanmaku:
+			return UIAction(
+				title: policyContext.sendDanmakuNeedsLogin
+					? String(localized: "Log in to send danmaku") : String(localized: "Send danmaku"),
+				image: UIImage(systemName: "paperplane")
+			) { _ in
+				guard actionAdmission() else { return }
+				actions.onSendDanmaku?()
+			}
+
 		case .playbackSpeed:
 			return speedMenu(player: player, actionAdmission: actionAdmission)
 
@@ -545,6 +586,66 @@ enum PlayerMoreUIMenuBuilder {
 
 		case .sleepTimer:
 			return sleepMenu(player: player, actionAdmission: actionAdmission)
+
+		case .pictureInPicture:
+			return UIAction(
+				title: String(localized: "Picture in Picture"),
+				image: UIImage(systemName: "pip.enter")
+			) { _ in
+				guard actionAdmission() else { return }
+				player.startManualPictureInPicture()
+			}
+
+		case .aiAssistant:
+			return UIAction(
+				title: "AI视频助手",
+				image: UIImage(systemName: "sparkles")
+			) { _ in
+				guard actionAdmission() else { return }
+				actions.onOpenAIAssistant()
+			}
+
+		case .videoNotes:
+			return UIAction(
+				title: String(localized: "Video Notes"),
+				image: UIImage(systemName: "note.text")
+			) { _ in
+				guard actionAdmission() else { return }
+				player.openVideoNotes()
+			}
+
+		case .saveCover:
+			return UIAction(
+				title: String(localized: "Save Cover"),
+				image: UIImage(systemName: "photo.badge.arrow.down")
+			) { _ in
+				guard actionAdmission() else { return }
+				player.saveCoverToPhotos()
+			}
+
+		case .playbackAddress:
+			return UIAction(
+				title: String(localized: "Playback Address"),
+				image: UIImage(systemName: "link")
+			) { _ in
+				guard actionAdmission() else { return }
+				player.copyPlaybackAddress()
+			}
+
+		case .volumeBoost:
+			let options: [(Float, String)] = [(1, "100%"), (1.5, "150%"), (2, "200%")]
+			let children = options.map { value, label in
+				UIAction(title: label, state: player.volumeBoost == value ? .on : .off) { _ in
+					guard actionAdmission() else { return }
+					player.setVolumeBoost(value)
+				}
+			}
+			return UIMenu(
+				title: String(localized: "Volume Boost"),
+				subtitle: "\(Int(player.volumeBoost * 100))%",
+				image: UIImage(systemName: "speaker.wave.3"),
+				children: children
+			)
 		}
 	}
 
@@ -848,7 +949,7 @@ enum PlayerMoreUIMenuBuilder {
 		)
 	}
 
-	private static func buildDisplayAndAudioElement(
+	static func buildDisplayAndAudioElement(
 		player: PlayerViewModel,
 		policyContext: PlayerMoreSheetContext,
 		actionAdmission: @escaping @MainActor () -> Bool,
@@ -863,16 +964,6 @@ enum PlayerMoreUIMenuBuilder {
 				guard actionAdmission() else { return }
 				player.scaleMode = mode
 			}
-		}
-
-		if features == [.aspectMode] {
-			return UIMenu(
-				title: String(localized: "Aspect Mode"),
-				subtitle: player.scaleMode.label,
-				image: UIImage(systemName: "aspectratio"),
-				options: .singleSelection,
-				children: aspectChildren
-			)
 		}
 
 		var children: [UIMenuElement] = [
@@ -1003,6 +1094,27 @@ enum PlayerMoreUIMenuBuilder {
 							PlayerHapticsManager.shared.dynamicVideoHapticsEnabled = nextValue
 							PlayerHapticsManager.shared.syncPlaybackState(player: player)
 						}
+					]
+				)
+			)
+		}
+
+		if features.contains(.colorAndAudioDelay) {
+			let prefs = PlayerDisplayAudioPreferences.shared
+			let adjusted = !prefs.colorAdjustments.isIdentity || prefs.audioDelayMs != 0
+			children.append(
+				UIMenu(
+					title: "",
+					options: .displayInline,
+					children: [
+						UIAction(
+							title: "画面与音效…",
+							subtitle: adjusted ? "已调整" : nil,
+							image: UIImage(systemName: "slider.horizontal.3")
+						) { _ in
+							guard actionAdmission() else { return }
+							actions.onOpenDisplayAudio()
+						},
 					]
 				)
 			)

@@ -71,8 +71,6 @@ struct SetupWizardPageState {
 protocol SetupWizardSettings: AnyObject {
 	var appearance: AppearanceMode { get set }
 	var theme: AccentTheme { get set }
-	var supportsAlternateIcons: Bool { get }
-	var syncAppIcon: Bool { get set }
 	var ambient: Bool { get set }
 	var layout: HomeLayoutMode { get set }
 	var showsHomeHero: Bool { get set }
@@ -125,17 +123,8 @@ final class SetupWizardPreferences: SetupWizardSettings {
 		get { AccentTheme.current ?? .bilibiliPink }
 		set {
 			AccentTheme.current = newValue
+			AccentStore.shared.setCustomColor(nil)
 			AccentStore.shared.reload()
-			AppIconSync.syncIfEnabled(for: newValue)
-		}
-	}
-
-	var supportsAlternateIcons: Bool { UIApplication.shared.supportsAlternateIcons }
-	var syncAppIcon: Bool {
-		get { AppIconSync.isEnabled }
-		set {
-			AppIconSync.isEnabled = newValue
-			if newValue { AppIconSync.syncIfEnabled(for: theme) }
 		}
 	}
 

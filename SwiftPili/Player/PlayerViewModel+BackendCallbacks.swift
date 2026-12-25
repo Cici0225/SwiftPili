@@ -86,6 +86,7 @@ extension PlayerViewModel {
 				}
 				PlayerLog.log("[Player] state → readyToPlay (t=\(String(format: "%.1f", self.mediaTime)))")
 				self.isBuffering = false
+				self.reassertStartIntentOnReady(source: "readyToPlay")
 				self.updateIsPlaying(transportRunning: true)
 				if self.mode == .live {
 					self.armLiveStabilityResetIfNeeded()
@@ -181,6 +182,7 @@ extension PlayerViewModel {
 					return
 				}
 				self.isBuffering = false
+				self.reassertStartIntentOnReady(source: "bufferFinished")
 				if self.playbackIntent == .playing, !self.playbackEnded, !self.backend.isPlaying {
 					self.backend.play()
 				}

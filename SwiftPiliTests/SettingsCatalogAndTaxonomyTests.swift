@@ -240,23 +240,11 @@ struct SettingsCatalogAndTaxonomyTests {
 		#expect(!aboutSource.contains("UIImage(named:"))
 		#expect(aboutSource.contains("AppBuildInfo.safeAppIconImage"))
 
-		#expect(AppBuildInfo.resolvedAccentTheme(for: nil) == .bilibiliPink)
-		#expect(AppBuildInfo.resolvedAccentTheme(for: "AppIconBlue") == .blue)
-		#expect(AppBuildInfo.resolvedAccentTheme(for: "AppIconPink") == .pink)
-		#expect(AppBuildInfo.resolvedAccentTheme(for: "AppIconGreen") == .green)
-		#expect(AppBuildInfo.resolvedAccentTheme(for: "AppIconOrange") == .orange)
-		#expect(AppBuildInfo.resolvedAccentTheme(for: "AppIconRed") == .red)
-
-		for iconName in [nil, "AppIconBlue", "AppIconPink", "AppIconGreen", "AppIconOrange", "AppIconRed"] {
-			for isDark in [false, true] {
-				let image = AppBuildInfo.safeAppIconImage(
-					activeAlternateIconName: iconName,
-					isDark: isDark,
-					side: 176
-				)
-				#expect(image.size.width == 176)
-				#expect(image.size.height == 176)
-			}
+		// The app icon is fixed and does not follow the accent theme.
+		for isDark in [false, true] {
+			let image = AppBuildInfo.safeAppIconImage(isDark: isDark, side: 176)
+			#expect(image.size.width == 176)
+			#expect(image.size.height == 176)
 		}
 	}
 }

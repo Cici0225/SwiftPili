@@ -178,7 +178,10 @@ final class AppSceneSession {
 		guard shellRevision == detailPresentation.shellRevision, acceptsShellUpdate(account: account) else { return }
 		// A retiring TabView can write its previous selection after the window folds.
 		if let current = sidebarMode, current != sidebar { return }
-		if case .row = selection, !sidebar { return }
+		// Phone custom bottom-bar items are sidebar rows too; rejecting them
+		// here left the coordinator on Mine, so library list taps appended
+		// to the wrong stack and appeared dead (v8 bug).
+		_ = sidebar
 		recordScrollRequest()
 		coordinator.select(selection)
 		recordScrollRequest()

@@ -301,7 +301,17 @@ extension PlayerViewModel {
 	func syncVideoEnhancementToBackend(_ targetBackend: (any PlayerBackend)? = nil) {
 		let target = targetBackend ?? backend
 		target.videoEnhancementConfiguration = effectiveVideoEnhancementConfiguration
+		applyDisplayAudioPreferences(to: target)
 		refreshVideoEnhancementTelemetry(from: target)
+	}
+
+	/// Push persisted Display & Audio adjustments to the backend; called on
+	/// slider changes and whenever enhancement syncs to a (new) backend.
+	func applyDisplayAudioPreferences(to targetBackend: (any PlayerBackend)? = nil) {
+		let target = targetBackend ?? backend
+		let prefs = PlayerDisplayAudioPreferences.shared
+		target.displayColorAdjustments = prefs.colorAdjustments
+		target.audioDelayMs = prefs.audioDelayMs
 	}
 
 	func currentVideoEnhancementTelemetry(

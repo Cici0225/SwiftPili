@@ -430,6 +430,7 @@ struct VideoCardContextMenuTarget: Sendable {
 	let ownerMid: Int?
 	let ownerName: String
 	let ownerFace: String?
+	var coverURL: String? = nil
 }
 
 @MainActor
@@ -438,10 +439,27 @@ enum VideoCardContextMenuBuilder {
 		let hasVideoID = (target.aid.map { $0 > 0 } ?? false)
 			|| (LocalContentFilterStore.normalizedBVID(target.bvid) != nil)
 		let hasOwnerMID = (target.ownerMid ?? 0) > 0
-		guard hasVideoID || hasOwnerMID else { return nil }
+		guard hasVideoID || hasOwnerMID || target.coverURL != nil else { return nil }
 
 		return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
 			var actions: [UIAction] = []
+
+			if let coverURL = target.coverURL, !coverURL.isEmpty {
+				actions.append(UIAction(
+					title: String(localized: "Save Cover"),
+					image: UIImage(systemName: "photo.badge.arrow.down")
+				) { _ in
+					CoverPhotoSaver.save(urlString: coverURL) { ok in
+						ContentFilterUndoToastCenter.shared.show(
+							message: ok
+								? String(localized: "Cover saved to Photos")
+								: String(localized: "Failed to save cover"),
+							undoLabel: String(localized: "OK"),
+							systemImage: ok ? "checkmark.circle" : "exclamationmark.triangle"
+						) {}
+					}
+				})
+			}
 
 			if AuthManager.shared.isLoggedIn, hasVideoID {
 				let dislikeAction = UIAction(

@@ -97,8 +97,22 @@ struct PlayerTopControlsInput {
 			onCast: supportsCasting ? { PlayerCastingController.shared.presentPicker() } : nil,
 			onOpenVideoEnhancementDrawer: onOpenVideoEnhancementDrawer,
 			onOpenEqualizerDrawer: onOpenEqualizerDrawer,
-			onDanmakuList: (hasDanmakuSupport && danmakuEnabled) ? onOpenDanmakuList : nil
+			onDanmakuList: (hasDanmakuSupport && danmakuEnabled) ? onOpenDanmakuList : nil,
+			onSendDanmaku: showsSendDanmakuInMore ? { [player, appSceneID] in
+				if AuthManager.shared.isLoggedIn {
+					player.fullscreenDanmakuComposerPresented = true
+				} else {
+					player.requestLoginFromFullscreen(sceneID: appSceneID)
+				}
+			} : nil,
+			sendDanmakuNeedsLogin: !AuthManager.shared.isLoggedIn
 		)
+	}
+
+	/// Layout v4: only while the bottom composer is collapsed for width.
+	private var showsSendDanmakuInMore: Bool {
+		player.isFullscreen && player.fullscreenComposeInMore && danmakuEnabled
+			&& player.mode.usesOnlineVODServices
 	}
 
 	private var ownsControls: Bool {
@@ -158,6 +172,18 @@ struct PlayerTopControlsInput {
 		} else if let pageNavigationActions, !pageNavigationActions.pageOwnsInlineNavigation {
 			leading = PlayerPageNavigationButtons.items(pageNavigationActions)
 		}
+		// Layout v4 fullscreen top bar: back + status, centered title, then
+		// listen / cast / SponsorBlock / more. Quality, speed and the
+		// danmaku toggle/settings live in the bottom row instead.
+		if fullscreen {
+			let portraitTitle = player.portraitFullscreenContext?.title
+			let content = PlayerTopControlRow.Content(
+				navigation: leading, reservesNavigation: false,
+				playback: [], tools: [listenItem(admit: admit)] + toolItems(compactInline: false, admit: admit),
+				title: player.nowPlayingMeta?.title ?? ((portraitTitle?.isEmpty == false) ? portraitTitle : nil)
+			)
+			return (content, [])
+		}
 		var items = playbackItems(admit: admit)
 		if DetailDanmakuEntryPolicy.chromeShowsToggle(usesOnlineVODServices: hasDanmakuSupport,
 													   hasOfflineDanmaku: player.hasRegisteredOfflineDanmaku) {
@@ -204,6 +230,24 @@ struct PlayerTopControlsInput {
 		return items
 	}
 
+	/// Listen (background audio): no dedicated audio-only mode exists, so
+	/// this toggles the existing background-audio continuation setting.
+	private func listenItem(admit: @escaping @MainActor () -> Bool) -> PlayerChromeItem {
+		let enabled = player.listenModeEnabled
+		return .init(id: "player.listen", label: String(localized: "Background Audio"),
+					symbol: "headphones",
+					value: enabled ? String(localized: "On") : String(localized: "Off"),
+					color: enabled ? .biliAccent : .white, action: .tap {
+			guard admit() else { return }
+			let next = !PlayerPlaybackPreferences.backgroundAudioEnabled
+			PlayerPlaybackPreferences.backgroundAudioEnabled = next
+			player.listenModeEnabled = next
+			player.applyPlaybackContinuationSettings()
+			player.showNotice(String(localized: "Background Audio") + ": "
+				+ (next ? String(localized: "On") : String(localized: "Off")))
+		})
+	}
+
 	private func toolItems(compactInline: Bool, admit: @escaping @MainActor () -> Bool) -> [PlayerChromeItem] {
 		var tools: [PlayerChromeItem] = []
 		let casting = PlayerCastingController.shared.isActiveCasting
@@ -213,7 +257,7 @@ struct PlayerTopControlsInput {
 							   action: .menu { PlayerPlaybackOptionsMenu.cast(admit: admit) }))
 		}
 		guard !compactInline else { return tools }
-		if DetailDanmakuEntryPolicy.chromeShowsSettings(usesOnlineVODServices: hasDanmakuSupport,
+		if !player.isFullscreen, DetailDanmakuEntryPolicy.chromeShowsSettings(usesOnlineVODServices: hasDanmakuSupport,
 			hasOfflineDanmaku: player.hasRegisteredOfflineDanmaku, danmakuEnabled: danmakuEnabled, isFullscreen: player.isFullscreen) {
 			tools.append(.init(id: "player.danmakuSettings", label: String(localized: "Danmaku Settings"),
 							   symbol: "slider.horizontal.3", action: .tap {

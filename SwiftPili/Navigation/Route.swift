@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import UIKit
 
 struct CommentThreadRouteTarget: Hashable, Sendable {
@@ -52,6 +53,7 @@ enum Route: Hashable {
 	case userSpace(Int)
 	case search(SearchType, keyword: String?)
 	case favorites
+	case subscriptions
 	case myBangumi
 	case history
 	case following(mid: Int?)
@@ -61,6 +63,7 @@ enum Route: Hashable {
 	case offlinePlayer(String, zoom: RouteZoomSource = .none)
 	case offlinePager(OfflinePortraitPagingContext, zoom: RouteZoomSource = .none)
 	case messages
+	case minePage
 	case chat(talkerId: Int, name: String, face: String?)
 	case favoriteDetail(Int, String, isSeason: Bool = false)
 	case bangumiDetail(Int, zoom: RouteZoomSource = .none)
@@ -82,8 +85,8 @@ extension Route {
 		case .momentDetail, .articleReader, .chat, .musicInfo:
 			true
 		case .videoDetail, .liveRoom, .bangumiDetail, .bangumiHistory, .offlinePlayer, .offlinePager, .inAppWeb,
-			 .userSpace, .search, .favorites, .myBangumi, .favoriteDetail, .history, .following,
-			 .followers, .watchLater, .downloads, .messages, .commentThread:
+			 .userSpace, .search, .favorites, .subscriptions, .myBangumi, .favoriteDetail, .history, .following,
+			 .followers, .watchLater, .downloads, .messages, .minePage, .commentThread:
 			false
 		}
 	}
@@ -152,8 +155,8 @@ enum RouteColumn: Hashable, Sendable {
 		case .videoDetail, .liveRoom, .bangumiDetail, .bangumiHistory, .momentDetail, .commentThread,
 			 .articleReader, .offlinePlayer, .offlinePager, .chat, .musicInfo, .inAppWeb:
 			.detail
-		case .search, .favorites, .myBangumi, .favoriteDetail, .history, .following,
-			 .followers, .watchLater, .downloads, .messages, .userSpace:
+		case .search, .favorites, .subscriptions, .myBangumi, .favoriteDetail, .history, .following,
+			 .followers, .watchLater, .downloads, .messages, .minePage, .userSpace:
 			.content
 		}
 	}
@@ -227,6 +230,10 @@ struct SidebarDestination: Hashable, Sendable, Identifiable {
 			parentTab: .mine, root: .favorites
 		),
 		.init(
+			id: "sidebar.subscriptions", titleKey: "Subscriptions", systemImage: "bookmark.fill",
+			parentTab: .mine, root: .subscriptions
+		),
+		.init(
 			id: "sidebar.myBangumi", titleKey: "My Bangumi", systemImage: "play.square.stack.fill",
 			parentTab: .mine, root: .myBangumi
 		),
@@ -295,6 +302,7 @@ enum SidebarSelection: Hashable, Sendable {
 enum NativeTabCatalog {
 	static func make(
 		sidebar: Bool,
+		phoneItems: [BottomTabItem] = BottomTabPreferences.shared.visibleItems,
 		controller: @escaping (SidebarSelection) -> UIViewController
 	) -> [UITab] {
 		func root(_ item: AppTab) -> UITab {
@@ -303,6 +311,24 @@ enum NativeTabCatalog {
 				image: UIImage(systemName: item.systemImage),
 				identifier: item.sidebarCustomizationID
 			) { _ in controller(.tab(item)) }
+		}
+
+		if !sidebar {
+			// Phone bottom bar is generated from the user's pool preferences.
+			return phoneItems.map { item in
+				if item == .search {
+					let search = UISearchTab { _ in controller(.tab(.search)) }
+					search.userInfo = AppTab.search.sidebarCustomizationID
+					return search
+				}
+				let tab = UITab(
+					title: NSLocalizedString(item.titleKey, comment: ""),
+					image: UIImage(systemName: item.systemImage),
+					identifier: item.tabIdentifier
+				) { _ in controller(item.selection) }
+				tab.accessibilityIdentifier = item.tabIdentifier
+				return tab
+			}
 		}
 
 		var tabs = AppTab.browse.map { root($0) }
@@ -349,5 +375,151 @@ enum NativeTabCatalog {
 
 	static func tab(for selection: SidebarSelection, in tabs: [UITab]) -> UITab? {
 		tabs.first { self.selection(for: $0) == selection }
+	}
+}
+
+// MARK: - Customizable phone bottom bar
+
+/// Pool of destinations that can appear in the phone bottom bar. The first
+/// five are the classic root tabs; the rest are library pages that used to
+/// live only behind Mine / the sidebar.
+enum BottomTabItem: String, CaseIterable, Hashable, Sendable {
+	case home, dynamics, live, mine, search
+	case bangumi, subscriptions, history, favorites, watchLater
+
+	var titleKey: String {
+		switch self {
+		case .home: "Home"
+		case .dynamics: "Moments"
+		case .live: "Live"
+		case .mine: "Mine"
+		case .search: "Search"
+		case .bangumi: "My Bangumi"
+		case .subscriptions: "Subscriptions"
+		case .history: "History"
+		case .favorites: "Favorites"
+		case .watchLater: "Watch Later"
+		}
+	}
+
+	var systemImage: String {
+		switch self {
+		case .home: "house.fill"
+		case .dynamics: "bolt.horizontal.fill"
+		case .live: "play.tv.fill"
+		case .mine: "person.fill"
+		case .search: "magnifyingglass"
+		case .bangumi: "play.square.stack.fill"
+		case .subscriptions: "bookmark.fill"
+		case .history: "clock.arrow.circlepath"
+		case .favorites: "star.fill"
+		case .watchLater: "clock.fill"
+		}
+	}
+
+	var sidebarRow: SidebarDestination? {
+		let root: Route? = switch self {
+		case .bangumi: .myBangumi
+		case .subscriptions: .subscriptions
+		case .history: .history
+		case .favorites: .favorites
+		case .watchLater: .watchLater
+		case .home, .dynamics, .live, .mine, .search: nil
+		}
+		guard let root else { return nil }
+		return SidebarDestination.myContent.first { $0.root == root }
+	}
+
+	var appTab: AppTab? {
+		switch self {
+		case .home: .home
+		case .dynamics: .dynamics
+		case .live: .live
+		case .mine: .mine
+		case .search: .search
+		case .bangumi, .subscriptions, .history, .favorites, .watchLater: nil
+		}
+	}
+
+	var selection: SidebarSelection {
+		if let appTab { return .tab(appTab) }
+		// Pool rows always resolve; fall back to Mine if the catalog changes.
+		return sidebarRow.map(SidebarSelection.row) ?? .tab(.mine)
+	}
+
+	/// Matches the sidebar row identifier for pool items so compact and
+	/// sidebar presentations share one tab identity.
+	var tabIdentifier: String {
+		appTab?.sidebarCustomizationID ?? sidebarRow?.id ?? "bottom-tab.\(rawValue)"
+	}
+
+	static let defaultVisible: [BottomTabItem] = [.home, .dynamics, .live, .mine, .search]
+}
+
+@MainActor
+@Observable
+final class BottomTabPreferences {
+	static let orderDefaultsKey = "bottom_tab_order_v1"
+	static let hiddenDefaultsKey = "bottom_tab_hidden_v1"
+	static let changedNotification = Notification.Name("BottomTabPreferences.changed")
+	static let shared = BottomTabPreferences()
+
+	private(set) var orderedItems: [BottomTabItem]
+	private(set) var hiddenItems: Set<BottomTabItem>
+	@ObservationIgnored private let defaults: UserDefaults
+
+	init(defaults: UserDefaults = .standard) {
+		self.defaults = defaults
+		var order: [BottomTabItem] = []
+		var seen: Set<BottomTabItem> = []
+		for raw in defaults.stringArray(forKey: Self.orderDefaultsKey) ?? [] {
+			if let item = BottomTabItem(rawValue: raw), seen.insert(item).inserted { order.append(item) }
+		}
+		for item in BottomTabItem.allCases where seen.insert(item).inserted { order.append(item) }
+		orderedItems = order
+		if let saved = defaults.stringArray(forKey: Self.hiddenDefaultsKey) {
+			hiddenItems = Set(saved.compactMap(BottomTabItem.init(rawValue:)))
+		} else {
+			hiddenItems = Set(BottomTabItem.allCases).subtracting(BottomTabItem.defaultVisible)
+		}
+		hiddenItems.remove(.home)
+	}
+
+	/// Home always stays: it is the anchor tab and can never be hidden.
+	var visibleItems: [BottomTabItem] {
+		let visible = orderedItems.filter { $0 == .home || !hiddenItems.contains($0) }
+		return visible.isEmpty ? [.home] : visible
+	}
+
+	func isVisible(_ item: BottomTabItem) -> Bool { item == .home || !hiddenItems.contains(item) }
+
+	func canHide(_ item: BottomTabItem) -> Bool { item != .home }
+
+	func setVisible(_ visible: Bool, for item: BottomTabItem) {
+		guard item != .home else { return }
+		if visible { hiddenItems.remove(item) } else { hiddenItems.insert(item) }
+		persist()
+	}
+
+	func move(fromOffsets source: IndexSet, toOffset destination: Int) {
+		guard !source.isEmpty, source.allSatisfy(orderedItems.indices.contains),
+			  (0...orderedItems.count).contains(destination) else { return }
+		let moving = source.map { orderedItems[$0] }
+		var remaining = orderedItems.enumerated().compactMap { source.contains($0.offset) ? nil : $0.element }
+		remaining.insert(contentsOf: moving, at: destination - source.count(in: 0..<destination))
+		orderedItems = remaining
+		persist()
+	}
+
+	func resetToDefault() {
+		orderedItems = BottomTabItem.allCases
+		hiddenItems = Set(BottomTabItem.allCases).subtracting(BottomTabItem.defaultVisible)
+		persist()
+	}
+
+	private func persist() {
+		defaults.set(orderedItems.map(\.rawValue), forKey: Self.orderDefaultsKey)
+		defaults.set(hiddenItems.map(\.rawValue).sorted(), forKey: Self.hiddenDefaultsKey)
+		NotificationCenter.default.post(name: Self.changedNotification, object: self)
 	}
 }

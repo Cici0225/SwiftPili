@@ -645,3 +645,161 @@ final class FeedGridInteraction: NSObject, UIGestureRecognizerDelegate {
 		}
 	}
 }
+
+// MARK: - Horizontal swipe to switch tabs/authors
+
+/// A horizontal-dominant pan on a page's content area. Vertical scrolling
+/// keeps working: the pan only begins when the touch displacement is
+/// clearly horizontal, and touches starting inside a horizontally
+/// scrollable subview (rails, carousels, pill bars) or an excluded subtree
+/// are ignored.
+///
+/// Follow-finger notes: beginning is decided from displacement, not
+/// instantaneous velocity, so a slow deliberate drag still engages (the
+/// old velocity gate failed slow drags outright, leaving only fast
+/// flicks). Once begun, touches are cancelled in the content and any
+/// vertical feed pan is cancelled, so the page tracks the finger 1:1
+/// instead of drifting diagonally with the feed. Reported translation is
+/// rebased at begin so the page does not jump by the arbitration distance.
+@MainActor
+final class HorizontalSwipeSwitcher: NSObject, UIGestureRecognizerDelegate {
+	/// +1 for swipe-left (next), -1 for swipe-right (previous).
+	var onSwipe: ((Int) -> Void)?
+	/// Native follow-finger paging: drag translation while panning, then
+	/// release translation+velocity so the host can snap or spring back.
+	var onDragChanged: ((CGFloat) -> Void)?
+	var onDragEnded: ((CGFloat, CGFloat) -> Void)?
+	/// Return true for subtrees that must never start a swipe (e.g. avatar rail).
+	var isExcluded: ((UIView) -> Bool)?
+	private var touchStart: CGPoint?
+	private var beginTranslationX: CGFloat = 0
+	private(set) lazy var pan: UIPanGestureRecognizer = {
+		let gesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+		gesture.delegate = self
+		gesture.cancelsTouchesInView = true
+		gesture.maximumNumberOfTouches = 1
+		return gesture
+	}()
+
+	func install(on view: UIView) {
+		if pan.view !== view { view.addGestureRecognizer(pan) }
+	}
+
+	@objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+		guard let view = gesture.view else { return }
+		let translation = gesture.translation(in: view)
+		let velocity = gesture.velocity(in: view)
+		switch gesture.state {
+		case .began:
+			beginTranslationX = translation.x
+			cancelVerticalScrollPans(in: view)
+			onDragChanged?(0)
+		case .changed:
+			onDragChanged?(translation.x - beginTranslationX)
+		case .ended:
+			let adjusted = translation.x - beginTranslationX
+			if let onDragEnded {
+				onDragEnded(adjusted, velocity.x)
+				return
+			}
+			guard abs(adjusted) > abs(translation.y) else { return }
+			if adjusted <= -60 || velocity.x <= -500 {
+				onSwipe?(1)
+			} else if adjusted >= 60 || velocity.x >= 500 {
+				onSwipe?(-1)
+			}
+		case .cancelled, .failed:
+			onDragEnded?(0, 0)
+		default:
+			break
+		}
+	}
+
+	/// The vertical feed tracked simultaneously until horizontal dominance
+	/// was proven; stop it now so it cannot drift during the page drag.
+	/// Horizontal scrollers (rails/carousels) are left alone.
+	private func cancelVerticalScrollPans(in root: UIView) {
+		for child in root.subviews {
+			if let scroll = child as? UIScrollView, !scroll.isPagingEnabled,
+			   scroll.contentSize.height > scroll.bounds.height + 1,
+			   scroll.isDragging || scroll.isTracking {
+				scroll.isScrollEnabled = false
+				scroll.isScrollEnabled = true
+			}
+			cancelVerticalScrollPans(in: child)
+		}
+	}
+
+	func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+		guard let view = gestureRecognizer.view else { return false }
+		if let touchStart {
+			let location = pan.location(in: view)
+			let dx = location.x - touchStart.x
+			let dy = location.y - touchStart.y
+			if abs(dx) >= 6, abs(dx) > abs(dy) * 1.15 { return true }
+		}
+		// Fast flick whose displacement is still small at arbitration time.
+		let velocity = pan.velocity(in: view)
+		return abs(velocity.x) > 80 && abs(velocity.x) > abs(velocity.y) * 1.5
+	}
+
+	func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+		guard let root = gestureRecognizer.view, var view = touch.view else { return false }
+		while view !== root {
+			if isExcluded?(view) == true { return false }
+			if view is UISlider || view is UISwitch || view is UISegmentedControl { return false }
+			if let scroll = view as? UIScrollView,
+			   scroll.contentSize.width > scroll.bounds.width + 1,
+			   scroll.contentSize.height <= scroll.bounds.height + 1 {
+				// A purely horizontal scroller (rail/carousel) owns this touch.
+				return false
+			}
+			guard let parent = view.superview else { break }
+			view = parent
+		}
+		touchStart = touch.location(in: root)
+		return true
+	}
+
+	func gestureRecognizer(
+		_ gestureRecognizer: UIGestureRecognizer,
+		shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+	) -> Bool {
+		// Let the vertical feed keep tracking until we win on horizontal dominance.
+		other is UIPanGestureRecognizer
+	}
+}
+
+extension UIViewController {
+	/// Registers the largest visible scroll view under `root` as the bottom
+	/// content scroll view so the iOS 26 tab bar can minimize on scroll.
+	/// Call again whenever the active child page changes.
+	func registerBottomContentScrollView(in root: UIView) {
+		guard #available(iOS 26.0, *) else { return }
+		var best: UIScrollView?
+		var bestArea: CGFloat = 0
+		func walk(_ view: UIView) {
+			for child in view.subviews where !child.isHidden && child.alpha > 0.01 {
+				if let scroll = child as? UIScrollView, !scroll.isPagingEnabled,
+				   scroll.contentSize.width <= scroll.bounds.width * 1.5,
+				   scroll.bounds.height > 120 {
+					// The page feed is the big vertical scroller; rails are
+					// short, paging containers and carousels scroll sideways.
+					// Rank by visible area so an off-screen neighbor page in
+					// a pager never wins over the settled page.
+					let visible = root.bounds.isEmpty
+						? scroll.bounds
+						: scroll.convert(scroll.bounds, to: root).intersection(root.bounds)
+					let area = visible.isNull ? 0 : visible.width * visible.height
+					if area > bestArea {
+						best = scroll
+						bestArea = area
+					}
+				}
+				walk(child)
+			}
+		}
+		walk(root)
+		if let best { setContentScrollView(best, for: .bottom) }
+	}
+}

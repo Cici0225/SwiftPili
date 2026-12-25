@@ -328,7 +328,10 @@ enum LiveDanmakuFilterPolicy {
 		contentFilterStore: LocalContentFilterStore = .shared,
 		includeCloudBlocklist: Bool = true
 	) -> Bool {
-		if danmakuPreferences.blocks(text) {
+		if danmakuPreferences.isWhitelisted(text: text, sender: String(uid)) {
+			return false
+		}
+		if danmakuPreferences.shouldHide(text: text, senderUID: uid) {
 			return true
 		}
 		return contentFilterStore.matchComment(

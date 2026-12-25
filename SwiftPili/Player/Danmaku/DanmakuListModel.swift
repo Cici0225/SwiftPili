@@ -190,7 +190,7 @@ final class DanmakuListModel {
 	}
 
 	func isBlocked(_ elem: DanmakuElem, preferences: DanmakuRenderPreferences = .load()) -> Bool {
-		preferences.blocks(elem.listText) || preferences.blocksSender(elem.midHash)
+		!elem.isSelfSent && preferences.shouldHide(text: elem.listText, senderHash: elem.midHash)
 	}
 
 	func rebuild() {

@@ -222,7 +222,8 @@ final class DanmakuSegmentStore {
 
 	func elements(from: TimeInterval, to: TimeInterval) -> [DanmakuElem] {
 		guard from < to else { return [] }
-		if let historyIndex { return Array(historyIndex.elements(from: from, to: to)) }
+		let merged = DanmakuRenderPreferences.load().mergesDuplicates
+		if let historyIndex { return Array(historyIndex.elements(from: from, to: to, merged: merged)) }
 		guard !isServerClosed else { return [] }
 		let hasPackages = !metadataOwner.packages.isEmpty
 		let hasSelfSent = !selfSent.isEmpty
@@ -230,7 +231,7 @@ final class DanmakuSegmentStore {
 
 		var out: [DanmakuElem] = []
 		if segments.count == 1, let segment = segments.values.first {
-			let slice = segment.elements(from: from, to: to)
+			let slice = segment.elements(from: from, to: to, merged: merged)
 			if !slice.isEmpty {
 				out.reserveCapacity(slice.count)
 				out.append(contentsOf: slice)
@@ -238,7 +239,7 @@ final class DanmakuSegmentStore {
 		} else if !segments.isEmpty {
 			for index in segments.keys.sorted() {
 				guard let segment = segments[index] else { continue }
-				let slice = segment.elements(from: from, to: to)
+				let slice = segment.elements(from: from, to: to, merged: merged)
 				if !slice.isEmpty { out.append(contentsOf: slice) }
 			}
 		}

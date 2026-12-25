@@ -1,13 +1,29 @@
 import Foundation
 
-enum DynamicsPrimaryTab: String, Hashable, Sendable {
+enum DynamicsPrimaryTab: String, Hashable, Sendable, CaseIterable {
 	case all
+	case video
+	case bangumi
 	case article
+	case live
 
 	init(selection: DynamicFeedSelection) {
 		switch selection {
+		case .category(.video): self = .video
+		case .category(.bangumi): self = .bangumi
 		case .category(.article): self = .article
-		case .category(.all), .category(.bangumi), .people: self = .all
+		case .category(.live): self = .live
+		case .category(.all), .people: self = .all
+		}
+	}
+
+	var filter: DynamicsViewModel.FeedFilter {
+		switch self {
+		case .all: .all
+		case .video: .video
+		case .bangumi: .bangumi
+		case .article: .article
+		case .live: .live
 		}
 	}
 }

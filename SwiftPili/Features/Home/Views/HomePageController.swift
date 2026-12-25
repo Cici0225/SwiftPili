@@ -30,6 +30,7 @@ struct HomePageHeader: Equatable {
 	let regular: Bool
 	let loggedIn: Bool
 	let badge: String?
+	var avatarURL: String? = nil
 	var reduceTransparency = false
 	var theme: AccentTheme? = nil
 	var scope: AccentScope = .controls
@@ -39,18 +40,17 @@ struct HomePageHeader: Equatable {
 final class HomePageController: UIViewController, UIKitCollectionControllable {
 	private let model: HomeViewModel
 	private let observation: HomePageObservation?
-	private let openMessages: () -> Void
+	private let openMine: () -> Void
 	private let openVideo: (VideoRouteTarget) -> Void
 	private let navigate: (Route) -> Void
 	private let playAll: (String, [PlaylistQueueEntry]) -> Void
 	private let tabs = PillBarView<HomeSection>()
 	private let trailing = PageTrailingButton()
-	private lazy var compactBell = makeBell(compact: true)
-	private lazy var navigationBell = makeBell(compact: false)
-	private lazy var navigationItemBell = UIBarButtonItem(customView: navigationBell)
-	private lazy var header = UIStackView(arrangedSubviews: [tabs, compactBell])
+	private lazy var avatarButton = makeAvatarButton()
+	private lazy var header = UIStackView(arrangedSubviews: [avatarButton, tabs])
 	private lazy var tabHeight = tabs.heightAnchor.constraint(equalToConstant: 44)
 	private let content = UIView()
+	private let swipeSwitcher = HorizontalSwipeSwitcher()
 	private var hostEnvironment: UIKitHostEnvironment?
 	private var environment = UIKitHostEnvironment()
 	private var state: HomePageHeader?
@@ -64,7 +64,7 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 	convenience init(coordinator: AppCoordinator) {
 		let observation = HomePageObservation(coordinator: coordinator)
 		self.init(model: HomeViewModel(), selection: .init(visible: observation.channels.visibleSections),
-				  observation: observation, openMessages: { coordinator.navigate(to: .messages) },
+				  observation: observation, openMessages: { coordinator.navigate(to: .minePage) },
 				  openVideo: { coordinator.navigateToVideo($0) },
 				  navigate: { coordinator.navigate(to: $0) },
 				  playAll: { name, entries in
@@ -72,13 +72,15 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 				  })
 	}
 
+	// The external label stays `openMessages` for existing call sites; the
+	// header avatar now opens Mine (unread messages live behind it).
 	init(model: HomeViewModel, selection: HomeChannelSelection, observation: HomePageObservation? = nil,
-		 openMessages: @escaping () -> Void, openVideo: @escaping (VideoRouteTarget) -> Void,
+		 openMessages openMine: @escaping () -> Void, openVideo: @escaping (VideoRouteTarget) -> Void,
 		 navigate: @escaping (Route) -> Void, playAll: @escaping (String, [PlaylistQueueEntry]) -> Void) {
 		self.model = model
 		self.observation = observation
 		self.selection = selection
-		self.openMessages = openMessages
+		self.openMine = openMine
 		self.openVideo = openVideo
 		self.navigate = navigate
 		self.playAll = playAll
@@ -136,6 +138,13 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 		registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (page: HomePageController, _) in
 			page.syncInputs()
 		}
+		swipeSwitcher.onDragChanged = { [weak self] translation in
+			self?.applySwipeDrag(translation)
+		}
+		swipeSwitcher.onDragEnded = { [weak self] translation, velocity in
+			self?.finishSwipeDrag(translation: translation, velocity: velocity)
+		}
+		swipeSwitcher.install(on: content)
 	}
 
 	override func viewWillAppear(_ animated: Bool) {
@@ -211,6 +220,73 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 		updatePages()
 	}
 
+	// MARK: - Follow-finger paging (feedback 12)
+
+	private func swipeNeighbor(direction: Int) -> HomeSection? {
+		guard let visible = state?.visible,
+			  let index = visible.firstIndex(of: selection.selected) else { return nil }
+		let next = index + direction
+		return visible.indices.contains(next) ? visible[next] : nil
+	}
+
+	private func applySwipeDrag(_ translation: CGFloat) {
+		let width = max(content.bounds.width, 1)
+		let direction = translation < 0 ? 1 : -1
+		let hasNeighbor = swipeNeighbor(direction: direction) != nil
+		// Rubber-band at the first/last channel, follow the finger otherwise.
+		let offset = hasNeighbor ? max(-width, min(width, translation)) : translation * 0.35
+		if hasNeighbor, let neighbor = swipeNeighbor(direction: direction), pages[neighbor] == nil {
+			ensurePage(neighbor)
+		}
+		pages[selection.selected]?.view.transform = CGAffineTransform(translationX: offset, y: 0)
+		for (key, page) in pages where key != selection.selected {
+			if key == swipeNeighbor(direction: direction), hasNeighbor {
+				page.view.isHidden = false
+				page.view.transform = CGAffineTransform(
+					translationX: CGFloat(direction) * width + offset, y: 0)
+			} else {
+				page.view.isHidden = true
+				page.view.transform = .identity
+			}
+		}
+	}
+
+	private func finishSwipeDrag(translation: CGFloat, velocity: CGFloat) {
+		let width = max(content.bounds.width, 1)
+		let direction = (translation < 0 || velocity < -500) ? 1 : -1
+		let commit = (abs(translation) > width * 0.28 || abs(velocity) > 500)
+			&& swipeNeighbor(direction: direction) != nil
+		let target = commit ? swipeNeighbor(direction: direction) : nil
+		let currentOffset = pages[selection.selected]?.view.transform.tx ?? 0
+		let endOffset = commit ? -CGFloat(direction) * width : 0
+		let duration = UIAccessibility.isReduceMotionEnabled ? 0 : 0.28
+		UIView.animate(
+			withDuration: duration, delay: 0,
+			usingSpringWithDamping: 0.9, initialSpringVelocity: min(abs(velocity) / max(width, 1), 2),
+			options: [.beginFromCurrentState, .allowUserInteraction]
+		) {
+			self.pages[self.selection.selected]?.view.transform =
+				CGAffineTransform(translationX: endOffset, y: 0)
+			if let target, let neighbor = self.pages[target] {
+				neighbor.view.isHidden = false
+				neighbor.view.transform = CGAffineTransform(
+					translationX: CGFloat(direction) * width + endOffset, y: 0)
+			}
+			_ = currentOffset
+		} completion: { [weak self] _ in
+			guard let self else { return }
+			for page in pages.values { page.view.transform = .identity }
+			if let target {
+				// select() adds a fade; the paging slide already covered it.
+				selection.select(target)
+				renderHeader()
+				updatePages()
+			} else {
+				updatePages()
+			}
+		}
+	}
+
 	private func renderHeader() {
 		guard !closed, let state else { return }
 		let regular = state.regular
@@ -222,29 +298,68 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 		tabHeight.constant = tabs.intrinsicBarHeight(for: .sectionTabs, verticalInset: inset)
 		header.directionalLayoutMargins = regular ? .zero : .init(top: AppSpacing.xs, leading: pageInset,
 																 bottom: AppSpacing.xs, trailing: pageInset)
-		compactBell.isHidden = regular || !state.loggedIn
-		let badge = state.loggedIn ? state.badge : nil
-		compactBell.update(badge: badge, reduceTransparency: state.reduceTransparency)
-		navigationBell.update(badge: badge, reduceTransparency: state.reduceTransparency)
+		// Sidebar (regular) already carries the profile avatar in its header
+		// and top bar; the inline avatar is the compact header's entry.
+		avatarButton.isHidden = regular
+		avatarButton.update(avatarURL: state.loggedIn ? state.avatarURL : nil,
+							badge: state.loggedIn ? state.badge : nil)
 		syncNavigationItem()
 	}
 
 	func syncNavigationItem() {
-		guard !closed, let state else { return }
-		trailing.update(state.regular && state.loggedIn ? navigationItemBell : nil, from: self)
+		guard !closed else { return }
+		// No trailing bell anymore; keep clearing any stale navigation item.
+		trailing.update(nil, from: self)
 	}
 
-	private func makeBell(compact: Bool) -> HomeUnreadButton {
-		let button = HomeUnreadButton(compact: compact)
+	private func makeAvatarButton() -> HomeAvatarButton {
+		let button = HomeAvatarButton()
 		button.addAction(UIAction { [weak self] _ in
-			guard let self, !closed, let state, state.loggedIn, state.regular != compact,
+			guard let self, !closed, let state, !state.regular,
 				  environment.isActive, environment.isTabSelected else { return }
 			if let observation {
-				guard observation.currentAccount, observation.isLoggedIn(), observation.coordinator.selectedTab == .home else { return }
+				guard observation.currentAccount, observation.coordinator.selectedTab == .home else { return }
 			}
-			openMessages()
+			openMine()
 		}, for: .touchUpInside)
 		return button
+	}
+
+	private func ensurePage(_ section: HomeSection) {
+		guard pages[section] == nil else { return }
+		let page: any UIKitCollectionControllable
+		switch section {
+		case .recommend:
+			let controller = HomeVideoFeedController(model: model, openVideo: openVideo)
+			recommendation = controller
+			page = controller.list
+		case .popular, .ranking:
+			page = HomeChartsPageController(model: model, ranking: section == .ranking, openVideo: openVideo, playAll: playAll)
+		case .anime, .movies:
+			page = HomePGCPageController(model: model, indexType: section == .anime ? 1 : 2, navigate: navigate)
+		case .live:
+			let navigate = navigate
+			let controller = LiveListPageController(
+				model: LiveListViewModel(), isLoggedIn: { AuthManager.shared.isLoggedIn }
+			) { room, zoom in navigate(.liveRoom(room, zoom: zoom)) }
+			controller.isEmbedded = true
+			page = controller
+		}
+		pages[section] = page
+		addChild(page)
+		let child: UIView = page.view
+		child.translatesAutoresizingMaskIntoConstraints = false
+		content.addSubview(child)
+		NSLayoutConstraint.activate([
+			child.topAnchor.constraint(equalTo: content.topAnchor),
+			child.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+			child.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+			child.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+		])
+		page.didMove(toParent: self)
+		var host = environment
+		host.isActive = false
+		page.applyHostEnvironment(host)
 	}
 
 	private func updatePages() {
@@ -262,6 +377,13 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 				page = HomeChartsPageController(model: model, ranking: selected == .ranking, openVideo: openVideo, playAll: playAll)
 			case .anime, .movies:
 				page = HomePGCPageController(model: model, indexType: selected == .anime ? 1 : 2, navigate: navigate)
+			case .live:
+				let navigate = navigate
+				let controller = LiveListPageController(
+					model: LiveListViewModel(), isLoggedIn: { AuthManager.shared.isLoggedIn }
+				) { room, zoom in navigate(.liveRoom(room, zoom: zoom)) }
+				controller.isEmbedded = true
+				page = controller
 			}
 			pages[selected] = page
 			addChild(page)
@@ -287,8 +409,12 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 				charts.update(environment: host, layout: layout, showsHero: showsHero)
 			} else {
 				page.applyHostEnvironment(host)
+				if key == selected, let live = page as? LiveListPageController {
+					live.embeddedDidBecomeVisible()
+				}
 			}
 		}
+		registerBottomContentScrollView(in: content)
 	}
 
 	private func removePage(_ key: HomeSection) {
@@ -314,61 +440,79 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 	}
 }
 
-private final class HomeUnreadButton: UIButton {
+/// Compact home header avatar: opens Mine, carries the unread badge that
+/// used to sit on the messages bell. 36pt visual inside a 44pt hit target.
+private final class HomeAvatarButton: UIButton {
+	private let avatar = UIImageView()
 	private let badge = UILabel()
-	private let compact: Bool
+	private var request: UIKitCoverPipeline.CoverRequest?
+	private var source: String?
 
-	init(compact: Bool) {
-		self.compact = compact
+	init() {
 		super.init(frame: .zero)
-		accessibilityLabel = String(localized: "Messages")
-		badge.font = .monospacedDigitSystemFont(ofSize: 9, weight: .bold)
+		accessibilityLabel = String(localized: "Mine")
+		avatar.clipsToBounds = true
+		avatar.layer.cornerRadius = 18
+		avatar.tintColor = .secondaryLabel
+		avatar.backgroundColor = .secondarySystemBackground
+		avatar.isAccessibilityElement = false
+		avatar.isUserInteractionEnabled = false
+		avatar.translatesAutoresizingMaskIntoConstraints = false
+		addSubview(avatar)
+		badge.font = .monospacedDigitSystemFont(ofSize: 10, weight: .bold)
 		badge.textColor = .white
 		badge.textAlignment = .center
 		badge.backgroundColor = .systemRed
-		badge.layer.cornerRadius = 7
+		badge.layer.cornerRadius = 8
 		badge.clipsToBounds = true
 		badge.isAccessibilityElement = false
+		badge.isUserInteractionEnabled = false
 		badge.isHidden = true
 		badge.translatesAutoresizingMaskIntoConstraints = false
 		addSubview(badge)
-		let size = max(44, AppTopBarCircleButton.visualDiameter)
-		let width = widthAnchor.constraint(equalToConstant: size)
+		let width = widthAnchor.constraint(equalToConstant: 44)
 		width.priority = .defaultHigh
 		NSLayoutConstraint.activate([
-			width, heightAnchor.constraint(equalToConstant: size),
-			badge.heightAnchor.constraint(equalToConstant: 14),
-			badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 14),
-			badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
-			badge.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+			width, heightAnchor.constraint(equalToConstant: 44),
+			avatar.widthAnchor.constraint(equalToConstant: 36),
+			avatar.heightAnchor.constraint(equalToConstant: 36),
+			avatar.centerXAnchor.constraint(equalTo: centerXAnchor),
+			avatar.centerYAnchor.constraint(equalTo: centerYAnchor),
+			badge.heightAnchor.constraint(equalToConstant: 16),
+			badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 16),
+			badge.trailingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 4),
+			badge.topAnchor.constraint(equalTo: avatar.topAnchor, constant: -3),
 		])
+		registerForTraitChanges([UITraitDisplayScale.self, UITraitUserInterfaceStyle.self]) {
+			(button: HomeAvatarButton, _) in button.reloadAvatar()
+		}
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-	func update(badge text: String?, reduceTransparency: Bool) {
-		var config = UIButton.Configuration.plain()
-		if compact {
-			if #available(iOS 26, *), !reduceTransparency {
-				config = .glass()
-			} else {
-				config.background.backgroundColor = .secondarySystemGroupedBackground
-				if !reduceTransparency { config.background.visualEffect = UIBlurEffect(style: .systemUltraThinMaterial) }
-			}
-			config.cornerStyle = .capsule
-		}
-		config.image = UIImage(systemName: "bell")
-		config.preferredSymbolConfigurationForImage = .init(
-			pointSize: UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize,
-			weight: .semibold
-		)
-		config.baseForegroundColor = .label
-		config.contentInsets = .zero
-		configuration = config
+	func update(avatarURL: String?, badge text: String?) {
+		source = avatarURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+		reloadAvatar()
 		let text = text.flatMap { $0.isEmpty || $0 == "0" ? nil : $0 }
 		accessibilityValue = text
 		badge.text = text.map { " \($0) " }
 		badge.isHidden = text == nil
 		bringSubviewToFront(badge)
+	}
+
+	private func reloadAvatar() {
+		let fallback = UIImage(systemName: "person.crop.circle.fill")
+		let next = UIKitCoverPipeline.avatarRequest(urlString: source, pointSize: 36,
+													scale: traitCollection.displayScale)
+		avatar.layer.borderWidth = next.url != nil ? 0.5 : 0
+		avatar.layer.borderColor = UIColor.label.withAlphaComponent(0.1)
+			.resolvedColor(with: traitCollection).cgColor
+		guard request != next else { return }
+		UIKitCoverPipeline.apply(to: avatar, request: next, activeRequest: &request,
+								 placeholderImage: fallback, setsDefaultBackground: false) {
+			[weak self] state in
+			guard case .failed = state, let self else { return }
+			self.avatar.image = fallback
+		}
 	}
 }

@@ -231,6 +231,9 @@ struct PlayerChromeItem {
 	var style: Style = .tool
 	var enabled = true
 	var canCollapse = true
+	/// When > 0 the item stretches to fill the row's spare width, and is
+	/// hidden (reported via onFlexibleCollapsedChanged) below this width.
+	var flexibleMinWidth: CGFloat = 0
 	var action: Action
 
 	func icon(pointSize: CGFloat, scale: CGFloat) -> UIImage? {
@@ -397,6 +400,7 @@ private final class PlayerChromeButton: UIButton {
 				config.background.strokeColor = .white.withAlphaComponent(style == .pureView ? 0.18 : 0.16)
 			}
 		}
+		contentHorizontalAlignment = style == .compose && !compact ? .leading : .center
 		configuration = config
 		titleLabel?.adjustsFontSizeToFitWidth = style == .portraitMode
 		titleLabel?.minimumScaleFactor = style == .portraitMode ? Self.portraitTitleScale : 1
@@ -423,6 +427,15 @@ final class PlayerChromeButtonRow: UIView {
 	}
 	private var showsStatus = false
 	private var collapsedIDs: [String] = []
+	var onFlexibleCollapsedChanged: ((Bool) -> Void)?
+	private var flexibleCollapsed: Bool?
+
+	private func reportFlexibleCollapsed(_ collapsed: Bool) {
+		guard flexibleCollapsed != collapsed else { return }
+		flexibleCollapsed = collapsed
+		guard let callback = onFlexibleCollapsedChanged else { return }
+		DispatchQueue.main.async { callback(collapsed) }
+	}
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -454,6 +467,10 @@ final class PlayerChromeButtonRow: UIView {
 			button?.clear()
 			button?.removeFromSuperview()
 			preferredWidths[id] = nil
+		}
+		if !leading.contains(where: { $0.flexibleMinWidth > 0 })
+			&& !trailing.contains(where: { $0.flexibleMinWidth > 0 }) {
+			reportFlexibleCollapsed(false)
 		}
 		refreshButtons()
 	}
@@ -487,6 +504,26 @@ final class PlayerChromeButtonRow: UIView {
 		let available = max(0, width - reservedLeading)
 		var gap = spacing
 		var needed = widths.values.reduce(0, +) + gap * CGFloat(max(0, items.count - 1))
+		// Flexible item (fullscreen danmaku composer): centered in the row
+		// (v6), capped at 340pt, or hidden below its minimum width and
+		// reported so the entry can move into the more menu.
+		var flexibleHiddenID: String?
+		var flexibleCenteredID: String?
+		if let flexible = items.first(where: { $0.flexibleMinWidth > 0 }) {
+			let fixed = needed - (widths[flexible.id] ?? 44)
+			let spare = available - fixed
+			if spare >= flexible.flexibleMinWidth {
+				widths[flexible.id] = min(spare, 340)
+				needed = fixed + (widths[flexible.id] ?? 44)
+				flexibleCenteredID = flexible.id
+				reportFlexibleCollapsed(false)
+			} else {
+				widths[flexible.id] = 0
+				needed = fixed - (items.count > 1 ? gap : 0)
+				flexibleHiddenID = flexible.id
+				reportFlexibleCollapsed(true)
+			}
+		}
 		var compactIDs = Set<String>()
 		for item in items where needed > available && item.style == .portraitMode {
 			guard let full = widths[item.id], let button = buttons[item.id] else { continue }
@@ -506,7 +543,7 @@ final class PlayerChromeButtonRow: UIView {
 			needed -= reduction * CGFloat(items.count - 1)
 		}
 		var collapsed: [String] = []
-		for item in items.reversed() where item.canCollapse && needed > available {
+		for item in items.reversed() where item.canCollapse && item.id != flexibleHiddenID && needed > available {
 			if collapsed.isEmpty { needed += 44 + gap }
 			collapsed.append(item.id)
 			needed -= (widths[item.id] ?? 44) + gap
@@ -527,18 +564,27 @@ final class PlayerChromeButtonRow: UIView {
 		var start = reservedLeading, end = width
 		for item in items {
 			guard let button = buttons[item.id] else { continue }
-			button.isHidden = collapsed.contains(item.id)
+			button.isHidden = collapsed.contains(item.id) || item.id == flexibleHiddenID
 			button.setCompact(compactIDs.contains(item.id))
 		}
-		for item in leading where !collapsed.contains(item.id) {
+		for item in leading where !collapsed.contains(item.id) && item.id != flexibleHiddenID
+			&& item.id != flexibleCenteredID {
 			let w = (widths[item.id] ?? 44) * scale
 			if let button = buttons[item.id] { place(button, start, w) }
 			start += w + gap
 		}
-		for item in trailing.reversed() where !collapsed.contains(item.id) {
+		for item in trailing.reversed() where !collapsed.contains(item.id) && item.id != flexibleHiddenID
+			&& item.id != flexibleCenteredID {
 			let w = (widths[item.id] ?? 44) * scale
 			if let button = buttons[item.id] { place(button, end - w, w) }
 			end -= w + gap
+		}
+		if let flexibleCenteredID, !collapsed.contains(flexibleCenteredID),
+		   let button = buttons[flexibleCenteredID] {
+			let w = (widths[flexibleCenteredID] ?? 44) * scale
+			// Screen-centered, clamped into the gap between the two groups.
+			let x = min(max((width - w) / 2, start), max(start, end - w))
+			place(button, x, w)
 		}
 		if !collapsed.isEmpty {
 			place(overflow, end - 44 * scale, 44 * scale)

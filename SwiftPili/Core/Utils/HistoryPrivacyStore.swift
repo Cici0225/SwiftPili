@@ -30,6 +30,103 @@ enum HistoryItemKind: String, CaseIterable, Identifiable, Hashable, Sendable {
 	}
 }
 
+extension HistoryResult.HistoryItem {
+	/// Identity of the destination, for collapsing repeat visits to the same
+	/// content: a video ignores which part (cid) was watched, a bangumi season
+	/// ignores which episode (epid), live is per room, articles per cvid.
+	var dedupKey: String {
+		switch kind {
+		case .bangumi:
+			if let season = HistoryItemRouting.bangumiSeasonID(for: self) { return "bangumi:\(season)" }
+		case .live:
+			let room = history?.oid ?? kid
+			if room > 0 { return "live:\(room)" }
+		case .article:
+			if let cvid = HistoryItemRouting.articleID(for: self), cvid > 0 { return "article:\(cvid)" }
+		case .all, .video:
+			let aid = history?.oid ?? kid
+			if aid > 0 { return "video:av\(aid)" }
+			if let bvid { return "video:\(bvid)" }
+		}
+		return "item:\(id)"
+	}
+
+	/// Alias keys: the same episode reached as a UGC collection (archive,
+	/// keyed by aid) and as bangumi (pgc, keyed by season) must collapse.
+	/// A pgc row therefore also claims its episode aid, bridging both.
+	var dedupKeys: Set<String> {
+		var keys: Set<String> = [dedupKey]
+		if kind == .bangumi, let oid = history?.oid, oid > 0 {
+			keys.insert("video:av\(oid)")
+		}
+		return keys
+	}
+
+	/// Collapses alias-connected entries, keeping only the most recently
+	/// played entry of each group (its destination and progress win).
+	static func deduplicated(
+		_ items: [HistoryResult.HistoryItem],
+		extraKeys: [Int: Set<String>] = [:]
+	) -> [HistoryResult.HistoryItem] {
+		// Union-find over alias keys.
+		var parent: [Int: Int] = [:]
+		func find(_ x: Int) -> Int {
+			var root = x
+			while let p = parent[root], p != root { root = p }
+			var node = x
+			while let p = parent[node], p != root { parent[node] = root; node = p }
+			return root
+		}
+		for i in items.indices { parent[i] = i }
+		var owner: [String: Int] = [:]
+		for (i, item) in items.enumerated() {
+			for key in item.dedupKeys.union(extraKeys[i] ?? []) {
+				if let other = owner[key] {
+					let a = find(i), b = find(other)
+					if a != b { parent[a] = b }
+				} else {
+					owner[key] = i
+				}
+			}
+		}
+		var best: [Int: Int] = [:]
+		for i in items.indices {
+			let root = find(i)
+			if let current = best[root] {
+				if items[i].viewAt > items[current].viewAt { best[root] = i }
+			} else {
+				best[root] = i
+			}
+		}
+		let kept = Set(best.values)
+		return items.enumerated().compactMap { kept.contains($0.offset) ? $0.element : nil }
+	}
+	/// Bangumi-only merge: archive rows of copyright bangumi episodes have
+	/// no season key in the history payload, so each episode shows as its
+	/// own row next to the pgc row. Resolve each archive row's
+	/// redirect_url (cached) to a bangumi season key and collapse the
+	/// group to the most recently played entry. UGC collections are
+	/// deliberately not merged.
+	static func deduplicatedResolvingBangumi(
+		_ items: [HistoryResult.HistoryItem]
+	) async -> [HistoryResult.HistoryItem] {
+		var extraKeys: [Int: Set<String>] = [:]
+		await withTaskGroup(of: (Int, Int?).self) { group in
+			for (i, item) in items.enumerated() where item.kind == .video {
+				let aid = item.history?.oid ?? item.kid
+				guard aid > 0 else { continue }
+				group.addTask {
+					(i, await BangumiRedirectResolver.shared.seasonId(forAid: aid))
+				}
+			}
+			for await (i, season) in group {
+				if let season { extraKeys[i] = ["bangumi:\(season)"] }
+			}
+		}
+		return deduplicated(items, extraKeys: extraKeys)
+	}
+}
+
 enum HistoryItemRouting {
 	enum Destination: Equatable, Sendable {
 		case video(VideoRouteTarget)
@@ -42,11 +139,11 @@ enum HistoryItemRouting {
 		item.kind == .video ? VideoCoverSources(widescreen: item.coverURL) : .singleUnclassified(item.coverURL)
 	}
 
-	private static func articleID(for item: HistoryResult.HistoryItem) -> Int? {
+	static func articleID(for item: HistoryResult.HistoryItem) -> Int? {
 		item.historyBusiness == "article-list" ? item.history?.cid : (item.history?.oid ?? item.kid)
 	}
 
-	private static func bangumiSeasonID(for item: HistoryResult.HistoryItem) -> Int? {
+	static func bangumiSeasonID(for item: HistoryResult.HistoryItem) -> Int? {
 		if let uri = item.uri, let url = URL(string: uri),
 		   case .bangumiDetail(let seasonID, _) = BiliURLParser.parse(url), seasonID > 0 {
 			return seasonID
@@ -95,7 +192,31 @@ enum HistoryItemRouting {
 			  let destination = destination(for: item) else { return }
 		switch destination {
 		case .video(let target):
-			coordinator.navigateToVideo(zoom.id.map(target.opening(from:)) ?? target)
+			// Copyright bangumi archives opened as UGC have no episode list
+			// and fail playback; resolve redirect_url first (cached) and
+			// reroute to the bangumi season/episode when present.
+			let aid = item.history?.oid ?? item.kid
+			guard aid > 0 else {
+				coordinator.navigateToVideo(zoom.id.map(target.opening(from:)) ?? target)
+				return
+			}
+			Task { @MainActor in
+				let redirect = await BangumiRedirectResolver.shared.redirect(forAid: aid)
+				guard account == BlocklistManager.AccountSource.capture() else { return }
+				if let redirect, let seasonId = redirect.seasonId {
+					if let episodeId = redirect.episodeId {
+						let episode = BangumiHistoryEpisode(
+							id: episodeId, aid: item.history?.oid, cid: item.history?.cid,
+							progress: item.progress, duration: item.duration, account: account
+						)
+						coordinator.navigate(to: .bangumiHistory(seasonId, episode: episode, zoom: zoom))
+					} else {
+						coordinator.navigate(to: .bangumiDetail(seasonId, zoom: zoom))
+					}
+				} else {
+					coordinator.navigateToVideo(zoom.id.map(target.opening(from:)) ?? target)
+				}
+			}
 		case .bangumi(let seasonId, let episodeId):
 			if let episodeId {
 				let episode = BangumiHistoryEpisode(
@@ -194,5 +315,58 @@ final class HistoryPrivacyStore {
 			AppNoticeCenter.shared.showError(error.localizedDescription)
 			return false
 		}
+	}
+}
+
+/// Resolves an archive aid to its bangumi redirect (season/episode) via
+/// the view API's redirect_url, completing an episode-only redirect to a
+/// season through the PGC season API. Positive results persist across
+/// launches; negatives are cached for the session only.
+actor BangumiRedirectResolver {
+	static let shared = BangumiRedirectResolver()
+
+	private var cache: [Int: BangumiRedirect?] = [:]
+	private var inFlight: [Int: Task<BangumiRedirect?, Never>] = [:]
+	private let defaultsKey = "bangumi_redirect_season_by_aid"
+
+	init() {
+		if let stored = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] {
+			for (key, value) in stored {
+				let parts = value.split(separator: ":").map { Int($0) }
+				if let aid = Int(key), let season = parts.first ?? nil, season > 0 {
+					let episode = parts.count > 1 ? parts[1] : nil
+					cache[aid] = BangumiRedirect(seasonId: season, episodeId: episode)
+				}
+			}
+		}
+	}
+
+	func seasonId(forAid aid: Int) async -> Int? {
+		await redirect(forAid: aid)?.seasonId
+	}
+
+	func redirect(forAid aid: Int) async -> BangumiRedirect? {
+		if let cached = cache[aid] { return cached }
+		if let task = inFlight[aid] { return await task.value }
+		let task = Task<BangumiRedirect?, Never> {
+			guard let info = try? await VideoAPI.getVideoInfo(id: .aid(aid)),
+				  var redirect = info.bangumiRedirect else { return nil }
+			if redirect.seasonId == nil, let episodeId = redirect.episodeId,
+			   let season = try? await PGCAPI.getSeason(seasonId: 0, episodeId: episodeId),
+			   let seasonId = season.seasonId, seasonId > 0 {
+				redirect = BangumiRedirect(seasonId: seasonId, episodeId: episodeId)
+			}
+			return redirect
+		}
+		inFlight[aid] = task
+		let result = await task.value
+		inFlight[aid] = nil
+		cache[aid] = result
+		if let season = result?.seasonId {
+			var stored = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
+			stored[String(aid)] = result?.episodeId.map { "\(season):\($0)" } ?? String(season)
+			UserDefaults.standard.set(stored, forKey: defaultsKey)
+		}
+		return result
 	}
 }

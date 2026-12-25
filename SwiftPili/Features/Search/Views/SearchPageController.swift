@@ -19,6 +19,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 	private lazy var navigationTop = body.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor)
 	private let tabs = PillBarView<SearchType>()
 	private let filters = SearchFilterBar()
+	private let tagBanner = UILabel()
 	private var renderedQuery: SearchViewModel.SubmittedQuery?
 	private var renderedFailureID: UUID?
 	private let sheet = PageNavigationSheet()
@@ -72,6 +73,10 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 		mount(idle, in: body)
 		stack.translatesAutoresizingMaskIntoConstraints = false
 		body.addSubview(stack)
+		tagBanner.font = .preferredFont(forTextStyle: .footnote)
+		tagBanner.textColor = .secondaryLabel
+		tagBanner.isHidden = true
+		stack.addArrangedSubview(tagBanner)
 		stack.addArrangedSubview(tabs)
 		stack.addArrangedSubview(filters)
 		addChild(results)
@@ -247,6 +252,10 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 		if search.searchTextField.markedTextRange == nil, search.text != keyword { search.text = keyword }
 		if let query = model.submittedQuery, query != renderedQuery {
 			renderedQuery = query
+			tagBanner.isHidden = !query.isTagMode
+			if query.isTagMode {
+				tagBanner.text = "  标签模式 · #\(query.term)（按视频标签搜索）"
+			}
 			tabs.configure(entries: SearchType.allCases.map { .init(id: $0, title: $0.tabTitle) },
 						   selection: query.type, style: .sectionTabs, horizontalInset: AppSpacing.l, verticalInset: 0) { [weak self] type in
 				UISelectionFeedbackGenerator().selectionChanged()
@@ -258,6 +267,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 			updateEmptyState(for: query)
 		} else if !model.hasSearched {
 			renderedQuery = nil
+			tagBanner.isHidden = true
 			updateIdle()
 		} else if let query = model.submittedQuery, renderedFailureID != model.loadFailure?.id {
 			updateEmptyState(for: query)
@@ -499,6 +509,7 @@ final class SearchPageController: UIViewController, UIKitCollectionControllable,
 		model.clearSuggestions()
 		updateVisibility()
 	}
+
 
 	func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
 		guard !retired else { return }

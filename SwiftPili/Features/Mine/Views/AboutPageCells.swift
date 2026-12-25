@@ -67,8 +67,7 @@ final class AboutPageHeader: UITableViewCell {
 	private func refreshIcon() {
 		let dark = traitCollection.userInterfaceStyle == .dark
 		shadow.layer.shadowOpacity = dark ? 0.32 : 0.10
-		icon.image = AppBuildInfo.safeAppIconImage(activeAlternateIconName: UIApplication.shared.alternateIconName,
-												  isDark: dark, side: 88 * max(traitCollection.displayScale, 2))
+		icon.image = AppBuildInfo.safeAppIconImage(isDark: dark, side: 88 * max(traitCollection.displayScale, 2))
 	}
 }
 

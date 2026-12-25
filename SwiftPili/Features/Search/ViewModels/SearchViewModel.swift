@@ -19,10 +19,11 @@ final class SearchViewModel {
 	struct CacheKey: Hashable, Sendable {
 		let term: String
 		let type: SearchType
+		let isTagMode: Bool
 		let filterKey: String
 
 		init(query: SubmittedQuery) {
-			term = query.term; type = query.type
+			term = query.term; type = query.type; isTagMode = query.isTagMode
 			switch query.type {
 			case .all, .video:
 				filterKey = "\(query.videoOrder.rawValue)|\(query.duration.rawValue)|\(query.partition.rawValue)|\(query.publishTime.rawValue)"
@@ -133,7 +134,7 @@ final class SearchViewModel {
 	}
 
 	func requestSuggestions(for rawText: String) {
-		let trimmed = rawText.trimmingCharacters(in: .whitespaces)
+		let trimmed = Self.tagStrippedTerm(rawText) ?? rawText.trimmingCharacters(in: .whitespaces)
 		suggestionTask?.cancel(); suggestionTask = nil; suggestionQueryID &+= 1
 		guard !trimmed.isEmpty, !(hasSearched && trimmed == submittedQuery?.term) else {
 			suggestions = []; return
@@ -165,8 +166,25 @@ final class SearchViewModel {
 		if let submittedQuery { keyword = submittedQuery.term }
 	}
 
+	/// "#tag" (or fullwidth "＃tag") prefix -> stripped tag term.
+	static func tagStrippedTerm(_ raw: String) -> String? {
+		let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard trimmed.hasPrefix("#") || trimmed.hasPrefix("＃") else { return nil }
+		let stripped = trimmed.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+		return stripped.isEmpty ? nil : stripped
+	}
+
 	func prepareSearch(modelContext: ModelContext?) -> PreparedRequest? {
 		var term = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+		var isTagMode = false
+		if let tagTerm = Self.tagStrippedTerm(term) {
+			// Tag search: strip the prefix, search videos by tag semantics,
+			// and store only the stripped term in history.
+			isTagMode = true
+			term = tagTerm
+			keyword = tagTerm
+			selectedType = .video
+		}
 		if term.isEmpty {
 			guard !hasSearched,
 				  let fallback = defaultSearchTerm?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -181,7 +199,7 @@ final class SearchViewModel {
 			}
 		}
 		clearSuggestions()
-		let request = prepareInitial(query: makeQuery(term: term, type: selectedType))
+		let request = prepareInitial(query: makeQuery(term: term, type: selectedType, isTagMode: isTagMode))
 		if let modelContext { saveToHistory(keyword: term, modelContext: modelContext) }
 		return request
 	}
@@ -302,6 +320,8 @@ extension SearchViewModel {
 	struct SubmittedQuery: Equatable, Sendable {
 		let term: String
 		let type: SearchType
+		/// Entered with a "#" prefix: video search with tag semantics.
+		let isTagMode: Bool
 		let videoOrder: SearchVideoOrder
 		let duration: SearchDuration
 		let partition: SearchVideoPartition
@@ -310,12 +330,13 @@ extension SearchViewModel {
 		let articleOrder: SearchArticleOrder
 
 		init(
-			term: String, type: SearchType,
+			term: String, type: SearchType, isTagMode: Bool = false,
 			videoOrder: SearchVideoOrder = .totalrank, duration: SearchDuration = .all,
 			partition: SearchVideoPartition = .all, publishTime: SearchPublishTime = .all,
 			userOrder: SearchUserOrder = .defaultOrder, articleOrder: SearchArticleOrder = .totalrank
 		) {
-			self.term = term; self.type = type; self.videoOrder = videoOrder
+			self.term = term; self.type = type; self.isTagMode = isTagMode && type == .video
+			self.videoOrder = videoOrder
 			self.duration = duration; self.partition = partition; self.publishTime = publishTime
 			self.userOrder = userOrder; self.articleOrder = articleOrder
 		}
@@ -323,7 +344,7 @@ extension SearchViewModel {
 		var isDefaultVideoFilter: Bool {
 			videoOrder.isDefault && duration == .all && partition == .all && publishTime == .all
 		}
-		var usesAllMixedEndpoint: Bool { type == .all && isDefaultVideoFilter }
+		var usesAllMixedEndpoint: Bool { type == .all && isDefaultVideoFilter && !isTagMode }
 	}
 
 	struct PreparedRequest: Sendable {
@@ -445,9 +466,11 @@ extension SearchViewModel {
 // MARK: - Internal Helpers
 
 private extension SearchViewModel {
-	func makeQuery(term: String, type: SearchType) -> SubmittedQuery {
+	func makeQuery(term: String, type: SearchType, isTagMode: Bool? = nil) -> SubmittedQuery {
 		SubmittedQuery(
-			term: term, type: type, videoOrder: videoOrder,
+			term: term, type: type,
+			isTagMode: isTagMode ?? (submittedQuery?.isTagMode ?? false),
+			videoOrder: videoOrder,
 			duration: duration, partition: partition, publishTime: publishTime,
 			userOrder: userOrder, articleOrder: articleOrder
 		)

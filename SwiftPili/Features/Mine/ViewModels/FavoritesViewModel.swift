@@ -61,11 +61,13 @@ final class FavoritesViewModel {
 	init(
 		authManager: AuthManager = .shared,
 		accountManager: AccountManager = .shared,
-		resolveOwner: (@MainActor () async throws -> Int)? = nil
+		resolveOwner: (@MainActor () async throws -> Int)? = nil,
+		initialTab: FolderTab = .created
 	) {
 		self.authManager = authManager
 		self.accountManager = accountManager
 		self.ownerLookup = resolveOwner
+		self.selectedTab = initialTab
 	}
 
 	func bind(authManager: AuthManager, accountManager: AccountManager) {

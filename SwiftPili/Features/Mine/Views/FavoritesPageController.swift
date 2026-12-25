@@ -42,11 +42,18 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 	private var closed = false
 	private var lastPresentedError: String?
 
-	init(coordinator: AppCoordinator, authManager: AuthManager = .shared, accountManager: AccountManager = .shared) {
+	/// When set, the page is locked to this tab and the internal pill bar is
+	/// hidden (separate Favorites / Subscribed entry points).
+	private let lockedTab: FavoritesViewModel.FolderTab?
+
+	init(coordinator: AppCoordinator, authManager: AuthManager = .shared, accountManager: AccountManager = .shared,
+		 lockedTab: FavoritesViewModel.FolderTab? = nil) {
 		self.coordinator = coordinator
 		self.authManager = authManager
 		self.accountManager = accountManager
-		model = FavoritesViewModel(authManager: authManager, accountManager: accountManager)
+		self.lockedTab = lockedTab
+		model = FavoritesViewModel(authManager: authManager, accountManager: accountManager,
+								   initialTab: lockedTab ?? .created)
 		super.init(nibName: nil, bundle: nil)
 	}
 
@@ -210,7 +217,7 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 
 		configureTabs()
 
-		let showTabs = !state.isSearchMode
+		let showTabs = lockedTab == nil && !state.isSearchMode
 		tabs.isHidden = !showTabs
 		(showTabs ? contentTopSafe : contentTopBelowTabs)?.isActive = false
 		(showTabs ? contentTopBelowTabs : contentTopSafe)?.isActive = true
@@ -292,11 +299,12 @@ final class FavoritesPageController: UIViewController, UIKitCollectionControllab
 		guard !closed, let owner = libraryChromeOwner else { return }
 		if owner !== navigationOwner { removeNavigationChrome() }
 		navigationOwner = owner
-		owner.navigationItem.title = String(localized: "Favorites")
+		owner.navigationItem.title = lockedTab == .collected ? String(localized: "Subscriptions") : String(localized: "Favorites")
 		owner.navigationItem.largeTitleDisplayMode = .never
 		navigationSearch.install(on: owner)
-		if owner.navigationItem.rightBarButtonItems != [manageItem, addItem] {
-			owner.navigationItem.rightBarButtonItems = [manageItem, addItem]
+		let items = lockedTab == .collected ? [] : [manageItem, addItem]
+		if owner.navigationItem.rightBarButtonItems != items {
+			owner.navigationItem.rightBarButtonItems = items
 		}
 	}
 

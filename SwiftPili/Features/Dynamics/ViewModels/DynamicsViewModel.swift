@@ -50,32 +50,44 @@ private struct DynamicsFeedRequest {
 final class DynamicsViewModel {
 	enum FeedFilter: String, CaseIterable, Identifiable, Sendable {
 		case all
+		case video
 		case bangumi
 		case article
+		case live
 
 		var id: String { rawValue }
 
 		var title: String {
 			switch self {
 			case .all: String(localized: "All")
+			case .video: String(localized: "Videos")
 			case .bangumi: String(localized: "Anime")
 			case .article: String(localized: "Articles")
+			case .live: String(localized: "Live")
 			}
 		}
 
 		var icon: String {
 			switch self {
 			case .all: "square.grid.2x2"
+			case .video: "play.rectangle"
 			case .bangumi: "play.square.stack"
 			case .article: "doc.richtext"
+			case .live: "play.tv"
 			}
 		}
 
+		/// Passed through verbatim as the feed/all `type` parameter. "all",
+		/// "pgc" and "article" are the values this app already used; "video"
+		/// and "live" follow the same naming but were not verified against a
+		/// live account, so they are plain pass-through strings.
 		var apiType: String {
 			switch self {
 			case .all: "all"
+			case .video: "video"
 			case .bangumi: "pgc"
 			case .article: "article"
+			case .live: "live"
 			}
 		}
 	}

@@ -206,7 +206,7 @@ extension PlayerViewModel {
 
 	func scheduleHideControls(isSeeking: Bool = false) {
 		hideControlsTask?.cancel()
-		guard showControls, !danmakuSettingsHold, !isSeeking, !isSeekInFlight,
+		guard showControls, !controlsLocked, !danmakuSettingsHold, !isSeeking, !isSeekInFlight,
 			  !playbackEnded, error == nil else { return }
 		hideControlsTask = Task { [weak self] in
 			try? await Task.sleep(for: .seconds(5))

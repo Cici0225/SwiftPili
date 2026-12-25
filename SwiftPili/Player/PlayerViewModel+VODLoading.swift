@@ -195,6 +195,20 @@ extension PlayerViewModel {
 			&& aid == currentAid
 			&& cid == currentCid
 			&& source == currentSource
+		// Auto-downgrade bookkeeping: loading different content starts
+		// a fresh ladder, but a reload the ladder itself triggered
+		// (switchQuality / switchCDN reload the same aid/cid/source,
+		// flagged via autoDowngradeLoadPending) must preserve the
+		// step counter or the ladder would restart every rung.
+		if sameContent, autoDowngradeLoadPending {
+			autoDowngradeLoadPending = false
+			PlayerLog.log(
+				"[Player] auto-downgrade reload (step \(autoDowngradeStep)) "
+					+ "— ladder preserved"
+			)
+		} else if !sameContent {
+			resetAutoRetryLadder(reason: "new-vod-content")
+		}
 		let retainedBvid = sameContent ? currentBvid : nil
 		let failedResumeHost = activeCDNSwitch.flatMap { transaction in
 			cdnSwitchID == transaction.id ? CDNHostPolicy.canonicalHost(transaction.authority.videoURL?.host()) : nil
@@ -332,16 +346,16 @@ extension PlayerViewModel {
 			apiHint: effectivePortraitHint,
 			initialIsPortrait: isPortraitContent
 		)
-		if !preservePlayState {
-			// Autoplay switch: when off (or Focus stops autoplay), opening a
-			// video loads paused at the resume point instead of playing.
-			let autoplayAllowed = isAutonomousQueueAdvanceInFlight
-				|| isInteractiveBranchTransitionInFlight
-				|| (PlayerPlaybackPreferences.autoplayOnOpen
-					&& !FocusFilterState.shared.configuration.stopsAutoplay)
-			playbackIntent = (offlinePoint?.playing == false || !autoplayAllowed)
-				? .pausedByUser : .playing
-		}
+		// Single start-intent decision: manualOpen consults the
+		// autoplay-on-open switch; continuous/explicit advances play
+		// regardless. Preserve-state reloads keep the current intent
+		// unless an advance intent is pending for this target.
+		resolveStartIntent(
+			targetAid: aid,
+			targetCid: cid,
+			preservePlayState: preservePlayState,
+			explicitPlaying: offlinePoint?.playing
+		)
 		let resumeAt = offlinePoint?.position ?? resumeAt
 		pendingHistoryResumeNotice = nil
 		pendingPartLocationNotice = nil

@@ -39,6 +39,9 @@ final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
 		window.rootViewController = placeholder
 		window.makeKeyAndVisible()
 		guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+		if let shortcut = connectionOptions.shortcutItem {
+			handleShortcut(shortcut)
+		}
 		self.scene(scene, openURLContexts: connectionOptions.urlContexts)
 		for activity in connectionOptions.userActivities {
 			self.scene(scene, continue: activity)
@@ -115,6 +118,7 @@ final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
 		if AppStorageContainer.isInMemory(container) {
 			session.notices.showError(String(localized: "Local storage is unavailable. Downloads are disabled and search history will not be saved. Reopen SwiftPili to try again."))
 		}
+		Self.registerDynamicShortcuts()
 		let actions = pendingActions
 		pendingActions.removeAll()
 		for action in actions { action(session) }
@@ -122,6 +126,46 @@ final class AppSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
 	private func whenReady(_ action: @escaping (AppSceneSession) -> Void) {
 		if let session { action(session) } else { pendingActions.append(action) }
+	}
+
+	/// Long-press app-icon shortcuts: search / history / favorites /
+	/// subscriptions (static items in Info.plist, refreshed dynamically
+	/// below for localization). Template icons ship in the bundle
+	/// (Shortcut-<item>.png); SF Symbol names rendered as blank dots.
+	static let shortcutPrefix = "com.pilift.shortcut."
+	static let shortcutItems: [BottomTabItem] = [.search, .history, .favorites, .subscriptions]
+
+	static func registerDynamicShortcuts() {
+		UIApplication.shared.shortcutItems = shortcutItems.map { item in
+			UIApplicationShortcutItem(
+				type: shortcutPrefix + item.rawValue,
+				localizedTitle: NSLocalizedString(
+					item == .history ? "Watch History" : item.titleKey, comment: ""
+				),
+				localizedSubtitle: nil,
+				icon: UIApplicationShortcutIcon(templateImageName: "Shortcut-\(item.rawValue)"),
+				userInfo: nil
+			)
+		}
+	}
+
+	private func handleShortcut(_ shortcut: UIApplicationShortcutItem) {
+		guard shortcut.type.hasPrefix(Self.shortcutPrefix),
+			  let item = BottomTabItem(
+				rawValue: String(shortcut.type.dropFirst(Self.shortcutPrefix.count))
+			  ) else { return }
+		whenReady { session in
+			session.coordinator.openHomeScreenShortcut(item)
+		}
+	}
+
+	func windowScene(
+		_ windowScene: UIWindowScene,
+		performActionFor shortcutItem: UIApplicationShortcutItem,
+		completionHandler: @escaping (Bool) -> Void
+	) {
+		handleShortcut(shortcutItem)
+		completionHandler(true)
 	}
 
 	func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {

@@ -137,8 +137,8 @@ struct SecondarySettingsPageTests {
 	func colorScope() throws {
 		var saved: [AccentScope] = []
 		let page = ColorSettingsPageController(preferences: .init(
-			theme: .green, scope: .semanticAccent, syncIcon: false, supportsIcons: false,
-			saveTheme: { _ in }, saveScope: { saved.append($0) }, saveSync: { _ in }, syncIfEnabled: { _ in }))
+			theme: .green, customColor: nil, scope: .semanticAccent,
+			saveTheme: { _ in }, saveCustom: { _ in }, saveScope: { saved.append($0) }))
 		page.loadViewIfNeeded()
 		defer { page.tearDown() }
 		#expect(page.tableView.numberOfRows(inSection: 1) == 1)
@@ -158,29 +158,25 @@ struct SecondarySettingsPageTests {
 		#expect(updated.progressTintColor != navColor)
 	}
 
-	@Test("Color selection moves the checkmark; enabling icon sync uses the new theme")
+	@Test("Color selection moves the checkmark and never touches the app icon")
 	func colorSelection() throws {
 		var events: [String] = []
 		let page = ColorSettingsPageController(preferences: .init(
-			theme: .blue, scope: .controls, syncIcon: true, supportsIcons: true,
-			saveTheme: { events.append($0.rawValue) }, saveScope: { _ in },
-			saveSync: { events.append(String($0)) }, syncIfEnabled: { events.append($0?.alternateIconName ?? "default") }))
+			theme: .blue, customColor: nil, scope: .controls,
+			saveTheme: { events.append($0.rawValue) }, saveCustom: { _ in }, saveScope: { _ in }))
 		page.loadViewIfNeeded()
 		let previous = try #require(AccentTheme.allCases.firstIndex(of: .blue))
 		let selected = try #require(AccentTheme.allCases.firstIndex(of: .orange))
 		#expect(cell(page, 0, previous).accessibilityTraits.contains(.selected))
+		// Section 1 is scope only; there is no sync-app-icon row anymore.
+		#expect(page.tableView.numberOfRows(inSection: 1) == 1)
 		page.tableView(page.tableView, didSelectRowAt: .init(row: selected, section: 0))
 		#expect(cell(page, 0, previous).accessoryType == .none)
 		#expect(cell(page, 0, selected).accessoryType == .checkmark)
-		let sync = try #require(cell(page, 1, 1).accessoryView as? UISwitch)
-		for value in [false, true] {
-			sync.isOn = value
-			sync.sendActions(for: .valueChanged)
-		}
-		#expect(events == [AccentTheme.orange.rawValue, "AppIconOrange", "false", "true", "AppIconOrange"])
+		#expect(events == [AccentTheme.orange.rawValue])
 		page.tearDown()
 		page.tableView(page.tableView, didSelectRowAt: .init(row: previous, section: 0))
-		#expect(events.count == 5)
+		#expect(events.count == 1)
 	}
 
 	@Test("A stale enhancement receipt locks defaults without hiding backend eligibility or device support")

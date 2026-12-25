@@ -177,6 +177,12 @@ final class PlayerTopControlContainer: UIView {
 		}
 	}
 
+	/// Programmatically open the more menu (screenshot button, layout v4).
+	func presentMoreMenu() {
+		guard !more.isHidden, more.window != nil, more.isEnabled else { return }
+		more.performPrimaryAction()
+	}
+
 	func bindMore(_ configure: @escaping (PlayerMoreUIKitButton, Bool) -> Void) {
 		configureMore = configure
 		moreExpanded = nil
@@ -271,10 +277,15 @@ final class PlayerTopControlRow: UIView {
 		var fullscreen = false
 		var expanded = false
 		var showsStatus = false
+		/// Fullscreen layout v4 centered title; nil keeps the inline layout.
+		var title: String? = nil
 	}
 
 	private let navigation = PlayerChromeButtonRow()
 	private let toolbar = PlayerChromeButtonRow()
+	private let titleView = PlayerMarqueeTitleView()
+	private var statusView: PlayerLandscapeStatusView?
+	private var controlsVisible = true
 	private let sizingRow = PlayerChromeButtonRow()
 	private var measuredWidths: [CGFloat] = []
 	private var content: Content?
@@ -284,6 +295,8 @@ final class PlayerTopControlRow: UIView {
 		super.init(frame: frame)
 		addSubview(navigation)
 		addSubview(toolbar)
+		titleView.isHidden = true
+		addSubview(titleView)
 		sizingRow.isHidden = true
 		addSubview(sizingRow)
 		registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (row: PlayerTopControlRow, _) in
@@ -299,6 +312,7 @@ final class PlayerTopControlRow: UIView {
 
 	func configure(_ content: Content) {
 		self.content = content
+		titleView.configure(text: content.title)
 		measure(content)
 		navigation.configure(leading: content.navigation, trailing: [], spacing: PlayerPageNavigationButtons.spacing)
 		lastWidth = nil
@@ -307,11 +321,18 @@ final class PlayerTopControlRow: UIView {
 	}
 
 	func setControlsVisible(_ visible: Bool) {
+		controlsVisible = visible
 		toolbar.setStatusActive(visible)
+		statusView?.setActive(visible)
+		titleView.isActive = visible
 	}
 
 	func reset() {
 		content = nil
+		titleView.configure(text: nil)
+		titleView.isHidden = true
+		statusView?.removeFromSuperview()
+		statusView = nil
 		measuredWidths = []
 		sizingRow.reset()
 		navigation.reset()
@@ -352,6 +373,12 @@ final class PlayerTopControlRow: UIView {
 			navigation.setNeedsLayout()
 			toolbar.setNeedsLayout()
 		}
+		if content.fullscreen, let title = content.title, !title.isEmpty {
+			layoutFullscreenTitle(content, rtl: rtl)
+			return
+		}
+		titleView.isHidden = true
+		statusView?.isHidden = true
 		let button = PlayerPageNavigationButtons.buttonSize
 		let more = min(bounds.width, button)
 		let navWidth: CGFloat
@@ -398,5 +425,123 @@ final class PlayerTopControlRow: UIView {
 							   symbol: "slider.horizontal.3", action: .menu { menu.map { $0.menuElement() } }))
 		}
 		toolbar.configure(leading: [], trailing: items, spacing: gap, showsStatus: content.showsStatus)
+	}
+
+	/// Layout v4: back, time/battery, centered scrolling title, tools, more.
+	private func layoutFullscreenTitle(_ content: Content, rtl: Bool) {
+		let button = PlayerPageNavigationButtons.buttonSize
+		let more = min(bounds.width, button)
+		let gap: CGFloat = bounds.width >= 700 ? 12 : 8
+		let tools = content.playback + content.tools
+		let toolsWidth = measuredWidths.reduce(0, +) + gap * CGFloat(max(0, tools.count - 1))
+		navigation.frame = CGRect(x: rtl ? bounds.width - button : 0, y: 0, width: button, height: button)
+		// Tools sit left of the more button; cap so the toolbar's own
+		// collapse logic takes over on very narrow widths.
+		let maxTools = max(button, bounds.width - more - button - 2 * gap)
+		let toolbarWidth = min(toolsWidth, maxTools)
+		let toolbarX = bounds.width - more - gap - toolbarWidth
+		toolbar.frame = CGRect(x: rtl ? more + gap : toolbarX, y: 0, width: toolbarWidth, height: button)
+		var titleX = button + gap
+		if bounds.width >= 400 {
+			let status = statusView ?? PlayerLandscapeStatusView()
+			if statusView == nil {
+				statusView = status
+				status.setActive(controlsVisible)
+				addSubview(status)
+			}
+			status.isHidden = false
+			let statusWidth = status.reservedWidth
+			status.frame = CGRect(x: rtl ? bounds.width - titleX - statusWidth : titleX,
+								  y: 0, width: statusWidth, height: button)
+			titleX += statusWidth + gap
+		} else {
+			statusView?.isHidden = true
+		}
+		let titleWidth = toolbarX - gap - titleX
+		titleView.isHidden = titleWidth < 80
+		if !titleView.isHidden {
+			titleView.frame = CGRect(x: rtl ? bounds.width - titleX - titleWidth : titleX,
+									 y: 0, width: titleWidth, height: button)
+		}
+		guard lastWidth != bounds.width else { return }
+		lastWidth = bounds.width
+		toolbar.configure(leading: [], trailing: tools, spacing: gap, showsStatus: false)
+	}
+}
+
+/// Centered fullscreen title; scrolls (marquee) when it does not fit.
+@MainActor
+final class PlayerMarqueeTitleView: UIView {
+	private let label = UILabel()
+	private var text: String?
+	private var animating = false
+	var isActive = true {
+		didSet { if isActive != oldValue { restart() } }
+	}
+
+	override init(frame: CGRect) {
+		super.init(frame: frame)
+		isUserInteractionEnabled = false
+		clipsToBounds = true
+		label.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+			for: .systemFont(ofSize: 15, weight: .semibold), maximumPointSize: 19)
+		label.textColor = .white.withAlphaComponent(0.95)
+		label.adjustsFontForContentSizeCategory = true
+		label.shadowColor = UIColor.black.withAlphaComponent(0.45)
+		label.shadowOffset = CGSize(width: 0, height: 1)
+		label.lineBreakMode = .byClipping
+		addSubview(label)
+	}
+
+	@available(*, unavailable)
+	required init?(coder: NSCoder) { fatalError() }
+
+	func configure(text: String?) {
+		guard text != self.text else { return }
+		self.text = text
+		label.text = text
+		accessibilityLabel = text
+		isAccessibilityElement = text != nil
+		setNeedsLayout()
+		restart()
+	}
+
+	override func layoutSubviews() {
+		super.layoutSubviews()
+		let width = ceil(label.intrinsicContentSize.width)
+		if width <= bounds.width {
+			label.frame = CGRect(x: (bounds.width - width) / 2, y: 0,
+								 width: width, height: bounds.height)
+		} else if !animating {
+			label.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+		}
+		restart()
+	}
+
+	private func restart() {
+		let width = ceil(label.intrinsicContentSize.width)
+		let overflow = width - bounds.width
+		guard isActive, window != nil, !isHidden, overflow > 0,
+			  !UIAccessibility.isReduceMotionEnabled else {
+			if animating {
+				animating = false
+				label.layer.removeAllAnimations()
+				label.frame.origin.x = overflow > 0 ? 0 : (bounds.width - width) / 2
+			}
+			return
+		}
+		guard !animating else { return }
+		animating = true
+		label.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+		let distance = overflow + 24
+		UIView.animate(withDuration: Double(distance) / 36, delay: 1.2,
+					   options: [.curveLinear, .repeat, .autoreverse, .allowUserInteraction]) {
+			self.label.frame.origin.x = -distance
+		}
+	}
+
+	override func didMoveToWindow() {
+		super.didMoveToWindow()
+		restart()
 	}
 }

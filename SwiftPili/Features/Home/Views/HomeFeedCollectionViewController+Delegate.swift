@@ -48,7 +48,8 @@ extension HomeFeedCollectionViewController {
 			title: item.title,
 			ownerMid: item.ownerMid ?? metadata?.ownerMid,
 			ownerName: resolvedName,
-			ownerFace: item.ownerFace ?? metadata?.ownerFace
+			ownerFace: item.ownerFace ?? metadata?.ownerFace,
+			coverURL: CoverPresentation(aspect: .sixteenByNine, display: .fill).url(for: item.sources)
 		)
 		return VideoCardContextMenuBuilder.configuration(for: target)
 	}

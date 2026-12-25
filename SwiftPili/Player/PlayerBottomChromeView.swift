@@ -59,6 +59,10 @@ final class PlayerBottomChromeView: UIView {
 	let readout = PlayerTransportReadoutView()
 	let mount = SeekStripMount()
 	let buttons = PlayerChromeButtonRow()
+	var onFlexibleCollapsedChanged: ((Bool) -> Void)? {
+		get { buttons.onFlexibleCollapsedChanged }
+		set { buttons.onFlexibleCollapsedChanged = newValue }
+	}
 	var controlHorizontalInsets: UIEdgeInsets = .zero {
 		didSet {
 			guard controlHorizontalInsets != oldValue else { return }

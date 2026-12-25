@@ -10,9 +10,9 @@
 		<string>zh-Hans</string>
 	</array>
 	<key>CFBundleName</key>
-	<string>SwiftPili</string>
+	<string>Pilift</string>
 	<key>CFBundleDisplayName</key>
-	<string>SwiftPili</string>
+	<string>Pilift</string>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleVersion</key>
@@ -98,6 +98,41 @@
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>com.swiftpili.browse</string>
+	</array>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.pilift.shortcut.search</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>搜索</string>
+			<key>UIApplicationShortcutItemIconFile</key>
+			<string>Shortcut-search</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.pilift.shortcut.history</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>观看历史</string>
+			<key>UIApplicationShortcutItemIconFile</key>
+			<string>Shortcut-history</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.pilift.shortcut.favorites</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>收藏</string>
+			<key>UIApplicationShortcutItemIconFile</key>
+			<string>Shortcut-favorites</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.pilift.shortcut.subscriptions</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>订阅</string>
+			<key>UIApplicationShortcutItemIconFile</key>
+			<string>Shortcut-subscriptions</string>
+		</dict>
 	</array>
 </dict>
 </plist>

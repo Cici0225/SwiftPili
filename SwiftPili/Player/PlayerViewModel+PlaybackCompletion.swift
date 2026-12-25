@@ -211,6 +211,7 @@ extension PlayerViewModel {
 		guard let (nextQueue, nextItem) = playbackQueue?.selecting(id: id) else {
 			return false
 		}
+		armStartIntent(.explicitNext, targetAid: nextItem.aid, targetCid: nextItem.cid)
 		let isSameActiveOffline = mode == .offline
 			&& nextItem.offlinePayload != nil
 			&& offlineAsset?.videoURL == nextItem.offlinePayload?.videoURL
@@ -277,6 +278,7 @@ extension PlayerViewModel {
 		   itemHandler(nextItem) {
 			return
 		}
+		armStartIntent(.explicitNext, targetAid: nextItem.aid, targetCid: nextItem.cid)
 		_ = beginAutonomousQueueAdvance(to: updatedQueue, item: nextItem)
 	}
 
@@ -309,7 +311,11 @@ extension PlayerViewModel {
 				? { [weak self] in _ = self?.advancePlaybackQueue(by: 1, allowingExternalClosureFallback: false) }
 				: nil
 			onPlaybackEnded = queue.hasNext
-				? { [weak self] in _ = self?.advancePlaybackQueue(by: 1, allowingExternalClosureFallback: false) }
+				? { [weak self] in
+					_ = self?.advancePlaybackQueue(
+						by: 1, allowingExternalClosureFallback: false, intent: .continuousNext
+					)
+				}
 				: nil
 		} else {
 			if !hasExternalPreviousEpisodeCallback { onPreviousEpisode = nil }
@@ -320,8 +326,10 @@ extension PlayerViewModel {
 	}
 
 	@discardableResult
-	func playNextInQueue() -> Bool {
-		advancePlaybackQueue(by: 1)
+	func playNextInQueue(
+		intent: PlaybackStartIntent = .explicitNext
+	) -> Bool {
+		advancePlaybackQueue(by: 1, intent: intent)
 	}
 
 	@discardableResult
@@ -332,10 +340,13 @@ extension PlayerViewModel {
 	@discardableResult
 	func advancePlaybackQueue(
 		by offset: Int,
-		allowingExternalClosureFallback: Bool = true
+		allowingExternalClosureFallback: Bool = true,
+		intent: PlaybackStartIntent = .explicitNext
 	) -> Bool {
 		guard offset != 0 else { return false }
 		cancelEndedAutoAdvance()
+		let targetItem = playbackQueue?.item(atOffset: offset)
+		armStartIntent(intent, targetAid: targetItem?.aid, targetCid: targetItem?.cid)
 		if !isMiniPlayerActive,
 		   let liveHandler = liveQueueNavigationHandler,
 		   liveHandler(offset) {
@@ -724,18 +735,11 @@ extension PlayerViewModel {
 				settleTerminalPlaybackEndPresentation()
 				return
 			}
-			if isForegroundInteractiveForEndedCountdown {
-				settleTerminalPlaybackEndPresentation()
-				startEndedAutoAdvanceCountdown(
-					endedGeneration: endedGeneration,
-					endedLoadGeneration: endedLoadGeneration
-				)
-			} else {
-				executeEndedAutoAdvance(
-					endedGeneration: endedGeneration,
-					endedLoadGeneration: endedLoadGeneration
-				)
-			}
+			// Feedback 14: no end-of-episode waiting screen; advance now.
+			executeEndedAutoAdvance(
+				endedGeneration: endedGeneration,
+				endedLoadGeneration: endedLoadGeneration
+			)
 		case .loopOne:
 			cancelEndedAutoAdvance()
 			restartForLoop()
@@ -831,9 +835,10 @@ extension PlayerViewModel {
 		PlayerLog.log("[Player] end policy: playNext → owner=\(ownerKey.isEmpty ? "-" : ownerKey)")
 		var advanced = false
 		if hasQueueNext {
-			advanced = playNextInQueue()
+			advanced = playNextInQueue(intent: .continuousNext)
 		}
 		if !advanced, hasLegacyAdvance, let advance = onPlaybackEnded {
+			armStartIntent(.continuousNext)
 			advance()
 		}
 		Task { @MainActor [weak self] in

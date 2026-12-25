@@ -3,54 +3,36 @@ import UIKit
 
 @MainActor
 private extension DynamicsFeedSnapshot {
-	static func make(
-		primaryTab: DynamicsPrimaryTab,
-		tabSelection: DynamicFeedSelection,
+	/// Snapshot for one author page (or a single-feed tab). The people rail
+	/// is pinned outside the pager, so pages never carry a people header.
+	/// Non-current author pages show cached items when available and
+	/// placeholders otherwise; landing on the page selects and loads it.
+	static func makePage(
+		selection: DynamicFeedSelection,
 		viewModel: DynamicsViewModel,
-		peopleCatalog: DynamicsFollowingPeopleCatalog,
-		isAccessibilitySize: Bool
+		feedbackInline: Bool
 	) -> DynamicsFeedSnapshot {
-		let tabItems = viewModel.displayedItems(for: tabSelection)
-		let sourceRevision = viewModel.itemsRevision
+		let items = viewModel.displayedItems(for: selection)
 		let isLoggedIn = AuthManager.shared.isLoggedIn
-		let showsPeopleRail = isLoggedIn && primaryTab == .all
 		let feedbackState: DynamicsEmptyFeedbackState = if !isLoggedIn {
 			.signIn
-		} else if tabItems.isEmpty, let tabError = viewModel.displayedError(for: tabSelection) {
-			.error(tabSelection == .category(.bangumi)
-				? tabError + "\n" + String(localized: "This usually means the account isn't following any anime yet.")
-				: tabError)
-		} else if tabItems.isEmpty, viewModel.displayedHasLoaded(for: tabSelection) {
-			.empty(tabSelection)
+		} else if items.isEmpty, let error = viewModel.displayedError(for: selection) {
+			.error(selection == .category(.bangumi)
+				? error + "\n" + String(localized: "This usually means the account isn't following any anime yet.")
+				: error)
+		} else if items.isEmpty, viewModel.displayedHasLoaded(for: selection) {
+			.empty(selection)
 		} else {
 			.none
 		}
-		let peopleHeader: DynamicsPeopleHeaderState?
-		if showsPeopleRail {
-			let activeMID = tabSelection.authorMID
-			let selectedPerson = peopleCatalog.person(for: activeMID)
-			peopleHeader = DynamicsPeopleHeaderState(
-				people: peopleCatalog.sortedRecentPeople,
-				selectedMID: activeMID,
-				selectedPerson: selectedPerson,
-				viewingPersonName: nil,
-				isLoading: peopleCatalog.isLoadingRecent,
-				hasLoaded: peopleCatalog.recentHasLoaded,
-				hasMore: peopleCatalog.recentHasMore,
-				failure: peopleCatalog.recentFailure,
-				usesAccessibilityLayout: isAccessibilitySize
-			)
-		} else {
-			peopleHeader = nil
-		}
-
 		return DynamicsFeedSnapshot(
-			items: tabItems,
-			itemsRevision: sourceRevision,
-			peopleHeader: peopleHeader,
+			items: items,
+			itemsRevision: viewModel.itemsRevision,
+			peopleHeader: nil,
 			feedback: feedbackState,
-			showsPaginationSpinner: viewModel.displayedIsLoading(for: tabSelection) && !tabItems.isEmpty,
-			placeholderCount: (isLoggedIn && tabItems.isEmpty && feedbackState == .none) ? 6 : 0
+			showsPaginationSpinner: viewModel.displayedIsLoading(for: selection) && !items.isEmpty,
+			placeholderCount: (isLoggedIn && items.isEmpty && feedbackState == .none) ? 6 : 0,
+			feedbackInline: feedbackInline
 		)
 	}
 }
@@ -64,8 +46,14 @@ struct DynamicsAuthorSelection {
 	}
 
 	@MainActor mutating func selectTab(_ tab: DynamicsPrimaryTab, from current: DynamicsPrimaryTab) -> DynamicFeedSelection {
-		if tab == .article { return .category(.article) }
+		if tab != .all { return .category(tab.filter) }
 		if current == .all { mid = nil }
+		return allSelection
+	}
+
+	/// Explicit author set for swipe navigation: never toggles back to all.
+	@MainActor mutating func setAuthor(_ next: Int?) -> DynamicFeedSelection {
+		mid = next
 		return allSelection
 	}
 
@@ -94,6 +82,13 @@ final class DynamicsPageSession {
 	private var initialTask: Task<Void, Never>?
 	private var groupTask: Task<Void, Never>?
 	private var revision = 0
+	/// Author pager sequence (all-authors first, then recent people).
+	/// Frozen between rebuilds so marking an author viewed (which can
+	/// reorder the rail under unread-first sorting) never reshuffles pages
+	/// mid-browse; newcomers append, vanished authors drop out.
+	private var pagerMIDs: [Int?] = []
+	private var pagerSortOrder: DynamicsUpSortOrder?
+	private var pagerNeedsRebuild = true
 
 	init(page: DynamicsPageController, account: DynamicsPageAccount, coordinator: AppCoordinator) {
 		self.page = page
@@ -138,7 +133,7 @@ final class DynamicsPageSession {
 		revision += 1
 		let current = revision
 		let traits = environment.snapshot
-		let (header, picker, snapshot, accent) = withObservationTracking {
+		let (header, picker, content, accent) = withObservationTracking {
 			let selection = model.selection
 			let tab = DynamicsPrimaryTab(selection: selection)
 			let header = DynamicsPageHeader(
@@ -155,25 +150,86 @@ final class DynamicsPageSession {
 				onCompose: { [weak page] in page?.compose() }
 			)
 			let picker = DynamicsFollowingPickerState(catalog: people, selectedMID: selection.authorMID)
-			let snapshot = DynamicsFeedSnapshot.make(
-				primaryTab: tab, tabSelection: selection, viewModel: model, peopleCatalog: people,
-				isAccessibilitySize: traits.dynamicTypeSize.isAccessibilityCategory
-			)
-			return (header, picker, snapshot, UIColor.biliAccent)
+			let content: DynamicsPageContent
+			if account.loggedIn, tab == .all {
+				let rail = DynamicsPeopleHeaderState(
+					people: people.sortedRecentPeople,
+					selectedMID: selection.authorMID,
+					selectedPerson: people.person(for: selection.authorMID),
+					viewingPersonName: nil,
+					isLoading: people.isLoadingRecent,
+					hasLoaded: people.recentHasLoaded,
+					hasMore: people.recentHasMore,
+					failure: people.recentFailure,
+					usesAccessibilityLayout: traits.dynamicTypeSize.isAccessibilityCategory
+				)
+				let sequence = reconcilePagerSequence(
+					railMIDs: rail.people.map(\.mid), currentMID: selection.authorMID)
+				let pages = sequence.map { mid -> DynamicsAuthorPageContent in
+					let pageSelection: DynamicFeedSelection = mid.map { .people(authorMID: $0) } ?? .category(.all)
+					return DynamicsAuthorPageContent(
+						mid: mid,
+						snapshot: .makePage(selection: pageSelection, viewModel: model, feedbackInline: true),
+						actions: actions(for: pageSelection),
+						onOpenURL: { [weak self] in self?.openURL($0, selection: pageSelection) }
+					)
+				}
+				content = DynamicsPageContent(
+					rail: rail,
+					railActions: peopleActions(),
+					authorPages: pages,
+					currentAuthorIndex: sequence.firstIndex(of: selection.authorMID) ?? 0,
+					onAuthorPageSettled: { [weak self] in self?.authorPageSettled($0) },
+					interactionStore: model.interactions
+				)
+			} else {
+				content = DynamicsPageContent(
+					singleSnapshot: .makePage(selection: selection, viewModel: model, feedbackInline: false),
+					singleActions: actions(for: selection),
+					singleOnOpenURL: { [weak self] in self?.openURL($0, selection: selection) },
+					interactionStore: model.interactions
+				)
+			}
+			return (header, picker, content, UIColor.biliAccent)
 		} onChange: { [weak self] in
 			Task { @MainActor in
 				guard let self, self.revision == current else { return }
 				self.render()
 			}
 		}
-		let selection = model.selection
-		let actions = actions(for: selection)
-		page.setRefresh(actions.onRefresh)
+		page.setRefresh(actions(for: model.selection).onRefresh)
 		page.updateAccount(account, model: model, picker: picker)
-		page.render(header, accent: accent, reduceTransparency: traits.accessibilityReduceTransparency)
-		page.activeFeed?.update(snapshot: snapshot, interactionStore: model.interactions, actions: actions,
-								onOpenURL: { [weak self] in self?.openURL($0, selection: selection) })
+		page.render(header, accent: accent, reduceTransparency: traits.accessibilityReduceTransparency,
+					content: content)
 		page.didFinishHostUpdate()
+	}
+
+	/// Keeps the pager sequence stable while browsing: rebuilds only on
+	/// sort changes, tab re-entry and pull-to-refresh; otherwise newcomers
+	/// (load-more, refresh additions) append and vanished authors drop out,
+	/// except the current author, whose page must always exist.
+	private func reconcilePagerSequence(railMIDs: [Int], currentMID: Int?) -> [Int?] {
+		if pagerNeedsRebuild || pagerSortOrder != people.sortOrder || pagerMIDs.isEmpty {
+			var seen = Set<Int>()
+			pagerMIDs = [nil] + railMIDs.filter { seen.insert($0).inserted }.map(Optional.some)
+			pagerSortOrder = people.sortOrder
+			pagerNeedsRebuild = false
+		} else {
+			let railSet = Set(railMIDs)
+			pagerMIDs.removeAll { mid in
+				guard let mid else { return false }
+				return mid != currentMID && !railSet.contains(mid)
+			}
+			for mid in railMIDs where !pagerMIDs.contains(mid) {
+				pagerMIDs.append(mid)
+			}
+		}
+		// Author chosen from the full following picker may not be in the
+		// recent rail; give them a transient page next to all-authors.
+		if let currentMID, !pagerMIDs.contains(currentMID) {
+			pagerMIDs.insert(currentMID, at: 1)
+		}
+		return pagerMIDs
 	}
 
 	private func selectGroup(_ tag: RelationTag?) {
@@ -185,14 +241,29 @@ final class DynamicsPageSession {
 	}
 
 	private func selectTab(_ tab: DynamicsPrimaryTab) {
-		let target = author.selectTab(tab, from: DynamicsPrimaryTab(selection: model.selection))
-		select(target)
+		let current = DynamicsPrimaryTab(selection: model.selection)
+		// Re-entering All re-syncs the pager sequence with the rail order.
+		if tab == .all, current != .all { pagerNeedsRebuild = true }
+		select(author.selectTab(tab, from: current))
 	}
 
 	private func selectAuthor(_ mid: Int?) {
 		if let mid { people.markAuthorViewed(mid) }
 		let target = author.selectAuthor(mid)
 		select(target)
+	}
+
+	private func setAuthorExplicit(_ mid: Int?) {
+		if let mid { people.markAuthorViewed(mid) }
+		select(author.setAuthor(mid))
+	}
+
+	/// The author pager settled on a page: select that author explicitly
+	/// (never toggles), loading their feed if it was not cached yet.
+	private func authorPageSettled(_ mid: Int?) {
+		guard DynamicsPrimaryTab(selection: model.selection) == .all,
+			  mid != model.selection.authorMID || author.mid != mid else { return }
+		setAuthorExplicit(mid)
 	}
 
 	private func select(_ target: DynamicFeedSelection) {
@@ -226,16 +297,33 @@ final class DynamicsPageSession {
 		comments = sheet
 	}
 
+	private func peopleActions() -> UIKitDynamicsPeopleHeaderActions {
+		let people = people, account = account
+		let more: () -> Void = { Task { if account.isCurrent { await people.loadMoreRecentPeople() } } }
+		return UIKitDynamicsPeopleHeaderActions(
+			onSelectAll: { [weak self] in self?.selectAuthor(nil) },
+			onSelect: { [weak self] in self?.selectAuthor($0.mid) },
+			onMore: { [weak self] in
+				self?.page?.showFollowing(catalog: people) { [weak self] in self?.selectAuthor($0) }
+			},
+			onLoadMore: more, onRetry: more
+		)
+	}
+
 	private func actions(for selection: DynamicFeedSelection) -> DynamicsFeedCollectionActions {
 		let model = model, people = people, coordinator = coordinator, account = account
-		let more: () -> Void = { Task { if account.isCurrent { await people.loadMoreRecentPeople() } } }
 		return DynamicsFeedCollectionActions(
-			onRefresh: {
+			onRefresh: { [weak self] in
 				guard account.isCurrent, model.selection == selection else { return false }
 				if DynamicsPrimaryTab(selection: selection) == .all {
 					async let recent: Void = people.refreshRecentPeople()
 					await model.refresh()
 					await recent
+					// Fresh rail order becomes the pager sequence.
+					if account.isCurrent {
+						self?.pagerNeedsRebuild = true
+						self?.render()
+					}
 				} else {
 					await model.refresh()
 				}
@@ -273,14 +361,7 @@ final class DynamicsPageSession {
 				guard account.loggedIn else { coordinator.presentLogin(); return }
 				Task { if account.isCurrent { await model.toggleLike(for: item) } }
 			},
-			peopleHeaderActions: .init(
-				onSelectAll: { [weak self] in self?.selectAuthor(nil) },
-				onSelect: { [weak self] in self?.selectAuthor($0.mid) },
-				onMore: { [weak self] in
-					self?.page?.showFollowing(catalog: people) { [weak self] in self?.selectAuthor($0) }
-				},
-				onLoadMore: more, onRetry: more
-			),
+			peopleHeaderActions: peopleActions(),
 			onRetry: { Task { if account.isCurrent, model.selection == selection { await model.refresh() } } },
 			onSignIn: { coordinator.presentLogin() }
 		)

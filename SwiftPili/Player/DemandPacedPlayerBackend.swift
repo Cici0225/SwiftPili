@@ -164,6 +164,14 @@ final class DemandPacedPlayerBackend: PlayerBackend {
 	var videoEnhancementTelemetry: VideoEnhancementTelemetry {
 		session.videoEnhancementTelemetry
 	}
+	var displayColorAdjustments: VideoColorAdjustments {
+		get { session.displayColorAdjustments }
+		set { session.displayColorAdjustments = newValue }
+	}
+	var audioDelayMs: Int {
+		get { session.audioDelayMs }
+		set { session.audioDelayMs = newValue }
+	}
 	var audioMaintenanceAdmission: (@MainActor () -> AudioMaintenancePermit?)? {
 		get { session.audioMaintenanceAdmission }
 		set { session.audioMaintenanceAdmission = newValue }

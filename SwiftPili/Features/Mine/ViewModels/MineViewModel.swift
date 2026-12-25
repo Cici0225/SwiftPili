@@ -90,7 +90,9 @@ final class MineViewModel {
 		do {
 			let result = try await UserAPI.getHistory()
 			guard !Task.isCancelled, historyRequest == request, account == BlocklistManager.AccountSource.capture() else { return }
-			recentHistory = result.list ?? []
+			let resolved = await HistoryResult.HistoryItem.deduplicatedResolvingBangumi(result.list ?? [])
+			guard !Task.isCancelled, historyRequest == request, account == BlocklistManager.AccountSource.capture() else { return }
+			recentHistory = resolved
 			historyAccount = account
 		} catch {
 			guard !Task.isCancelled, !BiliAPIRetryPolicy.isCancellation(error), !error.isCancellation else { return }

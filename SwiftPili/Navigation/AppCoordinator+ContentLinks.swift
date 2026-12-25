@@ -11,6 +11,7 @@ enum NativeRouteDestination {
 	case web(URL)
 	case downloads(DownloadsRouteState)
 	case messages(parent: ContentLinkContext?)
+	case mine
 	case article(Int, ArticleRouteState)
 	case userSpace(Int, UserSpaceRouteState)
 	case moment(String)
@@ -49,6 +50,7 @@ enum NativeRouteDestination {
 		switch route {
 		case .search(let type, let keyword): .search(type, keyword)
 		case .favorites: .library(.favorites)
+		case .subscriptions: .library(.subscriptions)
 		case .myBangumi: .library(.myBangumi)
 		case .favoriteDetail(let id, let title, let isSeason):
 			.library(.detail(id, title, isSeason: isSeason))
@@ -58,6 +60,7 @@ enum NativeRouteDestination {
 		case .watchLater: .library(.watchLater)
 		case .downloads: .downloads(DownloadsRouteState())
 		case .messages: .messages(parent: parent)
+		case .minePage: .mine
 		case .userSpace(let mid): .userSpace(mid, UserSpaceRouteState(mid: mid))
 		case .videoDetail, .liveRoom, .bangumiDetail, .bangumiHistory, .momentDetail, .commentThread,
 			 .articleReader, .offlinePlayer, .offlinePager, .chat, .musicInfo, .inAppWeb:
@@ -89,7 +92,7 @@ struct NativeRouteInput: NativePageInput {
 			host.scrollToTopTick = scrollTick
 			host.keyboardDismissMode = .interactive
 		case .userSpace(_, let state): host.onRefresh = { await state.refresh() }
-		case .video, .bangumi, .live, .offline, .downloads, .music, .library, .messages, .moment, .article, .web: break
+		case .video, .bangumi, .live, .offline, .downloads, .music, .library, .messages, .mine, .moment, .article, .web: break
 		}
 		return host
 	}
@@ -111,6 +114,18 @@ struct NativeRouteInput: NativePageInput {
 		case .web(let url): WebRoutePage.make(self, url: url)
 		case .downloads(let state): DownloadsRoutePage.make(self, state: state)
 		case .messages: MessageCenterRoutePage.make(self)
+		case .mine:
+			NativeRoutePage(MinePageController(
+				model: MineViewModel(), coordinator: coordinator,
+				auth: environment.authManager, accounts: environment.accountManager
+			)) { page, input in
+				let environment = input.environment
+				page.configure(signedIn: environment.authManager.isLoggedIn,
+								   hasAccounts: !environment.accountManager.accounts.isEmpty,
+								   sidebar: false)
+				page.openLink = { [openURL = environment.openURL] in openURL($0) }
+				page.historySession = nil
+			}
 		case .article(let cvid, _): ArticleRoutePage.make(self, cvid: cvid)
 		case .userSpace(let mid, _): UserSpaceRoutePage.make(self, mid: mid)
 		case .moment(let id): MomentRoutePage.make(self, dynamicID: id)

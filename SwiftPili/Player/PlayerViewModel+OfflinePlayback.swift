@@ -156,6 +156,7 @@ extension PlayerViewModel {
 		)
 		playbackTerminalState = .active
 		if !sameContent {
+			resetAutoRetryLadder(reason: "new-offline-content")
 			nowPlayingMeta = nil
 			portraitPureViewEnabled = false
 			if portraitFullscreenContext?.ownerLease != currentOwnerLease {
@@ -209,10 +210,12 @@ extension PlayerViewModel {
 		)
 		inlineCondensed = false
 		portraitCondenseLocked = false
-		if !preservePlayState {
-			playbackIntent = (explicitPlaying == false || (!isAutonomousQueueAdvanceInFlight && !PlayerPlaybackPreferences.autoplayOnOpen))
-				? .pausedByUser : .playing
-		}
+		resolveStartIntent(
+			targetAid: asset.aid,
+			targetCid: asset.cid,
+			preservePlayState: preservePlayState,
+			explicitPlaying: explicitPlaying
+		)
 		error = nil
 		unavailability = nil
 		availableQualities = []

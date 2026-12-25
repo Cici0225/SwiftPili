@@ -24,16 +24,6 @@ enum AccentTheme: String, CaseIterable, Identifiable {
 		}
 	}
 
-	var alternateIconName: String? {
-		switch self {
-		case .bilibiliPink: nil
-		case .blue: "AppIconBlue"
-		case .pink: "AppIconPink"
-		case .green: "AppIconGreen"
-		case .orange: "AppIconOrange"
-		case .red: "AppIconRed"
-		}
-	}
 
 	static var current: AccentTheme? {
 		get {
@@ -53,32 +43,54 @@ enum AccentTheme: String, CaseIterable, Identifiable {
 	}
 }
 
-@MainActor
-enum AppIconSync {
-	static let storageKey = "sync_app_icon_with_accent"
+/// User-picked RGB accent color. When set it overrides the preset theme;
+/// picking a preset clears it. The app icon never follows the accent color.
+struct CustomAccentColor: Equatable, Sendable {
+	var red: Double
+	var green: Double
+	var blue: Double
 
-	static var isEnabled: Bool {
-		get {
-			UserDefaults.standard.object(forKey: storageKey) as? Bool ?? true
-		}
-		set {
-			UserDefaults.standard.set(newValue, forKey: storageKey)
-		}
+	init(red: Double, green: Double, blue: Double) {
+		self.red = min(1, max(0, red))
+		self.green = min(1, max(0, green))
+		self.blue = min(1, max(0, blue))
 	}
 
-	static func targetIconName(for theme: AccentTheme?) -> String? {
-		(theme ?? .bilibiliPink).alternateIconName
+	init(uiColor: UIColor) {
+		var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+		uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+		self.init(red: Double(r), green: Double(g), blue: Double(b))
 	}
 
-	static func syncIfEnabled(for theme: AccentTheme?) {
-		guard isEnabled else { return }
-		let application = UIApplication.shared
-		guard application.supportsAlternateIcons else { return }
-		let targetName = targetIconName(for: theme)
-		guard application.alternateIconName != targetName else { return }
-		Task { @MainActor in
-			try? await application.setAlternateIconName(targetName)
-		}
+	var color: Color { Color(red: red, green: green, blue: blue) }
+	var uiColor: UIColor { UIColor(red: red, green: green, blue: blue, alpha: 1) }
+
+	var hexString: String {
+		String(format: "#%02X%02X%02X", Int((red * 255).rounded()),
+			   Int((green * 255).rounded()), Int((blue * 255).rounded()))
+	}
+
+	static let redKey = "accent_custom_red"
+	static let greenKey = "accent_custom_green"
+	static let blueKey = "accent_custom_blue"
+	static let enabledKey = "accent_custom_enabled"
+
+	static func load(from defaults: UserDefaults = .standard) -> CustomAccentColor? {
+		guard defaults.bool(forKey: enabledKey) else { return nil }
+		return CustomAccentColor(red: defaults.double(forKey: redKey),
+								 green: defaults.double(forKey: greenKey),
+								 blue: defaults.double(forKey: blueKey))
+	}
+
+	func save(to defaults: UserDefaults = .standard) {
+		defaults.set(red, forKey: Self.redKey)
+		defaults.set(green, forKey: Self.greenKey)
+		defaults.set(blue, forKey: Self.blueKey)
+		defaults.set(true, forKey: Self.enabledKey)
+	}
+
+	static func clear(from defaults: UserDefaults = .standard) {
+		defaults.set(false, forKey: enabledKey)
 	}
 }
 
@@ -173,29 +185,41 @@ final class AccentStore {
 	static let shared = AccentStore()
 
 	private(set) var theme: AccentTheme?
+	private(set) var customColor: CustomAccentColor?
 	private(set) var scope: AccentScope
 
 	private init() {
 		theme = AccentTheme.current
+		customColor = CustomAccentColor.load()
 		scope = AccentScope.current
 	}
 
 	func reload() {
 		let nextTheme = AccentTheme.current
+		let nextCustom = CustomAccentColor.load()
 		let nextScope = AccentScope.current
 		if theme != nextTheme { theme = nextTheme }
+		if customColor != nextCustom { customColor = nextCustom }
 		if scope != nextScope { scope = nextScope }
 	}
 
-	var navigationTint: Color? { theme?.color }
+	/// Applies and persists a custom RGB accent (nil clears back to preset).
+	func setCustomColor(_ custom: CustomAccentColor?) {
+		if let custom { custom.save() } else { CustomAccentColor.clear() }
+		if customColor != custom { customColor = custom }
+	}
+
+	var effectiveColor: Color? { customColor?.color ?? theme?.color }
+
+	var navigationTint: Color? { effectiveColor }
 
 	var semanticAccent: Color {
-		guard scope.includesControls, let theme else { return .accentColor }
-		return theme.color
+		guard scope.includesControls, let effectiveColor else { return .accentColor }
+		return effectiveColor
 	}
 
 	var contentTint: Color? {
-		scope.includesControls ? theme?.color : nil
+		scope.includesControls ? effectiveColor : nil
 	}
 
 	var badgeFill: Color {

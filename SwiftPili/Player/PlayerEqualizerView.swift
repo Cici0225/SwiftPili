@@ -75,6 +75,8 @@ final class PlayerMorePanelController {
 
 		case equalizer(PlayerEqualizerDrawerRequest)
 		case enhancement(PlayerVideoEnhancementPresentation)
+		case displayAudio(UUID)
+		case aiAssistant(UUID)
 
 		var id: UUID {
 			switch self {
@@ -82,6 +84,8 @@ final class PlayerMorePanelController {
 			case .gif(let request): request.id
 			case .equalizer(let request): request.id
 			case .enhancement(let request): request.id
+			case .displayAudio(let id): id
+			case .aiAssistant(let id): id
 			}
 		}
 	}
@@ -168,7 +172,7 @@ final class PlayerMorePanelController {
 		switch panel {
 		case .equalizer(let request): return reserveEqualizer(request)
 		case .enhancement(let request): return reserveEnhancement(request)
-		case .subtitles, .gif:
+		case .subtitles, .gif, .displayAudio, .aiAssistant:
 			native = panel
 			return true
 		}
@@ -197,6 +201,8 @@ struct PlayerMoreControl {
 	var onOpenVideoEnhancementDrawer: ((PlayerVideoEnhancementPresentation) -> Void)? = nil
 	var onOpenEqualizerDrawer: ((PlayerEqualizerDrawerRequest) -> Void)? = nil
 	var onDanmakuList: (() -> Void)? = nil
+	var onSendDanmaku: (() -> Void)? = nil
+	var sendDanmakuNeedsLogin = false
 
 	private let experiments = ExperimentalSettingsStore.shared
 	private(set) var nativePanels: PlayerMorePanelController? = nil
@@ -205,11 +211,39 @@ struct PlayerMoreControl {
 		return nativePanels
 	}
 
+	/// Copy with the shared panel controller injected, for triggers outside
+	/// the more-menu button (e.g. the bottom transport row). Opening a panel
+	/// through the copy reserves/presents on the same controller, so the
+	/// more button's reconcile still drives native presentation.
+	func bound(panels: PlayerMorePanelController) -> Self {
+		var copy = self
+		copy.nativePanels = panels
+		return copy
+	}
+
 	func bindNativeButton(_ button: PlayerMoreUIKitButton, panels: PlayerMorePanelController) {
-		var menu = self
-		menu.nativePanels = panels
+		let menu = bound(panels: panels)
 		button.applyStyle(triggerStyle)
 		menu.bindActions(to: button)
+	}
+
+	/// Same admission the more menu uses to list each feature
+	/// (`PlayerMoreSheetPolicy.displayAudioFeatures`), so a direct trigger
+	/// never offers a panel that `openVideoEnhancement()`/`openEqualizer()`
+	/// would silently refuse.
+	var canOpenVideoEnhancement: Bool {
+		isCurrentMenu
+			&& experiments.isAllowed(.videoEnhancement)
+			&& player.isVideoEnhancementEligibleForStream
+			&& currentEnhancementScope != nil
+	}
+
+	var canOpenEqualizer: Bool {
+		guard isCurrentMenu, experiments.isAllowed(.equalizer),
+			  experiments.captureAccess(.equalizer) != nil,
+			  let identity = player.equalizerPresentationIdentity,
+			  let screenLease else { return false }
+		return identity.owner == screenLease
 	}
 
 	private func bindActions(to button: PlayerMoreUIKitButton) {
@@ -282,6 +316,8 @@ struct PlayerMoreControl {
 					callback()
 				}
 			},
+			onOpenDisplayAudio: { openDisplayAudio() },
+			onOpenAIAssistant: { openAIAssistant() },
 			onOpenDanmakuList: onDanmakuList.map { callback in
 				{
 					panels.handedOffToExternalPanel = true
@@ -290,7 +326,13 @@ struct PlayerMoreControl {
 			},
 			onHideVideo: onHideVideo,
 			onBlockOwner: onBlockOwner,
-			onReport: onReport
+			onReport: onReport,
+			onSendDanmaku: onSendDanmaku.map { callback in
+				{
+					panels.handedOffToExternalPanel = true
+					callback()
+				}
+			}
 		)
 	}
 
@@ -328,7 +370,10 @@ struct PlayerMoreControl {
 			hasHideVideo: onHideVideo != nil,
 			hasBlockOwner: onBlockOwner != nil,
 			hasReport: onReport != nil,
-			omitsExpandedToolbarDuplicates: omitsExpandedToolbarDuplicates
+			omitsExpandedToolbarDuplicates: omitsExpandedToolbarDuplicates,
+			hasSendDanmaku: onSendDanmaku != nil,
+			isFullscreen: player.isFullscreen,
+			sendDanmakuNeedsLogin: sendDanmakuNeedsLogin
 		)
 	}
 
@@ -397,6 +442,16 @@ struct PlayerMoreControl {
 		present(.gif(request))
 	}
 
+	func openDisplayAudio() {
+		guard isCurrentMenu else { return }
+		present(.displayAudio(UUID()))
+	}
+
+	func openAIAssistant() {
+		guard isCurrentMenu, player.isFullscreen, player.mode.usesOnlineVODServices else { return }
+		present(.aiAssistant(UUID()))
+	}
+
 	private func openSubtitleSettings() {
 		guard isCurrentMenu else { return }
 		if let onSubtitleSettings {
@@ -407,7 +462,7 @@ struct PlayerMoreControl {
 		}
 	}
 
-	private func openVideoEnhancement() {
+	func openVideoEnhancement() {
 		guard isCurrentMenu,
 			  let scope = currentEnhancementScope,
 			  experiments.isCurrentAccess(scope.access) else { return }
@@ -437,7 +492,7 @@ struct PlayerMoreControl {
 		player.updateEqualizer(config, presentation: identity, access: access)
 	}
 
-	private func openEqualizer() {
+	func openEqualizer() {
 		guard isCurrentMenu,
 			  let identity = player.equalizerPresentationIdentity,
 			  let access = experiments.captureAccess(.equalizer),
@@ -457,6 +512,16 @@ struct PlayerMoreControl {
 		} else if panels.reserveEqualizer(request) {
 			player.setDanmakuSettingsHold(true)
 		}
+	}
+
+	/// The original Display & Audio menu (aspect/mirror/enhancement/
+	/// equalizer/haptics), flattened for the bottom-bar entry in layout v4.
+	func displayAndAudioMenuElements(admit: @escaping @MainActor () -> Bool) -> [UIMenuElement] {
+		let element = PlayerMoreUIMenuBuilder.buildDisplayAndAudioElement(
+			player: player, policyContext: currentPolicyContext,
+			actionAdmission: admit, actions: menuActions)
+		if let menu = element as? UIMenu { return menu.children }
+		return [element]
 	}
 
 	private func showNative(_ panel: PlayerMorePanelController.Panel) {
@@ -526,8 +591,10 @@ struct PlayerMoreControl {
 	private func canEditNative(_ panel: PlayerMorePanelController.Panel) -> Bool {
 		guard panels.native?.id == panel.id else { return false }
 		switch panel {
-		case .subtitles:
+		case .subtitles, .displayAudio:
 			return isCurrentMenu
+		case .aiAssistant:
+			return isCurrentMenu && player.isFullscreen && player.mode.usesOnlineVODServices
 		case .gif(let request):
 			guard isCurrentMenu, let current = VideoGIFSource.fromCurrentPlayer(player) else { return false }
 			// Metadata can arrive while the user is trimming a clip.

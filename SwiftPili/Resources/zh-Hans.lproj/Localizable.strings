@@ -2662,3 +2662,25 @@
 "Recent Activity" = "最近活跃";
 "Unread First" = "仅未读优先";
 "By Name" = "按名称";
+"Lock controls" = "锁定控件";
+"Unlock controls" = "解锁控件";
+
+"Save Cover" = "保存封面";
+"Cover saved to Photos" = "封面已保存到相册";
+"Failed to save cover" = "保存封面失败";
+"Video Notes" = "查看笔记";
+"No notes for this video" = "该视频暂无笔记";
+"Failed to load notes" = "笔记加载失败";
+"Playback Address" = "播放地址";
+"Playback address copied" = "播放地址已复制";
+"Playback address unavailable" = "播放地址不可用";
+"Volume Boost" = "音量增强";
+"OK" = "好";
+"Subscriptions" = "订阅";
+"Customize Bottom Bar" = "自定义底栏";
+"Bottom Bar Items" = "底栏项目";
+"Drag to reorder or toggle items off. Home always stays in the bottom bar." = "拖动排序或关闭项目。首页始终保留在底栏。";
+"Custom Color" = "自定义颜色";
+"No Videos" = "暂无视频动态";
+"Videos from people you follow will appear here." = "你关注的人发布的视频会显示在这里。";
+"Live streams from people you follow will appear here." = "你关注的人的直播会显示在这里。";

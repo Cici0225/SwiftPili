@@ -10,8 +10,14 @@ struct DanmakuElem: Sendable, Equatable, Hashable {
 	let content: String
 	let idStr: String
 	var isSelfSent: Bool = false
+	/// Pakku merge count: >1 when this element represents merged duplicates.
+	var mergedCount: Int = 1
 
 	var renderKind: DanmakuRenderKind { DanmakuRenderKind(wireMode: mode) }
+
+	var displayText: String {
+		mergedCount > 1 ? "\(content) ×\(mergedCount)" : content
+	}
 
 	var identityKey: String? {
 		if !idStr.isEmpty {

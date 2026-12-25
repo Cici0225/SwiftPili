@@ -121,6 +121,9 @@ protocol PlayerBackend: AnyObject {
 	var equalizerStatus: PlayerEqualizerStatus { get }
 	var videoEnhancementConfiguration: VideoEnhancementConfiguration { get set }
 	var videoEnhancementTelemetry: VideoEnhancementTelemetry { get }
+	/// Display & Audio picture adjustments + audio delay (ms, ±2000).
+	var displayColorAdjustments: VideoColorAdjustments { get set }
+	var audioDelayMs: Int { get set }
 	var audioMaintenanceAdmission: (@MainActor () -> AudioMaintenancePermit?)? { get set }
 	func revokeAudioMaintenancePermission()
 	var supportsSystemSubtitleGeneration: Bool { get }
@@ -254,6 +257,14 @@ extension PlayerBackend {
 	}
 	var videoEnhancementTelemetry: VideoEnhancementTelemetry {
 		.bypassed(reason: "libVLC unsupported")
+	}
+	var displayColorAdjustments: VideoColorAdjustments {
+		get { .identity }
+		set { _ = newValue }
+	}
+	var audioDelayMs: Int {
+		get { 0 }
+		set { _ = newValue }
 	}
 	var audioMaintenanceAdmission: (@MainActor () -> AudioMaintenancePermit?)? {
 		get { nil }

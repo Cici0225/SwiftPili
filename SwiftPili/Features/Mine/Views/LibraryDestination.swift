@@ -103,7 +103,7 @@ func favoriteRouteTarget(
 
 enum LibraryDestination {
 	enum Page: Hashable {
-		case history, watchLater, favorites, myBangumi
+		case history, watchLater, favorites, subscriptions, myBangumi
 		case people(FollowingListViewModel.Mode, Int?)
 		case detail(Int, String, isSeason: Bool)
 	}
@@ -150,7 +150,11 @@ final class LibraryPageSession {
 		case .watchLater:
 			controller = LibraryPageController(source: WatchLaterPage(coordinator: navigation))
 		case .favorites:
-			controller = FavoritesPageController(coordinator: navigation, authManager: auth, accountManager: accounts)
+			controller = FavoritesPageController(coordinator: navigation, authManager: auth, accountManager: accounts,
+												 lockedTab: .created)
+		case .subscriptions:
+			controller = FavoritesPageController(coordinator: navigation, authManager: auth, accountManager: accounts,
+												 lockedTab: .collected)
 		case let .detail(mediaID, title, isSeason):
 			let detail = FavoriteDetailPageController(
 				model: FavoriteDetailViewModel(mediaID: mediaID, title: title, isSeason: isSeason),
@@ -278,6 +282,7 @@ final class LibraryPageHostController: UIViewController, UIKitCollectionControll
 
 	private func updatePage() {
 		guard identity != nil, let child = children.first else { return }
+		registerBottomContentScrollView(in: view)
 		session.update(child, bottomInset: bottom) { [weak self] in
 			guard let self, self.identity != nil, let owner = self.libraryNavigationOwner,
 				  owner.navigationController?.topViewController === owner else { return }

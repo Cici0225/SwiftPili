@@ -225,7 +225,7 @@ private final class FullHistoryListModel {
 			do {
 				_ = try await UserAPI.deleteHistoryItem(kid: item.kid, business: item.historyBusiness)
 				guard !Task.isCancelled, isCurrentSource, mutationID == token else { return }
-				items.removeAll { $0.id == item.id }
+				items.removeAll { $0.dedupKey == item.dedupKey }
 				if let identifier = SpotlightIndexManager.historyItemIdentifier(for: item) {
 					Task { await SpotlightIndexManager.shared.removeItem(identifier: identifier) }
 				}
@@ -375,12 +375,11 @@ private final class FullHistoryListModel {
 				)))
 			}
 			let page = rawPage.filter { kind == .all || $0.kind == kind }
-			if replaces {
-				seenCursors.removeAll()
-				items = FeedCollectionPolicy.replaceDeduplicated(page, id: \.id)
-			} else {
-				FeedCollectionPolicy.appendDeduplicated(to: &items, incoming: page, id: \.id)
-			}
+			let merged = replaces ? page : items + page
+			let resolved = await HistoryResult.HistoryItem.deduplicatedResolvingBangumi(merged)
+			guard isCurrent(requestID) else { return }
+			if replaces { seenCursors.removeAll() }
+			items = resolved
 			seenCursors.insert(requestedCursor)
 			cursor = result.cursor
 			hasLoaded = true

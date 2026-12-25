@@ -89,6 +89,10 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 	static let defaultSmartMask = true
 	static let blockKeywordsKey = "danmaku_block_keywords"
 	static let blockSenderHashesKey = "danmaku_block_sender_hashes"
+	static let mergeDuplicatesKey = "danmaku_merge_duplicates"
+	static let defaultMergeDuplicates = true
+	static let whitelistKeywordsKey = "danmaku_whitelist_keywords"
+	static let whitelistSendersKey = "danmaku_whitelist_senders"
 
 	static let opacityRange: ClosedRange<Double> = 0 ... 1
 	static let fontScaleRange: ClosedRange<Double> = 0.5 ... 2
@@ -151,8 +155,21 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 			normalizedBlockedSenderHashes = Self.normalizeSenderHashes(blockedSenderHashes)
 		}
 	}
+	/// Pakku-style duplicate merging (default on).
+	var mergesDuplicates: Bool
+	/// Whitelist: matching text or sender is exempt from keyword/sender
+	/// blocking everywhere (VOD render, danmaku list, live chat).
+	var whitelistKeywords: [String] {
+		didSet { foldedWhitelistKeywords = Self.foldKeywords(whitelistKeywords) }
+	}
+	/// Sender hashes (VOD) or numeric UIDs (live), stored as strings.
+	var whitelistSenders: [String] {
+		didSet { normalizedWhitelistSenders = Self.normalizeSenderHashes(whitelistSenders) }
+	}
 	private var foldedBlockedKeywords: [String]
 	private var normalizedBlockedSenderHashes: Set<String>
+	private var foldedWhitelistKeywords: [String]
+	private var normalizedWhitelistSenders: Set<String>
 
 	init(
 		opacity: Double,
@@ -165,7 +182,10 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 		showsBottom: Bool,
 		avoidsOverlap: Bool = defaultAvoidOverlap,
 		blockedKeywords: [String] = [],
-		blockedSenderHashes: [String] = []
+		blockedSenderHashes: [String] = [],
+		mergesDuplicates: Bool = defaultMergeDuplicates,
+		whitelistKeywords: [String] = [],
+		whitelistSenders: [String] = []
 	) {
 		self.opacity = opacity
 		self.fontScale = fontScale
@@ -178,8 +198,13 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 		self.avoidsOverlap = avoidsOverlap
 		self.blockedKeywords = blockedKeywords
 		self.blockedSenderHashes = blockedSenderHashes
+		self.mergesDuplicates = mergesDuplicates
+		self.whitelistKeywords = whitelistKeywords
+		self.whitelistSenders = whitelistSenders
 		self.foldedBlockedKeywords = Self.foldKeywords(blockedKeywords)
 		self.normalizedBlockedSenderHashes = Self.normalizeSenderHashes(blockedSenderHashes)
+		self.foldedWhitelistKeywords = Self.foldKeywords(whitelistKeywords)
+		self.normalizedWhitelistSenders = Self.normalizeSenderHashes(whitelistSenders)
 	}
 
 	static let `default` = DanmakuRenderPreferences(
@@ -234,7 +259,10 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 			showsBottom: bool(defaults, showBottomKey, true),
 			avoidsOverlap: bool(defaults, avoidOverlapKey, defaultAvoidOverlap),
 			blockedKeywords: keywords(defaults),
-			blockedSenderHashes: senderHashes(defaults)
+			blockedSenderHashes: senderHashes(defaults),
+			mergesDuplicates: bool(defaults, mergeDuplicatesKey, defaultMergeDuplicates),
+			whitelistKeywords: stringList(defaults, whitelistKeywordsKey),
+			whitelistSenders: stringList(defaults, whitelistSendersKey)
 		)
 	}
 
@@ -328,6 +356,9 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 			|| avoidsOverlap != previous.avoidsOverlap
 			|| blockedKeywords != previous.blockedKeywords
 			|| blockedSenderHashes != previous.blockedSenderHashes
+			|| mergesDuplicates != previous.mergesDuplicates
+			|| whitelistKeywords != previous.whitelistKeywords
+			|| whitelistSenders != previous.whitelistSenders
 	}
 
 	func fontScale(for presentation: DanmakuPresentation) -> Double {
@@ -345,11 +376,34 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 
 	func blocks(_ text: String) -> Bool {
 		guard !foldedBlockedKeywords.isEmpty else { return false }
+		if isWhitelisted(text: text) { return false }
 		let haystack = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
 		for folded in foldedBlockedKeywords {
 			if haystack.contains(folded) { return true }
 		}
 		return false
+	}
+
+	/// True when the text matches a whitelist keyword or the sender
+	/// (hash for VOD, UID string for live) is whitelisted.
+	func isWhitelisted(text: String? = nil, sender: String? = nil) -> Bool {
+		if let sender {
+			let trimmed = sender.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+			if !trimmed.isEmpty, normalizedWhitelistSenders.contains(trimmed) { return true }
+		}
+		guard let text, !foldedWhitelistKeywords.isEmpty else { return false }
+		let haystack = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+		return foldedWhitelistKeywords.contains { haystack.contains($0) }
+	}
+
+	/// The single filter predicate shared by VOD rendering, the danmaku
+	/// list and live chat: whitelisted text/senders are exempt, otherwise
+	/// blocked keywords and blocked senders hide the message.
+	func shouldHide(text: String, senderHash: String? = nil, senderUID: Int? = nil) -> Bool {
+		if isWhitelisted(text: text, sender: senderHash) { return false }
+		if let senderUID, isWhitelisted(sender: String(senderUID)) { return false }
+		if let senderHash, !senderHash.isEmpty, blocksSender(senderHash) { return true }
+		return blocks(text)
 	}
 
 	private static func foldKeywords(_ keywords: [String]) -> [String] {
@@ -402,10 +456,13 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 		let kind = item.renderKind
 		guard kind != .unsupported else { return false }
 		if item.isSelfSent { return true }
-		if !item.midHash.isEmpty, blocksSender(item.midHash) { return false }
 		guard admits(kind) else { return false }
-		if kind != .advanced, blocks(item.content) { return false }
-		return true
+		// Advanced danmaku text is checked again after script parsing in
+		// the render controller; sender blocking still applies here.
+		if kind == .advanced {
+			return isWhitelisted(sender: item.midHash) || !blocksSender(item.midHash)
+		}
+		return !shouldHide(text: item.content, senderHash: item.midHash)
 	}
 
 	@discardableResult
@@ -463,6 +520,50 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 		return true
 	}
 
+	@discardableResult
+	static func addWhitelistKeyword(_ keyword: String, in defaults: UserDefaults = .standard) -> Bool {
+		addToList(keyword, key: whitelistKeywordsKey, in: defaults)
+	}
+
+	@discardableResult
+	static func removeWhitelistKeyword(_ keyword: String, in defaults: UserDefaults = .standard) -> Bool {
+		removeFromList(keyword, key: whitelistKeywordsKey, in: defaults)
+	}
+
+	@discardableResult
+	static func addWhitelistSender(_ sender: String, in defaults: UserDefaults = .standard) -> Bool {
+		addToList(sender.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+				  key: whitelistSendersKey, in: defaults)
+	}
+
+	@discardableResult
+	static func removeWhitelistSender(_ sender: String, in defaults: UserDefaults = .standard) -> Bool {
+		removeFromList(sender, key: whitelistSendersKey, in: defaults)
+	}
+
+	private static func addToList(_ value: String, key: String, in defaults: UserDefaults) -> Bool {
+		let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return false }
+		var existing = stringList(defaults, key)
+		guard !existing.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
+			return false
+		}
+		existing.append(trimmed)
+		defaults.set(existing, forKey: key)
+		notifyStandardMutation(in: defaults)
+		return true
+	}
+
+	private static func removeFromList(_ value: String, key: String, in defaults: UserDefaults) -> Bool {
+		var existing = stringList(defaults, key)
+		let originalCount = existing.count
+		existing.removeAll { $0.caseInsensitiveCompare(value) == .orderedSame }
+		guard existing.count != originalCount else { return false }
+		defaults.set(existing, forKey: key)
+		notifyStandardMutation(in: defaults)
+		return true
+	}
+
 	private static func notifyStandardMutation(in defaults: UserDefaults) {
 		guard defaults === UserDefaults.standard else { return }
 		StandardCache.shared.invalidate()
@@ -470,7 +571,11 @@ struct DanmakuRenderPreferences: Equatable, Sendable {
 	}
 
 	private static func keywords(_ defaults: UserDefaults) -> [String] {
-		let raw = defaults.stringArray(forKey: blockKeywordsKey) ?? []
+		stringList(defaults, blockKeywordsKey)
+	}
+
+	private static func stringList(_ defaults: UserDefaults, _ key: String) -> [String] {
+		let raw = defaults.stringArray(forKey: key) ?? []
 		return raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
 	}
 

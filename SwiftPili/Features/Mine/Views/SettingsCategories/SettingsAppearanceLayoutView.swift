@@ -13,7 +13,9 @@ extension SettingsCategoryController {
 				defaults.set($0.rawValue, forKey: AppearanceMode.storageKey)
 			},
 			.init(String(localized: "Color"), "paintpalette",
-				  value: theme.map { String(localized: String.LocalizationValue($0.rawValue)) } ?? String(localized: "System (accent)"),
+				  value: AccentStore.shared.customColor.map { String(localized: "Custom") + " " + $0.hexString }
+					?? theme.map { String(localized: String.LocalizationValue($0.rawValue)) }
+					?? String(localized: "System (accent)"),
 				  .link(.colors)),
 			.menu(String(localized: "Detail Page Transition"), "rectangle.portrait.and.arrow.right",
 				  values: DetailTransitionStyle.allCases, selected: DetailTransitionStyle.current, label: \.label) {
@@ -37,6 +39,9 @@ extension SettingsCategoryController {
 			.init(String(localized: "Customize Home Channels"), "slider.horizontal.3",
 				  value: String(format: String(localized: "%lld visible"), HomeChannelPreferences.shared.visibleSections.count),
 				  .link(.channels)),
+			.init(String(localized: "Customize Bottom Bar"), "dock.rectangle",
+				  value: String(format: String(localized: "%lld visible"), BottomTabPreferences.shared.visibleItems.count),
+				  .link(.bottomBar)),
 		]
 		if (view.window ?? AppWindowMetrics.current)?.usesFoldingDetailLayout == true {
 			let mode = PlayerPlaybackPreferences.duoCoverPlayerMode
@@ -529,5 +534,99 @@ private final class DuoCoverPlayerPreviewView: UIView {
 		let cardY = isSideRail ? (authorY + 24) : (inlineRowY + 22)
 		let cardHeight = max(24, bounds.height - cardY - 12)
 		card.frame = CGRect(x: pad, y: cardY, width: innerWidth, height: cardHeight)
+	}
+}
+
+
+/// Editor for the phone bottom-bar pool: show/hide and reorder destinations.
+/// Home is locked visible. Changes apply to the shell immediately.
+@MainActor
+final class BottomBarEditor: UITableViewController {
+	private let preferences: BottomTabPreferences
+	var onDone: (() -> Void)?
+
+	init(preferences: BottomTabPreferences = .shared) {
+		self.preferences = preferences
+		super.init(style: .insetGrouped)
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+	override func viewDidLoad() {
+		super.viewDidLoad()
+		title = String(localized: "Customize Bottom Bar")
+		navigationItem.largeTitleDisplayMode = .never
+		navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+			self?.onDone?()
+		})
+		tableView.allowsSelectionDuringEditing = true
+		tableView.isEditing = true
+	}
+
+	override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+
+	override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+		section == 0 ? preferences.orderedItems.count : 1
+	}
+
+	override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+		section == 0 ? String(localized: "Bottom Bar Items") : nil
+	}
+
+	override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+		section == 0
+			? String(localized: "Drag to reorder or toggle items off. Home always stays in the bottom bar.")
+			: nil
+	}
+
+	override func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
+		let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+		var content = cell.defaultContentConfiguration()
+		content.textProperties.numberOfLines = 0
+		if path.section == 0 {
+			let item = preferences.orderedItems[path.row]
+			content.text = NSLocalizedString(item.titleKey, comment: "")
+			content.image = UIImage(systemName: item.systemImage)
+			content.imageProperties.tintColor = .biliAccent
+			cell.selectionStyle = .none
+			cell.showsReorderControl = true
+			let toggle = UISwitch()
+			toggle.accessibilityLabel = content.text
+			toggle.isOn = preferences.isVisible(item)
+			toggle.isEnabled = preferences.canHide(item)
+			toggle.addAction(UIAction { [weak self, weak toggle] _ in
+				guard let self, let toggle else { return }
+				preferences.setVisible(toggle.isOn, for: item)
+				self.tableView.reloadData()
+			}, for: .valueChanged)
+			cell.editingAccessoryView = toggle
+		} else {
+			content.text = String(localized: "Reset to Default")
+			content.textProperties.color = .systemRed
+			cell.accessibilityTraits.insert(.button)
+		}
+		cell.contentConfiguration = content
+		return cell
+	}
+
+	override func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
+		tableView.deselectRow(at: path, animated: true)
+		guard path.section == 1 else { return }
+		preferences.resetToDefault()
+		tableView.reloadData()
+	}
+
+	override func tableView(_ tableView: UITableView, editingStyleForRowAt path: IndexPath) -> UITableViewCell.EditingStyle { .none }
+	override func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt path: IndexPath) -> Bool { false }
+	override func tableView(_ tableView: UITableView, canMoveRowAt path: IndexPath) -> Bool { path.section == 0 }
+	override func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt source: IndexPath,
+							toProposedIndexPath proposed: IndexPath) -> IndexPath {
+		proposed.section == 0 ? proposed : IndexPath(row: preferences.orderedItems.count - 1, section: 0)
+	}
+
+	override func tableView(_ tableView: UITableView, moveRowAt source: IndexPath, to destination: IndexPath) {
+		guard source.section == 0, destination.section == 0 else { return }
+		preferences.move(fromOffsets: IndexSet(integer: source.row),
+						 toOffset: destination.row + (source.row < destination.row ? 1 : 0))
 	}
 }

@@ -6,6 +6,7 @@ enum HomeSection: String, CaseIterable {
 	case ranking = "Ranking"
 	case anime = "Anime"
 	case movies = "Movies"
+	case live = "Live"
 
 	var title: String {
 		switch self {
@@ -14,6 +15,7 @@ enum HomeSection: String, CaseIterable {
 		case .ranking: String(localized: "Ranking")
 		case .anime: String(localized: "Anime")
 		case .movies: String(localized: "Movies")
+		case .live: String(localized: "Live")
 		}
 	}
 
@@ -24,6 +26,7 @@ enum HomeSection: String, CaseIterable {
 		case .ranking: "chart.bar"
 		case .anime: "play.square.stack"
 		case .movies: "film"
+		case .live: "play.tv"
 		}
 	}
 }

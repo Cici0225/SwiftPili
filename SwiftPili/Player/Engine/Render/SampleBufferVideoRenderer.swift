@@ -613,6 +613,11 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 		postProcessor.telemetry
 	}
 
+	var colorAdjustments: VideoColorAdjustments {
+		get { postProcessor.colorAdjustments }
+		set { postProcessor.colorAdjustments = newValue }
+	}
+
 	/// Presentation lookahead requested by enhancement; memory-aware while active, 0.3 s otherwise.
 	var preferredPresentLeadSeconds: TimeInterval {
 		postProcessor.configuration.isRequested ? postProcessor.preferredPresentLeadSeconds : 0.3
@@ -662,7 +667,8 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 		guard renderer.isReadyForMoreMediaData else {
 			throw MediaEngineError.renderFailed("Paused preview renderer is busy")
 		}
-		renderer.enqueue(try Self.makeImmediateImageSampleBuffer(pixelBuffer: frame.pixelBuffer))
+		renderer.enqueue(try Self.makeImmediateImageSampleBuffer(
+			pixelBuffer: postProcessor.applyColorAdjustments(to: frame.pixelBuffer)))
 		presentedFrames.showImmediately(frame.pixelBuffer)
 	}
 
@@ -735,7 +741,7 @@ final class SampleBufferVideoRenderer: NSObject, MediaVideoPresentation, MediaPi
 			hostSurfaceView.updateVideoNaturalSize(naturalSize)
 		}
 		let sample = try makeEnqueuedSampleBuffer(
-			pixelBuffer: frame.pixelBuffer,
+			pixelBuffer: postProcessor.applyColorAdjustments(to: frame.pixelBuffer),
 			pts: frame.pts,
 			duration: sampleDurationOverride ?? frame.duration,
 			timescale: mediaTimescale

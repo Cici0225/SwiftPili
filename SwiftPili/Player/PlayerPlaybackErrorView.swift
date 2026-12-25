@@ -97,7 +97,12 @@ final class PlayerPlaybackErrorView: UIView {
 			(switchCDN, String(localized: "Switch CDN"), "arrow.triangle.2.circlepath"),
 			(lowerQuality, String(localized: "Lower Quality"), "arrow.down.circle"),
 		] {
-			var secondary = UIButton.Configuration.glass()
+			var secondary: UIButton.Configuration
+			if #available(iOS 26, *) {
+				secondary = .glass()
+			} else {
+				secondary = .gray()
+			}
 			secondary.cornerStyle = .capsule
 			secondary.image = UIImage(systemName: symbolName)
 			secondary.preferredSymbolConfigurationForImage = .init(font: subheadline)

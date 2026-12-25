@@ -1,6 +1,8 @@
+import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import Metal
 import os
 
 private struct VideoFrameEnhancementJob: Sendable {
@@ -123,6 +125,75 @@ final class VideoFramePostProcessor {
 	/// Falls back to Vision for this stream when `.auto` picked VideoToolbox and `VTFrameProcessor` rejects the stream.
 	private var autoRuntimeFallbackBackend: VideoFrameInterpolationBackend?
 	private var suppressConfigurationDidSet = false
+
+	/// Display & Audio picture adjustments, applied on the color path at
+	/// enqueue time so they work even when SR/interpolation are off.
+	var colorAdjustments = VideoColorAdjustments.identity
+	private lazy var colorContext: CIContext? = MTLCreateSystemDefaultDevice().map {
+		CIContext(mtlDevice: $0, options: [.cacheIntermediates: false])
+	}
+	private var colorBufferPool: CVPixelBufferPool?
+	private var colorPoolWidth = 0
+	private var colorPoolHeight = 0
+
+	/// Returns a color-adjusted copy of `pixelBuffer`, or the original when
+	/// adjustments are identity or rendering fails. MainActor-only (the
+	/// renderer enqueues on the main actor); the CI graph runs on Metal.
+	func applyColorAdjustments(to pixelBuffer: CVPixelBuffer) -> CVPixelBuffer {
+		let adjustments = colorAdjustments.normalized
+		guard !adjustments.isIdentity, let context = colorContext else { return pixelBuffer }
+		let width = CVPixelBufferGetWidth(pixelBuffer)
+		let height = CVPixelBufferGetHeight(pixelBuffer)
+		guard width > 0, height > 0,
+			  let pool = colorPool(width: width, height: height) else { return pixelBuffer }
+		var output: CVPixelBuffer?
+		guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &output) == kCVReturnSuccess,
+			  let output else { return pixelBuffer }
+		var image = CIImage(cvPixelBuffer: pixelBuffer)
+		if adjustments.brightness != 0 || adjustments.contrast != 1 || adjustments.saturation != 1 {
+			image = image.applyingFilter("CIColorControls", parameters: [
+				kCIInputBrightnessKey: adjustments.brightness,
+				kCIInputContrastKey: adjustments.contrast,
+				kCIInputSaturationKey: adjustments.saturation,
+			])
+		}
+		if adjustments.hueDegrees != 0 {
+			image = image.applyingFilter("CIHueAdjust", parameters: [
+				kCIInputAngleKey: adjustments.hueDegrees * .pi / 180,
+			])
+		}
+		if adjustments.gamma != 1 {
+			image = image.applyingFilter("CIGammaAdjust", parameters: [
+				"inputPower": adjustments.gamma,
+			])
+		}
+		context.render(image, to: output)
+		// Preserve display geometry / color attachments from the source.
+		if let attachments = CVBufferCopyAttachments(pixelBuffer, .shouldPropagate) {
+			CVBufferSetAttachments(output, attachments, .shouldPropagate)
+		}
+		return output
+	}
+
+	private func colorPool(width: Int, height: Int) -> CVPixelBufferPool? {
+		if let colorBufferPool, colorPoolWidth == width, colorPoolHeight == height {
+			return colorBufferPool
+		}
+		let attributes: [String: Any] = [
+			kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+			kCVPixelBufferWidthKey as String: width,
+			kCVPixelBufferHeightKey as String: height,
+			kCVPixelBufferMetalCompatibilityKey as String: true,
+			kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+		]
+		var pool: CVPixelBufferPool?
+		guard CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &pool) == kCVReturnSuccess,
+			  let pool else { return nil }
+		colorBufferPool = pool
+		colorPoolWidth = width
+		colorPoolHeight = height
+		return pool
+	}
 
 	var configuration = VideoEnhancementConfiguration.disabled {
 		didSet {

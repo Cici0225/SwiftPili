@@ -32,11 +32,12 @@ final class MineHistorySession {
 }
 
 enum MineQuickAccessItem: String, Hashable, CaseIterable {
-	case favorites, myBangumi, history, watchLater, downloads
+	case favorites, subscriptions, myBangumi, history, watchLater, downloads
 
 	var title: String {
 		switch self {
 		case .favorites: String(localized: "Favorites")
+		case .subscriptions: String(localized: "Subscriptions")
 		case .myBangumi: String(localized: "My Bangumi")
 		case .history: String(localized: "History")
 		case .watchLater: String(localized: "Watch Later")
@@ -47,6 +48,7 @@ enum MineQuickAccessItem: String, Hashable, CaseIterable {
 	var icon: String {
 		switch self {
 		case .favorites: "star.fill"
+		case .subscriptions: "bookmark.fill"
 		case .myBangumi: "play.square.stack.fill"
 		case .history: "clock.arrow.circlepath"
 		case .watchLater: "clock.fill"
@@ -57,6 +59,7 @@ enum MineQuickAccessItem: String, Hashable, CaseIterable {
 	var tint: UIColor {
 		switch self {
 		case .favorites: .systemOrange
+		case .subscriptions: .systemPurple
 		case .myBangumi: .systemPink
 		case .history: .systemBlue
 		case .watchLater: .systemIndigo
@@ -67,6 +70,7 @@ enum MineQuickAccessItem: String, Hashable, CaseIterable {
 	var route: Route {
 		switch self {
 		case .favorites: .favorites
+		case .subscriptions: .subscriptions
 		case .myBangumi: .myBangumi
 		case .history: .history
 		case .watchLater: .watchLater
@@ -100,6 +104,8 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	private weak var navigationOwner: UIViewController?
 	private var editItem: UIBarButtonItem?
 	private var editMid: Int?
+	private weak var messagesButton: UIButton?
+	private weak var messagesBadge: UILabel?
 	private var dialog: UIAlertController?
 	private var selected = true
 	private var navigationVisible = false
@@ -175,6 +181,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		control.addAction(UIAction { [weak self] _ in self?.reload(force: true) }, for: .valueChanged)
 		tableView.refreshControl = control
 		setContentScrollView(tableView, for: .top)
+		if #available(iOS 26.0, *) { setContentScrollView(tableView, for: .bottom) }
 		registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (page: MinePageController, _) in page.render() }
 		observe()
 	}
@@ -210,6 +217,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
 		navigationVisible = true
+		updateMessagesBadge()
 		installNavigation()
 		if load == nil, sheet.root == nil { reload() }
 	}
@@ -334,6 +342,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 			_ = model.history
 			_ = model.isLoading
 			_ = CoverPresentationStore.shared.presentation
+			_ = MessageUnreadCenter.shared.badgeText
 			_ = AccentStore.shared.theme
 			_ = AccentStore.shared.scope
 		} onChange: { [weak self] in
@@ -458,8 +467,12 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 					editProfile()
 				})
 				edit?.accessibilityLabel = String(localized: "Edit Profile")
+				edit?.tintColor = .biliAccent
+				// Messages stays in the profile card even in sidebar mode,
+				// where the edit button is omitted.
+				let messages = makeMessagesButton(for: user, in: cell)
 				let content = MinePageContent.profile(user, stats: model.userStat, traits: traitCollection,
-					edit: edit, open: { [weak self, weak cell] in
+					edit: edit, messages: messages, open: { [weak self, weak cell] in
 						guard let self, let cell, self.tableView.indexPath(for: cell) != nil,
 							  profile?.mid == user.mid else { return }
 						openProfile()
@@ -531,6 +544,50 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		}
 		cell.contentConfiguration = config
 		return cell
+	}
+
+	/// Plain (non-glass) pink envelope for the profile card's name line,
+	/// carrying the unread badge the home bell used to show.
+	private func makeMessagesButton(for user: UserInfo, in cell: UITableViewCell) -> UIButton {
+		let button = UIButton(type: .system, primaryAction: UIAction(
+			image: UIImage(systemName: "envelope.fill")
+		) { [weak self, weak cell] _ in
+			guard let self, let cell, tableView.indexPath(for: cell) != nil,
+				  profile?.mid == user.mid else { return }
+			// open() guards on canInteract and signed-in state before navigating.
+			open(.messages)
+		})
+		button.tintColor = .biliAccent
+		button.accessibilityLabel = String(localized: "Messages")
+		let badge = UILabel()
+		badge.font = .monospacedDigitSystemFont(ofSize: 10, weight: .bold)
+		badge.textColor = .white
+		badge.textAlignment = .center
+		badge.backgroundColor = .systemRed
+		badge.layer.cornerRadius = 8
+		badge.clipsToBounds = true
+		badge.isAccessibilityElement = false
+		badge.isUserInteractionEnabled = false
+		badge.isHidden = true
+		badge.translatesAutoresizingMaskIntoConstraints = false
+		button.addSubview(badge)
+		NSLayoutConstraint.activate([
+			badge.heightAnchor.constraint(equalToConstant: 16),
+			badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 16),
+			badge.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -2),
+			badge.topAnchor.constraint(equalTo: button.topAnchor, constant: 2),
+		])
+		messagesButton = button
+		messagesBadge = badge
+		updateMessagesBadge()
+		return button
+	}
+
+	private func updateMessagesBadge() {
+		let text = signedIn ? MessageUnreadCenter.shared.badgeText : nil
+		messagesBadge?.text = text.map { " \($0) " }
+		messagesBadge?.isHidden = text == nil
+		messagesButton?.accessibilityValue = text
 	}
 
 	private func openProfile() {

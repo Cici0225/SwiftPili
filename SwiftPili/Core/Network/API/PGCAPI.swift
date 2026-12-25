@@ -46,28 +46,75 @@ enum PGCAPI {
 		}
 	}
 
+	// PGC playurl follows the PiliPlus route: primary /ogv/player/playview
+	// (biz_type=ogv, WBI-signed), fallback /pgc/player/web/v2/playurl.
+	// The old /pgc/player/web/playurl call carried biz_type=1 (added in
+	// batch 1), which the server rejects with -400 for every PGC title.
+	private struct PlayViewResult: Decodable, Sendable {
+		let videoInfo: PlayURLResult?
+		let notPlayableReason: Reason?
+
+		struct Reason: Decodable, Sendable {
+			let code: Int?
+			let message: String?
+		}
+
+		enum CodingKeys: String, CodingKey {
+			case videoInfo = "video_info"
+			case notPlayableReason = "not_playable_reason"
+		}
+	}
+
 	static func getPlayURL(
 		epId: Int,
 		cid: Int,
 		quality: Int,
 		fnval: Int
 	) async throws(BiliError) -> PlayURLResult {
-		try await BiliAPIClient.shared.request(
-			BiliEndpoint(
-				path: "/pgc/player/web/playurl",
-				params: [
-					"ep_id": String(epId),
-					"cid": String(cid),
-					"qn": String(quality),
-					"fnval": String(fnval),
-					"fourk": "1", "fnver": "0", "voice_balance": "0",
-					"gaia_source": "pre-load", "isGaiaAvoided": "true",
-					"web_location": "1315873", "biz_type": "1",
-					"scene": "normal", "from_client": "BROWSER",
-				]
-			),
-			type: PlayURLResult.self
+		let baseParams: [String: String] = [
+			"ep_id": String(epId),
+			"cid": String(cid),
+			"qn": String(quality),
+			"fnval": String(fnval),
+			"fourk": "1", "fnver": "0", "voice_balance": "0",
+			"gaia_source": "pre-load", "isGaiaAvoided": "true",
+			"web_location": "1315873",
+		]
+		do {
+			var ogvParams = baseParams
+			ogvParams["biz_type"] = "ogv"
+			ogvParams["scene"] = "normal"
+			ogvParams["from_client"] = "BROWSER"
+			ogvParams["drm_tech_type"] = "0"
+			ogvParams["app_id"] = "100"
+			let result = try await BiliAPIClient.shared.request(
+				BiliEndpoint(path: "/ogv/player/playview", params: ogvParams),
+				type: PlayViewResult.self
+			)
+			if let videoInfo = result.videoInfo {
+				return videoInfo
+			}
+			if let reason = result.notPlayableReason {
+				throw BiliError.apiError(
+					code: reason.code ?? -400,
+					message: reason.message ?? String(localized: "Request error")
+				)
+			}
+			PlayerLog.log("[PGCAPI] ogv playview returned no video_info for ep\(epId), falling back to v2 playurl")
+		} catch {
+			PlayerLog.log("[PGCAPI] ogv playview failed for ep\(epId): \(error), falling back to v2 playurl")
+		}
+		let fallback = try await BiliAPIClient.shared.request(
+			BiliEndpoint(path: "/pgc/player/web/v2/playurl", params: baseParams),
+			type: PlayViewResult.self
 		)
+		guard let videoInfo = fallback.videoInfo else {
+			throw BiliError.apiError(
+				code: fallback.notPlayableReason?.code ?? -400,
+				message: fallback.notPlayableReason?.message ?? String(localized: "Request error")
+			)
+		}
+		return videoInfo
 	}
 
 	static func getFollowedBangumi(

@@ -3,7 +3,7 @@ import UIKit
 
 enum SettingsDetail: Hashable {
 	case quality(QualityPreference)
-	case gridLayout, duoCoverPlayer, colors, channels, equalizer, enhancement, danmaku, subtitles, sponsorBlock
+	case gridLayout, duoCoverPlayer, colors, channels, bottomBar, equalizer, enhancement, danmaku, subtitles, sponsorBlock
 	case localFilter, aiFilter, commentCheck, blocked, cdn, reports, experiments, wizard, backup, about
 }
 
@@ -309,6 +309,13 @@ final class SettingsCategoryController: UITableViewController {
 			}
 		case .link(.channels):
 			let editor = HomeChannelEditor()
+			editor.onDone = { [weak self, weak editor] in
+				guard let self, let editor, self.sheet.root === editor else { return }
+				self.sheet.dismiss()
+			}
+			sheet.present(editor, from: self, detents: [.large()]) { [weak self] in self?.reload() }
+		case .link(.bottomBar):
+			let editor = BottomBarEditor()
 			editor.onDone = { [weak self, weak editor] in
 				guard let self, let editor, self.sheet.root === editor else { return }
 				self.sheet.dismiss()

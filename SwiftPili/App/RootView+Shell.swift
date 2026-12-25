@@ -93,6 +93,7 @@ private final class WideMineColumn: UIViewController {
 		])
 		if let mine = page as? MinePageController {
 			setContentScrollView(mine.tableView, for: .top)
+			if #available(iOS 26.0, *) { setContentScrollView(mine.tableView, for: .bottom) }
 		}
 		page.didMove(toParent: self)
 	}
@@ -235,6 +236,12 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 		let occurrences: [DetailRouteOccurrence]
 		if case .tab(let tab) = request.selection {
 			occurrences = NavigationProjection.compactOccurrences(from: request.origin, tab: tab)
+		} else if case .row(let row) = request.selection {
+			// Row stacks are [root] + path; detail routes need a position or
+			// stackPage returns nil and taps in library lists go nowhere.
+			occurrences = routes.enumerated().map { depth, route in
+				.init(route: route, position: .init(tab: row.parentTab, sidebarID: row.id, depth: depth))
+			}
 		} else {
 			occurrences = []
 		}
@@ -367,6 +374,10 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 	}
 
 	private func updateHandoff() {
+		// Every root page registers its main scroller for tab-bar minimizing.
+		if reconciler.entries.isEmpty, let prefixController, let rootView = prefixController.viewIfLoaded {
+			prefixController.registerBottomContentScrollView(in: rootView)
+		}
 		guard let entry = reconciler.entries.last, let request, let session,
 			  session.coordinator.shellSelection == request.selection,
 			  request.origin.count == controllers.count - 1,
@@ -577,10 +588,19 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 	private var sessions: ShellTabSessions?
 	private var sidebarMode: Bool?
 	private var pendingSidebarTabs: [UITab]?
+	private var bottomTabSignature: String?
+	/// Reused UITab objects by identifier: recreating every tab on each
+	/// bottom-bar edit re-vends the same stack controllers to new tabs
+	/// while the editor sheet is up, which crashed on toggle/reorder.
+	private var tabCache: [String: UITab] = [:]
+	private var bottomTabRebuildScheduled = false
+	private var rerunUpdate: (() -> Void)?
+	private var bottomTabObserver: NSObjectProtocol?
 	private var synchronizing = false
 	private var select: ((SidebarSelection) -> Void)?
 	private var bindStack: ((SidebarSelection, ShellTabSessions.Stack) -> Void)?
 	private let focusBinder = ObservationBinder<Set<AppTab>>()
+	private let badgeBinder = ObservationBinder<String?>()
 	var onSelectionCommitted: (() -> Void)?
 
 	override func viewDidLoad() {
@@ -591,6 +611,11 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		customizationIdentifier = "SwiftPili.root.tabs"
 		if #unavailable(iOS 26.0) {
 			LegacyBarAppearance.applyTabBar(tabBar)
+		}
+		bottomTabObserver = NotificationCenter.default.addObserver(
+			forName: BottomTabPreferences.changedNotification, object: nil, queue: .main
+		) { [weak self] _ in
+			Task { @MainActor in self?.rerunUpdate?() }
 		}
 	}
 
@@ -619,6 +644,11 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		loadViewIfNeeded()
 		synchronizing = true
 		defer { synchronizing = false }
+		rerunUpdate = { [weak self, weak session] in
+			guard let self, let session else { return }
+			self.update(session: session, account: account, showsSidebar: showsSidebar, sessions: sessions,
+						environment: environment, motion: motion, bottom: bottom)
+		}
 		let revision = session.detailPresentation.shellRevision
 		if sessions.owner !== self {
 			sessions.owner?.detach()
@@ -631,7 +661,6 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		let supportsSidebar = DeviceCapability.supportsSidebarNavigation || showsSidebar
 		bindStack = { [weak session, weak profile] selection, stack in
 			guard let session else { return }
-			if case .row = selection, !showsSidebar { return }
 			let request = session.shellPathRequest(for: selection, account: account)
 			let path = supportsSidebar ? NavigationProjection.contentStack(from: request.origin) : request.origin
 			let nav = stack.controller
@@ -648,19 +677,22 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		}
 		let previousMode = sidebarMode
 		sidebarMode = showsSidebar
+		let phoneItems = BottomTabPreferences.shared.visibleItems
+		let signature = phoneItems.map(\.rawValue).joined(separator: ",")
+		let signatureChanged = previousMode != nil && bottomTabSignature != signature
+		let makeController: (SidebarSelection) -> UIViewController = { [weak self] selection in
+			guard let self, let sessions = self.sessions else { return UIViewController() }
+			let stack = sessions.stack(selection)
+			stack.controller.view.backgroundColor = .systemBackground
+			self.bindStack?(selection, stack)
+			return stack.controller
+		}
 		if previousMode == nil {
 			mode = supportsSidebar ? .tabSidebar : .tabBar
-			let items = NativeTabCatalog.make(sidebar: supportsSidebar) { [weak self] selection in
-				guard let self, let sessions = self.sessions else { return UIViewController() }
-				let stack = sessions.stack(selection)
-				stack.controller.view.backgroundColor = .systemBackground
-				self.bindStack?(selection, stack)
-				return stack.controller
-			}
-			let compact = items.filter { tab in
-				if case .tab = NativeTabCatalog.selection(for: tab) { return true }
-				return false
-			}
+			bottomTabSignature = signature
+			let items = NativeTabCatalog.make(sidebar: supportsSidebar, phoneItems: phoneItems,
+											  controller: makeController)
+			let compact = phoneItems.compactMap { NativeTabCatalog.tab(for: $0.selection, in: items) }
 			if supportsSidebar { compactTabIdentifiers = compact.map(\.identifier) }
 			// UIKit can mount the first four unfiltered controllers on compact launch.
 			// Add sidebar rows on the first expansion, keeping the original root tabs.
@@ -669,7 +701,44 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 			if #unavailable(iOS 26.0) {
 				LegacyBarAppearance.applyTabBar(tabBar)
 			}
-		} else if previousMode != showsSidebar {
+		} else if bottomTabSignature != signature {
+			// Bottom-bar pool preferences changed. Never rebuild tabs while
+			// a sheet (the editor itself) is presented over a stack that is
+			// about to be re-vended; defer until it dismisses.
+			var presented = presentedViewController ?? selectedViewController?.presentedViewController
+			if presented == nil, let nav = selectedViewController as? UINavigationController {
+				presented = nav.topViewController?.presentedViewController
+			}
+			if presented != nil {
+				if !bottomTabRebuildScheduled {
+					bottomTabRebuildScheduled = true
+					DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+						guard let self else { return }
+						bottomTabRebuildScheduled = false
+						rerunUpdate?()
+					}
+				}
+			} else {
+				bottomTabSignature = signature
+				if supportsSidebar {
+					let catalog = pendingSidebarTabs ?? tabs
+					let compact = phoneItems.compactMap { NativeTabCatalog.tab(for: $0.selection, in: catalog) }
+					compactTabIdentifiers = compact.map(\.identifier)
+					if pendingSidebarTabs != nil { setTabs(compact, animated: false) }
+				} else {
+					// Reuse existing UITab objects (same identifier) and only
+					// create tabs for newly shown items.
+					for tab in tabs { tabCache[tab.identifier] = tab }
+					let fresh = NativeTabCatalog.make(sidebar: false, phoneItems: phoneItems,
+													  controller: makeController)
+					let items = fresh.map { tabCache[$0.identifier] ?? $0 }
+					for tab in items { tabCache[tab.identifier] = tab }
+					setTabs(items, animated: false)
+					if #unavailable(iOS 26.0) { LegacyBarAppearance.applyTabBar(tabBar) }
+				}
+			}
+		}
+		if previousMode != nil, previousMode != showsSidebar {
 			if !showsSidebar { profile.detach() }
 			sessions.moveLibraryPages(toSidebar: showsSidebar, coordinator: session.coordinator)
 			if showsSidebar, let items = pendingSidebarTabs {
@@ -694,6 +763,11 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		let selection = session.coordinator.shellSelection
 		if let target = NativeTabCatalog.tab(for: selection, in: tabs), target !== selectedTab {
 			selectedTab = target
+		} else if signatureChanged, NativeTabCatalog.tab(for: selection, in: tabs) == nil,
+				  let home = NativeTabCatalog.tab(for: .tab(.home), in: tabs) {
+			// The selected destination was removed from the bottom bar.
+			selectedTab = home
+			select?(.tab(.home))
 		}
 		if !focusBinder.isObserving {
 			focusBinder.start(derive: { FocusFilterState.shared.hiddenTabs }, apply: { [weak self] hidden, _ in
@@ -701,6 +775,17 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 			})
 		} else {
 			applyFocusHiddenTabs(FocusFilterState.shared.hiddenTabs)
+		}
+		// The shell snapshot does not read the unread count, so observe it
+		// here; update() also re-applies after any tab rebuild.
+		if !badgeBinder.isObserving {
+			badgeBinder.start(derive: {
+				AuthManager.shared.isLoggedIn ? MessageUnreadCenter.shared.badgeText : nil
+			}, apply: { [weak self] badge, _ in
+				self?.applyMineBadge(badge)
+			})
+		} else {
+			applyMineBadge(AuthManager.shared.isLoggedIn ? MessageUnreadCenter.shared.badgeText : nil)
 		}
 		for (key, stack) in sessions.stacks { bindStack?(key, stack) }
 		accessory.update(on: self, session: session, account: account, motion: motion)
@@ -714,9 +799,20 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 			if tab.isHidden != hide { tab.isHidden = hide }
 		}
 		guard let selected = selectedTab, selected.isHidden,
-			  let fallback = NativeTabCatalog.tab(for: .tab(.mine), in: tabs) else { return }
+			  let fallback = NativeTabCatalog.tab(for: .tab(.home), in: tabs) else { return }
 		selectedTab = fallback
-		select?(.tab(.mine))
+		select?(.tab(.home))
+	}
+
+	/// Unread badge on the Mine tab, including the
+	/// not-yet-expanded sidebar catalog so expansion never shows a stale one.
+	private func applyMineBadge(_ badge: String?) {
+		var seen = Set<ObjectIdentifier>()
+		for tab in tabs + (pendingSidebarTabs ?? []) + Array(tabCache.values) {
+			guard seen.insert(ObjectIdentifier(tab)).inserted,
+				  NativeTabCatalog.selection(for: tab) == .tab(.mine) else { continue }
+			if tab.badgeValue != badge { tab.badgeValue = badge }
+		}
 	}
 
 	func tabBarController(_ tabBarController: UITabBarController, didSelectTab tab: UITab, previousTab: UITab?) {
@@ -730,8 +826,12 @@ final class ShellTabController: UITabBarController, UITabBarControllerDelegate {
 		delegate = nil
 		sidebar.delegate = nil
 		pendingSidebarTabs = nil
+		rerunUpdate = nil
+		if let bottomTabObserver { NotificationCenter.default.removeObserver(bottomTabObserver) }
+		bottomTabObserver = nil
 		profileSheet.dismiss(animated: false)
 		focusBinder.stop()
+		badgeBinder.stop()
 		select = nil
 		bindStack = nil
 		onSelectionCommitted = nil

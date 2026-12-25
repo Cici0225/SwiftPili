@@ -2,8 +2,10 @@ import UIKit
 
 struct DynamicsPeopleHeaderState: Equatable {
 	let people: [DynamicFollowingPerson]
-	let selectedMID: Int?
-	let selectedPerson: DynamicFollowingPerson?
+	/// Mutable so the page can move the selection ring optimistically while
+	/// the author pager is being dragged, before the settled page is selected.
+	var selectedMID: Int?
+	var selectedPerson: DynamicFollowingPerson?
 	let viewingPersonName: String?
 	let isLoading, hasLoaded, hasMore: Bool
 	let failure: String?
@@ -58,6 +60,14 @@ enum DynamicsEmptyFeedbackState: Equatable, Hashable, Sendable {
 			config.image = UIImage(systemName: "doc.richtext")
 			config.text = String(localized: "No Articles")
 			config.secondaryText = String(localized: "Articles from people you follow will appear here.")
+		case .empty(.category(.video)):
+			config.image = UIImage(systemName: "play.rectangle")
+			config.text = String(localized: "No Videos")
+			config.secondaryText = String(localized: "Videos from people you follow will appear here.")
+		case .empty(.category(.live)):
+			config.image = UIImage(systemName: "play.tv")
+			config.text = String(localized: "No Live Streams")
+			config.secondaryText = String(localized: "Live streams from people you follow will appear here.")
 		}
 		return config
 	}
@@ -117,6 +127,10 @@ struct DynamicsFeedSnapshot {
 	let feedback: DynamicsEmptyFeedbackState
 	let showsPaginationSpinner: Bool
 	let placeholderCount: Int
+	/// Author-pager pages render empty/error feedback as an inline cell
+	/// under the fixed rail (keeping pull-to-refresh) instead of the
+	/// full-page unavailable overlay used by single-feed tabs.
+	var feedbackInline = false
 }
 
 private enum DynamicsSectionKey: String, Hashable, Sendable {
@@ -211,6 +225,7 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 	private var likeObserverToken: UUID?
 	private var peopleHeader: DynamicsPeopleHeaderState?
 	private var feedback: DynamicsEmptyFeedbackState = .none
+	private var feedbackInline = false
 	private var placeholderCount = 0
 	private var showsPaginationSpinner = false
 	private var onOpenURL: ((URL) -> Void)?
@@ -264,6 +279,9 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 
 	override func viewDidLoad() {
 		super.viewDidLoad()
+		// Vertical feed inside the horizontal author pager: lock to the
+		// dominant axis so diagonal drags don't drift both ways.
+		collectionView.isDirectionalLockEnabled = true
 		collectionView.prefetchDataSource = self
 		DynamicsWaterfallPrewarmCache.recordActiveMetrics(columnWidth: activeColumnWidth, traits: traitCollection)
 		configureDataSource()
@@ -377,7 +395,7 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 		let itemsChanged = revisionChanged && (!retainsPrefix || items.count != snapshot.items.count)
 		lastItemsRevision = snapshot.itemsRevision
 		let peopleChanged = snapshot.peopleHeader != peopleHeader
-		let feedbackChanged = snapshot.feedback != feedback
+		let feedbackChanged = snapshot.feedback != feedback || snapshot.feedbackInline != feedbackInline
 		let placeholderChanged = snapshot.placeholderCount != placeholderCount
 		let footerChanged = snapshot.showsPaginationSpinner != showsPaginationSpinner
 		guard itemsChanged || peopleChanged || feedbackChanged || placeholderChanged || footerChanged else { return }
@@ -392,6 +410,7 @@ final class DynamicsFeedCollectionViewController: UIKitBaseCollectionViewControl
 		if itemsChanged { items = snapshot.items }
 		peopleHeader = snapshot.peopleHeader
 		feedback = snapshot.feedback
+		feedbackInline = snapshot.feedbackInline
 		placeholderCount = snapshot.placeholderCount
 		showsPaginationSpinner = snapshot.showsPaginationSpinner
 
@@ -475,8 +494,9 @@ private extension DynamicsFeedCollectionViewController {
 	}
 
 	func updateFeedbackOverlay() {
-		// Keep the following rail interactive when feedback belongs below it.
-		let overlay = peopleHeader == nil ? feedbackConfiguration(for: feedback) : nil
+		// Keep the following rail interactive when feedback belongs below it;
+		// pager pages show feedback inline under the fixed rail instead.
+		let overlay = peopleHeader == nil && !feedbackInline ? feedbackConfiguration(for: feedback) : nil
 		collectionView.isHidden = overlay != nil
 		contentUnavailableConfiguration = overlay
 	}
@@ -794,7 +814,7 @@ private extension DynamicsFeedCollectionViewController {
 				snapshot.appendSections([.footer])
 				snapshot.appendItems([.footerSpinner], toSection: .footer)
 			}
-		} else if peopleHeader != nil, feedback != .none {
+		} else if feedback != .none, peopleHeader != nil || feedbackInline {
 			snapshot.appendSections([.feedback])
 			snapshot.appendItems([.feedback(feedback)], toSection: .feedback)
 		} else if placeholderCount > 0 {

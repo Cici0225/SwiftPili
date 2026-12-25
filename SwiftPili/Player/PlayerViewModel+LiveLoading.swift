@@ -169,6 +169,7 @@ extension PlayerViewModel {
 		)
 		playbackTerminalState = .active
 		if !sameContent {
+			resetAutoRetryLadder(reason: "new-live-content")
 			nowPlayingMeta = nil
 			portraitPureViewEnabled = false
 			if portraitFullscreenContext?.ownerLease != ownerLease {

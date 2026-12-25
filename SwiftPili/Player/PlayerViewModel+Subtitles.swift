@@ -583,8 +583,12 @@ extension PlayerViewModel {
 		}
 
 		if persistPreference {
-			SubtitleStylePreferences.shared.preferredSecondaryLanguage =
-				SubtitlePreferredSecondaryLanguage.inferred(from: item.lan)
+			// Remember any language family (e.g. Korean) and make sure the
+			// restore path is armed, so the secondary track comes back on
+			// the next video that offers it.
+			let prefs = SubtitleStylePreferences.shared
+			prefs.preferredSecondaryLanguageFamily = SubtitleLanguageFamily.normalize(item.lan)
+			prefs.autoEnableCloudSubtitles = true
 		}
 
 		secondarySubtitleLan = item.lan

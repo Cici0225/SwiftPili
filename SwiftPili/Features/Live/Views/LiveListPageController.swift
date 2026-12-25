@@ -35,10 +35,13 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
 	private var headerTop: NSLayoutConstraint?
+	/// Set when hosted inside another page (e.g. the Home live tab): the host
+	/// already cleared the phone header, so no extra top offset is applied.
+	var isEmbedded = false
 
 	override func viewWillLayoutSubviews() {
 		super.viewWillLayoutSubviews()
-		let offset = max(0, view.phoneHeaderClearance)
+		let offset = isEmbedded ? 0 : max(0, view.phoneHeaderClearance)
 		if headerTop?.constant != offset { headerTop?.constant = offset }
 	}
 
@@ -85,7 +88,16 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 	override func viewDidAppear(_ animated: Bool) {
 		super.viewDidAppear(animated)
 		updateHeader()
+		registerBottomContentScrollView(in: container)
 		presentFailure()
+	}
+
+	/// Host pages that show/hide children instead of pushing send no appearance
+	/// callbacks on re-selection; they call this when the tab becomes visible.
+	func embeddedDidBecomeVisible() {
+		guard !retired, isViewLoaded else { return }
+		updateHeader()
+		if !model.hasLoadedPage, model.loadFailure == nil { start(.initial) }
 	}
 
 	private func observeHeader() {
@@ -220,6 +232,7 @@ final class LiveListPageController: UIViewController, UIKitCollectionControllabl
 			feed.collectionView.backgroundView = nil
 		}
 		feed.didFinishHostUpdate()
+		registerBottomContentScrollView(in: container)
 		presentFailure()
 	}
 

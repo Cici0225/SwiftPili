@@ -681,6 +681,24 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 		(videoRender as? SampleBufferVideoRenderer)?.videoEnhancementTelemetry
 			?? VideoEnhancementTelemetry()
 	}
+	var displayColorAdjustments: VideoColorAdjustments {
+		get { (videoRender as? SampleBufferVideoRenderer)?.colorAdjustments ?? .identity }
+		set { (videoRender as? SampleBufferVideoRenderer)?.colorAdjustments = newValue }
+	}
+	/// User audio delay in milliseconds (±2000); positive presents audio
+	/// later relative to video via the presentation offset below.
+	var audioDelayMs: Int = 0 {
+		didSet {
+			let clamped = min(2000, max(-2000, audioDelayMs))
+			if clamped != audioDelayMs {
+				audioDelayMs = clamped
+				return
+			}
+			guard clamped != oldValue, isReady else { return }
+			applyDisplayPlayback(rate: effectiveDisplayRate)
+		}
+	}
+	var userAudioDelaySeconds: TimeInterval { TimeInterval(audioDelayMs) / 1000 }
 	var audioMaintenanceAdmission: (@MainActor () -> AudioMaintenancePermit?)? {
 		didSet { audioRender.revokeAudioMaintenancePermission() }
 	}
@@ -745,7 +763,8 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 	func sampleAudioPresentation() -> MediaAudioPresentationSnapshot {
 		MediaAudioPresentationSnapshot(
 			contentTime: clock.mediaTime,
-			timing: drivesAudioClockPipeline ? audioRender.presentationTiming : .logical
+			timing: drivesAudioClockPipeline ? audioRender.presentationTiming : .logical,
+			userAudioDelaySeconds: userAudioDelaySeconds
 		)
 	}
 
@@ -1464,7 +1483,7 @@ final class MediaEngineSession: MediaEnginePresentation, AudioPullSource, Engine
 	}
 
 	func setAudioVolume(_ volume: Float) {
-		audioRender.volume = max(0, min(volume, 1))
+		audioRender.volume = max(0, min(volume, 2))
 	}
 
 	func setAudioMuted(_ muted: Bool) {

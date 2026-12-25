@@ -534,6 +534,38 @@ final class AppCoordinator {
 		loginPresentation = nil
 	}
 
+	/// Home-screen shortcut (long-press app icon): if the destination is
+	/// in the visible bottom bar, select it; otherwise push its route on
+	/// the home stack so the bottom-bar layout stays untouched.
+	func openHomeScreenShortcut(_ item: BottomTabItem) {
+		contentLinks.cancel()
+		pendingCommentNavigation = nil
+		if BottomTabPreferences.shared.visibleItems.contains(item) {
+			select(item.selection)
+			if item == .search {
+				// Let the search tab mount before asking for focus.
+				Task { @MainActor [weak self] in
+					try? await Task.sleep(for: .milliseconds(350))
+					self?.requestSearchFocus()
+				}
+			}
+			return
+		}
+		selectedSidebarRow = nil
+		selectedTab = .home
+		let route: Route = switch item {
+		case .search: .search(.all, keyword: nil)
+		case .history: .history
+		case .favorites: .favorites
+		case .subscriptions: .subscriptions
+		case .watchLater: .watchLater
+		case .home, .dynamics, .live, .mine, .bangumi: .minePage
+		}
+		if stack(for: .home).last != route {
+			append(route)
+		}
+	}
+
 	func navigate(to route: Route) {
 		if case .videoDetail(let target) = route {
 			navigateToVideo(target)

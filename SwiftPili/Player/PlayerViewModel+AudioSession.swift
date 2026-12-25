@@ -19,6 +19,7 @@ extension PlayerViewModel {
 	}
 
 	func reassertMuteOnActiveBackend() {
+		backend.volume = volumeBoost
 		backend.isMuted = muteAuthority.isMuted
 		reversePlayback?.setMuted(muteAuthority.isMuted)
 	}

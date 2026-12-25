@@ -45,10 +45,18 @@ struct MediaAudioPresentationSnapshot: Sendable {
 	let timing: MediaAudioPresentationTiming
 	let mediaTime: TimeInterval
 
-	init(contentTime: TimeInterval, timing: MediaAudioPresentationTiming) {
+	init(
+		contentTime: TimeInterval,
+		timing: MediaAudioPresentationTiming,
+		userAudioDelaySeconds: TimeInterval = 0
+	) {
 		self.timing = timing
-		mediaTime = AudioPresentationTiming.presentationMediaTime(
-			mediaTime: contentTime, contentTimeOffset: timing.contentTimeOffset
-		)
+		// Positive user delay presents audio later, so the display clock is
+		// pinned further behind content time; negative delay moves it ahead.
+		// The combined offset may go negative, unlike hardware latency alone.
+		let delay = userAudioDelaySeconds.isFinite
+			? min(2, max(-2, userAudioDelaySeconds)) : 0
+		let safeContent = contentTime.isFinite ? max(0, contentTime) : 0
+		mediaTime = max(0, safeContent - timing.contentTimeOffset - delay)
 	}
 }

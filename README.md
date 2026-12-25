@@ -2,11 +2,11 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-icon-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/images/app-icon-light.png">
-    <img src="docs/images/app-icon-light.png" alt="SwiftPili Icon" width="120" height="120">
+    <img src="docs/images/app-icon-light.png" alt="Pilift Icon" width="120" height="120">
   </picture>
 </p>
 
-<h1 align="center">SwiftPili</h1>
+<h1 align="center">Pilift</h1>
 
 <p align="center">
   原生 iOS / iPadOS 18+ 哔哩哔哩第三方客户端（适配 iOS 26+ Liquid Glass）
@@ -245,15 +245,28 @@ xcodebuild build \
 
 本项目基于 [GNU General Public License v3.0](LICENSE) 开源协议发布。
 
-
 ---
 
-## 本 fork 说明（Cici0225/SwiftPili）
+## Pilift 说明
 
-本仓库 fork 自 haikiseven/SwiftPili，在其基础上按 PiliPlus / PiliNara 的布局与功能逐步补齐（液态玻璃原生材质）。以下功能**明确不补**，在此说明功能缺失，避免误判为遗漏：
+**Pilift** 是基于上游 [haikiseven/SwiftPili](https://github.com/haikiseven/SwiftPili) 的 fork（Bundle ID `com.pilift.app`），在其原生 Swift 客户端基础上，按 PiliPlus / PiliNara 的布局与功能逐步补齐，材质保持 SwiftPili 原版、全屏只调整空间布局。上游的功能、构建方式与 GPL-3.0 协议见上文，Pilift 的改动同样以 GPL-3.0 发布。
+
+### Pilift 已补齐 / 调整
+
+- **播放**：自动播放开关与列表连播解耦（手动打开可不自动播、集末自动续播、手动下一集直接播）；播放失败自动逐档降级（重试 → 换 CDN → 逐档降画质）；PCDN 镜像改写校验；PGC 番剧/影视取流修复；全屏布局按定版重排（顶栏听视频/隔空播放/SponsorBlock/更多、左侧锁定+在线人数、右侧常驻截屏、底栏倍速/发弹幕居中）；未全屏底栏精简；高能条常显；音量增强 200%、五项画面参数与音频延迟；全屏更多补手动画中画、查看笔记、保存封面、播放地址。
+- **弹幕与字幕**：Pakku 合并弹幕、全链路过滤与白名单、副字幕语言记忆；双行云端字幕、实时语音字幕、离线双语翻译与 SponsorBlock 保留上游实现。
+- **导航与首页**：自定义底栏（首页/动态/直播/我的/搜索/追番/订阅/历史/收藏/稍后再看显隐排序）、底栏回收全板块、首页直播 Tab 与 Tab 排序显隐、首页横滑跟手切 Tab、顶栏左上角头像跳我的页、私信移至我的页并带未读角标、长按图标快捷菜单（搜索/观看历史/收藏/订阅）。
+- **动态与我的**：动态五 Tab（全部/视频/番剧/专栏/直播）、全部 Tab 横滑跟手切 UP（头像排固定、选中粉圈跳）、收藏与订阅拆开并列、番剧观看历史归并只留最后播放一条。
+- **其他**：主题色 RGB 取色、应用图标固定不随主题同步、AI 视频助手（本地拼答版，未调用大模型）、搜索 `#` 标签语义、首页长按保存封面。
+
+### 功能缺失（明确不补）
 
 - **分区**：首页分区 Tab 缺失，暂不补充。
 - **直播增强**：直播相关增强功能不补充（现有直播入口保留）。
 - **离线缓存增强**：离线缓存的增强功能（如文件夹双视图等）不补充；现有离线功能保留不动。
+- **补帧枚举、UP 备注**：明确不要，不做。
+- 已知限制：AI 视频助手为本地拼答、搜索 `#` 标签未接独立标签 API、动态视频/直播 Tab 接口仍需真机对照；快捷菜单与应用图标的 PNG 素材需随源码一并提供，缺失时不影响编译但图标不显示。
 
-后续补齐方向：播放器布局与手势、自动播放开关、双语字幕双行云端、自定义底栏、首页直播 Tab 与 Tab 排序显隐、动态五 Tab、我的页收藏/订阅拆分等，按批次推进，每批 CI 绿 + 真机验。
+### 感谢
+
+感谢上游 [haikiseven/SwiftPili](https://github.com/haikiseven/SwiftPili) 的完整原生实现，以及 PiliPlus、PiliNara 提供的布局与功能参照；感谢 BilibiliSponsorBlock、bilibili-API-collect、SwiftVLC、Kingfisher、VLC/libVLC、FFmpeg、dav1d、libplacebo、MoltenVK 等开源项目（见上文致谢）。

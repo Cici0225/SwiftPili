@@ -239,6 +239,26 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 		}
 	}
 
+	var controlsLocked: Bool {
+		get { chrome.controlsLocked }
+		set { if chrome.controlsLocked != newValue { chrome.controlsLocked = newValue } }
+	}
+
+	var listenModeEnabled: Bool {
+		get { chrome.listenModeEnabled }
+		set { if chrome.listenModeEnabled != newValue { chrome.listenModeEnabled = newValue } }
+	}
+
+	var fullscreenComposeInMore: Bool {
+		get { chrome.fullscreenComposeInMore }
+		set { if chrome.fullscreenComposeInMore != newValue { chrome.fullscreenComposeInMore = newValue } }
+	}
+
+	var volumeBoost: Float {
+		get { chrome.volumeBoost }
+		set { if chrome.volumeBoost != newValue { chrome.volumeBoost = newValue } }
+	}
+
 	var showStats: Bool {
 		get { chrome.showStats }
 		set {
@@ -457,6 +477,18 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 	@ObservationIgnored
 	@ObservationIgnored var autoRetryAttempts = 0
 	@ObservationIgnored var autoRetryTask: Task<Void, Never>?
+	// Online-VOD auto-downgrade ladder (see settleTerminalFailure):
+	// steps already taken for the current failure streak —
+	// 1 = plain retry, 2 = CDN switch, 3...5 = quality drops (max 3).
+	// Reset on first rendered frame and on loading different content.
+	@ObservationIgnored var autoDowngradeStep = 0
+	// Set while an auto-downgrade step is executing so the reload it
+	// triggers (switchQuality/switchCDN go through loadVOD) is not
+	// mistaken for a new-video load that would reset the ladder.
+	@ObservationIgnored var autoDowngradeLoadPending = false
+	// Last retryable failure, kept so a refused CDN switch can still
+	// surface the original terminal page once the ladder is exhausted.
+	@ObservationIgnored var autoDowngradeTerminalPayload: TerminalFailurePayload?
 	var terminalOpenFailure = false {
 		willSet { if newValue { revokeEqualizerMaintenancePermission() } }
 	}
@@ -1001,6 +1033,8 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 		backendInstances[kind] = initialBackend
 		initialBackend.equalizerConfiguration = effectiveEqualizerConfiguration
 		initialBackend.videoEnhancementConfiguration = effectiveVideoEnhancementConfiguration
+		initialBackend.displayColorAdjustments = PlayerDisplayAudioPreferences.shared.colorAdjustments
+		initialBackend.audioDelayMs = PlayerDisplayAudioPreferences.shared.audioDelayMs
 		let bundleVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
 			as? String ?? "?"
 		let bundleBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion")
@@ -1382,6 +1416,159 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 	@ObservationIgnored var hasExternalNextEpisodeCallback = false
 	@ObservationIgnored var hasExternalPlaybackEndedCallback = false
 	@ObservationIgnored var isAutonomousQueueAdvanceInFlight = false
+	/// Playback start intent (v11, decoupling autoplay-on-open from
+	/// continuous playback): why this load is starting. Only manualOpen
+	/// consults the autoplay-on-open switch; continuous/explicit advances
+	/// and resumes always play. The intent carries a generation token and,
+	/// when known, the target aid/cid, so an unrelated load cannot consume
+	/// it and a stale intent cannot fire on a later episode. It stays
+	/// pending until the matching load resolves it, then stays active
+	/// until ready/first-frame so a second pause gate cannot undo it.
+	/// A manual pause clears it outright (manual pause wins).
+	enum PlaybackStartIntent: String {
+		case manualOpen
+		case continuousNext
+		case explicitNext
+		case resume
+	}
+	struct PendingStartIntent {
+		let intent: PlaybackStartIntent
+		let token: UInt64
+		let expiry: Date
+		let targetAid: Int?
+		let targetCid: Int?
+	}
+	@ObservationIgnored var pendingStartIntent: PendingStartIntent?
+	@ObservationIgnored var activeStartIntent: PendingStartIntent?
+	@ObservationIgnored var startIntentTokenCounter: UInt64 = 0
+
+	func armStartIntent(
+		_ intent: PlaybackStartIntent,
+		targetAid: Int? = nil,
+		targetCid: Int? = nil
+	) {
+		startIntentTokenCounter &+= 1
+		pendingStartIntent = PendingStartIntent(
+			intent: intent,
+			token: startIntentTokenCounter,
+			expiry: Date().addingTimeInterval(60),
+			targetAid: targetAid,
+			targetCid: targetCid
+		)
+		PlayerLog.log(
+			"[Player] start-intent armed intent=\(intent.rawValue) token=\(startIntentTokenCounter) "
+				+ "target=\(targetAid.map(String.init) ?? "-")/\(targetCid.map(String.init) ?? "-")"
+		)
+	}
+
+	func clearStartIntent(reason: String) {
+		if pendingStartIntent != nil || activeStartIntent != nil {
+			PlayerLog.log("[Player] start-intent cleared reason=\(reason)")
+		}
+		pendingStartIntent = nil
+		activeStartIntent = nil
+	}
+
+	/// Single decision point for whether a load starts playing.
+	/// Returns the intent applied; sets playbackIntent accordingly.
+	@discardableResult
+	func resolveStartIntent(
+		targetAid: Int?,
+		targetCid: Int?,
+		preservePlayState: Bool,
+		explicitPlaying: Bool?
+	) -> PlaybackStartIntent {
+		var resolved: PendingStartIntent?
+		if let pending = pendingStartIntent {
+			if pending.expiry <= Date() {
+				pendingStartIntent = nil
+				PlayerLog.log("[Player] start-intent expired token=\(pending.token)")
+			} else if (pending.targetAid == nil || pending.targetAid == targetAid)
+				&& (pending.targetCid == nil || pending.targetCid == targetCid) {
+				resolved = pending
+				pendingStartIntent = nil
+			} else {
+				PlayerLog.log(
+					"[Player] start-intent kept (target mismatch) token=\(pending.token) "
+						+ "load=\(targetAid.map(String.init) ?? "-")/\(targetCid.map(String.init) ?? "-")"
+				)
+			}
+		}
+		let intent: PlaybackStartIntent
+		if let resolved {
+			intent = resolved.intent
+		} else if isAutonomousQueueAdvanceInFlight || isInteractiveBranchTransitionInFlight {
+			intent = .continuousNext
+		} else if preservePlayState {
+			intent = .resume
+		} else {
+			intent = .manualOpen
+		}
+		let shouldPlay: Bool
+		if explicitPlaying == false {
+			shouldPlay = false
+		} else {
+			switch intent {
+			case .continuousNext, .explicitNext, .resume:
+				shouldPlay = true
+			case .manualOpen:
+				shouldPlay = PlayerPlaybackPreferences.autoplayOnOpen
+					&& !FocusFilterState.shared.configuration.stopsAutoplay
+			}
+		}
+		if preservePlayState, resolved == nil {
+			// Internal reload (quality/CDN/recovery): keep whatever the
+			// transport intent already was; do not re-decide.
+			PlayerLog.log(
+				"[Player] start-intent decision intent=resume(preserve) "
+					+ "playing=\(playbackIntent == .playing ? 1 : 0)"
+			)
+			return intent
+		}
+		playbackIntent = shouldPlay ? .playing : .pausedByUser
+		activeStartIntent = shouldPlay
+			? (resolved ?? PendingStartIntent(
+				intent: intent,
+				token: resolved?.token ?? 0,
+				expiry: Date().addingTimeInterval(60),
+				targetAid: targetAid,
+				targetCid: targetCid
+			))
+			: nil
+		PlayerLog.log(
+			"[Player] start-intent decision intent=\(intent.rawValue) "
+				+ "token=\(resolved?.token ?? 0) autoplayOnOpen=\(PlayerPlaybackPreferences.autoplayOnOpen ? 1 : 0) "
+				+ "shouldPlay=\(shouldPlay ? 1 : 0)"
+		)
+		return intent
+	}
+
+	/// Re-assert an active start intent at ready/first-frame. Covers a
+	/// second pause gate (ready callback, surface rebuild, audio session)
+	/// pausing after the load decision already said play. Consumed once
+	/// playback is actually running; manual pause clears it before here.
+	func reassertStartIntentOnReady(source: String) {
+		guard let active = activeStartIntent else { return }
+		guard active.expiry > Date() else {
+			activeStartIntent = nil
+			return
+		}
+		guard !terminalOpenFailure, error == nil,
+			  !currentPlaybackTerminalState.isTerminal else { return }
+		if playbackIntent != .playing {
+			PlayerLog.log(
+				"[Player] start-intent reassert source=\(source) intent=\(active.intent.rawValue) "
+					+ "token=\(active.token)"
+			)
+			playbackIntent = .playing
+		}
+		if backend.isReadyToPlay, !backend.isPlaying, !audioSessionInterrupted {
+			backend.play()
+		}
+		if backend.isPlaying || hasRenderedFirstFrame {
+			activeStartIntent = nil
+		}
+	}
 	@ObservationIgnored var isInteractiveBranchTransitionInFlight = false
 	@ObservationIgnored var autonomousQueueAdvanceTask: Task<Void, Never>?
 	@ObservationIgnored var autonomousQueueAdvanceGeneration: UInt64 = 0
@@ -1698,6 +1885,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 	var startupTraceToken: StartupTrace.Token?
 
 	func play() {
+		pendingStartIntent = nil
 		if let time = reversePlayback?.displayedTime {
 			stopReversePlayback()
 			resumeAfterReverse(at: time)
@@ -1855,6 +2043,7 @@ final class PlayerViewModel: DemandContinuationEffectSink, DemandContinuationOpe
 
 	func pause() {
 		let alignReverse = reversePlayback?.displayedTime != nil
+		clearStartIntent(reason: "manual-pause")
 		playbackIntent = .pausedByUser
 		updateDemandVideoLivenessContext()
 		if mode == .vod {

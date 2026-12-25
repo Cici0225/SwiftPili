@@ -453,12 +453,14 @@ final class CompactSeekBar: UIView {
 			shimmer.start(in: track.bounds, accent: config.accent.resolvedColor(with: traitCollection),
 						  reduced: config.reduceMotion)
 		} else { shimmer.stop() }
-		let showCurve = config.scrubbing && config.points.count >= 2
+		// High-energy waveform stays visible above the bar whenever the
+		// controls are up (not only while scrubbing); taller while scrubbing.
+		let showCurve = (config.scrubbing || config.prominent) && config.points.count >= 2
 		if showCurve {
-			let h: CGFloat = portrait ? 13 : 16
+			let h: CGFloat = config.scrubbing ? (portrait ? 13 : 16) : (portrait ? 10 : 12)
 			curve.frame = CGRect(x: 0, y: y - h - (portrait ? 1 : 2), width: width, height: h)
 			curve.configure(points: config.points, playedWidth: playedWidth,
-							showsStroke: portrait || !config.prominent, accent: config.accent)
+							showsStroke: true, accent: config.accent)
 		}
 		if curve.isHidden == showCurve {
 			if animated {

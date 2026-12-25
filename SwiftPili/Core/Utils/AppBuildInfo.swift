@@ -15,7 +15,7 @@ struct AppBuildInfo: Sendable {
 	private init(info: [String: Any]) {
 		displayName = info["CFBundleDisplayName"] as? String
 			?? info["CFBundleName"] as? String
-			?? "SwiftPili"
+			?? "Pilift"
 		version = info["CFBundleShortVersionString"] as? String
 		build = info["CFBundleVersion"] as? String
 
@@ -32,23 +32,14 @@ struct AppBuildInfo: Sendable {
 		iconFileStems = ((primaryIcon?["CFBundleIconFiles"] as? [String]) ?? []).reversed()
 	}
 
-	static func resolvedAccentTheme(for activeAlternateIconName: String?) -> AccentTheme {
-		guard let activeAlternateIconName else {
-			return .bilibiliPink
-		}
-		return AccentTheme.allCases.first { $0.alternateIconName == activeAlternateIconName }
-			?? .bilibiliPink
-	}
-
+	/// The app icon is fixed and never follows the accent theme.
 	static func safeAppIconImage(
-		activeAlternateIconName: String?,
 		isDark: Bool,
 		side: CGFloat = 264
 	) -> UIImage {
-		let theme = resolvedAccentTheme(for: activeAlternateIconName)
-		return SwiftPiliBrandArt.appIconImage(
+		SwiftPiliBrandArt.appIconImage(
 			side: side,
-			accent: UIColor(theme.color),
+			accent: UIColor(AccentTheme.bilibiliPink.color),
 			isDark: isDark
 		)
 	}

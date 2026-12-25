@@ -79,7 +79,9 @@ final class HomePageObservation: NSObject {
 		let loggedIn = isLoggedIn()
 		let header = HomePageHeader(
 			visible: channels.visibleSections, regular: regular, loggedIn: loggedIn,
-			badge: loggedIn ? badge() : nil, reduceTransparency: UIAccessibility.isReduceTransparencyEnabled,
+			badge: loggedIn ? badge() : nil,
+			avatarURL: loggedIn ? AccountManager.shared.activeAccount?.avatarURL : nil,
+			reduceTransparency: UIAccessibility.isReduceTransparencyEnabled,
 			theme: AccentStore.shared.theme, scope: AccentStore.shared.scope
 		)
 		return Snapshot(header: header,

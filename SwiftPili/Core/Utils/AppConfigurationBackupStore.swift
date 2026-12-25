@@ -247,6 +247,15 @@ enum AppConfigurationBackupStore {
 		DanmakuRenderPreferences.smartMaskKey,
 		DanmakuRenderPreferences.blockKeywordsKey,
 		DanmakuRenderPreferences.blockSenderHashesKey,
+		DanmakuRenderPreferences.mergeDuplicatesKey,
+		DanmakuRenderPreferences.whitelistKeywordsKey,
+		DanmakuRenderPreferences.whitelistSendersKey,
+		"player.displayAudio.brightness",
+		"player.displayAudio.contrast",
+		"player.displayAudio.saturation",
+		"player.displayAudio.hueDegrees",
+		"player.displayAudio.gamma",
+		"player.displayAudio.audioDelayMs",
 
 		// Subtitles
 		"subtitle_style_font_size_scale",
@@ -258,6 +267,7 @@ enum AppConfigurationBackupStore {
 		"subtitle_pref_auto_enable_cloud",
 		"subtitle_pref_primary_language",
 		"subtitle_pref_secondary_language",
+		"subtitle_pref_secondary_language_family",
 		"subtitle_pref_auto_translate_enabled",
 		"subtitle_pref_auto_speech_mode",
 

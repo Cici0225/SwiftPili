@@ -75,7 +75,6 @@ struct SetupWizardPageTests {
 	@Test("Appearance and layout update immediately with live preview and survive navigating back")
 	func appearance() throws {
 		let settings = MemorySettings()
-		settings.supportsAlternateIcons = true
 		settings.supportsPadDetailSplit = true
 		let page = SetupWizardPageController(settings: settings)
 		page.loadViewIfNeeded()
@@ -88,14 +87,14 @@ struct SetupWizardPageTests {
 		#expect(settings.appearance == .dark)
 		#expect(page.overrideUserInterfaceStyle == .dark)
 		try tap(String(localized: "System Blue"), in: page)
-		try toggle(String(localized: "Sync App Icon"), on: true, in: page)
 		try toggle(String(localized: "Ambient Mode"), on: true, in: page)
 		try toggle(String(localized: "Show Large First Video Card"), on: false, in: page)
 		try tap(String(localized: "List"), in: page)
 		try tap(CoverAspect.fourByThree.label, in: page)
 		try tap(CoverDisplayMode.entire.label, in: page)
 		try tap(String(localized: "Direct Stage"), in: page)
-		#expect(settings.theme == .blue && settings.syncAppIcon && settings.ambient)
+		#expect(settings.theme == .blue && settings.ambient)
+		#expect(find(UISwitch.self, String(localized: "Sync App Icon"), in: page.view) == nil)
 		#expect(!settings.showsHomeHero)
 		#expect(settings.layout == .list && settings.aspect == .fourByThree && settings.display == .entire)
 		#expect(settings.detailStartsInStage)
@@ -238,8 +237,6 @@ struct SetupWizardPageTests {
 private final class MemorySettings: SetupWizardSettings {
 	var appearance = AppearanceMode.system
 	var theme = AccentTheme.bilibiliPink
-	var supportsAlternateIcons = false
-	var syncAppIcon = false
 	var ambient = false
 	var layout = HomeLayoutMode.grid
 	var showsHomeHero = true

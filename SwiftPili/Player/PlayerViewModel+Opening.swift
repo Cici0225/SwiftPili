@@ -263,6 +263,12 @@ extension PlayerViewModel {
 
 	func markFirstVideoFrameRendered() {
 		guard !terminalOpenFailure, error == nil else { return }
+		reassertStartIntentOnReady(source: "firstFrame")
+		// A rendered frame proves the current stream works, so any
+		// auto-retry / auto-downgrade streak is over. Done outside the
+		// hasRenderedFirstFrame transition below because internal
+		// reloads (CDN/quality switches) preserve that flag.
+		resetAutoRetryLadder(reason: "first-frame-rendered")
 		if !hasRenderedFirstFrame {
 			hasRenderedFirstFrame = true
 			PlayerLog.log("[Player] first video frame rendered owner=\(ownerKey.isEmpty ? "-" : ownerKey)")

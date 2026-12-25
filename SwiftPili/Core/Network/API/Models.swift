@@ -3,6 +3,29 @@ import Foundation
 
 // MARK: - Video
 
+struct BangumiRedirect: Sendable, Equatable {
+	let seasonId: Int?
+	let episodeId: Int?
+
+	static func parse(_ raw: String) -> BangumiRedirect? {
+		func prefixedID(_ prefix: String) -> Int? {
+			guard let regex = try? NSRegularExpression(
+				pattern: "(?<![A-Za-z0-9])" + prefix + "(\\d{1,12})(?![0-9])",
+				options: [.caseInsensitive]
+			) else { return nil }
+			let ns = raw as NSString
+			guard let match = regex.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)),
+				  match.numberOfRanges > 1,
+				  let value = Int(ns.substring(with: match.range(at: 1))), value > 0 else { return nil }
+			return value
+		}
+		let season = prefixedID("ss")
+		let episode = prefixedID("ep")
+		guard season != nil || episode != nil else { return nil }
+		return BangumiRedirect(seasonId: season, episodeId: episode)
+	}
+}
+
 struct VideoInfo: Decodable, Sendable {
 	let aid: Int
 	let bvid: String
@@ -22,8 +45,17 @@ struct VideoInfo: Decodable, Sendable {
 	let descV2: [DescV2Node]?
 	let descLinks: [String: URL]
 	let rights: Rights?
+	let redirectURL: String?
 
 	var isInteractiveVideo: Bool { rights?.isSteinGate == 1 }
+
+	/// Copyright bangumi archives carry a redirect_url to the PGC season /
+	/// episode (…/bangumi/play/ss123 or …/ep456). Such archives must play
+	/// through the bangumi route; the UGC playurl returns -404 for them.
+	var bangumiRedirect: BangumiRedirect? {
+		guard let redirectURL, !redirectURL.isEmpty else { return nil }
+		return BangumiRedirect.parse(redirectURL)
+	}
 
 	enum CodingKeys: String, CodingKey {
 		case aid, bvid, cid, title, desc, pic, duration, pubdate
@@ -31,6 +63,7 @@ struct VideoInfo: Decodable, Sendable {
 		case ugcSeason = "ugc_season"
 		case descV2 = "desc_v2"
 		case rights
+		case redirectURL = "redirect_url"
 	}
 
 	init(from decoder: any Decoder) throws {
@@ -53,6 +86,7 @@ struct VideoInfo: Decodable, Sendable {
 		descV2 = try container.decodeIfPresent([DescV2Node].self, forKey: .descV2)
 		descLinks = Self.prepareDescLinks(desc: desc, descV2: descV2)
 		rights = (try? container.decodeIfPresent(Rights.self, forKey: .rights)) ?? nil
+		redirectURL = (try? container.decodeIfPresent(String.self, forKey: .redirectURL)) ?? nil
 	}
 
 	struct Rights: Decodable, Sendable, Equatable {

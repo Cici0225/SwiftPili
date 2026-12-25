@@ -35,9 +35,9 @@ struct DanmakuGlobalPageTests {
 		page.loadViewIfNeeded()
 		page.viewWillAppear(false)
 		defer { page.tearDown() }
-		#expect(page.numberOfSections(in: page.tableView) == 5)
-		#expect(page.tableView(page.tableView, numberOfRowsInSection: 1) == 8)
-		#expect(page.tableView(page.tableView, numberOfRowsInSection: 4) == 1)
+		#expect(page.numberOfSections(in: page.tableView) == 7)
+		#expect(page.tableView(page.tableView, numberOfRowsInSection: 1) == 9)
+		#expect(page.tableView(page.tableView, numberOfRowsInSection: 6) == 1)
 		let opacity = try #require(cell(page, 1, 3) as? DanmakuGlobalStepper)
 		opacity.accessibilityIncrement()
 		#expect(Prefs.load(defaults).opacity == 1)

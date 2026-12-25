@@ -209,7 +209,10 @@ final class PlayerHighEnergyStore {
 			  danmakuStore.oid == cid,
 			  !danmakuStore.segments.isEmpty else { return }
 		let key = ContentKey(aid: aid, cid: cid)
-		guard cache[key]?.source == .danmakuFallback else { return }
+		// No entry yet (PBP still in flight or failed): start the danmaku
+		// density fallback now; a later PBP result overwrites it. PBP /
+		// hidden entries stay authoritative.
+		if let source = cache[key]?.source, source != .danmakuFallback { return }
 		ingestDanmakuSegments(danmakuStore.segments, aid: aid, cid: cid, duration: duration)
 	}
 

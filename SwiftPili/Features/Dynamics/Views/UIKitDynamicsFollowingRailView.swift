@@ -68,10 +68,12 @@ struct UIKitDynamicsPeopleHeaderActions {
 	let onRetry: () -> Void
 }
 
-/// UIKit cell for the following rail and the viewing banner. Unlike a hosting configuration it keeps the rail's
-/// scroll offset and animates selection changes in place.
+/// Standalone following rail + viewing banner. The Dynamics page pins this
+/// above the author pager so the avatar row stays fixed while author lists
+/// page underneath it; it keeps the rail's scroll offset and animates
+/// selection changes in place.
 @MainActor
-final class UIKitDynamicsPeopleHeaderCell: UICollectionViewCell {
+final class UIKitDynamicsPeopleHeaderView: UIView {
 	private let rootStack = UIStackView()
 
 	private let normalRailRow = UIStackView()
@@ -108,9 +110,7 @@ final class UIKitDynamicsPeopleHeaderCell: UICollectionViewCell {
 	override init(frame: CGRect) {
 		super.init(frame: frame)
 		backgroundColor = .clear
-		contentView.backgroundColor = .clear
 		clipsToBounds = true
-		contentView.clipsToBounds = true
 		setupViews()
 	}
 
@@ -129,7 +129,7 @@ final class UIKitDynamicsPeopleHeaderCell: UICollectionViewCell {
 		rootStack.alignment = .fill
 		rootStack.spacing = 6
 		rootStack.translatesAutoresizingMaskIntoConstraints = false
-		contentView.addSubview(rootStack)
+		addSubview(rootStack)
 
 		normalRailRow.axis = .horizontal
 		normalRailRow.alignment = .center
@@ -201,10 +201,10 @@ final class UIKitDynamicsPeopleHeaderCell: UICollectionViewCell {
 		clearBottom.priority = UILayoutPriority(999)
 
 		NSLayoutConstraint.activate([
-			rootStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
-			rootStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-			rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-			rootStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -4),
+			rootStack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+			rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+			rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+			rootStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -4),
 
 			normalRailHeightConstraint,
 			peopleRailHeightConstraint,
@@ -312,6 +312,39 @@ final class UIKitDynamicsPeopleHeaderCell: UICollectionViewCell {
 
 	@objc private func handleMore() {
 		actions?.onMore()
+	}
+}
+
+/// Cell wrapper retained for feed snapshots that still carry an inline
+/// people header; the Dynamics page itself pins the header view above the
+/// author pager instead.
+@MainActor
+final class UIKitDynamicsPeopleHeaderCell: UICollectionViewCell {
+	private let headerView = UIKitDynamicsPeopleHeaderView()
+
+	override init(frame: CGRect) {
+		super.init(frame: frame)
+		backgroundColor = .clear
+		contentView.backgroundColor = .clear
+		clipsToBounds = true
+		contentView.clipsToBounds = true
+		headerView.translatesAutoresizingMaskIntoConstraints = false
+		contentView.addSubview(headerView)
+		NSLayoutConstraint.activate([
+			headerView.topAnchor.constraint(equalTo: contentView.topAnchor),
+			headerView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+			headerView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+			headerView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+		])
+	}
+
+	@available(*, unavailable)
+	required init?(coder: NSCoder) {
+		fatalError("init(coder:) has not been implemented")
+	}
+
+	func configure(state: DynamicsPeopleHeaderState, actions: UIKitDynamicsPeopleHeaderActions) {
+		headerView.configure(state: state, actions: actions)
 	}
 }
 

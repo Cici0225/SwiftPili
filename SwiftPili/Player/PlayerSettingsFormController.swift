@@ -341,6 +341,16 @@ final class PlayerMoreFormController: UINavigationController, UIAdaptivePresenta
 				PlayerFormSection.enhancement(player: player)
 			}
 			studio = false
+		case .displayAudio:
+			root = makeForm(title: "画面与音效", cancel: false, close: close, admitted: admitted) {
+				PlayerFormSection.displayAudio(player: player)
+			}
+			studio = false
+		case .aiAssistant:
+			let assistant = PlayerAIAssistantViewController(player: player)
+			assistant.onClose = close
+			root = assistant
+			studio = false
 		}
 		setViewControllers([root], animated: false)
 		view.tintColor = .biliAccent
