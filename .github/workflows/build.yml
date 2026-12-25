@@ -37,7 +37,7 @@ env:
 jobs:
   build-and-release:
     name: Build & Release IPA
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:
@@ -48,6 +48,10 @@ jobs:
 
       - name: Print runner toolchain
         run: |
+          ls -d /Applications/Xcode*.app
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          echo "Selecting $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
           sw_vers
           xcodebuild -version
           swift --version
