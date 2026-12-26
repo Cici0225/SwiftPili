@@ -20,9 +20,12 @@ extension UserSpacePageMenuState {
 final class UserSpacePageMenuButton: ContentActionButton {
 	private var menuState: UserSpacePageMenuState?
 	private var page: UserSpacePage?
+	private var onEditProfile: (() -> Void)?
 
-	func configure(page: UserSpacePage, state: UserSpacePageMenuState) {
+	func configure(page: UserSpacePage, state: UserSpacePageMenuState,
+				   onEditProfile: (() -> Void)? = nil) {
 		self.page = page
+		self.onEditProfile = onEditProfile
 		guard menuState != state else { return }
 		menuState = state
 		setImage(NavigationButtonStyle.moreImage, for: .normal)
@@ -41,7 +44,16 @@ final class UserSpacePageMenuButton: ContentActionButton {
 			guard self?.menuState == state else { return }
 			UIPasteboard.general.string = String(state.identity.mid)
 		}
-		var sections = [UIMenu(options: .displayInline, children: [share, copy])]
+		var primary = [share, copy]
+		if state.isOwnProfile {
+			let edit = UIAction(title: String(localized: "Edit Profile"),
+								image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
+				guard self?.menuState == state else { return }
+				self?.onEditProfile?()
+			}
+			primary.insert(edit, at: 0)
+		}
+		var sections = [UIMenu(options: .displayInline, children: primary)]
 		if !state.isOwnProfile {
 			let local = UIAction(
 				title: state.locallyBlocked ? String(localized: "Unblock Locally") : String(localized: "Locally Block This UP"),

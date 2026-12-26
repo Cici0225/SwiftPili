@@ -660,7 +660,8 @@ final class FeedGridInteraction: NSObject, UIGestureRecognizerDelegate {
 /// flicks). Once begun, touches are cancelled in the content and any
 /// vertical feed pan is cancelled, so the page tracks the finger 1:1
 /// instead of drifting diagonally with the feed. Reported translation is
-/// rebased at begin so the page does not jump by the arbitration distance.
+/// the full displacement from touch-down (no rebasing, no amplification),
+/// so the page tracks the finger strictly 1:1.
 @MainActor
 final class HorizontalSwipeSwitcher: NSObject, UIGestureRecognizerDelegate {
 	/// +1 for swipe-left (next), -1 for swipe-right (previous).
@@ -672,7 +673,6 @@ final class HorizontalSwipeSwitcher: NSObject, UIGestureRecognizerDelegate {
 	/// Return true for subtrees that must never start a swipe (e.g. avatar rail).
 	var isExcluded: ((UIView) -> Bool)?
 	private var touchStart: CGPoint?
-	private var beginTranslationX: CGFloat = 0
 	private(set) lazy var pan: UIPanGestureRecognizer = {
 		let gesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
 		gesture.delegate = self
@@ -691,13 +691,12 @@ final class HorizontalSwipeSwitcher: NSObject, UIGestureRecognizerDelegate {
 		let velocity = gesture.velocity(in: view)
 		switch gesture.state {
 		case .began:
-			beginTranslationX = translation.x
 			cancelVerticalScrollPans(in: view)
-			onDragChanged?(0)
+			onDragChanged?(translation.x)
 		case .changed:
-			onDragChanged?(translation.x - beginTranslationX)
+			onDragChanged?(translation.x)
 		case .ended:
-			let adjusted = translation.x - beginTranslationX
+			let adjusted = translation.x
 			if let onDragEnded {
 				onDragEnded(adjusted, velocity.x)
 				return

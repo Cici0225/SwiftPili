@@ -253,16 +253,23 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 
 	private func finishSwipeDrag(translation: CGFloat, velocity: CGFloat) {
 		let width = max(content.bounds.width, 1)
-		let direction = (translation < 0 || velocity < -500) ? 1 : -1
-		let commit = (abs(translation) > width * 0.28 || abs(velocity) > 500)
+		// Same native paging decision as the user page: project the
+		// flick landing point, commit past half a page.
+		let projected = translation + velocity * 0.18
+		let direction = projected < 0 ? 1 : -1
+		let commit = abs(projected) > width * 0.5
 			&& swipeNeighbor(direction: direction) != nil
 		let target = commit ? swipeNeighbor(direction: direction) : nil
 		let currentOffset = pages[selection.selected]?.view.transform.tx ?? 0
 		let endOffset = commit ? -CGFloat(direction) * width : 0
-		let duration = UIAccessibility.isReduceMotionEnabled ? 0 : 0.28
+		let remaining = abs(endOffset - currentOffset)
+		let duration = UIAccessibility.isReduceMotionEnabled ? 0
+			: min(0.5, max(0.22, remaining / max(abs(velocity), 650)))
+		let springVelocity = remaining > 1 && (endOffset - currentOffset) * velocity > 0
+			? min(abs(velocity) / remaining, 3) : 0
 		UIView.animate(
 			withDuration: duration, delay: 0,
-			usingSpringWithDamping: 0.9, initialSpringVelocity: min(abs(velocity) / max(width, 1), 2),
+			usingSpringWithDamping: 1, initialSpringVelocity: springVelocity,
 			options: [.beginFromCurrentState, .allowUserInteraction]
 		) {
 			self.pages[self.selection.selected]?.view.transform =

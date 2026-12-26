@@ -26,6 +26,9 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
 
 	private var mid: Int
 	private var viewModel: UserSpaceViewModel
+	/// When set, this controller renders that tab regardless of the view
+	/// model's selection (neighbour page in the swipe pager preview).
+	var forcedTab: UserSpaceTab?
 	private var trigger: UserSpaceFeedTrigger?
 	private var actions: UserSpaceFeedActions?
 	private var dataSource: UICollectionViewDiffableDataSource<UserSpaceSectionKey, UserSpaceCellKey>?
@@ -142,8 +145,9 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
 	}
 
 	func update(
-		mid: Int, viewModel: UserSpaceViewModel, trigger newTrigger: UserSpaceFeedTrigger, actions: UserSpaceFeedActions
+		mid: Int, viewModel: UserSpaceViewModel, trigger incomingTrigger: UserSpaceFeedTrigger, actions: UserSpaceFeedActions
 	) {
+		let newTrigger = forcedTab.map { incomingTrigger.withSelectedTab($0, viewModel: viewModel) } ?? incomingTrigger
 		let identityChanged = self.mid != mid || self.viewModel !== viewModel
 			|| (trigger.map { $0.identity != newTrigger.identity } ?? false)
 		if identityChanged {
@@ -314,6 +318,18 @@ final class UserSpaceFeedCollectionViewController: UIKitBaseCollectionViewContro
 				}
 			}
 		}
+	}
+
+	/// Bottom edge of the profile header + tab row in this controller's
+	/// view coordinates (clamped to the visible bounds). Content below
+	/// this line is the tab content area that slides during swipe paging;
+	/// everything above stays fixed.
+	func profileHeaderBottomY() -> CGFloat {
+		guard isViewLoaded, let indexPath = dataSource?.indexPath(for: .profileStatsAndTabs),
+			  let attributes = collectionView.layoutAttributesForItem(at: indexPath) else { return 0 }
+		let y = attributes.frame.maxY + AppSpacing.m
+			- collectionView.contentOffset.y + collectionView.frame.minY
+		return min(max(y, 0), view.bounds.height)
 	}
 
 	func scrollViewDidScroll(_ scrollView: UIScrollView) {

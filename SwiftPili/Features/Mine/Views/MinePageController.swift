@@ -102,8 +102,8 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 	private let revision: UInt64
 	private let sheet = PageNavigationSheet()
 	private weak var navigationOwner: UIViewController?
-	private var editItem: UIBarButtonItem?
-	private var editMid: Int?
+	private var messagesItem: UIBarButtonItem?
+	private var messagesMid: Int?
 	private weak var messagesButton: UIButton?
 	private weak var messagesBadge: UILabel?
 	private var dialog: UIAlertController?
@@ -237,7 +237,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 
 	override func viewDidDisappear(_ animated: Bool) {
 		super.viewDidDisappear(animated)
-		removeEditItem()
+		removeMessagesItem()
 		cancelLoad()
 	}
 
@@ -459,20 +459,8 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 				cell.accessoryType = .none
 				cell.selectionStyle = .none
 				cell.isAccessibilityElement = false
-				let edit = sidebar ? nil : UIButton(type: .system, primaryAction: UIAction(
-					image: UIImage(systemName: "square.and.pencil")
-				) { [weak self, weak cell] _ in
-					guard let self, let cell, self.tableView.indexPath(for: cell) != nil,
-						  profile?.mid == user.mid else { return }
-					editProfile()
-				})
-				edit?.accessibilityLabel = String(localized: "Edit Profile")
-				edit?.tintColor = .biliAccent
-				// Messages stays in the profile card even in sidebar mode,
-				// where the edit button is omitted.
-				let messages = makeMessagesButton(for: user, in: cell)
 				let content = MinePageContent.profile(user, stats: model.userStat, traits: traitCollection,
-					edit: edit, messages: messages, open: { [weak self, weak cell] in
+					edit: nil, messages: nil, open: { [weak self, weak cell] in
 						guard let self, let cell, self.tableView.indexPath(for: cell) != nil,
 							  profile?.mid == user.mid else { return }
 						openProfile()
@@ -546,17 +534,19 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		return cell
 	}
 
-	/// Plain (non-glass) pink envelope for the profile card's name line,
-	/// carrying the unread badge the home bell used to show.
-	private func makeMessagesButton(for user: UserInfo, in cell: UITableViewCell) -> UIButton {
+	/// Navigation-bar envelope replacing the old edit button, carrying the
+	/// unread badge the profile card used to show.
+	private func makeMessagesButton(mid: Int) -> UIButton {
 		let button = UIButton(type: .system, primaryAction: UIAction(
 			image: UIImage(systemName: "envelope.fill")
-		) { [weak self, weak cell] _ in
-			guard let self, let cell, tableView.indexPath(for: cell) != nil,
-				  profile?.mid == user.mid else { return }
+		) { [weak self] _ in
+			guard let self, profile?.mid == mid,
+				  navigationOwner === libraryNavigationOwner,
+				  navigationOwner?.navigationItem.rightBarButtonItems?.contains(where: { $0 === messagesItem }) == true else { return }
 			// open() guards on canInteract and signed-in state before navigating.
 			open(.messages)
 		})
+		button.frame.size = CGSize(width: 44, height: 44)
 		button.tintColor = .biliAccent
 		button.accessibilityLabel = String(localized: "Messages")
 		let badge = UILabel()
@@ -662,7 +652,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		if !selected {
 			historySession?.cancelPending()
 			cancelLoad()
-			removeEditItem()
+			removeMessagesItem()
 			dismissPresentations()
 		} else if navigationVisible {
 			if !wasSelected && load == nil { reload() }
@@ -682,7 +672,7 @@ final class MinePageController: UIViewController, UITableViewDataSource, UITable
 		retired = true
 		if isViewLoaded { tableView.scrollsToTop = false }
 		cancelLoad()
-		removeEditItem()
+		removeMessagesItem()
 		dismissPresentations()
 		historySession = nil
 		onDestination = nil
@@ -777,42 +767,37 @@ extension MinePageController: UIAdaptivePresentationControllerDelegate {
 	private func installNavigation() {
 		guard current, selected, navigationVisible, let owner = libraryNavigationOwner,
 			  owner.navigationController?.topViewController === owner else {
-			removeEditItem()
+			removeMessagesItem()
 			return
 		}
 		let mid = profile?.mid
-		if navigationOwner !== owner || editMid != mid {
-			removeEditItem()
+		if navigationOwner !== owner || messagesMid != mid {
+			removeMessagesItem()
 			navigationOwner = owner
 		}
 		let item = owner.navigationItem
 		if item.title != title { item.title = title }
 		if item.largeTitleDisplayMode != .never { item.largeTitleDisplayMode = .never }
 		guard let mid else { return }
-		if editItem == nil {
-			let button = UIBarButtonItem(image: UIImage(systemName: "square.and.pencil"), style: .plain, target: nil, action: nil)
-			button.primaryAction = UIAction(image: button.image) { [weak self, weak button] _ in
-				guard let self, let button, editItem === button, profile?.mid == mid,
-					  navigationOwner === libraryNavigationOwner,
-					  navigationOwner?.navigationItem.rightBarButtonItems?.contains(where: { $0 === button }) == true else { return }
-				editProfile()
-			}
-			button.accessibilityLabel = String(localized: "Edit Profile")
-			editItem = button
-			editMid = mid
+		if messagesItem == nil {
+			messagesItem = UIBarButtonItem(customView: makeMessagesButton(mid: mid))
+			messagesMid = mid
 		}
-		if let editItem, item.rightBarButtonItems?.contains(where: { $0 === editItem }) != true {
-			item.rightBarButtonItems = [editItem] + (item.rightBarButtonItems ?? [])
+		if let messagesItem, item.rightBarButtonItems?.contains(where: { $0 === messagesItem }) != true {
+			item.rightBarButtonItems = [messagesItem] + (item.rightBarButtonItems ?? [])
 		}
+		updateMessagesBadge()
 	}
 
-	private func removeEditItem() {
-		if let editItem {
-			editItem.isEnabled = false
-			navigationOwner?.navigationItem.rightBarButtonItems?.removeAll { $0 === editItem }
+	private func removeMessagesItem() {
+		if let messagesItem {
+			messagesItem.isEnabled = false
+			navigationOwner?.navigationItem.rightBarButtonItems?.removeAll { $0 === messagesItem }
 		}
-		editItem = nil
-		editMid = nil
+		messagesItem = nil
+		messagesMid = nil
+		messagesButton = nil
+		messagesBadge = nil
 		navigationOwner = nil
 	}
 
@@ -828,21 +813,6 @@ extension MinePageController: UIAdaptivePresentationControllerDelegate {
 	}
 
 	private var canPresent: Bool { canInteract && viewIfLoaded?.window != nil }
-
-	private func editProfile() {
-		guard canPresent, let user = profile else { return }
-		let editor = MineProfileEditorController(user: user, model: model)
-		editor.onDone = { [weak self, weak editor] in
-			guard let self, let editor, sheet.root === editor else { return }
-			sheet.dismiss { [weak self] in self?.showExpiredSession() }
-		}
-		guard sheet.present(editor, from: self, form: false, detents: [.large()], cleanup: { [weak self] in
-			editor.tearDown()
-			self?.showExpiredSession()
-		}) else { editor.tearDown(); return }
-		editor.navigationController?.sheetPresentationController?.prefersGrabberVisible = false
-		editor.update(user: user)
-	}
 
 	private func confirmLogout(at path: IndexPath) {
 		guard canPresent, signedIn, auth.isLoggedIn else { return }

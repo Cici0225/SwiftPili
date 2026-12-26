@@ -98,10 +98,10 @@ struct UserSpaceFeedTrigger: Equatable {
 	let collectionCount, submissionCount, favoriteCount: Int
 	let videoOrder: UserSpaceVideoOrder
 	let submittedQuery: String
-	let selectedTab: UserSpaceTab
+	var selectedTab: UserSpaceTab
 	let showsArticles: Bool
 	let dynamicFilter: UserSpaceDynamicFilter
-	let dynamicFingerprints: [UserSpaceDynamicFingerprint]
+	var dynamicFingerprints: [UserSpaceDynamicFingerprint]
 	let videoRevision, articleRevision, coinRevision, likeRevision: UInt64
 	let bangumiRevision, favoriteRevision, dynamicRevision: UInt64
 	let loadingMask: Int
@@ -151,6 +151,18 @@ struct UserSpaceFeedTrigger: Equatable {
 		self.coverPresentation = coverPresentation
 	}
 
+	/// Copy retargeted at a neighbouring tab, for the follow-finger swipe
+	/// preview page. Dynamic fingerprints are recomputed for the target tab
+	/// (the stored list is truncated to what the selected tab renders).
+	@MainActor
+	func withSelectedTab(_ tab: UserSpaceTab, viewModel: UserSpaceViewModel) -> Self {
+		var copy = self
+		copy.selectedTab = tab
+		let limit = tab == .dynamic ? viewModel.userDynamics.count : (tab == .home ? 4 : 0)
+		copy.dynamicFingerprints = viewModel.userDynamics.prefix(limit).map(UserSpaceDynamicFingerprint.init)
+		return copy
+	}
+
 	func hasVideoEntriesDifference(from previous: Self?) -> Bool {
 		guard let previous else { return true }
 		return videoRevision != previous.videoRevision
@@ -195,11 +207,11 @@ struct UserSpaceFeedTrigger: Equatable {
 	func buildSections(
 		viewModel: UserSpaceViewModel, videoCols: Int, posterCols: Int
 	) -> [(UserSpaceSectionKey, [UserSpaceCellKey])] {
-		if viewModel.selectedTab == .home { return buildHomeSections(viewModel: viewModel, videoCols: videoCols) }
+		if selectedTab == .home { return buildHomeSections(viewModel: viewModel, videoCols: videoCols) }
 		var result: [(UserSpaceSectionKey, [UserSpaceCellKey])] = []
-		if viewModel.selectedTab == .video {
+		if selectedTab == .video {
 			result.append((.submissionFilter, [.submissionFilter]))
-		} else if viewModel.selectedTab == .dynamic, !viewModel.userDynamics.isEmpty {
+		} else if selectedTab == .dynamic, !viewModel.userDynamics.isEmpty {
 			result.append((.dynamicFilter, [.dynamicFilter]))
 		}
 		let spec = currentTabSpec(viewModel: viewModel, videoCols: videoCols, posterCols: posterCols)
@@ -255,7 +267,7 @@ struct UserSpaceFeedTrigger: Equatable {
 	@MainActor
 	private func currentTabSpec(viewModel: UserSpaceViewModel, videoCols: Int, posterCols: Int) -> TabSpec {
 		let videoSk = (0..<max(6, videoCols * 2)).map { UserSpaceCellKey.skeleton(.video, $0) }
-		switch viewModel.selectedTab {
+		switch selectedTab {
 		case .dynamic:
 			let filtered = viewModel.filteredDynamics
 			let isFilteredEmpty = viewModel.dynamicFilter != .all && filtered.isEmpty && !viewModel.userDynamics.isEmpty
@@ -287,7 +299,7 @@ struct UserSpaceFeedTrigger: Equatable {
 				failedKind: .favoritesFailed, emptyKind: .favoritesEmpty
 			)
 		case .coins, .likes:
-			let isCoins = viewModel.selectedTab == .coins
+			let isCoins = selectedTab == .coins
 			let keys = (isCoins ? viewModel.userCoins : viewModel.userLikes)
 				.map { UserSpaceCellKey.video("\(isCoins ? "c" : "l"):\($0.aid)") }
 			let loaded = isCoins ? viewModel.loadedCoins : viewModel.loadedLikes

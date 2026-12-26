@@ -321,7 +321,7 @@ struct UserSpacePageTests {
 
 		let own = configure(loggedIn: true, own: true)
 		#expect(button.showsMenuAsPrimaryAction && button.state == .normal)
-		#expect(own.map { $0.children.count } == [2])
+		#expect(own.map { $0.children.count } == [3])
 		let guest = configure(loggedIn: false)
 		#expect(guest.map { $0.children.count } == [2, 1])
 		let local = try #require(guest.last?.children.first as? UIAction)

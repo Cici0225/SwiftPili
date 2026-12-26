@@ -74,20 +74,24 @@ struct UserSpacePage {
 	}
 
 	func loadActiveTabIfNeeded() async {
+		await loadTabIfNeeded(viewModel.selectedTab)
+	}
+
+	func loadTabIfNeeded(_ tab: UserSpaceTab) async {
 		guard !Task.isCancelled, isCurrent else { return }
-		switch viewModel.selectedTab {
+		switch tab {
 		case .dynamic: await viewModel.loadDynamicsIfNeeded(mid: mid)
 		case .video where viewModel.showsArticles: await viewModel.loadArticlesIfNeeded(mid: mid)
 		case .video: await viewModel.loadVideosIfNeeded(mid: mid)
 		case .favorite: await viewModel.loadFavoritesIfNeeded(mid: mid)
-		case .coins, .likes, .bangumi: await viewModel.loadPrivacyGatedTabIfNeeded(viewModel.selectedTab, mid: mid)
+		case .coins, .likes, .bangumi: await viewModel.loadPrivacyGatedTabIfNeeded(tab, mid: mid)
 		case .home: break
 		}
 	}
 }
 
 @MainActor
-final class UserSpacePageController: UIViewController, UIKitCollectionControllable {
+final class UserSpacePageController: UIViewController, UIKitCollectionControllable, FullScreenSwipeBackExcluding {
 	private struct TabLoadKey: Equatable {
 		let tab: UserSpaceTab
 		let showsArticles: Bool
@@ -139,12 +143,42 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 		return UIBarButtonItem(customView: menuButton)
 	}()
 	private var onSelectVideo: ((VideoRouteTarget) -> Void)?
+	private let swipeSwitcher = HorizontalSwipeSwitcher()
+	private var previewFeed: UserSpaceFeedCollectionViewController?
+	private var previewTab: UserSpaceTab?
+	private var lastTrigger: UserSpaceFeedTrigger?
+	private var lastActions: UserSpaceFeedActions?
+	private var swipeGeneration = 0
+	/// Frozen profile-header snapshot pinned above the sliding content
+	/// while swipe paging; nil when not dragging.
+	private var swipeHeaderOverlay: UIView?
+	private var swipeBoundaryY: CGFloat = 0
+
+	/// iOS 26's system full-screen content pop, disabled while this page
+	/// is on top so it cannot steal the horizontal tab swipe; the
+	/// leading-edge pop stays. Restored on disappear.
+	private var contentPopWasEnabled: Bool?
 
 	override func viewWillAppear(_ animated: Bool) {
 		super.viewWillAppear(animated)
+		if #available(iOS 26.0, *), let contentPop = navigationController?.interactiveContentPopGestureRecognizer {
+			if contentPopWasEnabled == nil { contentPopWasEnabled = contentPop.isEnabled }
+			contentPop.isEnabled = false
+		}
 		isPageVisible = true
 		startPageLoads()
 		trailing.update(feed == nil ? nil : menuItem, from: self)
+	}
+
+	override func viewWillDisappear(_ animated: Bool) {
+		super.viewWillDisappear(animated)
+		// Restore here, not viewDidDisappear: after a pop completes the
+		// navigation controller is already detached.
+		if #available(iOS 26.0, *), let contentPopWasEnabled,
+		   let contentPop = navigationController?.interactiveContentPopGestureRecognizer {
+			contentPop.isEnabled = contentPopWasEnabled
+		}
+		contentPopWasEnabled = nil
 	}
 
 	override func viewDidDisappear(_ animated: Bool) {
@@ -197,19 +231,52 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 		root.loadInitial(page: page)
 	}
 
+	private func editProfile() {
+		guard let page, page.isCurrent, page.isOwnProfile, sheet.root == nil,
+			  let user = page.viewModel.userInfo, user.mid == page.mid,
+			  viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+		let model = MineViewModel()
+		model.userInfo = user
+		let editor = MineProfileEditorController(user: user, model: model)
+		editor.onDone = { [weak self, weak editor] in
+			guard let self, let editor, sheet.root === editor else { return }
+			sheet.dismiss { [weak self] in self?.refreshProfileHeader() }
+		}
+		guard sheet.present(editor, from: self, form: false, detents: [.large()], cleanup: { [weak self] in
+			editor.tearDown()
+			self?.refreshProfileHeader()
+		}) else { editor.tearDown(); return }
+		editor.navigationController?.sheetPresentationController?.prefersGrabberVisible = false
+		editor.update(user: user)
+	}
+
+	private func refreshProfileHeader() {
+		guard let page, page.isCurrent, page.isOwnProfile else { return }
+		Task { await page.viewModel.retryHeader(mid: page.mid) }
+	}
+
 	override func viewDidLoad() {
 		super.viewDidLoad()
 		view.backgroundColor = .systemBackground
+		swipeSwitcher.onDragChanged = { [weak self] translation in
+			self?.applySwipeDrag(translation)
+		}
+		swipeSwitcher.onDragEnded = { [weak self] translation, velocity in
+			self?.finishSwipeDrag(translation: translation, velocity: velocity)
+		}
+		swipeSwitcher.install(on: view)
 	}
 
 	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
 		self.environment = environment
 		feed?.applyHostEnvironment(environment)
+		previewFeed?.applyHostEnvironment(environment)
 		failure?.contentInset.bottom = environment.bottomSafeAreaInset
 	}
 
 	func didFinishHostUpdate() {
 		feed?.didFinishHostUpdate()
+		previewFeed?.didFinishHostUpdate()
 	}
 
 	func updatePage(_ page: UserSpacePage, content: UserSpacePage.Content, ownProfile: Bool,
@@ -282,6 +349,7 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 		if self.page?.identity != page.identity || self.page?.viewModel !== page.viewModel {
 			spaceTask?.cancel()
 			spaceTask = nil
+			removePreview()
 			clearPresentations()
 			cancelRetry()
 			cancelTabLoad()
@@ -292,14 +360,20 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 		startPageLoads()
 		switch content {
 		case .failure:
+			lastTrigger = nil
+			lastActions = nil
+			removePreview()
 			sheet.dismiss(animated: false)
 			trailing.update(nil, from: self)
 			onSelectVideo = nil
 			removeFeed()
 			if failure == nil { installFailure() }
 		case .feed(let trigger):
+			lastTrigger = trigger
+			lastActions = actions
 			onSelectVideo = actions.onSelectVideo
-			menuButton.configure(page: page, state: .init(trigger: trigger, isOwnProfile: actions.isOwnProfile))
+			menuButton.configure(page: page, state: .init(trigger: trigger, isOwnProfile: actions.isOwnProfile),
+							 onEditProfile: { [weak self] in self?.editProfile() })
 			trailing.update(menuItem, from: self)
 			failure?.removeFromSuperview()
 			failure = nil
@@ -313,6 +387,9 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 				child.update(mid: page.mid, viewModel: page.viewModel, trigger: trigger, actions: actions)
 				install(child.view)
 				child.didMove(toParent: self)
+			}
+			if let previewFeed, let previewTab, previewTab != trigger.selectedTab {
+				previewFeed.update(mid: page.mid, viewModel: page.viewModel, trigger: trigger, actions: actions)
 			}
 			let key = TabLoadKey(tab: trigger.selectedTab, showsArticles: trigger.showsArticles)
 			guard tabKey != key else { return }
@@ -372,6 +449,8 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 	}
 
 	private func removeFeed() {
+		clearSwipeOverlay()
+		removePreview()
 		cancelTabLoad()
 		guard let feed else { return }
 		feed.willMove(toParent: nil)
@@ -380,6 +459,174 @@ final class UserSpacePageController: UIViewController, UIKitCollectionControllab
 		feed.view.removeFromSuperview()
 		feed.removeFromParent()
 		self.feed = nil
+	}
+
+	// MARK: - Follow-finger tab paging
+
+	private func swipeNeighbor(direction: Int) -> UserSpaceTab? {
+		guard let page else { return nil }
+		let tabs = page.viewModel.visibleTabs
+		guard let index = tabs.firstIndex(of: page.viewModel.selectedTab) else { return nil }
+		let next = index + direction
+		return tabs.indices.contains(next) ? tabs[next] : nil
+	}
+
+	private func ensurePreview(for tab: UserSpaceTab) {
+		guard previewTab != tab else { return }
+		removePreview()
+		guard let page, let feed, let lastTrigger, let lastActions else { return }
+		let child = UserSpaceFeedCollectionViewController(mid: page.mid, viewModel: page.viewModel)
+		child.forcedTab = tab
+		previewFeed = child
+		previewTab = tab
+		addChild(child)
+		child.applyHostEnvironment(environment)
+		child.update(mid: page.mid, viewModel: page.viewModel, trigger: lastTrigger, actions: lastActions)
+		child.view.backgroundColor = .systemBackground
+		child.view.isUserInteractionEnabled = false
+		install(child.view)
+		// Neighbour preview shows tab content only, never its own header.
+		applyContentMask(to: child.view)
+		child.didMove(toParent: self)
+		child.view.layoutIfNeeded()
+		// Align the shared profile header with the current page.
+		let collection = child.collectionView
+		let maxY = max(child.restingTopContentOffsetY,
+					   collection.contentSize.height - collection.bounds.height
+						+ collection.adjustedContentInset.bottom)
+		collection.contentOffset = CGPoint(
+			x: feed.collectionView.contentOffset.x,
+			y: min(max(feed.collectionView.contentOffset.y, child.restingTopContentOffsetY), maxY))
+		Task { await page.loadTabIfNeeded(tab) }
+	}
+
+	private func removePreview() {
+		guard let previewFeed else { previewTab = nil; return }
+		previewFeed.willMove(toParent: nil)
+		previewFeed.tearDown()
+		previewFeed.view.removeFromSuperview()
+		previewFeed.removeFromParent()
+		self.previewFeed = nil
+		previewTab = nil
+	}
+
+	/// Pin the profile header + tab row in place for the drag: a frozen
+	/// snapshot of that region sits on top while the current and neighbour
+	/// pages are masked to the content area below the tab row, so only
+	/// tab content slides.
+	private func beginSwipeOverlayIfNeeded() {
+		guard swipeHeaderOverlay == nil, let feed else { return }
+		feed.view.layoutIfNeeded()
+		swipeBoundaryY = feed.profileHeaderBottomY()
+		// Render before masking, or the header would be masked out.
+		// An opaque layer render, not snapshotView: the snapshot view
+		// came back dimmed and greyed the whole page while dragging.
+		let snapshot: UIImageView? = swipeBoundaryY > 0 ? {
+			let format = UIGraphicsImageRendererFormat()
+			format.opaque = true
+			format.scale = view.window?.windowScene?.screen.scale ?? UIScreen.main.scale
+			let image = UIGraphicsImageRenderer(bounds: feed.view.bounds, format: format).image { context in
+				feed.view.layer.render(in: context.cgContext)
+			}
+			let imageView = UIImageView(image: image)
+			imageView.alpha = 1
+			return imageView
+		}() : nil
+		applyContentMask(to: feed.view)
+		let overlay = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: swipeBoundaryY))
+		overlay.backgroundColor = .systemBackground
+		overlay.clipsToBounds = true
+		overlay.isUserInteractionEnabled = false
+		if let snapshot {
+			snapshot.frame = CGRect(origin: .zero, size: feed.view.bounds.size)
+			overlay.addSubview(snapshot)
+		}
+		view.addSubview(overlay)
+		swipeHeaderOverlay = overlay
+	}
+
+	private func applyContentMask(to contentView: UIView) {
+		let size = contentView.bounds.size
+		let mask = CAShapeLayer()
+		mask.path = UIBezierPath(rect: CGRect(
+			x: 0, y: swipeBoundaryY,
+			width: max(size.width, view.bounds.width),
+			height: max(size.height - swipeBoundaryY, 0))).cgPath
+		contentView.layer.mask = mask
+	}
+
+	private func clearSwipeOverlay() {
+		swipeHeaderOverlay?.removeFromSuperview()
+		swipeHeaderOverlay = nil
+		feed?.view.layer.mask = nil
+		previewFeed?.view.layer.mask = nil
+	}
+
+	private func applySwipeDrag(_ translation: CGFloat) {
+		guard let feed, failure == nil else { return }
+		if swipeHeaderOverlay == nil { swipeGeneration += 1 }
+		beginSwipeOverlayIfNeeded()
+		let width = max(view.bounds.width, 1)
+		let direction = translation < 0 ? 1 : -1
+		let neighbor = swipeNeighbor(direction: direction)
+		// Rubber-band at the first/last tab, follow the finger otherwise.
+		let offset = neighbor != nil ? max(-width, min(width, translation)) : translation * 0.35
+		if let neighbor {
+			ensurePreview(for: neighbor)
+		} else {
+			removePreview()
+		}
+		feed.view.transform = CGAffineTransform(translationX: offset, y: 0)
+		previewFeed?.view.transform = CGAffineTransform(
+			translationX: CGFloat(direction) * width + offset, y: 0)
+		if let swipeHeaderOverlay { view.bringSubviewToFront(swipeHeaderOverlay) }
+	}
+
+	private func finishSwipeDrag(translation: CGFloat, velocity: CGFloat) {
+		guard let feed, let page else { clearSwipeOverlay(); removePreview(); return }
+		beginSwipeOverlayIfNeeded()
+		let width = max(view.bounds.width, 1)
+		// Native paging decision: project where the flick would land
+		// (scroll-view style deceleration) and commit past half a page.
+		// A small fast flick no longer zips to the next tab.
+		let projected = translation + velocity * 0.18
+		let direction = projected < 0 ? 1 : -1
+		let target = abs(projected) > width * 0.5 ? swipeNeighbor(direction: direction) : nil
+		if let target { ensurePreview(for: target) }
+		if let swipeHeaderOverlay { view.bringSubviewToFront(swipeHeaderOverlay) }
+		let endOffset = target != nil ? -CGFloat(direction) * width : 0
+		let remaining = abs(endOffset - feed.view.transform.tx)
+		// Duration follows the remaining distance at the release speed
+		// (floored so a slow release still settles), critically damped
+		// like UIScrollView paging: no bounce, no fixed 0.28s zip.
+		let duration = UIAccessibility.isReduceMotionEnabled ? 0
+			: min(0.5, max(0.22, remaining / max(abs(velocity), 650)))
+		let springVelocity = remaining > 1 && (endOffset - feed.view.transform.tx) * velocity > 0
+			? min(abs(velocity) / remaining, 3) : 0
+		let generation = swipeGeneration
+		UIView.animate(
+			withDuration: duration, delay: 0,
+			usingSpringWithDamping: 1, initialSpringVelocity: springVelocity,
+			options: [.beginFromCurrentState, .allowUserInteraction]
+		) {
+			feed.view.transform = CGAffineTransform(translationX: endOffset, y: 0)
+			self.previewFeed?.view.transform = CGAffineTransform(
+				translationX: CGFloat(direction) * width + endOffset, y: 0)
+		} completion: { [weak self] _ in
+			guard let self, swipeGeneration == generation else { return }
+			feed.view.transform = .identity
+			guard let target else { clearSwipeOverlay(); removePreview(); return }
+			// Preview now covers the page; switch the tab (underline and
+			// content follow via observation), then drop the preview once
+			// the real page has rendered underneath it.
+			previewFeed?.view.transform = .identity
+			page.viewModel.selectedTab = target
+			DispatchQueue.main.async { [weak self] in
+				guard let self, swipeGeneration == generation else { return }
+				clearSwipeOverlay()
+				removePreview()
+			}
+		}
 	}
 
 	private func cancelRetry() {

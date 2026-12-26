@@ -48,8 +48,20 @@ final class DetailRootCloseItem {
 	}
 }
 
+/// Pages that page horizontally themselves (e.g. the user profile tab
+/// swipe) opt out of the full-screen swipe-back so the two pans never
+/// compete; the leading-edge pop and back button still work.
+@MainActor
+protocol FullScreenSwipeBackExcluding: UIViewController {}
+
 @MainActor
 enum FullScreenSwipeBackPolicy {
+	static func excludesFullScreenSwipeBack(_ viewController: UIViewController?) -> Bool {
+		guard let viewController else { return false }
+		if viewController is any FullScreenSwipeBackExcluding { return true }
+		return viewController.children.contains { excludesFullScreenSwipeBack($0) }
+	}
+
 	static var isEnabled: Bool {
 		PlayerPlaybackPreferences.fullScreenSwipeBackEnabled
 	}
@@ -255,6 +267,7 @@ private final class NavigationPopGestureOwner: NSObject, UIGestureRecognizerDele
 		guard navigation.topViewController?.preferredTransition == nil else { return false }
 		guard navigation.viewControllers.count > 1 && navigation.transitionCoordinator == nil else { return false }
 		if gestureRecognizer === fullScreenPan {
+			guard !FullScreenSwipeBackPolicy.excludesFullScreenSwipeBack(navigation.topViewController) else { return false }
 			guard FullScreenSwipeBackPolicy.isEnabled, let view = navigation.viewIfLoaded else { return false }
 			return !FullScreenSwipeBackPolicy.blocksTouch(on: touch.view, inside: view)
 		}
@@ -364,6 +377,7 @@ private final class NavigationPopGestureOwner: NSObject, UIGestureRecognizerDele
 			return false
 		}
 		if gestureRecognizer === fullScreenPan {
+			guard !FullScreenSwipeBackPolicy.excludesFullScreenSwipeBack(navigation.topViewController) else { return false }
 			guard let view = navigation.viewIfLoaded else { return false }
 			let isRTL = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
 			return FullScreenSwipeBackPolicy.allowsStart(pan: fullScreenPan, in: view, isRTL: isRTL)
