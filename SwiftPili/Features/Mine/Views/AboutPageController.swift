@@ -9,7 +9,7 @@ final class AboutPageController: UITableViewController {
 			switch self {
 			case .header: nil
 			case .project: String(localized: "Project & Feedback")
-			case .updates: String(localized: "Updates & Sideload Source")
+			case .updates: String(localized: "Version Updates")
 			case .version: String(localized: "Version")
 			case .credits: String(localized: "Acknowledgments")
 			}
@@ -19,27 +19,18 @@ final class AboutPageController: UITableViewController {
 	private enum Row {
 		case header, repository, share, issues, license
 		case check, checking, failed, release(RemoteAppRelease, newer: Bool)
-		case copySource, installer(SideloadInstallerTarget)
 		case version, build, commit, date, credit(OpenSourceCreditItem)
 	}
 
 	private let info = AppBuildInfo.current
 	private var update: AboutUpdateViewModel.State = .idle
-	private var copied = false
 	private var retired = false
-	private var feedbackTask: Task<Void, Never>?
 	private(set) var checkTask: Task<Void, Never>?
-	private(set) var installerTask: Task<Void, Never>?
 	var openLink: ((URL) -> Void)?
 	var checkRelease: @MainActor (AppBuildInfo) async -> AboutUpdateViewModel.State = { info in
 		let model = AboutUpdateViewModel()
 		await model.checkLatestRelease(info: info)
 		return model.state
-	}
-	var openInstaller: @MainActor (URL) async -> Bool = { await UIApplication.shared.open($0) }
-	var copySource: (String) -> Void = { source in
-		UIPasteboard.general.string = source
-		UIImpactFeedbackGenerator(style: .light).impactOccurred()
 	}
 
 	init() { super.init(style: .insetGrouped) }
@@ -56,8 +47,6 @@ final class AboutPageController: UITableViewController {
 		retired = true
 		openLink = nil
 		checkTask?.cancel()
-		installerTask?.cancel()
-		feedbackTask?.cancel()
 	}
 
 	private func rows(in section: Section) -> [Row] {
@@ -73,8 +62,6 @@ final class AboutPageController: UITableViewController {
 			case .resolved(.upToDate(let item)): rows.append(.release(item, newer: false))
 			case .resolved(.updateAvailable(let item)): rows.append(.release(item, newer: true))
 			}
-			rows.append(.copySource)
-			rows += SideloadInstallerTarget.allCases.map(Row.installer)
 			return rows
 		case .version: return [.version, .build, .commit, .date]
 		case .credits: return SwiftPiliProjectLinks.openSourceCredits.map(Row.credit)
@@ -101,10 +88,10 @@ final class AboutPageController: UITableViewController {
 		switch rows(in: Section.allCases[path.section])[path.row] {
 		case .header: return AboutPageHeader(info: info)
 		case .repository:
-			return Cells.link(String(localized: "GitHub Repository & Star"), subtitle: "haikiseven/SwiftPili",
+			return Cells.link(String(localized: "GitHub Repository & Star"), subtitle: "Cici0225/Pilift",
 							  symbol: "star.circle", tint: .systemYellow)
 		case .share:
-			return Cells.button(String(localized: "Share SwiftPili"), symbol: "square.and.arrow.up", tint: .systemBlue)
+			return Cells.button(String(localized: "Share Pilift"), symbol: "square.and.arrow.up", tint: .systemBlue)
 		case .issues:
 			return Cells.link(String(localized: "Report Issue & Suggestions"), symbol: "exclamationmark.bubble", tint: .systemOrange)
 		case .license: return Cells.license()
@@ -113,8 +100,6 @@ final class AboutPageController: UITableViewController {
 		case .failed: return Cells.notice(String(localized: "Unable to check releases right now."), link: true)
 		case .release(let item, let newer):
 			return Cells.release(item, newer: newer, width: tableView.bounds.width)
-		case .copySource: return Cells.copySource(copied: copied)
-		case .installer(let target): return Cells.installer(target)
 		case .version: return Cells.value(String(localized: "Version"), info.version)
 		case .build: return Cells.value(String(localized: "Build"), info.build)
 		case .commit:
@@ -145,15 +130,13 @@ final class AboutPageController: UITableViewController {
 		case .check: checkForUpdate()
 		case .failed: openLink?(SwiftPiliProjectLinks.releasesURL)
 		case .release(let item, _): openLink?(item.htmlURL)
-		case .copySource: copyAndConfirm()
-		case .installer(let target): install(target)
 		case .header, .checking, .version, .build, .commit, .date: break
 		}
 	}
 
 	var shareItems: [Any] {
-		[String(localized: "SwiftPili: Native Bilibili Client for iOS and iPadOS"),
-		 SwiftPiliLinkActivityItemSource(url: SwiftPiliProjectLinks.repositoryURL)]
+		[String(localized: "Pilift: Native Bilibili Client for iOS and iPadOS"),
+		 SwiftPiliLinkActivityItemSource(url: SwiftPiliProjectLinks.repositoryURL, title: "Pilift")]
 	}
 
 	private func refreshUpdates() {
@@ -173,32 +156,4 @@ final class AboutPageController: UITableViewController {
 		}
 	}
 
-	private func copyAndConfirm() {
-		copySource(SwiftPiliProjectLinks.altSourceURLString)
-		feedbackTask?.cancel()
-		copied = true
-		refreshUpdates()
-		feedbackTask = Task { [weak self] in
-			try? await Task.sleep(for: .seconds(2))
-			guard let self, !Task.isCancelled, !retired else { return }
-			copied = false
-			refreshUpdates()
-		}
-	}
-
-	private func install(_ target: SideloadInstallerTarget) {
-		installerTask?.cancel()
-		guard let url = target.deepLinkURL() else { copyAndConfirm(); return }
-		installerTask = Task { [weak self, openInstaller] in
-			guard !Task.isCancelled else { return }
-			let opened = await openInstaller(url)
-			guard let self, !Task.isCancelled, !retired, !opened else { return }
-			copyAndConfirm()
-			guard viewIfLoaded?.window != nil, presentedViewController == nil else { return }
-			let alert = UIAlertController(title: String(localized: "Source URL copied to clipboard"),
-										  message: nil, preferredStyle: .alert)
-			alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .cancel))
-			present(alert, animated: true)
-		}
-	}
 }

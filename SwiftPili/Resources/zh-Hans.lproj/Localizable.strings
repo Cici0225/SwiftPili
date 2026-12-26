@@ -2123,10 +2123,11 @@
 "Native Bilibili client for iOS and iPadOS." = "原生 iOS 和 iPadOS 哔哩哔哩第三方客户端。";
 "Project & Feedback" = "项目与反馈";
 "GitHub Repository & Star" = "GitHub 仓库";
-"Share SwiftPili" = "分享 SwiftPili";
-"SwiftPili: Native Bilibili Client for iOS and iPadOS" = "SwiftPili：原生 iOS 和 iPadOS 哔哩哔哩第三方客户端";
+"Share Pilift" = "分享 Pilift";
+"Pilift: Native Bilibili Client for iOS and iPadOS" = "Pilift：原生 iOS 和 iPadOS 哔哩哔哩第三方客户端";
 "Report Issue & Suggestions" = "问题反馈与功能建议";
 "Open Source License" = "开源协议";
+"Version Updates" = "版本更新";
 "Updates & Sideload Source" = "版本更新与侧载源";
 "Check for GitHub Release Updates" = "检查 GitHub Release 更新";
 "Checking Releases…" = "正在检查版本发布…";

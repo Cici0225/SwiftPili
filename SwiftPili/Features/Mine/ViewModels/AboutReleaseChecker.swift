@@ -1,37 +1,6 @@
 import Foundation
 import Observation
 
-enum SideloadInstallerTarget: String, CaseIterable, Identifiable, Sendable {
-	case sideStore
-	case altStore
-	case feather
-
-	var id: String { rawValue }
-
-	var symbol: String {
-		switch self {
-		case .sideStore: "shippingbox.and.arrow.backward"
-		case .altStore: "arrow.down.app"
-		case .feather: "sparkles.square.filled.on.square"
-		}
-	}
-
-	func deepLinkURL(sourceURLString: String = SwiftPiliProjectLinks.altSourceURLString) -> URL? {
-		let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-		guard let encoded = sourceURLString.addingPercentEncoding(withAllowedCharacters: unreserved) else {
-			return nil
-		}
-		switch self {
-		case .sideStore:
-			return URL(string: "sidestore://source?url=\(encoded)")
-		case .altStore:
-			return URL(string: "altstore://source?url=\(encoded)")
-		case .feather:
-			return URL(string: "feather://source/\(sourceURLString)")
-		}
-	}
-}
-
 struct OpenSourceCreditItem: Identifiable, Sendable, Equatable {
 	let id: String
 	let name: String
@@ -40,12 +9,11 @@ struct OpenSourceCreditItem: Identifiable, Sendable, Equatable {
 }
 
 enum SwiftPiliProjectLinks {
-	static let repositoryURL = URL(string: "https://github.com/haikiseven/SwiftPili")!
-	static let releasesURL = URL(string: "https://github.com/haikiseven/SwiftPili/releases")!
-	static let issuesURL = URL(string: "https://github.com/haikiseven/SwiftPili/issues")!
-	static let licenseURL = URL(string: "https://github.com/haikiseven/SwiftPili/blob/main/LICENSE")!
-	static let releasesAPIURL = URL(string: "https://api.github.com/repos/haikiseven/SwiftPili/releases?per_page=10")!
-	static let altSourceURLString = "https://raw.githubusercontent.com/haikiseven/SwiftPili/altsource/altsource.json"
+	static let repositoryURL = URL(string: "https://github.com/Cici0225/Pilift")!
+	static let releasesURL = URL(string: "https://github.com/Cici0225/Pilift/releases")!
+	static let issuesURL = URL(string: "https://github.com/Cici0225/Pilift/issues")!
+	static let licenseURL = URL(string: "https://github.com/Cici0225/Pilift/blob/main/LICENSE")!
+	static let releasesAPIURL = URL(string: "https://api.github.com/repos/Cici0225/Pilift/releases?per_page=10")!
 
 	static let openSourceCredits: [OpenSourceCreditItem] = [
 		OpenSourceCreditItem(
@@ -354,7 +322,7 @@ final class AboutUpdateViewModel {
 		var request = URLRequest(url: SwiftPiliProjectLinks.releasesAPIURL)
 		request.timeoutInterval = 12
 		request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-		request.setValue("SwiftPili-iOS", forHTTPHeaderField: "User-Agent")
+		request.setValue("Pilift-iOS", forHTTPHeaderField: "User-Agent")
 
 		do {
 			let (data, response) = try await URLSession.shared.data(for: request)

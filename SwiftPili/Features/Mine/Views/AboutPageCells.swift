@@ -204,31 +204,6 @@ enum AboutPageCells {
 		return cell
 	}
 
-	static func copySource(copied: Bool) -> UITableViewCell {
-		let cell = button(String(localized: "Copy Sideload Source URL"), subtitle: "altsource.json",
-						  symbol: "doc.on.doc", tint: .systemTeal)
-		if var content = cell.contentConfiguration as? UIListContentConfiguration {
-			content.secondaryTextProperties.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
-				for: .monospacedSystemFont(ofSize: 12, weight: .regular))
-			cell.contentConfiguration = content
-		}
-		if copied {
-			cell.accessibilityValue = String(localized: "Copied")
-			cell.accessoryView = badge(String(localized: "Copied"), color: .systemGreen)
-		}
-		return cell
-	}
-
-	static func installer(_ target: SideloadInstallerTarget) -> UITableViewCell {
-		let title: String = switch target {
-		case .sideStore: String(localized: "Add to SideStore")
-		case .altStore: String(localized: "Add to AltStore")
-		case .feather: String(localized: "Add to Feather")
-		}
-		let cell = button(title, symbol: target.symbol, tint: .systemPurple)
-		cell.accessoryView = arrow("arrow.up.forward.app")
-		return cell
-	}
 
 	static func value(_ title: String, _ value: String?, monospaced: Bool = false, modified: Bool = false) -> UITableViewCell {
 		let cell = UITableViewCell()

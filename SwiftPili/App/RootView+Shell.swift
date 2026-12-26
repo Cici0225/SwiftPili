@@ -427,8 +427,14 @@ final class SidebarStackDriver: NSObject, UINavigationControllerDelegate {
 			commitNativePop: { [weak self] origin, remainingCount in
 				guard let self, let session = self.session else { return false }
 				let path = Array(origin.origin.prefix(remainingCount - 1))
-				guard origin.origin.count == expectedCount - 1,
-					  session.applyShellReturn(path, request: origin) else { return false }
+				guard origin.origin.count == expectedCount - 1 else { return false }
+				// Tapping the already-selected tab makes UIKit pop to root and
+				// didSelectTab clears the coordinator stack first, so the native
+				// pop commit below would fail and re-push the popped page for a
+				// second animated pop. Already-cleared counts as committed.
+				let alreadyCommitted = session.coordinator.shellStack(
+					for: origin.selection, hidingDetail: false) == path
+				guard alreadyCommitted || session.applyShellReturn(path, request: origin) else { return false }
 				// A second native pop can arrive before the next observed shell update.
 				// Capture the committed path and its revision together.
 				self.request = session.shellPathRequest(for: origin.selection, account: origin.account)

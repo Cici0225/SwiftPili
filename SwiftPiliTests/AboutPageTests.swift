@@ -52,56 +52,51 @@ struct AboutPageTests {
 		#expect(opened.count == credits.count + 3)
 	}
 
-	@Test("Sharing includes the localized message, repository URL and SwiftPili subject")
+	@Test("Sharing includes the localized message, repository URL and Pilift subject")
 	func sharing() throws {
 		let page = AboutPageController()
 		let items = page.shareItems
 		let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
 		let message = try #require(items.first as? String)
 		let source = try #require(items.last as? SwiftPiliLinkActivityItemSource)
-		#expect(message == String(localized: "SwiftPili: Native Bilibili Client for iOS and iPadOS"))
+		#expect(message == String(localized: "Pilift: Native Bilibili Client for iOS and iPadOS"))
 		let url = source.activityViewController(sheet, itemForActivityType: .mail) as? URL
 		#expect(url == SwiftPiliProjectLinks.repositoryURL)
-		#expect(source.activityViewController(sheet, subjectForActivityType: .mail) == "SwiftPili")
+		#expect(source.activityViewController(sheet, subjectForActivityType: .mail) == "Pilift")
 	}
 
-	@Test("Checking is single-flight, then the release links to its page and Copy moves down one row")
+	@Test("Checking is single-flight, then the release links to its page")
 	func update() async throws {
 		let page = AboutPageController()
 		let item = release
 		var checks = 0
 		var opened: [URL] = []
-		var copied: [String] = []
 		page.checkRelease = { info in
 			#expect(info.gitCommit == AppBuildInfo.current.gitCommit)
 			checks += 1
 			return .resolved(.updateAvailable(item))
 		}
 		page.openLink = { opened.append($0) }
-		page.copySource = { copied.append($0) }
 		page.loadViewIfNeeded()
 		defer { page.tearDown() }
 		let table = try #require(page.tableView)
-		#expect(table.numberOfRows(inSection: 2) == 2 + SideloadInstallerTarget.allCases.count)
+		#expect(table.numberOfRows(inSection: 2) == 1)
 		tap(page, 2, 0)
 		tap(page, 2, 0)
 		tap(page, 2, 1)
 		let checking = cell(page, 2, 0)
 		#expect(!checking.isUserInteractionEnabled)
 		#expect((checking.accessoryView as? UIActivityIndicatorView)?.isAnimating == true)
-		#expect(opened.isEmpty && copied.isEmpty)
+		#expect(opened.isEmpty)
 		await page.checkTask?.value
 		#expect(checks == 1)
-		#expect(table.numberOfRows(inSection: 2) == 3 + SideloadInstallerTarget.allCases.count)
+		#expect(table.numberOfRows(inSection: 2) == 2)
 		#expect(cell(page, 2, 0).accessibilityValue == String(localized: "Update Available"))
 		let result = cell(page, 2, 1)
 		#expect(result.accessibilityLabel?.contains(item.displayTitle) == true)
 		#expect(result.accessibilityValue == String(localized: "Open Release Download"))
 		tap(page, 2, 1)
 		#expect(opened == [item.htmlURL])
-		tap(page, 2, 2)
-		#expect(copied == [SwiftPiliProjectLinks.altSourceURLString])
-		#expect(cell(page, 2, 2).accessibilityValue == String(localized: "Copied"))
 	}
 
 	@Test("Failure opens the release index; a successful retry replaces it with the current release")
@@ -126,45 +121,6 @@ struct AboutPageTests {
 		#expect(opened == [SwiftPiliProjectLinks.releasesURL, item.htmlURL])
 	}
 
-	@Test("Each installer receives its own deep link and only a failed open copies the source")
-	func installers() async {
-		let page = AboutPageController()
-		var urls: [URL] = []
-		var copied: [String] = []
-		page.copySource = { copied.append($0) }
-		page.openInstaller = { url in urls.append(url); return true }
-		page.loadViewIfNeeded()
-		defer { page.tearDown() }
-		for index in SideloadInstallerTarget.allCases.indices {
-			tap(page, 2, index + 2)
-			await page.installerTask?.value
-		}
-		#expect(urls == SideloadInstallerTarget.allCases.compactMap { $0.deepLinkURL() })
-		#expect(copied.isEmpty)
-		page.openInstaller = { _ in false }
-		tap(page, 2, 2)
-		await page.installerTask?.value
-		#expect(copied == [SwiftPiliProjectLinks.altSourceURLString])
-		#expect(cell(page, 2, 1).accessibilityValue == String(localized: "Copied"))
-	}
-
-	@Test("An installer failure delivered after teardown cannot write the clipboard")
-	func installerLifetime() async {
-		let page = AboutPageController()
-		var copies = 0
-		var attempted = false
-		page.copySource = { _ in copies += 1 }
-		page.openInstaller = { [weak page] _ in
-			attempted = true
-			page?.tearDown()
-			return false
-		}
-		page.loadViewIfNeeded()
-		tap(page, 2, 2)
-		await page.installerTask?.value
-		tap(page, 2, 1)
-		#expect(attempted && copies == 0)
-	}
 
 	@Test("Commit text remains selectable and unknown builds do not show Modified")
 	func buildValues() throws {
