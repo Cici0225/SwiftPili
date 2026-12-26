@@ -40,6 +40,51 @@ enum DownloadsAlerts {
 		alert.addAction(UIAlertAction(title: cancel, style: .cancel))
 		return alert
 	}
+
+	static func folderName(title: String, initial: String = "",
+						   confirm: @escaping (String) -> Void) -> UIAlertController {
+		let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
+		alert.addTextField { field in
+			field.text = initial
+			field.placeholder = String(localized: "Folder Name")
+			field.autocapitalizationType = .none
+			field.returnKeyType = .done
+		}
+		alert.addAction(UIAlertAction(title: String(localized: "Save"), style: .default) { _ in
+			confirm(alert.textFields?.first?.text ?? "")
+		})
+		alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+		return alert
+	}
+
+	/// Destination picker for batch moves. `onMove` receives nil for uncategorized.
+	static func moveToFolder(folders: [String], onMove: @escaping (String?) -> Void,
+							 onCreate: @escaping () -> Void) -> UIAlertController {
+		let alert = UIAlertController(title: String(localized: "Move to Download Folder"),
+									  message: nil, preferredStyle: .actionSheet)
+		for folder in folders {
+			alert.addAction(UIAlertAction(title: folder, style: .default) { _ in onMove(folder) })
+		}
+		alert.addAction(UIAlertAction(title: String(localized: "Uncategorized"), style: .default) { _ in
+			onMove(nil)
+		})
+		alert.addAction(UIAlertAction(title: String(localized: "Create Folder"), style: .default) { _ in
+			onCreate()
+		})
+		alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+		return alert
+	}
+
+	static func folderDeletion(name: String, confirm: @escaping () -> Void) -> UIAlertController {
+		let alert = UIAlertController(
+			title: String(format: String(localized: "Remove Folder “%@”?"), name),
+			message: String(localized: "Videos in this folder will move to Uncategorized. The downloads themselves are not deleted."),
+			preferredStyle: .alert
+		)
+		alert.addAction(UIAlertAction(title: String(localized: "Remove Folder"), style: .destructive) { _ in confirm() })
+		alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+		return alert
+	}
 }
 
 extension DownloadsPageController {

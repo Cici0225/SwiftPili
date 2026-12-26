@@ -344,6 +344,8 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 			) { room, zoom in navigate(.liveRoom(room, zoom: zoom)) }
 			controller.isEmbedded = true
 			page = controller
+		case .partition:
+			page = HomePartitionPageController(model: model, openVideo: openVideo, playAll: playAll)
 		}
 		pages[section] = page
 		addChild(page)
@@ -384,6 +386,8 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 				) { room, zoom in navigate(.liveRoom(room, zoom: zoom)) }
 				controller.isEmbedded = true
 				page = controller
+			case .partition:
+				page = HomePartitionPageController(model: model, openVideo: openVideo, playAll: playAll)
 			}
 			pages[selected] = page
 			addChild(page)
@@ -407,6 +411,8 @@ final class HomePageController: UIViewController, UIKitCollectionControllable {
 				recommendation?.update(environment: host, layout: layout, showsHero: showsHero)
 			} else if let charts = page as? HomeChartsPageController {
 				charts.update(environment: host, layout: layout, showsHero: showsHero)
+			} else if let partition = page as? HomePartitionPageController {
+				partition.update(environment: host, layout: layout, showsHero: showsHero)
 			} else {
 				page.applyHostEnvironment(host)
 				if key == selected, let live = page as? LiveListPageController {

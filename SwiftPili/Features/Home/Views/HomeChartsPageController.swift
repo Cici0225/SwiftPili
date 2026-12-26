@@ -287,3 +287,218 @@ final class HomeChartsPageController: UIViewController, UIKitCollectionControlla
 		lists.removeAll()
 	}
 }
+
+// MARK: - Partition channel
+
+/// Home「分区」channel: a grid of the ranking partitions (excluding the
+/// all/original/rookie pseudo-partitions). Tapping one opens that
+/// partition's video feed, reusing the ranking page — including its
+/// partition menu — with the tapped partition selected in the shared
+/// `HomeViewModel`, so the Ranking channel follows the same selection.
+@MainActor
+final class HomePartitionPageController: UIViewController, UIKitCollectionControllable {
+	private let model: HomeViewModel
+	private let openVideo: (VideoRouteTarget) -> Void
+	private let playAll: (String, [PlaylistQueueEntry]) -> Void
+	private let partitions = HomeRankingPartition.allCases.filter {
+		$0 != .all && $0 != .original && $0 != .rookie
+	}
+	private let gridScroll = UIScrollView()
+	private let feedContainer = UIView()
+	private var feedPage: HomeChartsPageController?
+	private var environment = UIKitHostEnvironment(isActive: false)
+	private var layout: HomeLayoutMode = .grid
+	private var showsHero = true
+	private var showingFeed = false
+	private var selectionTask: Task<Void, Never>?
+	private var closed = false
+
+	init(model: HomeViewModel, openVideo: @escaping (VideoRouteTarget) -> Void,
+		 playAll: @escaping (String, [PlaylistQueueEntry]) -> Void) {
+		self.model = model
+		self.openVideo = openVideo
+		self.playAll = playAll
+		super.init(nibName: nil, bundle: nil)
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+	private var active: Bool { !closed && environment.isActive && environment.isTabSelected }
+
+	override func viewDidLoad() {
+		super.viewDidLoad()
+		view.backgroundColor = .systemBackground
+		view.trackDivisionLayout()
+		gridScroll.alwaysBounceVertical = true
+		gridScroll.keyboardDismissMode = .onDrag
+		let columns = 4
+		let rows = UIStackView()
+		rows.axis = .vertical
+		rows.spacing = AppSpacing.m
+		for start in stride(from: 0, to: partitions.count, by: columns) {
+			let row = UIStackView()
+			row.axis = .horizontal
+			row.distribution = .fillEqually
+			row.spacing = AppSpacing.m
+			for partition in partitions[start..<min(start + columns, partitions.count)] {
+				row.addArrangedSubview(makePartitionButton(partition))
+			}
+			// Pad a short last row so its buttons keep the grid column width.
+			for _ in row.arrangedSubviews.count..<columns {
+				row.addArrangedSubview(UIView())
+			}
+			rows.addArrangedSubview(row)
+		}
+		for child in [gridScroll, feedContainer] {
+			child.translatesAutoresizingMaskIntoConstraints = false
+			view.addSubview(child)
+		}
+		rows.translatesAutoresizingMaskIntoConstraints = false
+		gridScroll.addSubview(rows)
+		feedContainer.isHidden = true
+		NSLayoutConstraint.activate([
+			gridScroll.topAnchor.constraint(equalTo: view.topAnchor),
+			gridScroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+			gridScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+			gridScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+			feedContainer.topAnchor.constraint(equalTo: view.topAnchor),
+			feedContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+			feedContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+			feedContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+			rows.topAnchor.constraint(equalTo: gridScroll.contentLayoutGuide.topAnchor,
+									  constant: AppSpacing.l),
+			rows.bottomAnchor.constraint(equalTo: gridScroll.contentLayoutGuide.bottomAnchor,
+										 constant: -AppSpacing.l),
+			rows.leadingAnchor.constraint(equalTo: gridScroll.frameLayoutGuide.leadingAnchor,
+										  constant: AppSpacing.inset),
+			rows.trailingAnchor.constraint(equalTo: gridScroll.frameLayoutGuide.trailingAnchor,
+										   constant: -AppSpacing.inset),
+		])
+	}
+
+	private func makePartitionButton(_ partition: HomeRankingPartition) -> UIButton {
+		var config = UIButton.Configuration.filled()
+		config.baseBackgroundColor = .secondarySystemFill
+		config.baseForegroundColor = .label
+		config.cornerStyle = .large
+		config.title = partition.label
+		config.titleAlignment = .center
+		config.contentInsets = .init(top: AppSpacing.m, leading: AppSpacing.s,
+									 bottom: AppSpacing.m, trailing: AppSpacing.s)
+		let font = UIFont.preferredFont(forTextStyle: .subheadline)
+		config.titleTextAttributesTransformer = .init { incoming in
+			var attributes = incoming
+			attributes.font = font
+			return attributes
+		}
+		let button = UIButton(configuration: config)
+		button.accessibilityLabel = partition.label
+		button.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
+		button.addAction(UIAction { [weak self] _ in self?.openPartition(partition) },
+						 for: .touchUpInside)
+		return button
+	}
+
+	private func openPartition(_ partition: HomeRankingPartition) {
+		guard active else { return }
+		UISelectionFeedbackGenerator().selectionChanged()
+		ensureFeedPage()
+		showingFeed = true
+		applyVisibility()
+		selectionTask?.cancel()
+		selectionTask = Task { [model] in await model.selectRankingPartition(partition) }
+		applyFeedEnvironment()
+	}
+
+	private func closeFeed() {
+		guard active, showingFeed else { return }
+		showingFeed = false
+		applyVisibility()
+		applyFeedEnvironment()
+	}
+
+	private func applyVisibility() {
+		if !UIAccessibility.isReduceMotionEnabled {
+			let fade = CATransition()
+			fade.type = .fade
+			fade.duration = 0.16
+			view.layer.add(fade, forKey: "homePartition")
+		}
+		gridScroll.isHidden = showingFeed
+		feedContainer.isHidden = !showingFeed
+		// The visible scroller changed; refresh the parent's bottom
+		// content-scroll registration so the tab bar tracks it.
+		view.layoutIfNeeded()
+		if let parent {
+			parent.registerBottomContentScrollView(in: parent.view)
+		}
+	}
+
+	private func ensureFeedPage() {
+		guard feedPage == nil else { return }
+		let page = HomeChartsPageController(model: model, ranking: true,
+											openVideo: openVideo, playAll: playAll)
+		feedPage = page
+		addChild(page)
+		let back = UIButton(type: .system)
+		var config = UIButton.Configuration.plain()
+		config.image = UIImage(systemName: "chevron.left")
+		config.title = HomeSection.partition.title
+		config.imagePadding = 2
+		config.baseForegroundColor = .biliAccent
+		config.contentInsets = .init(top: 8, leading: AppSpacing.inset, bottom: 8, trailing: 8)
+		back.configuration = config
+		back.accessibilityLabel = HomeSection.partition.title
+		back.setContentHuggingPriority(.required, for: .horizontal)
+		back.addAction(UIAction { [weak self] _ in self?.closeFeed() }, for: .touchUpInside)
+		let backBar = UIStackView(arrangedSubviews: [back, UIView()])
+		backBar.axis = .horizontal
+		backBar.alignment = .center
+		let stack = UIStackView(arrangedSubviews: [backBar, page.view])
+		stack.axis = .vertical
+		stack.translatesAutoresizingMaskIntoConstraints = false
+		feedContainer.addSubview(stack)
+		NSLayoutConstraint.activate([
+			stack.topAnchor.constraint(equalTo: feedContainer.topAnchor),
+			stack.bottomAnchor.constraint(equalTo: feedContainer.bottomAnchor),
+			stack.leadingAnchor.constraint(equalTo: feedContainer.leadingAnchor),
+			stack.trailingAnchor.constraint(equalTo: feedContainer.trailingAnchor),
+			backBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+		])
+		page.didMove(toParent: self)
+	}
+
+	func update(environment: UIKitHostEnvironment, layout: HomeLayoutMode, showsHero: Bool = true) {
+		guard !closed else { return }
+		self.layout = layout
+		self.showsHero = showsHero
+		self.environment = environment
+		loadViewIfNeeded()
+		gridScroll.contentInset.bottom = environment.bottomSafeAreaInset
+		gridScroll.verticalScrollIndicatorInsets.bottom = environment.bottomSafeAreaInset
+		applyFeedEnvironment()
+	}
+
+	func applyHostEnvironment(_ environment: UIKitHostEnvironment) {
+		update(environment: environment, layout: layout, showsHero: showsHero)
+	}
+
+	private func applyFeedEnvironment() {
+		guard let feedPage else { return }
+		var host = environment
+		host.isActive = host.isActive && showingFeed
+		feedPage.update(environment: host, layout: layout, showsHero: showsHero)
+	}
+
+	func tearDown() {
+		closed = true
+		selectionTask?.cancel()
+		if let feedPage {
+			feedPage.tearDown()
+			feedPage.willMove(toParent: nil)
+			feedPage.view.removeFromSuperview()
+			feedPage.removeFromParent()
+		}
+		feedPage = nil
+	}
+}

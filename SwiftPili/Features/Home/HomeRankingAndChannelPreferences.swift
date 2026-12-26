@@ -66,7 +66,7 @@ enum HomeRankingPartition: String, CaseIterable, Identifiable, Hashable, Sendabl
 		case .knowledge: String(localized: "Knowledge")
 		case .tech: String(localized: "Tech")
 		case .sports: String(localized: "Sports")
-		case .car: String(localized: "Auto")
+		case .car: String(localized: "SearchPartitionAuto")
 		case .life: String(localized: "Life")
 		case .food: String(localized: "Food")
 		case .animal: String(localized: "Animals")

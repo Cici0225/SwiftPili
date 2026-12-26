@@ -29,13 +29,16 @@ enum HomeVideoFeed: Hashable {
 
 	@MainActor func revision(in model: HomeViewModel) -> UInt64 {
 		// The revision counters are not observable. Read the backing feed to track changes.
+		let base: UInt64
 		switch self {
-		case .recommended: _ = model.recommendationFeed; return model.recommendedRevision
-		case .popular: _ = model.popularItems; return model.popularRevision
-		case .weekly: _ = model.weeklyItems; return model.weeklyRevision
-		case .classics: _ = model.classicsItems; return model.classicsRevision
-		case .ranking: _ = model.rankingItems; return model.rankingRevision
+		case .recommended: _ = model.recommendationFeed; base = model.recommendedRevision
+		case .popular: _ = model.popularItems; base = model.popularRevision
+		case .weekly: _ = model.weeklyItems; base = model.weeklyRevision
+		case .classics: _ = model.classicsItems; base = model.classicsRevision
+		case .ranking: _ = model.rankingItems; base = model.rankingRevision
 		}
+		// Remark edits change owner names without touching the feed data.
+		return base ^ (UPRemarkStore.shared.revision &* 0x9E3779B97F4A7C15)
 	}
 
 	@MainActor func sections(in model: HomeViewModel) -> [HomeFeedSectionData] {
@@ -48,7 +51,9 @@ enum HomeVideoFeed: Hashable {
 					HomeFeedItemData(
 						id: HomeFeedItemIdentifier(item.id), title: item.title,
 						sources: VideoCoverSources(widescreen: item.pic, fourByThree: item.mobileCoverURL),
-						duration: item.duration ?? 0, ownerName: item.owner?.name ?? "", viewCount: item.stat?.view ?? 0,
+						duration: item.duration ?? 0,
+						ownerName: UPRemarkStore.displayName(mid: item.owner?.mid, name: item.owner?.name ?? ""),
+						viewCount: item.stat?.view ?? 0,
 						routeTarget: .make(bvid: item.bvid, aid: nil, title: item.title, coverURL: item.pic,
 							mobileCoverURL: item.mobileCoverURL, ownerName: item.owner?.name ?? "",
 							durationSeconds: item.duration ?? 0, aspectRatioHint: item.aspectRatioHint)
@@ -66,7 +71,9 @@ enum HomeVideoFeed: Hashable {
 				HomeFeedItemData(
 					id: HomeFeedItemIdentifier(item.id), title: item.title,
 					sources: VideoCoverSources(widescreen: item.pic, fourByThree: item.mobileCoverURL),
-					duration: item.duration ?? 0, ownerName: item.owner?.name ?? "", viewCount: item.stat?.view ?? 0,
+					duration: item.duration ?? 0,
+					ownerName: UPRemarkStore.displayName(mid: item.owner?.mid, name: item.owner?.name ?? ""),
+					viewCount: item.stat?.view ?? 0,
 					rank: index + 1,
 					routeTarget: .make(bvid: item.bvid, aid: item.aid, title: item.title, coverURL: item.pic,
 						mobileCoverURL: item.mobileCoverURL, ownerName: item.owner?.name ?? "", durationSeconds: item.duration ?? 0,
@@ -82,7 +89,9 @@ enum HomeVideoFeed: Hashable {
 		HomeFeedItemData(
 			id: HomeFeedItemIdentifier(item.id), title: item.title,
 			sources: VideoCoverSources(widescreen: item.pic, fourByThree: item.mobileCoverURL),
-			duration: item.duration, ownerName: item.owner.name, viewCount: item.stat.view,
+			duration: item.duration,
+			ownerName: UPRemarkStore.displayName(mid: item.owner.mid, name: item.owner.name),
+			viewCount: item.stat.view,
 			routeTarget: target(item), ownerMid: item.owner.mid, ownerFace: item.owner.face,
 			editorialNote: editorial, achievementBadge: achievement
 		)

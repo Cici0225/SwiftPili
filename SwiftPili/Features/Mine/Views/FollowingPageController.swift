@@ -108,7 +108,16 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 	private func observe() {
 		withObservationTracking {
 			guard model.isCurrentSession else { return }
-			let rows = model.rowModels
+			// Reading remarks here re-runs observe() after a remark edit; the
+			// changed uname then reconfigures the affected row.
+			let rows = model.rowModels.map { row in
+				FollowingRowData(
+					mid: row.mid,
+					uname: UPRemarkStore.displayName(mid: row.mid, name: row.uname),
+					face: row.face, sign: row.sign, isFollowing: row.isFollowing,
+					isFollowBusy: row.isFollowBusy, showsGroupButton: row.showsGroupButton
+				)
+			}
 			let failure = model.loadFailure
 			let state = LibraryPageState.people(mode: model.mode, hasRows: !rows.isEmpty,
 				initial: model.showsInitialPlaceholder, query: model.trimmedSearchQuery,
@@ -123,7 +132,8 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 				onNearEndAppear: { [weak self] in self?.model.requestMore() }, onFooterAction: retry,
 				onSelectUser: { [weak self] mid in self?.openProfile(mid) },
 				onGroupTap: { [weak self] mid in self?.openGroups(for: mid) },
-				onFollowTap: { [weak self] mid in self?.model.toggleFollow(userMid: mid) }
+				onFollowTap: { [weak self] mid in self?.model.toggleFollow(userMid: mid) },
+				onRemarkTap: { [weak self] mid in self?.editRemark(mid) }
 			))
 			feedback.configure(state, accent: .biliAccent, onAction: retry)
 			configureGroups()
@@ -209,6 +219,32 @@ final class FollowingPageController: UIViewController, UIKitCollectionControllab
 		guard model.isCurrentSession, let user = model.item(withMid: mid) else { return }
 		UserSpaceSeedCache.seedProfile(mid: mid, name: user.uname, face: user.face)
 		coordinator.navigate(to: .userSpace(mid))
+	}
+
+	private func editRemark(_ mid: Int) {
+		guard model.isCurrentSession, let user = model.item(withMid: mid) else { return }
+		let existing = UPRemarkStore.shared.remark(forMid: mid)
+		let alert = UIAlertController(title: String(localized: "Set Remark"),
+									  message: user.uname, preferredStyle: .alert)
+		let save = UIAlertAction(title: String(localized: "Save"), style: .default) { [weak alert] _ in
+			// Empty input clears the remark.
+			UPRemarkStore.shared.setRemark(alert?.textFields?.first?.text, forMid: mid)
+		}
+		alert.addTextField { field in
+			field.placeholder = String(localized: "Remark")
+			field.text = existing
+			field.clearButtonMode = .whileEditing
+			field.returnKeyType = .done
+		}
+		alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+		if existing != nil {
+			alert.addAction(UIAlertAction(title: String(localized: "Clear Remark"), style: .destructive) { _ in
+				UPRemarkStore.shared.removeRemark(forMid: mid)
+			})
+		}
+		alert.addAction(save)
+		alert.preferredAction = save
+		present(alert, animated: true)
 	}
 
 	private func openGroups(for mid: Int? = nil) {

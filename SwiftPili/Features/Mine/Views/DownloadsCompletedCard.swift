@@ -2,6 +2,7 @@ import UIKit
 
 enum DownloadsRowAction: Equatable {
 	case open, select, expand, queue, space, export, redownload, delete, deleteGroup, archive
+	case renameFolder, deleteFolder
 }
 
 final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
@@ -173,12 +174,13 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 		avatar.tintColor = accent
 		initial.text = row.title.first.map { String($0).uppercased() } ?? "U"
 		initial.textColor = accent
-		initial.isHidden = !avatarVisible || archive || row.avatar != nil
+		initial.isHidden = !avatarVisible || archive || row.avatar != nil || row.groupSymbol != nil
 		avatarButton.isHidden = !hasSpace || !avatarVisible
 		avatarButton.isAccessibilityElement = hasSpace && avatarVisible
 		UIKitCoverPipeline.cancel(on: avatar, activeRequest: &avatarRequest)
-		avatar.image = archive ? UIImage(systemName: "tv.and.mediabox") : nil
-		avatar.contentMode = archive ? .center : .scaleAspectFill
+		avatar.image = archive ? UIImage(systemName: "tv.and.mediabox")
+			: row.groupSymbol.flatMap { UIImage(systemName: $0) }
+		avatar.contentMode = archive || row.groupSymbol != nil ? .center : .scaleAspectFill
 		check.isHidden = row.selection == nil
 		check.setImage(UIImage(systemName: row.selection == true ? "checkmark.circle.fill" : "circle",
 							   withConfiguration: UIImage.SymbolConfiguration(textStyle: .title3)), for: .normal)
@@ -195,6 +197,8 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 		case .video(let file, _): primary.accessibilityIdentifier = "downloads.video.\(file.id)"
 		case .group(.series(let id), _): primary.accessibilityIdentifier = "downloads.series.\(id)"
 		case .group(.uploader(let id), _): primary.accessibilityIdentifier = "downloads.uploader.\(id)"
+		case .group(.folder(let id), _):
+			primary.accessibilityIdentifier = "downloads.folder.\(id.isEmpty ? "uncategorized" : id)"
 		case .archive: primary.accessibilityIdentifier = "downloads.bangumiArchiveEntry"
 		}
 		let showInlineRedownload = !row.isGroup && !archive && row.missing > 0 && row.selection == nil
@@ -313,7 +317,16 @@ final class DownloadsCompletedCard: UIView, UIContextMenuInteractionDelegate {
 			if (row.mid ?? 0) > 0 { items.append(item(.space, String(localized: "View Personal Space"), "person.crop.circle")) }
 			items.append(item(.expand, row.expanded ? String(localized: "Collapse") : String(localized: "Expand"),
 							  row.expanded ? "chevron.up" : "chevron.down"))
-			items.append(item(.deleteGroup, String(localized: "Delete All"), "trash", .destructive))
+			if case .group(.folder(let name), _) = row.kind {
+				// Deleting a folder only unbinds its videos, so folder groups
+				// never offer Delete All; uncategorized cannot be renamed/deleted.
+				if !name.isEmpty {
+					items.append(item(.renameFolder, String(localized: "Rename Folder"), "pencil"))
+					items.append(item(.deleteFolder, String(localized: "Remove Folder"), "folder.badge.minus", .destructive))
+				}
+			} else {
+				items.append(item(.deleteGroup, String(localized: "Delete All"), "trash", .destructive))
+			}
 			return UIMenu(children: items)
 		}
 		return UIMenu(children: [

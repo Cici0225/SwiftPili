@@ -2036,6 +2036,7 @@
 "Over 30 min" = "Over 30 min";
 "Overlays" = "Overlays";
 "Partition" = "Partition";
+"Partitions" = "Partitions";
 "Pause live preview" = "Pause live preview";
 "Play live preview" = "Play live preview";
 "Playable Only" = "Playable Only";
@@ -2682,3 +2683,19 @@
 "No Videos" = "No Videos";
 "Videos from people you follow will appear here." = "Videos from people you follow will appear here.";
 "Live streams from people you follow will appear here." = "Live streams from people you follow will appear here.";
+"Set Remark" = "Set Remark";
+"Remark" = "Remark";
+"Clear Remark" = "Clear Remark";
+"Folders" = "Folders";
+"Uncategorized" = "Uncategorized";
+"Create Folder" = "Create Folder";
+"Rename Folder" = "Rename Folder";
+"Remove Folder" = "Delete Folder";
+"Remove Folder “%@”?" = "Delete Folder “%@”?";
+"Move to Download Folder" = "Move to Folder";
+"Folder Name" = "Folder Name";
+"Videos in this folder will move to Uncategorized. The downloads themselves are not deleted." = "Videos in this folder will move to Uncategorized. The downloads themselves are not deleted.";
+"Folder name is empty or already exists." = "Folder name is empty or already exists.";
+"Folder deleted. Its videos are now Uncategorized." = "Folder deleted. Its videos are now Uncategorized.";
+"Moved %lld videos to “%@”" = "Moved %lld videos to “%@”";
+"Moved %lld videos to Uncategorized" = "Moved %lld videos to Uncategorized";

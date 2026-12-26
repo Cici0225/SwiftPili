@@ -2036,6 +2036,7 @@
 "Over 30 min" = "30 分钟以上";
 "Overlays" = "弹幕、字幕与空降助手";
 "Partition" = "视频分区";
+"Partitions" = "分区";
 "Pause live preview" = "定格暂停预览";
 "Play live preview" = "播放实时预览";
 "Playable Only" = "仅有效可播";
@@ -2684,3 +2685,19 @@
 "No Videos" = "暂无视频动态";
 "Videos from people you follow will appear here." = "你关注的人发布的视频会显示在这里。";
 "Live streams from people you follow will appear here." = "你关注的人的直播会显示在这里。";
+"Set Remark" = "设置备注";
+"Remark" = "备注";
+"Clear Remark" = "清除备注";
+"Folders" = "文件夹";
+"Uncategorized" = "未分类";
+"Create Folder" = "新建文件夹";
+"Rename Folder" = "重命名文件夹";
+"Remove Folder" = "删除文件夹";
+"Remove Folder “%@”?" = "删除文件夹“%@”？";
+"Move to Download Folder" = "移动到文件夹";
+"Folder Name" = "文件夹名称";
+"Videos in this folder will move to Uncategorized. The downloads themselves are not deleted." = "该文件夹中的视频将移至未分类，下载内容本身不会被删除。";
+"Folder name is empty or already exists." = "文件夹名称为空或已存在。";
+"Folder deleted. Its videos are now Uncategorized." = "文件夹已删除，其中的视频已移至未分类。";
+"Moved %lld videos to “%@”" = "已将 %lld 个视频移动到“%@”";
+"Moved %lld videos to Uncategorized" = "已将 %lld 个视频移动到未分类";

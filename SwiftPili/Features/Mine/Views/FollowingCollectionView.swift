@@ -24,6 +24,7 @@ struct FollowingCollectionConfig {
 	let onSelectUser: (Int) -> Void
 	let onGroupTap: (Int) -> Void
 	let onFollowTap: (Int) -> Void
+	var onRemarkTap: (Int) -> Void = { _ in }
 }
 
 private enum FollowingSectionKey: Hashable, Sendable {
@@ -59,6 +60,7 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
 	private var onSelectUser: (Int) -> Void = { _ in }
 	private var onGroupTap: (Int) -> Void = { _ in }
 	private var onFollowTap: (Int) -> Void = { _ in }
+	private var onRemarkTap: (Int) -> Void = { _ in }
 	private var geometryTask: Task<Void, Never>?
 
 	static func rowLayout(safe: CGRect, traits: UITraitCollection, division: CGRect?) -> LibraryRowDivision {
@@ -150,6 +152,21 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
 		onSelectUser(mid)
 	}
 
+	func collectionView(
+		_ collectionView: UICollectionView,
+		contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+		point: CGPoint
+	) -> UIContextMenuConfiguration? {
+		guard let indexPath = indexPaths.first, let mid = userID(at: indexPath) else { return nil }
+		return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+			UIMenu(children: [
+				UIAction(title: String(localized: "Set Remark"), image: UIImage(systemName: "tag")) { [weak self] _ in
+					self?.onRemarkTap(mid)
+				},
+			])
+		}
+	}
+
 	override func willDisplayItem(at indexPath: IndexPath) {
 		guard let mid = userID(at: indexPath),
 			  let index = rowIndexByID[mid] else {
@@ -170,6 +187,7 @@ final class FollowingCollectionViewController: UIKitBaseCollectionViewController
 		onSelectUser = config.onSelectUser
 		onGroupTap = config.onGroupTap
 		onFollowTap = config.onFollowTap
+		onRemarkTap = config.onRemarkTap
 
 		let rowsChanged = config.rows != rows
 		let placeholderChanged = config.placeholderCount != placeholderCount

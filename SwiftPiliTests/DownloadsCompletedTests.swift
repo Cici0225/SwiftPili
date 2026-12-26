@@ -19,11 +19,13 @@ struct DownloadsCompletedTests {
 	private func list(_ items: [DownloadedVideo], mode: DownloadBrowseMode = .all, query: String = "",
 					  broken: Set<String> = [], selection: DownloadBatchSelectionState? = nil,
 					  exporting: Bool = false, expanded: Set<String> = [], active: Bool = false,
-					  hasExports: Bool = false) -> DownloadsCompletedList {
+					  hasExports: Bool = false,
+					  folderStore: DownloadFolderStore = DownloadFolderStore()) -> DownloadsCompletedList {
 		let completed = DownloadsView.filterAndSort(items, query: query, sort: .recentlyAdded)
 		return DownloadsCompletedList(completed: completed, mode: mode, sort: .recentlyAdded, broken: broken,
 									  selection: selection, exporting: exporting, uploaders: expanded, series: expanded,
-									  searching: !query.isEmpty, hasActive: active, hasExports: hasExports)
+									  searching: !query.isEmpty, hasActive: active, hasExports: hasExports,
+									  folderStore: folderStore, expandedFolders: expanded)
 	}
 
 	@Test func uploaderSelectionExcludesArchiveAndPreservesQueueOrder() throws {
@@ -422,5 +424,56 @@ struct DownloadsCompletedTests {
 		#expect(!card.redownload.isHidden)
 		card.redownload.sendActions(for: .touchUpInside)
 		#expect(events == [.redownload])
+	}
+
+	@Test func folderStoreCreateRenameDeleteOnlyUnbinds() throws {
+		var store = DownloadFolderStore()
+		#expect(store.createFolder(named: " 课程 "))
+		#expect(!store.createFolder(named: "课程"))
+		#expect(!store.createFolder(named: "  "))
+		#expect(!store.createFolder(named: String(localized: "Uncategorized")))
+		#expect(store.createFolder(named: "Empty"))
+		#expect(store.move(videoIDs: ["a", "b"], to: "课程"))
+		#expect(!store.move(videoIDs: ["c"], to: "Missing"))
+		#expect(store.folder(forVideoID: "a") == "课程")
+		#expect(store.renameFolder("课程", to: "教程"))
+		#expect(store.folders == ["教程", "Empty"])
+		#expect(store.folder(forVideoID: "b") == "教程")
+		#expect(!store.renameFolder("教程", to: "Empty"))
+		#expect(store.deleteFolder("教程"))
+		#expect(store.folders == ["Empty"])
+		#expect(store.folder(forVideoID: "a") == nil)
+		#expect(store.move(videoIDs: ["a"], to: nil))
+
+		let suite = "downloads.folder.tests.\(UUID().uuidString)"
+		let defaults = try #require(UserDefaults(suiteName: suite))
+		defer { defaults.removePersistentDomain(forName: suite) }
+		store.save(defaults: defaults)
+		#expect(DownloadFolderStore.load(defaults: defaults) == store)
+		#expect(DownloadFolderStore(folders: ["课程", "课程", " "],
+									assignments: ["a": "课程", "b": "Gone"]).assignments == ["a": "课程"])
+	}
+
+	@Test func folderModeGroupsWithUncategorizedLastAndEmptyFolderVisible() throws {
+		let a = video(1), b = video(2), c = video(3)
+		var store = DownloadFolderStore()
+		#expect(store.createFolder(named: "课程"))
+		#expect(store.createFolder(named: "Empty"))
+		#expect(store.move(videoIDs: [a.id, b.id], to: "课程"))
+		let collapsed = list([a, b, c], mode: .folders, folderStore: store)
+		#expect(collapsed.rows.map(\.title) == ["课程", "Empty", String(localized: "Uncategorized")])
+		#expect(collapsed.selectableIDs == [b.id, a.id, c.id])
+		#expect(collapsed.groups[.folder("课程")]?.map(\.id) == [b.id, a.id])
+		#expect(collapsed.queueTitles[.folder("")] == String(localized: "Uncategorized"))
+		#expect(collapsed.rows.first?.canPlayQueue == true)
+		#expect(collapsed.rows[1].canPlayQueue == false)
+
+		let expanded = list([a, b, c], mode: .folders, expanded: ["课程"], folderStore: store)
+		#expect(expanded.rows.count == 5)
+		#expect(expanded.rows[1].isChild && expanded.rows[2].endsGroup)
+
+		// Searching hides empty folders but keeps matching groups.
+		let searching = list([a, b, c], mode: .folders, query: "Course", folderStore: store)
+		#expect(searching.rows.map(\.title) == ["课程", String(localized: "Uncategorized")])
 	}
 }

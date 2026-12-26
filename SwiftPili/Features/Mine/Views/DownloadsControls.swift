@@ -156,12 +156,14 @@ struct DownloadsBatchSummary: Equatable {
 
 final class DownloadsBatchView: UIView {
 	let play = UIButton(type: .system)
+	let move = UIButton(type: .system)
 	let delete = UIButton(type: .system)
 	private let backdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
 	private let buttons = UIStackView()
 	private var summary: DownloadsBatchSummary?
 	private var accent: UIColor?
 	var onPlay: (() -> Void)?
+	var onMove: (() -> Void)?
 	var onDelete: (() -> Void)?
 
 	override init(frame: CGRect) {
@@ -177,11 +179,14 @@ final class DownloadsBatchView: UIView {
 		buttons.spacing = AppSpacing.s
 		addSubview(buttons)
 		buttons.addArrangedSubview(play)
+		buttons.addArrangedSubview(move)
 		buttons.addArrangedSubview(delete)
 		delete.setContentHuggingPriority(.defaultHigh, for: .horizontal)
 		play.accessibilityIdentifier = "downloads.batchPlay"
+		move.accessibilityIdentifier = "downloads.batchMove"
 		delete.accessibilityIdentifier = "downloads.batchDelete"
 		play.addAction(UIAction { [weak self] _ in self?.onPlay?() }, for: .touchUpInside)
+		move.addAction(UIAction { [weak self] _ in self?.onMove?() }, for: .touchUpInside)
 		delete.addAction(UIAction { [weak self] _ in self?.onDelete?() }, for: .touchUpInside)
 		registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self]) {
 			(bar: DownloadsBatchView, _) in bar.updateStyle()
@@ -216,6 +221,17 @@ final class DownloadsBatchView: UIView {
 		play.configuration = playConfig
 		play.isEnabled = summary.playableCount > 0
 
+		var moveConfig = UIButton.Configuration.tinted()
+		moveConfig.baseForegroundColor = accent
+		moveConfig.baseBackgroundColor = accent
+		moveConfig.title = String(localized: "Move to Download Folder")
+		moveConfig.titleTextAttributesTransformer = titleStyle
+		moveConfig.contentInsets = .init(top: 10, leading: AppSpacing.s, bottom: 10, trailing: AppSpacing.s)
+		moveConfig.image = UIImage(systemName: "folder")
+		moveConfig.imagePadding = AppSpacing.xs
+		move.configuration = moveConfig
+		move.isEnabled = summary.selectedCount > 0
+
 		var deleteConfig = UIButton.Configuration.tinted()
 		deleteConfig.baseForegroundColor = .systemRed
 		deleteConfig.baseBackgroundColor = .systemRed
@@ -240,11 +256,14 @@ final class DownloadsBatchView: UIView {
 	override func sizeThatFits(_ size: CGSize) -> CGSize {
 		let inset = 2 * AppSpacing.s
 		let width = max(1, size.width - inset)
-		let stacked = play.intrinsicContentSize.width + delete.intrinsicContentSize.width + buttons.spacing > width
+		let buttonsWidth = [play, move, delete].reduce(CGFloat(0)) { $0 + $1.intrinsicContentSize.width }
+			+ buttons.spacing * 2
+		let stacked = buttonsWidth > width
 		let proposed = CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
-		let playHeight = max(44, play.sizeThatFits(proposed).height)
-		let deleteHeight = max(44, delete.sizeThatFits(proposed).height)
-		let height = stacked ? playHeight + buttons.spacing + deleteHeight : max(playHeight, deleteHeight)
+		let heights = [play, move, delete].map { max(44, $0.sizeThatFits(proposed).height) }
+		let height = stacked
+			? heights.reduce(0, +) + buttons.spacing * 2
+			: heights.max() ?? 44
 		return CGSize(width: size.width, height: ceil(height) + inset)
 	}
 
@@ -252,7 +271,9 @@ final class DownloadsBatchView: UIView {
 		super.layoutSubviews()
 		backdrop.frame = bounds
 		let frame = bounds.insetBy(dx: AppSpacing.s, dy: AppSpacing.s)
-		let stacked = play.intrinsicContentSize.width + delete.intrinsicContentSize.width + buttons.spacing > frame.width
+		let buttonsWidth = [play, move, delete].reduce(CGFloat(0)) { $0 + $1.intrinsicContentSize.width }
+			+ buttons.spacing * 2
+		let stacked = buttonsWidth > frame.width
 		buttons.axis = stacked ? .vertical : .horizontal
 		buttons.frame = frame
 	}

@@ -1,7 +1,7 @@
 import Foundation
 
 enum DownloadsGroupKey: Hashable {
-	case uploader(String), series(String)
+	case uploader(String), series(String), folder(String)
 }
 
 struct DownloadsCompletedRow: Equatable {
@@ -29,6 +29,8 @@ struct DownloadsCompletedRow: Equatable {
 	var canExport = false
 	var endsGroup = false
 	var isBangumiSeason = false
+	/// Symbol shown in the compact group avatar slot instead of an initial.
+	var groupSymbol: String?
 
 	var isChild: Bool {
 		if case .video(_, .some) = kind { return true }
@@ -69,7 +71,8 @@ struct DownloadsCompletedList {
 
 	init(completed: [DownloadedVideo], mode: DownloadBrowseMode, sort: DownloadSortOption,
 		 broken: Set<String>, selection: DownloadBatchSelectionState?, exporting: Bool,
-		 uploaders: Set<String>, series: Set<String>, searching: Bool, hasActive: Bool, hasExports: Bool) {
+		 uploaders: Set<String>, series: Set<String>, searching: Bool, hasActive: Bool, hasExports: Bool,
+		 folderStore: DownloadFolderStore = DownloadFolderStore(), expandedFolders: Set<String> = []) {
 		self.completed = completed
 		playable = completed.filter { !broken.contains($0.id) }
 		guard !completed.isEmpty else {
@@ -149,6 +152,30 @@ struct DownloadsCompletedList {
 				))
 				if expanded {
 					rows += group.episodes.map { video($0, parent: key, episode: group) }
+					rows[rows.count - 1].endsGroup = true
+				}
+			}
+		case .folders:
+			let result = DownloadsView.buildFolderGroups(
+				from: completed, sort: sort, brokenIDs: broken,
+				store: folderStore, includeEmptyFolders: !searching
+			)
+			for group in result {
+				let key = DownloadsGroupKey.folder(group.id)
+				groups[key] = group.videos
+				queueTitles[key] = group.title
+				let ids = group.videos.map(\.id)
+				selectableIDs += ids
+				let expanded = expandedFolders.contains(group.id)
+				rows.append(.init(
+					kind: .group(key, members: group.videos.map(\.fileSnapshot)), title: group.title,
+					subtitle: String(format: String(localized: "%lld videos"), ids.count),
+					bytes: group.totalBytes, missing: group.brokenCount,
+					expanded: expanded, selection: selection?.allSelected(in: ids),
+					groupSymbol: group.isUncategorized ? "tray" : "folder.fill"
+				))
+				if expanded, !group.videos.isEmpty {
+					rows += group.videos.map { video($0, parent: key) }
 					rows[rows.count - 1].endsGroup = true
 				}
 			}

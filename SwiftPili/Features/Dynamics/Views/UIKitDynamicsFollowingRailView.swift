@@ -645,7 +645,7 @@ final class DynamicsFollowingRailView: UIView,
 			for p in people {
 				nextItems.append(.person(
 					mid: p.mid,
-					name: p.displayName,
+					name: UPRemarkStore.displayName(mid: p.mid, name: p.displayName),
 					face: p.face ?? "",
 					hasUpdate: p.hasUpdate,
 					isSelected: selectedMID == p.mid

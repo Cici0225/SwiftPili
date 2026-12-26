@@ -47,6 +47,7 @@ struct DownloadsPageModel {
 	let coordinator: AppCoordinator
 	let currentMode: DownloadBrowseMode
 	let currentSort: DownloadSortOption
+	let folderStore: DownloadFolderStore
 	let tasks: [DownloadManager.ActiveDownload]
 	let progress: DownloadExportPageProgress.Snapshot
 	let exporting: Bool
@@ -88,14 +89,16 @@ struct DownloadsPageModel {
 				completed: completed, mode: currentMode, sort: currentSort, broken: missing,
 				selection: page.selection, exporting: exporting,
 				uploaders: page.expandedUploaderIDs, series: page.expandedSeriesIDs, searching: !query.isEmpty,
-				hasActive: !active.isEmpty, hasExports: progress.status != nil || !progress.artifacts.isEmpty
+				hasActive: !active.isEmpty, hasExports: progress.status != nil || !progress.artifacts.isEmpty,
+				folderStore: folderStore, expandedFolders: page.expandedFolderIDs
 			)
 			let toolbar = DownloadsToolbar.State(
 				selecting: isSelectionMode, canSelect: !list.selectableIDs.isEmpty,
 				allSelected: batchSelection.allSelected(in: list.selectableIDs), canPlay: !list.playable.isEmpty,
 				sort: library.isEmpty ? nil : currentSort, hasMissing: !missing.isEmpty,
 				canPause: tasks.contains { !$0.phase.isResumable }, canResume: tasks.contains { $0.phase.isResumable },
-				canManageStorage: !library.isEmpty, storageSubtitle: metrics?.storageSubtitle
+				canManageStorage: !library.isEmpty, storageSubtitle: metrics?.storageSubtitle,
+				canCreateFolder: !library.isEmpty
 			)
 			let summary = isSelectionMode ? DownloadsBatchSummary(
 				selectedCount: batchSelection.count,
@@ -150,6 +153,10 @@ struct DownloadsPageModel {
 				guard let page, page.acceptsActions else { return }
 				playSelectedItems(page: page)
 			}
+			page.batch.onMove = { [weak page] in
+				guard let page, page.acceptsActions else { return }
+				moveSelectedItems(page: page)
+			}
 			page.batch.onDelete = { [weak page] in
 				guard let page, page.acceptsActions else { return }
 				guard let batchSelection = page.selection else { return }
@@ -202,7 +209,89 @@ struct DownloadsPageModel {
 			page.confirm(.init(scope: .missing, files: files, title: title, action: String(localized: "Clean Missing")))
 		case .manageStorage:
 			presentCleanup(page: page)
+		case .createFolder:
+			createFolder(page: page)
 		}
+	}
+
+	// MARK: - Custom Folders
+
+	/// Folder mutations persist to UserDefaults; the page's defaults observer
+	/// re-renders with the fresh store, same as browse mode and sort changes.
+	private func createFolder(page: DownloadsPageController, thenMoveSelected: Bool = false) {
+		page.show(DownloadsAlerts.folderName(title: String(localized: "Create Folder")) { [weak page] raw in
+			guard let page, page.acceptsActions else { return }
+			var store = DownloadFolderStore.load()
+			guard store.createFolder(named: raw) else {
+				page.showNotice(ToastMessage(
+					text: String(localized: "Folder name is empty or already exists."), style: .warning))
+				return
+			}
+			store.save()
+			if thenMoveSelected {
+				moveSelectedItems(page: page, to: DownloadFolderStore.normalized(raw))
+			} else {
+				UserDefaults.standard.set(DownloadBrowseMode.folders.rawValue,
+										  forKey: DownloadBrowseMode.storageKey)
+			}
+		})
+	}
+
+	private func renameFolder(_ name: String, page: DownloadsPageController) {
+		page.show(DownloadsAlerts.folderName(title: String(localized: "Rename Folder"), initial: name) { [weak page] raw in
+			guard let page, page.acceptsActions else { return }
+			var store = DownloadFolderStore.load()
+			guard store.renameFolder(name, to: raw) else {
+				page.showNotice(ToastMessage(
+					text: String(localized: "Folder name is empty or already exists."), style: .warning))
+				return
+			}
+			store.save()
+			page.folderRenamed(from: name, to: DownloadFolderStore.normalized(raw))
+		})
+	}
+
+	private func deleteFolder(_ name: String, page: DownloadsPageController) {
+		page.show(DownloadsAlerts.folderDeletion(name: name) { [weak page] in
+			guard let page, page.acceptsActions else { return }
+			var store = DownloadFolderStore.load()
+			guard store.deleteFolder(name) else { return }
+			store.save()
+			page.folderDeleted(name)
+			page.showNotice(ToastMessage(
+				text: String(localized: "Folder deleted. Its videos are now Uncategorized."), style: .success))
+		})
+	}
+
+	private func moveSelectedItems(page: DownloadsPageController) {
+		guard let selection = page.selection, !selection.isEmpty else { return }
+		page.show(DownloadsAlerts.moveToFolder(
+			folders: DownloadFolderStore.load().folders,
+			onMove: { [weak page] folder in
+				guard let page, page.acceptsActions else { return }
+				moveSelectedItems(page: page, to: folder)
+			},
+			onCreate: { [weak page] in
+				guard let page, page.acceptsActions else { return }
+				// The picker dismisses first; present the name alert after it.
+				page.afterDownloadAlert { createFolder(page: page, thenMoveSelected: true) }
+			}
+		), source: page.batch.frame)
+	}
+
+	private func moveSelectedItems(page: DownloadsPageController, to folder: String?) {
+		guard let selection = page.selection else { return }
+		let validIDs = Set(downloads.map(\.id))
+		let ids = selection.orderedIDs.filter { validIDs.contains($0) }
+		guard !ids.isEmpty else { return }
+		var store = DownloadFolderStore.load()
+		guard store.move(videoIDs: ids, to: folder) else { return }
+		store.save()
+		page.select(.finish)
+		let text = folder.map {
+			String(format: String(localized: "Moved %lld videos to “%@”"), ids.count, $0)
+		} ?? String(format: String(localized: "Moved %lld videos to Uncategorized"), ids.count)
+		page.showNotice(ToastMessage(text: text, style: .success))
 	}
 
 	private func presentCleanup(page: DownloadsPageController) {
@@ -258,6 +347,7 @@ struct DownloadsPageModel {
 				switch key {
 				case .uploader(let id): page.updateExpansion(.uploader(id))
 				case .series(let id): page.updateExpansion(.series(id))
+				case .folder(let id): page.updateExpansion(.folder(id))
 				}
 				return
 			}
@@ -287,9 +377,17 @@ struct DownloadsPageModel {
 								   members.count, row.title, DownloadsView.byteString(row.bytes))
 				case .series:
 					title = String(format: String(localized: "Delete all %d episodes in “%@”?"), members.count, row.title)
+				case .folder:
+					// Folder menus never offer Delete All; deleting a folder
+					// only unbinds its videos (see .deleteFolder).
+					return
 				}
 				page.confirm(.init(scope: .group(key), files: members, title: title,
 								   action: String(localized: "Delete All")), source: frame)
+			case .renameFolder:
+				if case .folder(let name) = key, !name.isEmpty { renameFolder(name, page: page) }
+			case .deleteFolder:
+				if case .folder(let name) = key, !name.isEmpty { deleteFolder(name, page: page) }
 			default: break
 			}
 		}
@@ -299,12 +397,18 @@ struct DownloadsPageModel {
 		guard let latest = try? modelContext.fetch(FetchDescriptor<DownloadedVideo>()) else { return }
 		let targets = request.targets(in: latest, broken: page.brokenIDs, locked: { exports.sourceIsLocked(downloadID: $0) })
 		var removed = 0
+		var removedIDs: [String] = []
 		for item in targets {
 			let id = item.id
 			if manager.delete(item) {
 				page.didDelete(id)
 				removed += 1
+				removedIDs.append(id)
 			}
+		}
+		if !removedIDs.isEmpty {
+			var store = DownloadFolderStore.load()
+			if store.removeAssignments(videoIDs: removedIDs) { store.save() }
 		}
 		let text: String
 		switch request.scope {
@@ -319,6 +423,7 @@ struct DownloadsPageModel {
 			switch key {
 			case .uploader(let id): page.updateExpansion(.uploader(id), collapse: true)
 			case .series(let id): page.updateExpansion(.series(id), collapse: true)
+			case .folder(let id): page.updateExpansion(.folder(id), collapse: true)
 			}
 			text = String(localized: "Removed")
 		}
@@ -371,12 +476,13 @@ struct DownloadsPageModel {
 final class DownloadsPageController: UIViewController, UIKitCollectionControllable, UITableViewDataSource {
 	private var routeInput: NativeRouteInput?
 	private var routeGeneration = 0
-	private var preferences: (mode: DownloadBrowseMode, sort: DownloadSortOption) {
+	private var preferences: (mode: DownloadBrowseMode, sort: DownloadSortOption, folders: DownloadFolderStore) {
 		let defaults = UserDefaults.standard
 		return (DownloadBrowseMode(rawValue: defaults.string(forKey: DownloadBrowseMode.storageKey) ?? "") ?? .all,
-				DownloadSortOption(rawValue: defaults.string(forKey: DownloadSortOption.storageKey) ?? "") ?? .recentlyAdded)
+				DownloadSortOption(rawValue: defaults.string(forKey: DownloadSortOption.storageKey) ?? "") ?? .recentlyAdded,
+				DownloadFolderStore.load(defaults: defaults))
 	}
-	private var renderedPreferences: (mode: DownloadBrowseMode, sort: DownloadSortOption)?
+	private var renderedPreferences: (mode: DownloadBrowseMode, sort: DownloadSortOption, folders: DownloadFolderStore)?
 	private var renderedStructure: [DownloadManager.ActiveDownload]?
 	var liveTasks: [DownloadManager.ActiveDownload] = []
 
@@ -411,7 +517,8 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		let zoom = DetailTransitionStyle.current.allowsZoom(input.motion)
 		return DownloadsPageModel(
 			modelContext: context, coordinator: input.coordinator,
-			currentMode: options.mode, currentSort: options.sort, tasks: tasks ?? DownloadManager.shared.active,
+			currentMode: options.mode, currentSort: options.sort, folderStore: options.folders,
+			tasks: tasks ?? DownloadManager.shared.active,
 			progress: .current(exports), exporting: exports.hasActiveOperation,
 			presentation: CoverPresentationStore.shared.presentation,
 			clearance: sidebar ? 0 : SettingsScaffoldingMetrics.floatingTabBarClearance,
@@ -428,7 +535,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		renderedStructure = nil
 		withObservationTracking {
 			guard let model = currentRouteModel(tasks: tasks) else { return }
-			renderedPreferences = (model.currentMode, model.currentSort)
+			renderedPreferences = (model.currentMode, model.currentSort, model.folderStore)
 			// Binding also reads individual SwiftData fields when membership is unchanged.
 			model.bind(self)
 			renderedStructure = tasks.map(\.downloadsStructure)
@@ -485,6 +592,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 	var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 	private(set) var expandedUploaderIDs: Set<String> = []
 	private(set) var expandedSeriesIDs: Set<String> = []
+	private(set) var expandedFolderIDs: Set<String> = []
 
 	func updateSearch(_ text: String) {
 		guard acceptsActions, search != text else { return }
@@ -492,7 +600,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		renderPage?(self)
 	}
 
-	enum Group { case uploader(String), series(String) }
+	enum Group { case uploader(String), series(String), folder(String) }
 
 	func updateExpansion(_ group: Group, collapse: Bool = false) {
 		guard acceptsActions else { return }
@@ -503,8 +611,21 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		case .series(let id):
 			if collapse && !expandedSeriesIDs.contains(id) { return }
 			expandedSeriesIDs.formSymmetricDifference([id])
+		case .folder(let id):
+			if collapse && !expandedFolderIDs.contains(id) { return }
+			expandedFolderIDs.formSymmetricDifference([id])
 		}
 		renderPage?(self)
+	}
+
+	func folderRenamed(from old: String, to new: String) {
+		guard acceptsActions, expandedFolderIDs.remove(old) != nil else { return }
+		expandedFolderIDs.insert(new)
+	}
+
+	func folderDeleted(_ name: String) {
+		guard acceptsActions else { return }
+		expandedFolderIDs.remove(name)
 	}
 
 	func bindSelection(ids: [String], render: @escaping (DownloadsPageController) -> Void) {
@@ -1075,6 +1196,7 @@ final class DownloadsPageController: UIViewController, UIKitCollectionControllab
 		onRow = nil
 		onDelete = nil
 		batch.onPlay = nil
+		batch.onMove = nil
 		batch.onDelete = nil
 		mode.onChange = nil
 		libraryBar.onPlayAll = nil

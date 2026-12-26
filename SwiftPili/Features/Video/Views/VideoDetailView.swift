@@ -2716,7 +2716,7 @@ struct VideoDetailView {
 		let creator = UIKitVideoCreatorActionsCell.Model(
 			videoKey: "\(info.aid)-\(info.bvid)",
 			ownerMid: info.owner.mid,
-			ownerName: info.owner.name,
+			ownerName: UPRemarkStore.displayName(mid: info.owner.mid, name: info.owner.name),
 			ownerAvatarURL: info.owner.face,
 			isFollowing: viewModel.isFollowingUp,
 			isFollowMutating: lifecycle.partsPage.requests.following,

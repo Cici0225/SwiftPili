@@ -353,7 +353,7 @@ struct DownloadsPageTests {
 			return view.subviews.flatMap { buttons(in: $0) }
 		}
 		let tabs = buttons(in: control)
-		#expect(tabs.count == 3)
+		#expect(tabs.count == 4)
 		#expect(tabs.first { $0.accessibilityTraits.contains(.selected) }?.accessibilityLabel == DownloadBrowseMode.series.label)
 		#expect(changes.isEmpty)
 		tabs.first { $0.accessibilityLabel == DownloadBrowseMode.byUploader.label }?.sendActions(for: .touchUpInside)
@@ -364,18 +364,22 @@ struct DownloadsPageTests {
 		let bar = DownloadsBatchView()
 		var actions: [String] = []
 		bar.onPlay = { actions.append("play") }
+		bar.onMove = { actions.append("move") }
 		bar.onDelete = { actions.append("delete") }
 		bar.configure(.init(selectedCount: 1, playableCount: 0, selectedBytes: 512), accent: .systemPink)
 		#expect(!bar.play.isEnabled)
+		#expect(bar.move.isEnabled)
+		bar.move.sendActions(for: .touchUpInside)
 		#expect(bar.delete.isEnabled)
 		#expect(bar.delete.configuration?.subtitle == DownloadsView.byteString(512))
 		bar.delete.sendActions(for: .touchUpInside)
 		bar.configure(.init(selectedCount: 2, playableCount: 1, selectedBytes: 1024), accent: .systemPink)
 		#expect(bar.play.isEnabled)
 		bar.play.sendActions(for: .touchUpInside)
-		#expect(actions == ["delete", "play"])
+		#expect(actions == ["move", "delete", "play"])
 		bar.configure(.init(selectedCount: 0, playableCount: 0, selectedBytes: 0), accent: .systemPink)
 		#expect(!bar.play.isEnabled)
+		#expect(!bar.move.isEnabled)
 		#expect(!bar.delete.isEnabled)
 		#expect(bar.delete.configuration?.subtitle == nil)
 	}

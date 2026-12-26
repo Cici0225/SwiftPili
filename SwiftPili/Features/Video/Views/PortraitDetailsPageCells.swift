@@ -151,7 +151,7 @@ class PortraitDetailsPageCell: UICollectionViewCell {
 		avatar.configure(url: owner.face, size: 38, scale: traitCollection.displayScale)
 		let name = UILabel()
 		name.font = UIKitFeedFont.font(for: .screenOwner, weight: .semibold, traitCollection: traitCollection)
-		name.text = owner.name
+		name.text = UPRemarkStore.displayName(mid: owner.mid, name: owner.name)
 		name.numberOfLines = 2
 		name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 		let identity = UIStackView(arrangedSubviews: [avatar, name])
@@ -159,7 +159,7 @@ class PortraitDetailsPageCell: UICollectionViewCell {
 		identity.spacing = 10
 		let profile = VideoSummaryControl(frame: .zero)
 		profile.install(identity)
-		profile.accessibilityLabel = owner.name
+		profile.accessibilityLabel = name.text
 		profile.isEnabled = owner.mid > 0
 		profile.onTap = { [weak self] in self?.send?(.user(owner.mid)) }
 		let row = UIStackView(arrangedSubviews: [profile, UIView()])

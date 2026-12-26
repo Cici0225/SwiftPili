@@ -8,6 +8,7 @@ enum DownloadBrowseMode: String, CaseIterable, Identifiable, Sendable {
 	case all
 	case byUploader
 	case series
+	case folders
 
 	static let storageKey = "downloads_browse_mode"
 
@@ -18,6 +19,7 @@ enum DownloadBrowseMode: String, CaseIterable, Identifiable, Sendable {
 		case .all: String(localized: "All Videos")
 		case .byUploader: String(localized: "By Uploader")
 		case .series: String(localized: "Series & Multi-Part")
+		case .folders: String(localized: "Folders")
 		}
 	}
 
@@ -26,6 +28,7 @@ enum DownloadBrowseMode: String, CaseIterable, Identifiable, Sendable {
 		case .all: "film.stack"
 		case .byUploader: "person.2"
 		case .series: "rectangle.stack"
+		case .folders: "folder"
 		}
 	}
 }
@@ -107,6 +110,125 @@ struct DownloadSeriesGroup: Identifiable {
 		self.seasonId = seasonId
 		self.maxWatchedFraction = maxWatchedFraction
 	}
+}
+
+// MARK: - Custom Folders
+
+/// User-defined folders for completed downloads. Only the folder list and the
+/// `DownloadedVideo.id` -> folder-name mapping persist (UserDefaults); the
+/// downloaded files themselves are never moved or touched.
+struct DownloadFolderStore: Equatable, Sendable {
+	static let foldersKey = "downloads_custom_folders"
+	static let assignmentsKey = "downloads_custom_folder_assignments"
+	/// Group key for videos without a folder. Folder names are trimmed and
+	/// non-empty, so the empty string can never collide with a real folder.
+	static let uncategorizedID = ""
+
+	private(set) var folders: [String]
+	private(set) var assignments: [String: String]
+
+	init(folders: [String] = [], assignments: [String: String] = [:]) {
+		var seen: Set<String> = []
+		self.folders = folders.compactMap { raw in
+			let name = Self.normalized(raw)
+			guard !name.isEmpty, seen.insert(name.lowercased()).inserted else { return nil }
+			return name
+		}
+		let canonical = Dictionary(self.folders.map { ($0.lowercased(), $0) },
+								   uniquingKeysWith: { first, _ in first })
+		self.assignments = assignments.reduce(into: [:]) { result, pair in
+			guard !pair.key.isEmpty, let folder = canonical[Self.normalized(pair.value).lowercased()] else { return }
+			result[pair.key] = folder
+		}
+	}
+
+	static func load(defaults: UserDefaults = .standard) -> DownloadFolderStore {
+		DownloadFolderStore(
+			folders: defaults.stringArray(forKey: foldersKey) ?? [],
+			assignments: defaults.dictionary(forKey: assignmentsKey) as? [String: String] ?? [:]
+		)
+	}
+
+	func save(defaults: UserDefaults = .standard) {
+		defaults.set(folders, forKey: Self.foldersKey)
+		defaults.set(assignments, forKey: Self.assignmentsKey)
+	}
+
+	static func normalized(_ raw: String) -> String {
+		raw.trimmingCharacters(in: .whitespacesAndNewlines)
+	}
+
+	/// The reserved uncategorized label cannot double as a folder name.
+	private static func isReserved(_ name: String) -> Bool {
+		name.caseInsensitiveCompare(String(localized: "Uncategorized")) == .orderedSame
+			|| name.caseInsensitiveCompare("Uncategorized") == .orderedSame
+	}
+
+	func contains(_ name: String) -> Bool {
+		folders.contains { $0.caseInsensitiveCompare(Self.normalized(name)) == .orderedSame }
+	}
+
+	func folder(forVideoID id: String) -> String? {
+		assignments[id]
+	}
+
+	@discardableResult
+	mutating func createFolder(named raw: String) -> Bool {
+		let name = Self.normalized(raw)
+		guard !name.isEmpty, !Self.isReserved(name), !contains(name) else { return false }
+		folders.append(name)
+		return true
+	}
+
+	@discardableResult
+	mutating func renameFolder(_ old: String, to raw: String) -> Bool {
+		let name = Self.normalized(raw)
+		guard let index = folders.firstIndex(of: old), !name.isEmpty, !Self.isReserved(name) else { return false }
+		if name == old { return true }
+		guard !contains(name) else { return false }
+		folders[index] = name
+		for (id, folder) in assignments where folder == old {
+			assignments[id] = name
+		}
+		return true
+	}
+
+	/// Removing a folder only unbinds its videos; they fall back to uncategorized.
+	@discardableResult
+	mutating func deleteFolder(_ name: String) -> Bool {
+		guard folders.contains(name) else { return false }
+		folders.removeAll { $0 == name }
+		assignments = assignments.filter { $0.value != name }
+		return true
+	}
+
+	/// Moves videos into `folder`, or back to uncategorized when it is nil.
+	@discardableResult
+	mutating func move(videoIDs: [String], to folder: String?) -> Bool {
+		if let folder, !folders.contains(folder) { return false }
+		for id in videoIDs where !id.isEmpty {
+			assignments[id] = folder
+		}
+		return true
+	}
+
+	@discardableResult
+	mutating func removeAssignments(videoIDs: [String]) -> Bool {
+		let before = assignments.count
+		for id in videoIDs { assignments[id] = nil }
+		return assignments.count != before
+	}
+}
+
+struct DownloadFolderGroup: Identifiable {
+	/// Folder name, or `DownloadFolderStore.uncategorizedID` for uncategorized.
+	let id: String
+	let videos: [DownloadedVideo]
+	let totalBytes: Int64
+	let brokenCount: Int
+
+	var isUncategorized: Bool { id == DownloadFolderStore.uncategorizedID }
+	var title: String { isUncategorized ? String(localized: "Uncategorized") : id }
 }
 
 // MARK: - Batch Selection & Storage Metrics
@@ -710,6 +832,35 @@ enum DownloadsView {
 			}
 		}
 
+		return groups
+	}
+
+	/// Folders keep their user-defined order with uncategorized last. Empty
+	/// folders stay visible (so they can be renamed or deleted) unless
+	/// `includeEmptyFolders` is off, e.g. while searching.
+	static func buildFolderGroups(
+		from items: [DownloadedVideo],
+		sort: DownloadSortOption,
+		brokenIDs: Set<String>,
+		store: DownloadFolderStore,
+		includeEmptyFolders: Bool
+	) -> [DownloadFolderGroup] {
+		var buckets: [String: [DownloadedVideo]] = [:]
+		for item in items {
+			buckets[store.folder(forVideoID: item.id) ?? DownloadFolderStore.uncategorizedID, default: []].append(item)
+		}
+		var groups: [DownloadFolderGroup] = []
+		for name in store.folders + [DownloadFolderStore.uncategorizedID] {
+			let videos = sortVideos(buckets[name] ?? [], by: sort)
+			let isUncategorized = name == DownloadFolderStore.uncategorizedID
+			guard !videos.isEmpty || (includeEmptyFolders && !isUncategorized) else { continue }
+			groups.append(DownloadFolderGroup(
+				id: name,
+				videos: videos,
+				totalBytes: videos.reduce(Int64(0)) { $0 + max(0, $1.fileSizeBytes) },
+				brokenCount: videos.reduce(0) { $0 + (brokenIDs.contains($1.id) ? 1 : 0) }
+			))
+		}
 		return groups
 	}
 

@@ -1,7 +1,7 @@
 import UIKit
 
 enum DownloadsToolbarAction: Equatable {
-	case play, select, toggleAll, done, pauseAll, resumeAll, sort(DownloadSortOption), clean, manageStorage
+	case play, select, toggleAll, done, pauseAll, resumeAll, sort(DownloadSortOption), clean, manageStorage, createFolder
 }
 
 @MainActor
@@ -17,6 +17,7 @@ final class DownloadsToolbar: NSObject, UISearchBarDelegate {
 		let canResume: Bool
 		var canManageStorage: Bool = false
 		var storageSubtitle: String? = nil
+		var canCreateFolder: Bool = false
 	}
 
 	private weak var owner: UIViewController?
@@ -78,6 +79,11 @@ final class DownloadsToolbar: NSObject, UISearchBarDelegate {
 			}
 			items.append(UIMenu(title: String(localized: "Sort"), image: UIImage(systemName: "arrow.up.arrow.down"),
 								options: .singleSelection, children: options))
+			if next.canCreateFolder {
+				items.append(UIAction(title: String(localized: "Create Folder"), image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
+					self?.onAction?(.createFolder)
+				})
+			}
 			if next.canManageStorage {
 				let cleanup = UIAction(title: String(localized: "Storage Cleanup"), image: UIImage(systemName: "internaldrive")) { [weak self] _ in
 					self?.onAction?(.manageStorage)
